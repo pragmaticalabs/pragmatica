@@ -269,7 +269,8 @@ public record MethodModel(String name,
                          .type() instanceof DeclaredType;
     }
 
-    /// The event type as declared, an array or a primitive included.
+    /// The event type as declared, an array included. A primitive does not compile: the generated factory names the event
+    /// type as a type argument.
     public Option<TypeMirror> streamConsumerEvent() {
         if (!hasStreamSubscriptions() || parameters.size() != 1) {
             return Option.none();

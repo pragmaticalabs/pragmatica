@@ -284,16 +284,6 @@ class MessageFormatManifestTest {
     }
 
     @Test
-    void primitiveStreamEvent_carriesTheFormatOfItsBox() throws IOException {
-        var manifest = manifest(compileSlice("""
-            @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(int event);
-            static Orders orders(@Feed org.pragmatica.aether.slice.StreamPublisher<Integer> feed) { return null; }
-            """));
-
-        assertThat(format(manifest, "reactive.0.")).isEqualTo(format(manifest, "stream.publisher.0."));
-    }
-
-    @Test
     void build_warnsAboutPublisherWithoutTypeArgument() throws IOException {
         var compilation = compileSlice("""
             @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(byte[] event);

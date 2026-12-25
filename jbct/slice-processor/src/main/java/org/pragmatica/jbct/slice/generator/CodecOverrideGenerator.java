@@ -14,7 +14,6 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
-import javax.lang.model.type.PrimitiveType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.TypeVariable;
@@ -400,7 +399,7 @@ final class CodecOverrideGenerator {
     /// whose content the walk cannot see is a warning: a change in it leaves the fingerprint as it is. A binding that
     /// names no message type (a raw `Publisher`) carries messages of any class, like `Publisher<?>`.
     MessageFormat messageFormat(SliceModel model, String address, Option<TypeMirror> messageType) {
-        var type = messageType.map(this::boxed).or(this::anyType);
+        var type = messageType.or(this::anyType);
         var closure = Option.option(closures.get(sliceKey(model))).or(() -> Walk.walk(model,
                                                                                       new LinkedHashSet<>(),
                                                                                       new ArrayList<>(),
@@ -424,14 +423,6 @@ final class CodecOverrideGenerator {
         return expanding.size() == known
                ? walk
                : followMessage(type, closure, expanding);
-    }
-
-    /// A primitive event is written as its box, which is what the other side of the stream names.
-    private TypeMirror boxed(TypeMirror type) {
-        return type instanceof PrimitiveType primitive
-               ? types.boxedClass(primitive)
-                      .asType()
-               : type;
     }
 
     private TypeMirror anyType() {
