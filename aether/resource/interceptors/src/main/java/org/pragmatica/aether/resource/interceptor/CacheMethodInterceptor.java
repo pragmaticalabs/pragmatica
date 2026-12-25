@@ -45,8 +45,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// A given-up `remove` has no compensation: the call succeeds and the old value stays served until
 /// the backend applies it, or until the entry expires if it never does. This covers the
-/// `WRITE_AROUND` invalidation, the `remove` after a failed or given-up `put`, and `TIERED`, where
-/// the local tier is cleared and the shared one is not, so the next read copies the old value back.
+/// `WRITE_AROUND` invalidation and the `remove` after a failed or given-up `put`. In `TIERED` mode
+/// the local tier is cleared and the shared one is not: a read before the shared `remove` applies
+/// copies the old value back, and that copy is served until it expires (`ttl_seconds` from the
+/// copy), even after the shared entry is gone.
 /// The removal after a late `put` is one attempt: if it fails or is not answered, the stale value
 /// stays until the entry expires.
 ///
