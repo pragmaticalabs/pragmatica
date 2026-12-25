@@ -24,6 +24,7 @@ import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RepositoryType;
+import org.pragmatica.aether.deployment.membership.ntt.QuorumLossSnapshot;
 import org.pragmatica.aether.ember.MinorityWorkFactory.Run;
 import org.pragmatica.aether.ember.MinorityWorkFactory.Work;
 import org.pragmatica.aether.node.AetherNode;
@@ -42,7 +43,6 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 
-import io.micrometer.core.instrument.Counter;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,9 +59,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// work, of any kind: no stream event, no topic message, no scheduled task (the kind every node runs and the kind only the leader starts), no
 /// call made on the node itself.
 ///
-/// **The window.** It opens [#SUSPEND_BOUND_MS] after the node's deployment machine applied `QuorumDisappeared`, and closes when the node has
-/// left the cluster by its own exit (the split timeout, then the drain). [EmberPartitionedCoreSelfFenceTest] pins that exit; this test pins what
-/// happens before it.
+/// **The window.** It opens [#SUSPEND_BOUND_MS] after the node itself counts fewer cores than a majority ([AetherNode#quorumLossSnapshot]), and
+/// closes when the node has left the cluster by its own exit (the split timeout, then the drain). The count is read, and not a signal some
+/// machine applied, because a node that is told of its loss only by its drain would otherwise have an empty window.
+/// [EmberPartitionedCoreSelfFenceTest] pins that exit; this test pins what happens before it.
 ///
 /// **Why nothing seen means nothing ran.** Every kind keeps being offered work inside the window. Calls and publishes are made on each node every
 /// [#OFFER_MS] and the ones made inside the window are counted, the task timers are due every second, and the partitions the side owns still
@@ -94,7 +95,7 @@ class EmberMinorityRunsNoSliceWorkTest {
     private static final long COLD_BOOT_CLEARANCE_MS = 85_000L;
     /// From the cut to the exit of both nodes: detection, the split timeout (15 s) and the drain, with margin for a loaded host.
     private static final long EXIT_BOUND_MS = 120_000L;
-    /// The loss is applied first and the instance is taken out of service by the step it orders, so work may start for a moment longer.
+    /// The node counts the loss first and what stops the work follows from it, so work may start for a moment longer.
     private static final long SUSPEND_BOUND_MS = 1_000L;
     /// The split timeout is 15 s, so a window shorter than this means the probe looked at something else.
     private static final long MIN_WINDOW_MS = 5_000L;
@@ -198,14 +199,23 @@ class EmberMinorityRunsNoSliceWorkTest {
         awaitUntil(() -> kinds(instancesOfThree, lastLossNs).containsAll(List.of(Work.values())),
                    STATE_BOUND_MS,
                    "control: every kind of work runs on the side of three after the side of two lost quorum");
-        two.forEach(node -> assertThat(cluster.exitCodeOf(node.self().id()).or(-1)).as("%s left by its own drain",
-                                                                                       node.self())
-                                      .isEqualTo(EXIT_DRAINED));
         two.forEach(node -> System.out.println(described(node,
                                                          instances.get(node.self()),
                                                          windows.get(node.self()))));
+        two.forEach(this::assertLeftByItsOwnDrain);
         assertOfferedInside(two, windows, instances, ownedByTwo);
         assertNothingStarted(two, windows, instances);
+    }
+
+    /// The exit is recorded when the node's stop has resolved, which is after it left the registry.
+    private void assertLeftByItsOwnDrain(AetherNode node) {
+        awaitUntil(() -> cluster.exitCodeOf(node.self().id())
+                                .isPresent(),
+                   STATE_BOUND_MS,
+                   node.self() + " has exited");
+        assertThat(cluster.exitCodeOf(node.self().id()).or(-1)).as("%s left by its own drain",
+                                                                   node.self())
+                  .isEqualTo(EXIT_DRAINED);
     }
 
     private void assertOfferedInside(List<AetherNode> two,
@@ -287,8 +297,6 @@ class EmberMinorityRunsNoSliceWorkTest {
 
     /// Cuts the six links and watches the side of two until both nodes have left.
     private Map<NodeId, Window> cutUntilBothLeft(List<AetherNode> two, List<AetherNode> three) {
-        var lossesBefore = two.stream()
-                              .collect(Collectors.toMap(AetherNode::self, EmberMinorityRunsNoSliceWorkTest::losses));
         var lostAt = new LinkedHashMap<NodeId, Long>();
         var leftAt = new LinkedHashMap<NodeId, Long>();
         var deadline = System.currentTimeMillis() + EXIT_BOUND_MS;
@@ -298,7 +306,7 @@ class EmberMinorityRunsNoSliceWorkTest {
         while (leftAt.size() < two.size() && System.currentTimeMillis() < deadline) {
             holdCut(two, three);
             for (var node : two) {
-                if (losses(node) > lossesBefore.get(node.self())) {
+                if (countsNoMajority(node)) {
                     lostAt.putIfAbsent(node.self(), System.nanoTime());
                 }
 
@@ -563,15 +571,10 @@ class EmberMinorityRunsNoSliceWorkTest {
                     .collect(Collectors.toSet());
     }
 
-    private static double losses(AetherNode node) {
-        return node.deploymentWiring()
-                   .meters()
-                   .find("aether_deployment_fsm_inputs_total")
-                   .tags("fsm", "node", "input", "QuorumDisappeared", "result", "applied")
-                   .counters()
-                   .stream()
-                   .mapToDouble(Counter::count)
-                   .sum();
+    private static boolean countsNoMajority(AetherNode node) {
+        return node.quorumLossSnapshot()
+                   .filter(QuorumLossSnapshot::belowThreshold)
+                   .isPresent();
     }
 
     private long activeRows() {
