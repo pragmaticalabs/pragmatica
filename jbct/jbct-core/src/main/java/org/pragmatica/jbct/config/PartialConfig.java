@@ -193,6 +193,9 @@ record PartialConfig(PartialFormatter formatter,
                                                                         "JBCT-SEAL-02",
                                                                         "use JBCT-CAUSE-01, which absorbed it");
 
+        /// Rules replaced by the JBCT-IO rules (#2527). Configuration that names one still loads and the key reaches no
+        /// setting: the replaced rule ran in business mode only, where its replacements run.
+        private static final Set<String> SUPERSEDED_RULES = Set.of("JBCT-MIX-01", "JBCT-ARCH-02");
         private static final String NAMING = "lint.naming";
         private static final Set<String> NAMING_KEYS = Set.of("add", "remove");
         private static final String NAMING_KEYS_EXPECTED = "one of the keys: add, remove";
@@ -263,7 +266,7 @@ record PartialConfig(PartialFormatter formatter,
         private static Map<String, RuleSetting> ruleSettings(TomlDocument toml) {
             return toml.keys("lint.rules")
                        .stream()
-                       .filter(rule -> isRegistered(toml, rule))
+                       .filter(rule -> !SUPERSEDED_RULES.contains(rule) && isRegistered(toml, rule))
                        .flatMap(rule -> parsedSetting(toml, rule))
                        .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
         }

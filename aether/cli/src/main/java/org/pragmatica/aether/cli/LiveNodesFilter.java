@@ -6,7 +6,6 @@ package org.pragmatica.aether.cli;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 
 import tools.jackson.databind.JsonNode;
@@ -19,21 +18,20 @@ import tools.jackson.databind.node.ObjectNode;
 /// `aether nodes live` / `aether nodes resolve`. Kept out of `AetherCli` so the JSON
 /// tree manipulation has a single, testable home.
 public sealed interface LiveNodesFilter {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     /// Filter the `nodes` array of a `LiveNodesResponse` to entries with `swimAlive=true`
     /// and recompute `liveCount`/`zombieCount`. Returns the original JSON unchanged when it
     /// cannot be parsed, or carries no `nodes` array at all (#1033: an error envelope from a
     /// failed fetch used to be rebuilt into `{"nodes":[],…}`, erasing the error) — the caller's
     /// downstream formatter then surfaces the parse problem or the error.
     static String onlyAlive(String json) {
-        return MAPPER.readTree(json)
-                     .filter(NotALiveNodesDocument.INSTANCE,
-                             root -> root.path("nodes")
-                                         .isArray())
-                     .map(LiveNodesFilter::rebuildAliveOnly)
-                     .flatMap(MAPPER::writeAsString)
-                     .or(json);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .filter(NotALiveNodesDocument.INSTANCE,
+                              root -> root.path("nodes")
+                                          .isArray())
+                      .map(LiveNodesFilter::rebuildAliveOnly)
+                      .flatMap(CliJson.mapper()::writeAsString)
+                      .or(json);
     }
 
     enum NotALiveNodesDocument implements Cause {
@@ -51,10 +49,11 @@ public sealed interface LiveNodesFilter {
     /// Extract the boolean `reachable` field from a `NodeEndpointResponse`. Absent / unparseable
     /// fields read as `false` — a node we cannot confirm reachable is treated as not reachable.
     static boolean isReachable(String json) {
-        return MAPPER.readTree(json)
-                     .map(node -> node.path("reachable")
-                                      .asBoolean(false))
-                     .or(false);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(node -> node.path("reachable")
+                                       .asBoolean(false))
+                      .or(false);
     }
 
     private static ObjectNode rebuildAliveOnly(JsonNode root) {

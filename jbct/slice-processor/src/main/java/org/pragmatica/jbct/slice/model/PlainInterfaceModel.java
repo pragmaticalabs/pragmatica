@@ -12,7 +12,7 @@ import java.util.List;
 /// @param interfaceLocalName  e.g., "ProcessLoanApplication.KycVerificationStep"
 /// @param factoryMethodName   e.g., "kycVerificationStep"
 /// @param parameterName       e.g., "kycStep" (from parent factory)
-/// @param dependencies        this interface's factory params (leaf deps, recursively resolved)
+/// @param dependencies        the `@ResourceQualifier` params of this interface's factory, named `step_param`
 public record PlainInterfaceModel(String interfaceLocalName,
                                   String factoryMethodName,
                                   String parameterName,

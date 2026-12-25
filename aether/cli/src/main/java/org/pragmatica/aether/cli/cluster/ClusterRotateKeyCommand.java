@@ -13,11 +13,11 @@ import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.stream.IntStream;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -41,7 +41,6 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
     private static final int KEY_BYTES = 32;
     private static final String ACTIVE_STATUS = "ACTIVE";
     private static final String DEFAULT_ROLE = "VIEWER";
-    private static final JsonMapper KEYS_MAPPER = JsonMapper.defaultJsonMapper();
 
     private static final Cause NOT_A_KEY_LISTING = new RotateKeyError.KeyListUnreadable("the key listing was not a JSON array of key records");
 
@@ -121,10 +120,11 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
     }
 
     static Result<List<String>> parseActiveKeyIds(String keysJson) {
-        return KEYS_MAPPER.readTree(keysJson)
-                          .mapError(ClusterRotateKeyCommand::unreadableListing)
-                          .flatMap(ClusterRotateKeyCommand::readKeyEntries)
-                          .map(ClusterRotateKeyCommand::activeKeyIds);
+        return CliJson.mapper()
+                      .readTree(keysJson)
+                      .mapError(ClusterRotateKeyCommand::unreadableListing)
+                      .flatMap(ClusterRotateKeyCommand::readKeyEntries)
+                      .map(ClusterRotateKeyCommand::activeKeyIds);
     }
 
     static Result<String> selectKeyToRetire(String requestedKeyId, List<String> activeKeyIds) {

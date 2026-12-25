@@ -258,7 +258,9 @@ stub_api_get() {
 install_stubs() {
     timeout()  { shift; "$@"; }
     gtimeout() { shift; "$@"; }
-    sleep()    { SECONDS=$((SECONDS + ${1%%.*})); }
+    # VSLEEP_RATE (a case's setup.sh): virtual seconds per slept second. A case that only runs a budget out
+    # sets 10: the same budget expires in a tenth of the polls, each of which costs real forks (#4632).
+    sleep()    { SECONDS=$((SECONDS + ${1%%.*} * ${VSLEEP_RATE:-1})); }
     # The pinned endpoint answers /health/live, so wait_for's cloud endpoint refresh takes its
     # happy path; every other curl target is unreachable.
     curl()     { case "$*" in *"/health/live"*) return 0 ;; esac; return 7; }
@@ -576,12 +578,13 @@ check "$d" "B4 reap+rebootstrap past the budget -> FAIL with the measured elapse
     eval '[ "$(rc_of "$d")" = 1 ] && has_re "$d" "took 7[01][0-9]s, not under the 600s budget" && [ ! -f "$d/barrier-calls" ]'
 
 d=$(new_case); s20_setup "$d" quorum-lost; drain_vms "$d" "0|${UNIT_FAILED_2}" "0|${UNIT_FAILED_2}"
-resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; echo "TIMEOUT_SCALE=3" >> "$d/setup.sh"
+resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; printf 'TIMEOUT_SCALE=3\nVSLEEP_RATE=10\n' >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B5 never 5 cores (cloud TIMEOUT_SCALE=3) -> FAIL within the UNSCALED remaining budget, elapsed + budget + last count printed" \
     eval '[ "$(rc_of "$d")" = 1 ] && has_re "$d" "timeout: (3[6-9][0-9]|40[0-2])s\\)" && has_re "$d" "remaining (3[6-9][0-9]|40[0-2])s of the 600s S20 budget" && has "$d" "last observed value: 3" && has_re "$d" "not back to 5 healthy cores \\(elapsed 6[0-2][0-9]s, budget 600s" && ! has "$d" "recovered to 5 healthy cores"'
 
 d=$(new_case); s20_setup "$d" quorum-lost; drain_vms "$d" "0|${UNIT_FAILED_2}" "0|${UNIT_FAILED_2}"
+echo "VSLEEP_RATE=10" >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 polls=$(sed -n 's/.*(\([0-9]*\) of \([0-9]*\) read(s) failed).*/\1 \2/p' "$d/out" | tail -1)
 topo_calls=$(grep -cxF "/api/v1/cluster/topology" "$d/api-calls" 2>/dev/null || echo 0)
@@ -620,7 +623,7 @@ run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B11 reap+rebootstrap fails -> FAIL with elapsed and budget" \
     eval '[ "$(rc_of "$d")" = 1 ] && has_re "$d" "full-drain recovery \\(reap \\+ rebootstrap\\) failed \\(elapsed [0-9]+s, budget 600s\\)"'
 
-d=$(new_case); s20_setup "$d" quorum-held; resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; echo "TIMEOUT_SCALE=3" >> "$d/setup.sh"
+d=$(new_case); s20_setup "$d" quorum-held; resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; printf 'TIMEOUT_SCALE=3\nVSLEEP_RATE=10\n' >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B12 quorum-held -> restart_all_nodes path, no drain probe or reap, FAIL prints the scaled 180s it enforced" \
     eval '[ "$(rc_of "$d")" = 1 ] && [ "$(lines_of "$d/restart-calls")" = 1 ] && ! grep -qF "aether-cluster=" "$d/hcloud-calls" 2>/dev/null && [ ! -f "$d/reap-calls" ] && has "$d" "budget 180s)" && has "$d" "within 180s after restart_all_nodes (RECOVERY_BUDGET_S=60 x TIMEOUT_SCALE=3"'
@@ -638,6 +641,7 @@ check "$d" "B14 docker/remote PASS states the scaled budget enforced (remote TIM
     eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "S20: cluster recovered to 5 healthy cores within 120s of restart"'
 
 d=$(new_case); s20_setup "$d" quorum-lost; echo docker > "$d/env"
+echo "VSLEEP_RATE=10" >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B13 docker: an unreadable count is reported as a failed read, never as 0" \
     eval '[ "$(rc_of "$d")" = 1 ] && [ "$(lines_of "$d/restart-calls")" = 1 ] && has "$d" "last observed value: <read failed: _cluster_active_core_count_checked rc=1, no value>" && has "$d" "within 60s of restart" && ! has "$d" "integer expression expected"'
@@ -827,6 +831,7 @@ wait_for_leader() { echo leader >> "$STUB_DIR/barrier-calls"; return 0; }
 await_generation_quiesced() { echo quiesce >> "$STUB_DIR/barrier-calls"; return 0; }
 wait_for_cluster_ready() { echo "ready $2" >> "$STUB_DIR/barrier-calls"; return 0; }
 _reestablish_echo_baseline() { echo echo >> "$STUB_DIR/barrier-calls"; return 0; }
+VSLEEP_RATE=10
 EOF
     if [ "$2" = "-unset-" ]; then echo "unset CLOUD_RUNTIME" >> "$1/setup.sh"; else echo "export CLOUD_RUNTIME=$2" >> "$1/setup.sh"; fi
 }
