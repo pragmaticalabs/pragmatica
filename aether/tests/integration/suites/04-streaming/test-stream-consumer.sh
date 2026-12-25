@@ -52,7 +52,7 @@ test_publish_and_verify_count() {
     STREAM_PUBLISH_TRACE="$publish_trace"
     local i payload publish_rc
     for i in $(seq 1 "$publish_count"); do
-        payload="{\"key\":\"consumer-test-${i}\",\"data\":\"msg-${i}\",\"timestamp\":$(now_epoch)}"
+        payload="{\"data\":\"msg-${i}\"}"
         if stream_publish "$STREAM_NAME" "$payload" >/dev/null 2>"$publish_errfile"; then
             success=$((success + 1))
         else
@@ -107,7 +107,7 @@ test_stream_metadata() {
 }
 
 test_multiple_streams_isolation() {
-    local payload='{"key":"isolated","data":"test","timestamp":'$(now_epoch)'}'
+    local payload='{"data":"test"}'
     stream_publish "$ISOLATION_STREAM" "$payload" > /dev/null \
         || log_warn "isolation publish to ${ISOLATION_STREAM} failed — the assertion below is about ${STREAM_NAME} surviving it, so continuing"
 

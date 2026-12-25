@@ -84,6 +84,14 @@ final class TailIndex {
         Option<Entry> hintBelow(long bound) {
             return Option.from(valid.reversed().stream().filter(entry -> entry.filePos() < bound).findFirst());
         }
+
+        /// The entries with a valid CRC at or below `offset`, the last one first, for a reader that starts at `offset`.
+        List<Entry> upTo(long offset) {
+            return valid.reversed()
+                        .stream()
+                        .filter(entry -> entry.offset() <= offset)
+                        .toList();
+        }
     }
 
     private final Path path;

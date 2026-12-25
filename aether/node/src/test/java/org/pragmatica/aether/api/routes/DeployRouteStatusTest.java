@@ -147,11 +147,8 @@ class DeployRouteStatusTest {
                                                                                                               null,
                                                                                                               null,
                                                                                                               null,
-                                                                                                              Map.of("stages",
-                                                                                                                     List.of(Map.of("trafficPercent",
-                                                                                                                                    500,
-                                                                                                                                    "observationMinutes",
-                                                                                                                                    10))),
+                                                                                                              new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(500,
+                                                                                                                                                                                   10))),
                                                                                                               null,
                                                                                                               null);
 
@@ -347,9 +344,10 @@ class DeployRouteStatusTest {
                                                   null,
                                                   null,
                                                   null,
-                                                  Map.of("stages",
-                                                         List.of(Map.of("trafficPercent", firstPercent),
-                                                                 Map.of("trafficPercent", secondPercent))),
+                                                  new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(firstPercent,
+                                                                                                                       null),
+                                                                                      new DeployRoutes.CanaryStageBody(secondPercent,
+                                                                                                                       null))),
                                                   null,
                                                   null);
         }

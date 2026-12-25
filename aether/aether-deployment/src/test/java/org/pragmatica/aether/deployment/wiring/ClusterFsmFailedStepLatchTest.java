@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.wiring;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
@@ -75,7 +76,7 @@ class ClusterFsmFailedStepLatchTest {
 
     /// The first pass (the one `Rebuild` queued) throws; then the POST_ACTIVATION timer and the TICK arrive. Returns the passes that ran.
     private static long aPassStepThrows_thenATick(ClusterRig rig, LogCapture logs) {
-        rig.failStepAfter("Rebuild");
+        rig.failStepOf("Reconcile");
         rig.activateUnsettled();
         rig.awaitThat(() -> failedSteps(logs) == 1);
         rig.settle();
@@ -134,11 +135,11 @@ class ClusterFsmFailedStepLatchTest {
 
     /// A target is committed; the pass derives the goal intents and queues a flush; the flush step throws. Then the timers (passes) run. Returns the
     /// goal batches the engine received.
-    private static long aFlushStepThrows_thenTheTimers(ClusterRig rig, LogCapture logs) {
-        rig.activate();
-        rig.failStepAfter("Reconcile");
-        rig.target(ORDERS, 2);
-        rig.settle();
+    private static long aFlushStepThrows_thenTheTimers(ClusterRig rig, LogCapture logs, Consumer<ClusterRig> targetAndSettle) {
+        // The second barrier is behind the activation's own pass, which the first one can overtake.
+        rig.activate().settle();
+        rig.failStepOf("Flush");
+        targetAndSettle.accept(rig);
 
         assertThat(rig.countOf("Flush")).as("control: the failed step was the flush").isZero();
         assertThat(goalBatches(rig)).as("control: no goal was written before the recovery period").isZero();
@@ -155,7 +156,19 @@ class ClusterFsmFailedStepLatchTest {
     void aFlushStepThrows_thenTheTimers_theIntentsAreWritten() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
              var rig = new ClusterRig()) {
-            assertThat(aFlushStepThrows_thenTheTimers(rig, logs)).as("the goal intents are written by a later flush").isGreaterThanOrEqualTo(1);
+            assertThat(aFlushStepThrows_thenTheTimers(rig, logs, r -> r.target(ORDERS, 2).settle())).as("the goal intents are written by a later flush")
+                                                                                                    .isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    /// #4622: no barrier input can absorb a planted fault. The barrier is delivered from inside the pass step, so it is queued AHEAD of the flush that
+    /// step enqueues; the fault still lands on the flush.
+    @Test
+    void aBarrierDeliveredInsideThePass_doesNotAbsorbTheFlushFault() {
+        try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aFlushStepThrows_thenTheTimers(rig, logs, r -> r.targetSettledFromInsideThePass(ORDERS, 2))).as("the goal intents are written by a later flush")
+                                                                                                                    .isGreaterThanOrEqualTo(1);
         }
     }
 
@@ -165,7 +178,7 @@ class ClusterFsmFailedStepLatchTest {
     /// step's tail) is dropped after the state committed `flushQueued = true`. Returns the goal batches the engine received.
     private static long aPassDispatchThrowsOnItsSecondEffect_thenTheTimers(ClusterRig rig, LogCapture logs) {
         rig.activate();
-        rig.failSinkAfter("KvPut", 2);
+        rig.failSinkOf("Reconcile", 2);
         rig.target(ORDERS, 2);
         rig.settle();
 
@@ -266,7 +279,7 @@ class ClusterFsmFailedStepLatchTest {
     /// The first pass throws. Returns the `Warn` effects the sink received (the cluster FSM's operator channel: `EffectTranslator` raises them) with
     /// the failure code, before the recovery period ran.
     private static long aFailedPass_warnings(ClusterRig rig, LogCapture logs) {
-        rig.failStepAfter("Rebuild");
+        rig.failStepOf("Reconcile");
         rig.activateUnsettled();
         rig.awaitThat(() -> failedSteps(logs) == 1);
         rig.settle();
