@@ -265,13 +265,15 @@ class DeploymentStartTargetsTest {
     void start_isRefused_whenAnotherApplicationDeclaredTheSliceFirst() {
         var store = storeRunningWithoutAnOwnerOfTheSecondSlice();
 
+        var before = committedArtifacts(store, FIRST, SECOND);
+
         publish(store, OTHER_BLUEPRINT, 3L, NEXT_SECOND);
 
-        assertStartRefused(store,
-                           activeManager(store),
-                           OTHER_BLUEPRINT,
-                           sliceOwnershipConflict(BlueprintId.blueprintId(OTHER_BLUEPRINT).unwrap(),
-                                                  Map.of(SECOND.base(), BlueprintId.blueprintId(BLUEPRINT).unwrap())));
+        start(activeManager(store), OTHER_BLUEPRINT, BLUE_GREEN).onSuccess(_ -> Assertions.fail("the start took a slice another application holds"))
+             .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnershipConflict(BlueprintId.blueprintId(OTHER_BLUEPRINT).unwrap(),
+                                                                                    Map.of(SECOND.base(),
+                                                                                           BlueprintId.blueprintId(BLUEPRINT).unwrap()))));
+        assertThat(committedArtifacts(store, FIRST, SECOND)).as("nothing is written").isEqualTo(before);
     }
 
     /// Red when: the refusal leaves out how the target gets an owner.
