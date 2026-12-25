@@ -377,8 +377,8 @@ class AhseDiskGuardWiringTest {
         }
 
         /// The capability is only as narrow as the callers of the method that carries it: one main source outside the storage
-        /// module writes a reclaim anchor, the partition storage, for its seal and its retention. Any other anchor written this
-        /// way would use the room the next seal needs.
+        /// module writes a reclaim anchor, the partition storage, for its seal, its retention, its restart and its open. Any other
+        /// anchor written this way would use the room the next seal needs.
         @Test
         void putReclaimAnchor_isCalledOnlyByThePartitionStorage() throws IOException {
             var call = Pattern.compile("(\\.|::)\\s*putReclaimAnchor\\b");
