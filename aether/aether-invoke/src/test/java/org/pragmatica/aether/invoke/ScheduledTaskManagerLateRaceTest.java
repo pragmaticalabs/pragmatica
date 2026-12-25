@@ -283,7 +283,9 @@ class ScheduledTaskManagerLateRaceTest {
         node.fireUnknown();
         node.holdingLate = true;
         node.answerLate(0);
+        awaitUntil(() -> node.held.size() == 1);
         node.fire();
+        awaitUntil(() -> node.ctx().stateWrites.waitingFor(node.stateKey) == 1);
         assertThat(node.stateWrites).as("the fire waits").hasSize(1);
         node.commitHeld();
         awaitUntil(() -> node.row().fireSeq() == 2);

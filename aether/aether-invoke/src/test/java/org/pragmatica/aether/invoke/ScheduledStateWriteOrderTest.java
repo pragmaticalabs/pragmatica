@@ -158,8 +158,9 @@ class ScheduledStateWriteOrderTest {
         assertThat(warnings).singleElement().asString().contains("a write was lost");
     }
 
-    /// The number after an own claim goes to another leader, which overtakes the release: the next own claim is two numbers
-    /// further on, and the fire made before the other leader's claim does not go out under its token.
+    /// The number after an own claim goes to another leader, which overtakes that claim's release: the next own claim is two
+    /// numbers further on, and a fire waiting since before does not go out under its token. The overtaken fire itself is not
+    /// recorded.
     @Test
     void claimNumberTakenByAnotherLeader_betweenTwoOwnClaims_endsTheRun() {
         var node = new Node(ExecutionMode.SINGLE);
@@ -169,6 +170,7 @@ class ScheduledStateWriteOrderTest {
         try {
             node.hold();
             node.skip();
+            node.fire();
             node.overtakingReleases = true;
             node.fire();
             node.overtakingReleases = false;
@@ -180,9 +182,8 @@ class ScheduledStateWriteOrderTest {
             detach.run();
         }
 
-        assertThat(node.row().totalExecutions()).as("the fire before the other leader's claim is not recorded")
-                  .isEqualTo(1);
-        assertThat(node.lostWrites).as("its write was refused").hasValue(1);
+        assertThat(node.row().totalExecutions()).as("only the fire made after the other leader's claim").isEqualTo(1);
+        assertThat(node.lostWrites).as("the waiting one was refused").hasValue(1);
         assertThat(warnings).singleElement().asString().contains("a write was lost");
     }
 
