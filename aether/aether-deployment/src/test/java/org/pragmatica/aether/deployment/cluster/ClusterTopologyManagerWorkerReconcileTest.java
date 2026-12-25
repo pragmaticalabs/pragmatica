@@ -1344,7 +1344,6 @@ class ClusterTopologyManagerWorkerReconcileTest {
     /// #2360: the enforcer is [WorkerCapacity]; a worker is capacity only while it has joined or is within the join limit.
     private static final long PAST_THE_LIMIT_MS = 11 * 60_000L;
     private static final String X = "primary-worker-0";
-    private static final long LONGER_THAN_ONE_STEP_MS = 31_000;
 
     private void seedOneWorker() {
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 1));
@@ -1359,6 +1358,15 @@ class ClusterTopologyManagerWorkerReconcileTest {
     private void settledPass() {
         passAfter(1_000);
         await().pollDelay(java.time.Duration.ofMillis(500)).until(() -> true);
+    }
+
+    /// The wait for one step is over once the chain of the entry has ended and a later pass lists the provider again.
+    private void awaitALaterPass() {
+        var listings = lifecycleManager.listCalls();
+        await().atMost(java.time.Duration.ofSeconds(60)).until(() -> {
+            ctm.reconcileWorkerTopology();
+            return lifecycleManager.listCalls() > listings;
+        });
     }
 
     private String lastCreated() {
@@ -1577,7 +1585,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
     /// A termination slower than the wait for one step: no second one is sent, another slot is still filled, and its own slot gets one replacement.
     @Test
-    void reconcile_slowTermination_holdsOnlyItsOwnSlot_andGetsOneReplacement() throws InterruptedException {
+    void reconcile_slowTermination_holdsOnlyItsOwnSlot_andGetsOneReplacement() {
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
         lifecycleManager.neverJoined(workerInstance("primary", X));
         lifecycleManager.preExisting(workerInstance("primary", "primary-worker-1"));
@@ -1585,7 +1593,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         lifecycleManager.holdTerminations = true;
         passAfter(PAST_THE_LIMIT_MS);
         await().until(() -> lifecycleManager.terminationGates.size() == 1);
-        Thread.sleep(LONGER_THAN_ONE_STEP_MS);
+        awaitALaterPass();
         lifecycleManager.joined.clear();
         lifecycleManager.vanish("primary-worker-1");
         settledPass();
@@ -1602,12 +1610,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
     /// The provider does not answer a create and the ledger does not show it: the slot is still taken.
     @Test
-    void reconcile_slowCreate_isNotCreatedAgain() throws InterruptedException {
+    void reconcile_slowCreate_isNotCreatedAgain() {
         seedOneWorker();
         lifecycleManager.holdCreates = true;
         ctm.activate();
         await().until(() -> lifecycleManager.provisionedNodeIds().size() == 1);
-        Thread.sleep(LONGER_THAN_ONE_STEP_MS);
+        awaitALaterPass();
 
         settledPass();
 
@@ -1673,15 +1681,14 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
     /// Two terminations that take longer than a pass waits: the next pass leaves the entry to the chain that still runs.
     @Test
-    void reconcile_chainLongerThanAPass_staysTheOnlyOneOfItsEntry() throws InterruptedException {
+    void reconcile_chainLongerThanAPass_staysTheOnlyOneOfItsEntry() {
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
         lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
         ctm.activate();
         lifecycleManager.holdTerminations = true;
         passAfter(PAST_THE_LIMIT_MS);
         await().until(() -> lifecycleManager.terminationGates.size() == 1);
-        Thread.sleep(LONGER_THAN_ONE_STEP_MS);
-        await().until(() -> lifecycleManager.terminationGates.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(60)).until(() -> lifecycleManager.terminationGates.size() == 2);
         var listings = lifecycleManager.listCalls();
 
         settledPass();
