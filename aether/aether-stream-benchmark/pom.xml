@@ -170,13 +170,16 @@
         <!-- The offered-load counters of a slice call (#2730): nanoseconds per call at 1 and 8 threads, with and without them. -->
         <profile>
             <id>bench-arrivals</id>
+            <properties>
+                <arrivals.rounds>6</arrivals.rounds>
+            </properties>
             <build>
                 <plugins>
                     <plugin>
                         <groupId>org.codehaus.mojo</groupId>
                         <artifactId>exec-maven-plugin</artifactId>
                         <configuration>
-                            <commandlineArgs>-cp ${project.build.directory}/benchmarks.jar org.openjdk.jmh.Main ArrivalCounterBenchmark</commandlineArgs>
+                            <commandlineArgs>-cp ${project.build.directory}/benchmarks.jar org.pragmatica.aether.metrics.benchmark.ArrivalCounterRounds ${arrivals.rounds}</commandlineArgs>
                         </configuration>
                         <executions>
                             <execution>
