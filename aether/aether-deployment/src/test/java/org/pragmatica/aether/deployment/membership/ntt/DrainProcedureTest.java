@@ -288,7 +288,7 @@ class DrainProcedureTest {
 
                 return capture.messages(Level.WARN)
                               .stream()
-                              .filter(message -> message.contains("departure push is still running"))
+                              .filter(message -> message.contains("departure is still running"))
                               .count();
             }
         }

@@ -20,10 +20,11 @@ import org.pragmatica.lang.io.TimeSpan;
 /// The movement leg waits up to its own budget for the core's acknowledgement. When it is present, the DHT leg's deadline is the
 /// legs deadline less that budget, so an extended DHT window never eats the movement's time (H3). When core absence set the end of
 /// the drain (#3374), nothing is held back: a cut-off worker can get no acknowledgement, so the time that is left goes to the reachable
-/// DHT peers. The movement leg still runs after the DHT leg, and the end of the drain bounds it. The movement drain is read
-/// ONCE per departure and the same value decides both the DHT deadline and whether the movement leg runs (E4), so a coordinator
-/// bound in between cannot give the DHT leg the full window and then run the movement past it. The composite's outcome is the DHT
-/// leg's: a movement failure or timeout never hides "completed with data at risk".
+/// DHT peers. The movement leg still runs after the DHT leg, and the end of the drain bounds it: if the drain exits while that leg
+/// still waits, the composite never settles, so the drain gets no outcome, and only what the DHT leg raised itself stands.
+/// The movement drain is read ONCE per departure and the same value decides both the DHT deadline and whether the movement leg
+/// runs (E4), so a coordinator bound in between cannot give the DHT leg the full window and then run the movement past it. The
+/// composite's outcome is the DHT leg's: a movement failure or timeout never hides "completed with data at risk".
 public sealed interface DepartureLegs {
     /// Compose the legs. `movementDrain` is read when the departure runs.
     static Function<DrainWindow, Promise<DepartureOutcome>> composed(Function<DrainWindow, Promise<DepartureOutcome>> dhtLeg,

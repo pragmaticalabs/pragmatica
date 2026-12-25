@@ -23,7 +23,8 @@ import org.pragmatica.lang.utils.Causes;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #2034 T19: the departure composite gives the DHT leg the legs deadline less the movement budget only when a movement drain is
-/// present and core absence did not set the end of the drain (#3374), reads that presence once, and reports the DHT leg's outcome whatever the movement leg did.
+/// present and core absence did not set the end of the drain (#3374), reads that presence once, and reports the DHT leg's outcome
+/// whatever the movement leg did.
 class DepartureLegsTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(10).seconds();
     private static final long LEGS_DEADLINE = 1_000_000_000_000L;

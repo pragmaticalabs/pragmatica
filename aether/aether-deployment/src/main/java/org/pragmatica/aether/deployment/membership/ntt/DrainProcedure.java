@@ -340,28 +340,31 @@ public final class DrainProcedure {
 
     /// Adds a second grace timer and leaves the first one running, so the drain ends at the earlier of the two and is never lengthened,
     /// also when this races the start of the drain. The later timer finds the drain `EXITED` and does nothing. A departure push that
-    /// starts later gets the time that is left ([#departureWindow]). One already running is cut at the new end: its own window was
-    /// longer, and the exit does not wait for it.
+    /// starts later gets the time that is left ([#departureWindow]). One already running is cut at the new end, if that is the
+    /// earlier one: its own window was longer, and the exit does not wait for it.
     private void endWithinCoreAbsenceGrace() {
         var grace = ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE;
+        var end = System.nanoTime() + grace.nanos();
 
-        if (state.get() != DrainState.DRAINING || !coreAbsenceEndNanos.compareAndSet(NO_CORE_ABSENCE,
-                                                                                     Option.some(System.nanoTime() + grace.nanos()))) {
+        if (state.get() != DrainState.DRAINING || !coreAbsenceEndNanos.compareAndSet(NO_CORE_ABSENCE, Option.some(end))) {
             return;
         }
 
         log.warn("DrainProcedure: core absent — the drain ends in {}ms at the latest", grace.millis());
-        warnIfPushIsCut();
+        warnIfDepartureIsCut(end);
         SharedScheduler.schedule(this::onGraceExpired, grace);
     }
 
-    /// A push cut by the exit never settles, so [#onPushSettled] cannot warn of the data it leaves at risk. The core-absence end is set
-    /// before `trackerDrained` is read here, and [#onTrackerDrained] sets `trackerDrained` before the push reads that end, so a push
-    /// with the longer window is always seen. A push that starts at the same moment may be warned about although it got the shorter one.
-    private void warnIfPushIsCut() {
-        if (trackerDrained.get() && !pushSettled.get()) {
-            log.warn("DrainProcedure: the departure push is still running and is cut when the drain ends — sole-copy DHT chunk(s) it has not "
-                    + "confirmed by then may be lost, with no further at-risk warning");
+    /// A push cut by the exit never settles, so [#onPushSettled] cannot warn of the data it leaves at risk. Core absence cuts the
+    /// departure only if its end is before the configured one. `drainStartNanos` is read after `trackerDrained` is seen true, so it
+    /// is set. `pushSettled` covers every departure leg, so a departure that only waits for the movement leg is warned about too.
+    /// The core-absence end is set before `trackerDrained` is read here, and [#onTrackerDrained] sets `trackerDrained` before the
+    /// push reads that end, so a push with the longer window is always seen. A push that starts at the same moment may be warned
+    /// about although it got the shorter one.
+    private void warnIfDepartureIsCut(long coreAbsenceEnd) {
+        if (trackerDrained.get() && !pushSettled.get() && coreAbsenceEnd - (drainStartNanos + drainTimeout.nanos()) < 0) {
+            log.warn("DrainProcedure: the departure is still running and ends with the drain — sole-copy DHT chunk(s) the push has not "
+                    + "confirmed by then may be lost");
         }
     }
 
