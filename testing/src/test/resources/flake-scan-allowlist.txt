@@ -1038,10 +1038,6 @@ integrations/dht/src/test/java/org/pragmatica/dht/DHTRebalancerTest.java|WALL_CL
 integrations/dht/src/test/java/org/pragmatica/dht/DHTRepairPlaneFaultTest.java|SLEEP|885574cbf2ff
 integrations/dht/src/test/java/org/pragmatica/dht/DHTReplicationChangeTest.java|SLEEP|5a0ccdcc9414
 integrations/dht/src/test/java/org/pragmatica/dht/DHTResolveFallbackTest.java|WALL_CLOCK_BOUND|907755dcb060
-integrations/dht/src/test/java/org/pragmatica/dht/DHTSameEpochSweepTest.java|SLEEP|2933f8e48cb4
-integrations/dht/src/test/java/org/pragmatica/dht/DHTSameEpochSweepTest.java|SLEEP|696f8d857069
-integrations/dht/src/test/java/org/pragmatica/dht/DHTSameEpochSweepTest.java|SLEEP|696f8d857069
-integrations/dht/src/test/java/org/pragmatica/dht/DHTSameEpochSweepTest.java|SLEEP|696f8d857069
 integrations/dht/src/test/java/org/pragmatica/dht/DistributedDHTClientLateReplyTest.java|SLEEP|7793cdb000de
 integrations/dht/src/test/java/org/pragmatica/dht/DistributedDHTClientPendingOpsTest.java|SLEEP|67579e27adcd
 integrations/metrics/micrometer/src/test/java/org/pragmatica/metrics/PromiseMetricsTest.java|SLEEP|5e76dedaad83
