@@ -529,6 +529,65 @@ class BlueprintOwnershipTest {
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused blueprint writes no target").isEmpty();
     }
 
+    /// 1.0.0 runs and is deleted beside 2.0.0, its removal is lost with the term, and a new leader finds the target it left.
+    private static void ownerDeletedAndRemovalLost(FsmHarness h) {
+        h.policy = FsmHarness.SettlePolicy.LOSE;
+        delete(h, V1);
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        changeLeader(h);
+        assertThat(targetVersion(h)).as("control: the target the deleted version left is committed")
+                  .isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // Red when: a published version that declares another version of the slice and has no apply keeps the target of a deleted one.
+    @Test
+    void orphanTarget_besideARegisteredVersionThatDeclaresAnotherSliceVersion_isRemoved() {
+        var h = running();
+
+        register(h, V2, ORDERS_V2);
+        ownerDeletedAndRemovalLost(h);
+        ticks(h, 10);
+        assertThat(target(h)).isEqualTo(Option.none());
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).hasSize(1);
+    }
+
+    // Red when: the target of a deleted version is removed, or keeps naming it, while another version declares the slice version that runs.
+    @Test
+    void orphanTarget_besideARegisteredVersionThatDeclaresTheRunningSliceVersion_belongsToThatVersion() {
+        var h = running();
+
+        register(h, V2, ORDERS);
+        ownerDeletedAndRemovalLost(h);
+        ticks(h, 10);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).isEmpty();
+        assertOwner(h, V2);
+    }
+
+    // Red when: the target is removed while another version has an open apply for the slice, or stays with a deleted owner once that apply
+    // has failed.
+    @Test
+    void orphanTarget_besideAVersionWithAnOpenApply_isKeptUntilThatApplyEnds() {
+        var h = running();
+
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        deploy(h, V2, "attempt-2", ORDERS_V2);
+        ownerDeletedAndRemovalLost(h);
+        ticks(h, 10);
+        assertThat(applyIsOpen(h, V2)).as("control: the apply of 2.0.0 is open").isTrue();
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).isEmpty();
+        h.advance(h.settings.timing().applyDeadline() + h.settings.timing().tick() * 2);
+        assertThat(applyIsOpen(h, V2)).as("control: the apply of 2.0.0 has ended").isFalse();
+        assertThat(((DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(V2))).unwrap()).status()).as("control: without success")
+                  .isEqualTo(DeploymentOutcomeStatus.FAILED);
+        h.holdKinds = Set.of();
+        ticks(h, 20);
+        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)
+                         .filter(owner -> !h.model().blueprints.containsKey(owner))).as("no target names a deleted version")
+                  .isEqualTo(Option.none());
+    }
+
     // Red when: a target that names no owner counts as the target of a deleted owner, so a running application loses its slice.
     @ParameterizedTest(name = "deleted {0}, still declared by {1}")
     @CsvSource({V1 + "," + V2, V2 + "," + V1})
