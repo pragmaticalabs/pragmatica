@@ -28,8 +28,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// Build every node after `hold()`, that is inside the test or a `@BeforeEach`: a timer armed before runs on real
 /// time. A task that already runs when time is held, for example one left behind by an earlier test or started in
-/// `@BeforeAll`, is not waited for: a call can return while it still runs. So build everything after `hold()` and stop
-/// it before `release()`.
+/// `@BeforeAll`, is not waited for: a call can return while it still runs. Neither a thread started before `hold()` nor
+/// a library task run inline on it is counted. So build everything after `hold()` and stop it before `release()`.
 ///
 /// A test that opens sockets or does asynchronous disk work must not use this class, as the threads that
 /// serve them are not seen. Timers due at one instant run in a random order; the seed is printed when the test fails, and

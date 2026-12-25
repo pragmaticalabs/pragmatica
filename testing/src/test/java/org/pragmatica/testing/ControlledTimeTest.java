@@ -62,6 +62,19 @@ class ControlledTimeTest {
         }
 
         @Test
+        void await_limitZeroAndInterrupted_isTimeoutAsOnTheSystemClock() {
+            var promise = Promise.<Unit>promise();
+
+            Thread.currentThread().interrupt();
+            var result = promise.await(timeSpan(0).nanos());
+            var flag = Thread.interrupted();
+
+            assertThat(flag).isTrue();
+            result.onSuccess(_ -> fail("resolved"))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(CoreError.Timeout.class));
+        }
+
+        @Test
         void awaitWithTimeout_unresolvedPromise_returnsTimeoutAtThatTime() {
             var before = Time.nanos();
             var result = Promise.<Unit>promise()

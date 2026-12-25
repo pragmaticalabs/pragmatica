@@ -3541,7 +3541,7 @@ final class PromiseImpl<T> implements Promise<T> {
             return result;
         }
         // As on the system clock: a time already over is a timeout, whether or not the flag is set.
-        return ! timeOver && Thread.currentThread().isInterrupted()
+        return timeoutNanos > 0 && ! timeOver && Thread.currentThread().isInterrupted()
                ? interruptedUnlessResolved()
                : new CoreError.Timeout("Promise is not resolved within specified timeout").result();
     }
