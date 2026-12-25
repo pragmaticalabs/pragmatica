@@ -44,6 +44,8 @@ import static org.pragmatica.aether.update.DeploymentError.BlueprintPublishUnava
 /// decided again.
 ///
 /// Limit: a start and a publish that have no slice target and no blueprint record in common do not refuse each other.
+/// An operator then sees the rollout and the apply of the publish active side by side. If the publish declares a slice of the rollout, its apply
+/// is not rolled back before the rollout has ended: until then it stays IN_PROGRESS, also when one of its slices failed or its deadline passed.
 public sealed interface BlueprintPublish {
     /// Commits the rows `rows` makes from the reads of one build, together with the targets. Fails, with nothing stored, with the cause of
     /// `rows`, [DeploymentError.SliceOwnershipConflict], [DeploymentError.BlueprintPublishInRollout],
