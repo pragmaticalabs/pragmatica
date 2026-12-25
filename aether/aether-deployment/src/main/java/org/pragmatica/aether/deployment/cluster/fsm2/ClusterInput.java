@@ -59,7 +59,7 @@ public sealed interface ClusterInput {
     /// CI-8: a core left (`NodeRemoved`).
     record NodeRemoved(NodeId node) implements ClusterInput {}
 
-    /// CI-9: a worker left (`WorkerLeaveDecision`), `commanded` when it ended a drain it had acknowledged (#3374).
+    /// CI-9: a worker left (`WorkerLeaveDecision`), `commanded` when it died in a commanded drain it had acknowledged (#3374).
     record WorkerLeave(NodeId node, boolean commanded) implements ClusterInput {
         /// A worker declared Dead.
         public WorkerLeave(NodeId node) {

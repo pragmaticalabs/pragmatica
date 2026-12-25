@@ -22,8 +22,9 @@ import org.pragmatica.lang.Option;
 /// `Settings.workerStopBound` after it lost the core. A goal written earlier would run two instances of the slice side by side.
 ///
 /// - It starts when this leader takes the departure, and at `Rebuild` for the departures it finds recorded: a new leader waits the full bound.
-/// - None for the end of a commanded drain (SELF_SHUTDOWN: the worker stopped before it left), for STALE (the backstop's own absence window
-///   is longer), and for a core.
+/// - None for a worker that acknowledged a commanded drain (SELF_SHUTDOWN), for STALE (the backstop's own absence window is longer), and
+///   for a core. A worker cut off between the acknowledgement and the end of its drain may therefore still run beside its replacement,
+///   until its own stop bound at the latest.
 /// - A held slot counts as missing and never as active: placement, a drain's replacement and adoption leave it empty.
 /// - While a node is held C17b does not run for it, so its rows go after the hold, by that one remover.
 ///

@@ -40,9 +40,8 @@ import static org.awaitility.Awaitility.await;
 
 /// A legacy departure never writes the node's membership record, whatever its cause. Legacy re-admits a node after any departure it recorded
 /// itself, while a DEPARTED membership record is final: a legacy departure that wrote the record would depart for good a node legacy may still
-/// re-admit. So the causes driven here (`NODE_REMOVED`, `WORKER_LEAVE`, the inferred `STALE`) commit their departure row and leave an ACTIVE
-/// node record untouched. `SELF_SHUTDOWN` is not driven here: `ClusterInput.WorkerLeave` records it instead of `WORKER_LEAVE` when the worker
-/// ended a commanded drain (#3374). `UNKNOWN` is the codec sentinel and has no producer. The other direction holds too: a node whose record
+/// re-admit. So the causes driven here (`NODE_REMOVED`, `WORKER_LEAVE`, `SELF_SHUTDOWN`, the inferred `STALE`) commit their departure row and leave
+/// an ACTIVE node record untouched. `UNKNOWN` is the codec sentinel and has no producer. The other direction holds too: a node whose record
 /// is DEPARTED is not re-admitted by legacy.
 class LegacyDepartureWritesNoNodeRecordTripwireTest {
     private static final String UNTOUCHED = "a legacy departure never writes the membership record";
@@ -77,6 +76,22 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
             assertDepartedWithoutRecord(rig, WORKER, DepartureCause.WORKER_LEAVE);
+        }
+    }
+
+    /// A worker that left in a commanded drain it had acknowledged (`SELF_SHUTDOWN`, #3374) commits its departure row, and its ACTIVE record
+    /// is not written.
+    @Test
+    void commandedWorkerLeave_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
+        try (var rig = new ClusterRig()) {
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, WORKER, none(), some(active(11L)));
+            rig.activate();
+            rig.interpreter.deliver(new ClusterInput.WorkerLeave(WORKER, true));
+            rig.settle();
+            rig.interpreter.deliver(new ClusterInput.Flush());
+            rig.settle();
+            assertDepartedWithoutRecord(rig, WORKER, DepartureCause.SELF_SHUTDOWN);
         }
     }
 

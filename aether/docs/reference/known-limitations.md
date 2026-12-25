@@ -141,8 +141,26 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   left, about 2 s of sending at most, and reports what it could not confirm. The 5 s is a guess, not a measured value,
   and is not configurable. A drain that core absence does not touch keeps its 30 s.
   `[mechanism: DrainProcedure adds a second exit timer of ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE on the first CORE_ABSENCE; the earlier timer ends the drain]`
-  `core_absence >= community_absence` (default 20s) is refused at config load. The ordering is a timing
-  margin, not a no-double-active guarantee.
+  The latest stop of a cut-off worker, its **stop bound**, is `core_absence` + 2 x `ping_interval` + 5 s, 17 s at the
+  defaults. A stop bound that is not below `community_absence` (default 20s) is refused at config load. The
+  ordering is a timing margin, not a no-double-active guarantee.
+- **The slices of a crashed worker are placed again after 17 s at the defaults, not at once (#3374).** The Dead verdict
+  says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
+  stop bound has passed since it took the departure. A new leader waits the full bound again. Other instances of the
+  slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
+  - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
+    stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
+  - **A commanded drain that is cut off.** A worker that acknowledged a commanded drain is not held: its slots are refilled
+    when it is declared Dead. If it lost the core before the drain ended, it can still run its slices beside the
+    replacements, until its own stop bound at the latest: 17 s at the defaults, counted from the loss of the core.
+  - **Single-node scheduled tasks.** A single-node task whose worker is declared dead may start elsewhere while the first
+    run still goes on; tasks must be idempotent or fenced. See the [resource reference](../slice-developers/resource-reference.md).
+  - **A new leader that has no Dead verdict.** A core that joined after the worker died is not told of that death: the
+    view a core sends to a joiner leaves dead members out, and what the joiner may still pick up from ordinary gossip is
+    not guaranteed. If the leader changes to such a core before the departure is recorded, and the worker's community has
+    no live governor to report it, the worker's directive and its slice rows stay. The operator's forced clear of the
+    node ends it.
+  `[mechanism: Holds starts the wait when the leader takes the departure and placement writes no goal for a held slot; pinned in-JVM by DepartureHoldTest]`
 - **A community with silent members is not demoted (#4451).** The deployment engine counts every roster
   member as live until that member departs, so a community whose members the core has observed absent
   stays ACTIVE. New placements still require the member to be in the READY view. The legacy engine dropped

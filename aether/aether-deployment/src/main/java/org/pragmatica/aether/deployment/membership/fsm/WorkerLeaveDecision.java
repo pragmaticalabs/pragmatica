@@ -23,8 +23,9 @@ import org.pragmatica.messaging.Message;
 /// `Message.Local`, not `Message.Wired`: projected independently per-node from that node's own
 /// FSM edges, same as [WorkerJoinDecision].
 ///
-/// `commanded` (#3374): the worker left at the end of a drain it had acknowledged, so its slots are refilled at once. Otherwise the worker
-/// was declared Dead and may still run until its own stop bound, so the leader holds its slots until then.
+/// `commanded` (#3374): the worker was declared Dead in a commanded drain it had acknowledged, so its slots are refilled at once. The
+/// acknowledgement does not say that the drain ended: a worker cut off after it may still run until its own stop bound. Otherwise the
+/// worker was not draining on command, and the leader holds its slots until that bound.
 public record WorkerLeaveDecision(NodeId nodeId, HlcTimestamp stampedAt, boolean commanded) implements Message.Local {
     /// A worker declared Dead.
     public static WorkerLeaveDecision workerLeaveDecision(NodeId nodeId, HlcTimestamp stampedAt) {

@@ -132,9 +132,10 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     ///
     /// The LEADER broadcasts a `ClusterSyncPing` to the whole cluster every `pingInterval` and every
     /// live node answers with a pong, so that one exchange carries liveness in BOTH directions. A node
-    /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core stops
-    /// counting a member it has had no pong from for `communityAbsence` and re-places its community's
-    /// slices. (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
+    /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core reads a member
+    /// it has had no pong from for `communityAbsence` as absent. Re-placement does not wait for that window: a
+    /// worker declared Dead has its slots held for [ClusterTimeouts#workerStopBound] and refilled after it
+    /// (#3374). (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
     /// that loop only activates once a spokesman role is assigned, and nothing currently assigns one.)
     ///
     /// **[ClusterTimeouts#workerStopBound] MUST be strictly less than `communityAbsence`** — checked by
@@ -142,7 +143,7 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// work before that community stopped serving it, both would be live on the same slices at once.
     /// Comparing `coreAbsence` alone is not enough (#3374): a fenced worker still notices late and drains.
     ///
-    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 17s to have stopped, 20s to re-place. `coreAbsence`
+    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 17s to have stopped, 20s to be read as absent. `coreAbsence`
     /// has a second floor to clear — pings originate from the leader, so a leader election is a
     /// legitimate ping gap, and a value below worst-case election time dissolves healthy communities
     /// during a routine election.

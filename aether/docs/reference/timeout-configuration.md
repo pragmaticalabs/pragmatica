@@ -79,12 +79,19 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 | `channel_protection` | `15s` | Grace period before closing an idle cluster channel |
 | `core_absence` | `10s` | #590 — silence after which a node concludes it has lost the core and **dissolves itself locally** (stops serving, drains). Measured from the last term-accepted `ClusterSyncPing`; a node that has never heard the core is cold-starting and never fences. Must clear the worst-case leader-election gap, since pings originate from the leader and an election is a legitimate silence. The drain that follows ends within 5 s (not configurable, #3374): a request that runs longer on the cut-off worker is killed |
 | `offline_buffer_cap` | `30s` (minimum `5s`, refused below) | #1996 — longest **any** frame may wait in a peer's offline buffer while the peer is unreachable; nothing is held for ever. A request with a caller deadline (invocation, HTTP/stream forward, stream replication, command forward) is dropped at the flush once that deadline has passed; every other frame (consensus, DHT, responses, fire-and-forget invocation) is bounded by this cap alone. A dropped frame raises the `offline-frames-expired` operator warning |
-| `community_absence` | `20s` | #590 — silence after which the **core** stops counting a member as live and re-places its community's slices. Measured from the last `ClusterSyncPong`. Replaces the community's own self-reported member count, which freezes rather than expires under partition |
+| `community_absence` | `20s` | #590 — silence after which the **core** reads a member as absent. Measured from the last `ClusterSyncPong`. It does not time the re-placement of slices: that follows the Dead verdict, see below. Replaces the community's own self-reported member count, which freezes rather than expires under partition |
 
-> **`core_absence` must be strictly less than `community_absence`** — the config load **refuses** an
-> inverted or equal pair rather than clamping it. This is the no-double-active ordering: the community
-> has to stop serving before the core hands its work to other nodes, and the gap between the two is the
-> hand-off margin. Both defaults are multiples of the 1s `ping_interval`, the cadence at which the
+> **The worker stop bound must be strictly less than `community_absence`** — the config load **refuses**
+> anything else rather than clamping it. The stop bound is the latest time a running worker process stops after it
+> lost the core: `core_absence` + 2 x `ping_interval` + the 5 s drain grace, 17 s at the defaults (#3374). A pair
+> such as `core_absence = 14s`, `community_absence = 20s` was accepted before and is refused now. The gap is a
+> timing margin, not a no-double-active guarantee.
+>
+> **Slices of a worker declared Dead are placed again after the stop bound**, counted from the moment the leader takes
+> the departure: 17 s at the defaults, and a longer `core_absence` or `ping_interval` lengthens it. The cases this
+> does not cover are in [known limitations](known-limitations.md).
+>
+> Both defaults are multiples of the 1s `ping_interval`, the cadence at which the
 > evidence actually arrives; a threshold below that interval would fence on a single missed ping.
 
 ### `[timeouts.election]`
