@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.pragmatica.testlogging.SourceWalk;
+import org.pragmatica.aether.deployment.RepositorySources;
 
 import org.junit.jupiter.api.Test;
 
@@ -23,8 +23,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// constructed at one site). The scans read source text with `//` comment lines removed, so a doc that names a call does not count as one.
 class DrainE4SourceScanTest {
     private static final Path CTMR = Path.of("src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java");
-
-    private static final Path AETHER_ROOT = Path.of("..");
 
     private static final Pattern E4_READ_BODY = Pattern.compile("Promise<Unit> e4Read\\(NodeId target, E4Key key, ByIdRead read\\) \\{(.*?)\\n    \\}",
                                                                 Pattern.DOTALL);
@@ -135,8 +133,11 @@ class DrainE4SourceScanTest {
     }
 
     private static long terminatedConstructions() throws IOException {
-        var sources = SourceWalk.files(AETHER_ROOT)
+        var aether = RepositorySources.root()
+                                      .resolve("aether");
+        var sources = RepositorySources.files()
                                 .stream()
+                                .filter(path -> path.startsWith(aether))
                                 .filter(path -> path.toString()
                                                     .endsWith(".java"))
                                 .filter(path -> path.toString()

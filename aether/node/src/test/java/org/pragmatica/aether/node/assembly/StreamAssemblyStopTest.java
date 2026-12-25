@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.pragmatica.aether.node.stream.StreamCatalogWriter;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.forward.StreamForwardError;
@@ -132,7 +133,7 @@ class StreamAssemblyStopTest {
         var backfill = refusedJoinedFlight();
         var timer = holdTimer();
 
-        StreamAssembly.stopStreamReplication(controller(), backfill, backfillExecutor);
+        StreamAssembly.stopStreamReplication(mock(StreamCatalogWriter.class), controller(), backfill, backfillExecutor);
         timer.run();
 
         assertThat(pulls).as("the hold's timer was ended by the stop: no re-run at the hold's end").hasSize(1);

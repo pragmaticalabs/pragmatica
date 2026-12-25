@@ -6,8 +6,8 @@ package org.pragmatica.aether.cli.cluster;
 import java.util.concurrent.Callable;
 import java.util.stream.StreamSupport;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 
@@ -25,7 +25,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_NOD
 /// provisions anything. The server validates source, role and count; this command only spells the request.
 @Command(name = "reserve", description = "Reserve node ids <source>-<role>-<n> for a source and role")
 class ClusterNodeIdsReserveCommand implements Callable<Integer> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final String DEFAULT_ROLE = "core";
 
     @Option(names = "--source", required = true, description = "Source name")
@@ -55,16 +54,21 @@ class ClusterNodeIdsReserveCommand implements Callable<Integer> {
     /// Field names MUST match `ManagementApiResponses.ReserveNodeIdsRequest`; the CLI cannot depend on `aether/node`, so
     /// `ClusterNodeIdsReserveCommandTest` pins this side (source, role, count).
     static String buildReserveJson(String source, String role, int count) {
-        return "{\"source\":" + MAPPER.writeAsString(source).or("\"\"")
-             + ",\"role\":" + MAPPER.writeAsString(role).or("\"\"")
+        return "{\"source\":" + CliJson.mapper()
+                                       .writeAsString(source)
+                                       .or("\"\"")
+             + ",\"role\":" + CliJson.mapper()
+                                     .writeAsString(role)
+                                     .or("\"\"")
              + ",\"count\":" + count
              + "}";
     }
 
     static String successMessage(String json) {
-        return MAPPER.readTree(json)
-                     .map(ClusterNodeIdsReserveCommand::idsLine)
-                     .or("Node ids reserved.");
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(ClusterNodeIdsReserveCommand::idsLine)
+                      .or("Node ids reserved.");
     }
 
     private static String idsLine(JsonNode response) {

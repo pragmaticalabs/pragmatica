@@ -42,6 +42,8 @@ class ClusterEventProducerCensusTest {
                                                                        "StreamRegistered", "stream-lifecycle emission never wired (#927); wire tag 288",
                                                                        "StreamDeleted", "stream-lifecycle emission never wired (#927); wire tag 286");
 
+    private static List<String> corpus;
+
     @Test
     void everyClusterEventVariant_isProducedInProductionSource_orForwardDeclared() {
         var sources = productionSources();
@@ -123,12 +125,23 @@ class ClusterEventProducerCensusTest {
     private static boolean isConstructed(String variant, List<String> sources) {
         var construction = Pattern.compile("new\\s+(ClusterEvent\\s*\\.\\s*)?" + variant + "\\s*\\(|\\b" + variant + "::new\\b");
 
+        // Both forms spell the variant out, so the substring test only spares the regex the sources that cannot match.
         return sources.stream()
+                      .filter(source -> source.contains(variant))
                       .anyMatch(source -> construction.matcher(source)
                                                       .find());
     }
 
-    private static List<String> productionSources() {
+    /// Read and stripped once per JVM: three tests scan the same corpus.
+    private static synchronized List<String> productionSources() {
+        if (corpus == null) {
+            corpus = readProductionSources();
+        }
+
+        return corpus;
+    }
+
+    private static List<String> readProductionSources() {
         var aetherRoot = moduleRoot().getParent();
 
         assertThat(aetherRoot.resolve("node/src/main/java")).isDirectory();

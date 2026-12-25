@@ -20,8 +20,9 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// interfaces nested in a use case. A use case is an anchored type (`@UseCase`, `@Slice`) or the principal type
 /// [FileTypeClassifier] recognises as one by its shape.
 ///
-/// A file is judged when it is a main file of a root the run gave a tree, inside that tree and not excluded from it:
-/// test roots, roots without `basePackage` and refused roots get none. A `shared` package is no I/O package.
+/// A file is judged when it is a main file of a root the run gave a tree and its package is not excluded from it (a
+/// file outside `basePackage` has no `io` role):
+/// test roots, roots without `basePackage` and refused roots get no tree. A `shared` package is no I/O package.
 record IoCode(boolean wholeFile, List<LineRange> stepFactories) {
     IoCode {
         stepFactories = List.copyOf(stepFactories);
@@ -37,7 +38,7 @@ record IoCode(boolean wholeFile, List<LineRange> stepFactories) {
 
         return ctx.shouldLint(packageName)
                ? ctx.tree()
-                    .filter(tree -> tree.own(packageName))
+                    .filter(tree -> !tree.excluded(packageName))
                     .map(tree -> ioCode(isIoPackage(tree, packageName),
                                         stepFactoriesOf(root, source)))
                : Option.none();

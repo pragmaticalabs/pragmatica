@@ -229,6 +229,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private static final long INITIAL_MAX_STREAMS = 64;
     /// #3635: bound on terminating an owned group after a failed bind (enforced on the loop and, by timeout, caller-side).
     private static final long OWNED_GROUP_TERMINATION_MS = 5_000L;
+    /// #4645: the owned loop ends with no quiet period and within this bound. A quiet period protects no write: Netty
+    /// closes every registered channel when shutdown begins, so peer connections are closed (and their close frames
+    /// written) before this end asks the loop to end.
+    private static final long SHUTDOWN_TIMEOUT_MS = 5_000L;
 
     private final NodeId selfId;
     private final NodeAddress selfAddress;
@@ -303,7 +307,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
 
     @Override
     public Promise<Unit> stop() {
-        return Promise.promise(this::initiateShutdown);
+        return Promise.promise(this::initiateShutdown).timeout(TimeSpan.timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
     }
 
     /// #1456 test seam — see [#beforePublish].
@@ -484,7 +488,8 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             return;
         }
 
-        eventLoopGroup.shutdownGracefully().addListener(_ -> promise.succeed(unit()));
+        eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                      .addListener(_ -> promise.succeed(unit()));
     }
 
     /// Per-connection initializer: logs connection events.

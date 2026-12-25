@@ -19,8 +19,11 @@ import java.util.function.Consumer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -66,7 +69,8 @@ class JdkValueCodecsRefusalTest {
         assertEquals(value, codec.<Object> read(buffer));
     }
 
-    /// `String` is the one value that is neither: UTF-8 has no unpaired surrogate, so it arrives as `?`.
+    /// `String` and `InetSocketAddress` (which arrives unresolved) are neither. UTF-8 has no unpaired surrogate, so a
+    /// `String` holding one arrives with `?`.
     @Test
     void roundTrip_string_changesOnlyUnpairedSurrogates() {
         var buffer = Unpooled.buffer();
@@ -89,6 +93,27 @@ class JdkValueCodecsRefusalTest {
     @Test
     void write_uriWithAnUnpairedSurrogate_isRefused() {
         assertWriteRefused(URI.create("http://h/\uD800"));
+    }
+
+    @Test
+    void uriRefusals_doNotQuoteTheUri() {
+        var readBackDiffers = URI.create("http://user:secret@h/\uD800");
+        var doesNotParse = URI.create("http://h/a/").relativize(URI.create("http://h/a/1:secret"));
+        var received = Unpooled.buffer();
+
+        codec.write(received, URI.create("http://user:secret@h/x"));
+        received.setByte(received.writerIndex() - 1, ' ');
+        assertNotQuoted(() -> codec.write(Unpooled.buffer(), readBackDiffers));
+        assertNotQuoted(() -> codec.write(Unpooled.buffer(), doesNotParse));
+        assertNotQuoted(() -> codec.<Object> read(received));
+    }
+
+    private static void assertNotQuoted(Executable refused) {
+        var refusal = assertThrows(IllegalArgumentException.class, refused);
+
+        assertFalse(refusal.getMessage().contains("secret"),
+                    refusal.getMessage());
+        assertNull(refusal.getCause());
     }
 
     @Test
