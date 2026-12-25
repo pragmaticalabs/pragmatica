@@ -78,8 +78,8 @@ import static org.pragmatica.lang.Result.success;
 class BootstrapPhaseProvisionLedgerTest {
 
     /// #994 verification NOTE-7 — the cluster name carries a per-JVM random suffix, and `@AfterEach`
-    /// removes the DIRECTORY as well as the state file. `AETHER_DIR` is an interface constant resolved from
-    /// `user.home`, so these tests genuinely write the owner's home; with a fixed name, two concurrent
+    /// removes the DIRECTORY as well as the state file. `aetherDir()` resolves under
+    /// `user.home` here, so these tests genuinely write the owner's home; with a fixed name, two concurrent
     /// `aether/cli` reactors — the normal arrangement in this workspace, with nine working trees — share one
     /// path and one test's `@BeforeEach` delete races the other's write. Same class as #939's fixed port.
     /// Mirrors `BootstrapStatePersistencePermissionsTest`, which already had this shape.
@@ -122,7 +122,7 @@ class BootstrapPhaseProvisionLedgerTest {
         var _ = BootstrapStatePersistence.delete(CLUSTER_NAME);
 
         try {
-            Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(CLUSTER_NAME.value()));
+            Files.deleteIfExists(BootstrapStatePersistence.aetherDir().resolve(CLUSTER_NAME.value()));
         } catch (DirectoryNotEmptyException _) {
             // Something else is in there — not this test's to remove.
         }
@@ -751,7 +751,7 @@ class BootstrapPhaseProvisionLedgerTest {
                        "the save itself must succeed over an unparseable file");
             assertTrue(BootstrapStatePersistence.read(CLUSTER_NAME).isSuccess(),
                        "and the result must parse — a partial overwrite would leave the tail of the old file");
-            try (var entries = Files.list(BootstrapStatePersistence.AETHER_DIR.resolve(CLUSTER_NAME.value()))) {
+            try (var entries = Files.list(BootstrapStatePersistence.aetherDir().resolve(CLUSTER_NAME.value()))) {
                 assertTrue(entries.noneMatch(entry -> entry.getFileName().toString().endsWith(".tmp")),
                            "and the temp file must not be left beside the real one");
             }

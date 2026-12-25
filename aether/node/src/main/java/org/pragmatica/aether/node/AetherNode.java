@@ -3833,6 +3833,7 @@ public interface AetherNode extends ManageableNode {
         var communityHealthRuntime = workerMetadataOut.communityHealthRuntime();
         // End hierarchical health assembly. Missing reports affect placement, never membership death.
         DrainAssembly.bindDrainReport(pongSignalFan, membershipFsm, drainReportTarget);
+        metricsCollector.addPongListener(deploymentWiring.coreAnswer());
         var membershipJournalOut = MembershipAssembly.membershipJournal(new MembershipAssembly.MembershipJournalInputs(config,
                                                                                                                        delegateRouter,
                                                                                                                        clusterNode,

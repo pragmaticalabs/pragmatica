@@ -1070,6 +1070,9 @@ public interface SystemTags {
         pin(table, 3361, "java.time.Period");
         pin(table, 3362, "java.util.Locale");
         pin(table, 3363, "java.util.Currency");
+        // #3010: core money value types, inside the 3370..3379 reservation of wire-tag-ranges.txt.
+        pin(table, 3370, "org.pragmatica.lang.vo.Currency");
+        pin(table, 3371, "org.pragmatica.lang.vo.Money");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

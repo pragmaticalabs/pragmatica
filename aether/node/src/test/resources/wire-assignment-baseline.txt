@@ -625,8 +625,10 @@ SHAPE org.pragmatica.lang.Option$None ()
 SHAPE org.pragmatica.lang.Option$Some (value:T)
 SHAPE org.pragmatica.lang.Result$Failure (cause:org.pragmatica.lang.Cause)
 SHAPE org.pragmatica.lang.Result$Success (value:T)
+SHAPE org.pragmatica.lang.vo.Currency (value:java.util.Currency)
 SHAPE org.pragmatica.lang.vo.Email (localPart:java.lang.String,domain:java.lang.String)
 SHAPE org.pragmatica.lang.vo.IsoDateTime (value:java.time.OffsetDateTime)
+SHAPE org.pragmatica.lang.vo.Money (amount:java.math.BigDecimal,currency:org.pragmatica.lang.vo.Currency)
 SHAPE org.pragmatica.lang.vo.NonBlankString (value:java.lang.String)
 SHAPE org.pragmatica.lang.vo.Url (uri:java.net.URI)
 SHAPE org.pragmatica.lang.vo.Uuid (value:java.util.UUID)
@@ -1270,8 +1272,10 @@ TAG  org.pragmatica.lang.Result$Failure 4
 TAG  org.pragmatica.lang.Result$Success 3
 TAG  org.pragmatica.lang.Unit 0
 TAG  org.pragmatica.lang.io.TimeSpan 104
+TAG  org.pragmatica.lang.vo.Currency 3370
 TAG  org.pragmatica.lang.vo.Email 105
 TAG  org.pragmatica.lang.vo.IsoDateTime 106
+TAG  org.pragmatica.lang.vo.Money 3371
 TAG  org.pragmatica.lang.vo.NonBlankString 107
 TAG  org.pragmatica.lang.vo.Url 108
 TAG  org.pragmatica.lang.vo.Uuid 109

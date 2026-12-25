@@ -13,6 +13,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -42,6 +44,10 @@ class SeamPollerTest {
     private final AtomicReference<Option<Set<NodeId>>> coreView = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<Set<NodeId>>> localAlive = new AtomicReference<>(Option.none());
     private final AtomicReference<Map<NodeId, String>> memberSources = new AtomicReference<>(Map.of());
+    private final AtomicLong activeIncarnation = new AtomicLong();
+    private final AtomicReference<Set<NodeId>> awaited = new AtomicReference<>(Set.of());
+    private final AtomicBoolean takesAnswers = new AtomicBoolean(true);
+    private final List<Seams> answered = Collections.synchronizedList(new ArrayList<>());
     private final ManualClock clock = new ManualClock();
     private final SeamPoller.Sink sink = new SeamPoller.Sink() {
         @Override
@@ -57,6 +63,24 @@ class SeamPollerTest {
             log.add("ProcessKnown:" + node.id() + ":" + token);
 
             return true;
+        }
+
+        @Override
+        public boolean awaitsAnswer(NodeId node) {
+            return awaited.get().contains(node);
+        }
+
+        @Override
+        public boolean coreAnswered(NodeId node, long token, Seams seams) {
+            log.add("CoreAnswered:" + node.id() + ":" + token);
+            answered.add(seams);
+
+            return takesAnswers.get();
+        }
+
+        @Override
+        public long activeIncarnation() {
+            return activeIncarnation.get();
         }
     };
 
@@ -117,6 +141,67 @@ class SeamPollerTest {
 
         assertThat(refreshed).hasSize(2);
         assertThat(refreshed.get(1).countedCores()).containsExactlyInAnyOrder(SELF, PEER, OTHER);
+    }
+
+    /// #4509. Red when: an unchanged view is not delivered to a new incarnation, first or later, or is delivered to the same one twice.
+    @Test
+    void poll_anUnchangedSample_isDeliveredOncePerActiveIncarnation() {
+        var poller = poller();
+
+        poller.poll();
+        activeIncarnation.set(1L);
+        poller.poll();
+        poller.poll();
+        assertThat(refreshed).as("dropped by the Dormant FSM, then delivered to incarnation 1").hasSize(2);
+
+        activeIncarnation.set(2L);
+        poller.poll();
+        poller.poll();
+        assertThat(refreshed).as("and to the incarnation that replaced it").hasSize(3);
+    }
+
+    /// #4509. Red when: the incarnation is read after the enqueue, so a sample an activation overtook counts as delivered to that activation.
+    @Test
+    void poll_aSampleOvertakenByAnActivation_isDeliveredAgain() {
+        var poller = SeamPoller.seamPoller(new SeamPoller.Sources(() -> Set.of(SELF), Option::none, Set::of, coreView::get, localAlive::get, Set::of, Map::of, Set::of, Set::of, node -> 0L), activatingOnDelivery(), clock);
+
+        poller.poll();
+        poller.poll();
+        poller.poll();
+
+        assertThat(refreshed).hasSize(2);
+    }
+
+    /// The FSM becomes active while the sample is being enqueued.
+    private SeamPoller.Sink activatingOnDelivery() {
+        return new SeamPoller.Sink() {
+            @Override
+            public boolean seamsRefreshed(Seams seams) {
+                activeIncarnation.set(1L);
+
+                return sink.seamsRefreshed(seams);
+            }
+
+            @Override
+            public boolean processKnown(NodeId node, long token) {
+                return sink.processKnown(node, token);
+            }
+
+            @Override
+            public boolean awaitsAnswer(NodeId node) {
+                return sink.awaitsAnswer(node);
+            }
+
+            @Override
+            public boolean coreAnswered(NodeId node, long token, Seams seams) {
+                return sink.coreAnswered(node, token, seams);
+            }
+
+            @Override
+            public long activeIncarnation() {
+                return sink.activeIncarnation();
+            }
+        };
     }
 
     @Test
@@ -186,6 +271,55 @@ class SeamPollerTest {
         inputs.onNodeRemoved(new MembershipDecision.NodeRemoved(PEER, List.of(SELF), 2L, HlcTimestamp.ZERO));
 
         assertThat(order).containsExactly("deliver:NodeJoined", "sample", "deliver:NodeRemoved", "sample");
+    }
+
+    /// #4509. Red when: the answer of a core does not carry the sample taken for it, that sample is enqueued on its own, or it is not recorded as
+    /// delivered: the next poll then repeats it, or keeps back a view that is what it was before the answer.
+    @Test
+    void aCoreAnswer_carriesTheSampleTakenForIt() {
+        var poller = poller();
+
+        poller.poll();
+        awaited.set(Set.of(PEER));
+        counted.set(Set.of(SELF, PEER, OTHER));
+        poller.coreAnswered(PEER, 7L);
+
+        assertThat(log).containsExactly("SeamsRefreshed", "CoreAnswered:core-2:7");
+        assertThat(answered.getFirst().countedCores()).as("sampled at the answer").contains(OTHER);
+
+        poller.poll();
+        assertThat(refreshed).as("the FSM holds this view").hasSize(1);
+        counted.set(Set.of(SELF, PEER));
+        poller.poll();
+        assertThat(refreshed).as("the view changed back").hasSize(2);
+    }
+
+    /// #4509. Red when: the sample of an answer the FSM did not take counts as delivered.
+    @Test
+    void theSampleOfAnAnswerThatIsNotTaken_isDeliveredByTheNextPoll() {
+        var poller = poller();
+
+        poller.poll();
+        awaited.set(Set.of(PEER));
+        takesAnswers.set(false);
+        counted.set(Set.of(SELF, PEER, OTHER));
+        poller.coreAnswered(PEER, 7L);
+        poller.poll();
+
+        assertThat(refreshed).hasSize(2);
+        assertThat(refreshed.getLast().countedCores()).contains(OTHER);
+    }
+
+    /// #4509. Red when: every pong of a core that is already joined samples the views.
+    @Test
+    void aCoreAnswer_nobodyWaitsFor_samplesNothing() {
+        var poller = poller();
+
+        poller.poll();
+        counted.set(Set.of(SELF, PEER, OTHER));
+        poller.coreAnswered(PEER, 7L);
+
+        assertThat(log).containsExactly("SeamsRefreshed");
     }
 
     /// A sample and its delivery are one step: a slow sample cannot be delivered behind the newer one taken while it was running.
