@@ -1,7 +1,6 @@
 package conduit.io.token;
 
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.util.Base64;
 import javax.crypto.Mac;
@@ -72,14 +71,14 @@ public interface TokenIssuer {
         var key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), ALGORITHM);
         var input = signingInput.getBytes(StandardCharsets.UTF_8);
 
-        return Result.lift(Causes::fromThrowable, () -> digest(key, input));
+        return Result.lift(Causes::fromThrowable,
+                           () -> Mac.getInstance(ALGORITHM))
+                     .flatMap(mac -> digest(mac, key, input));
     }
 
-    private static byte[] digest(SecretKeySpec key, byte[] input) throws GeneralSecurityException {
-        var mac = Mac.getInstance(ALGORITHM);
-
-        mac.init(key);
-
-        return mac.doFinal(input);
+    private static Result<byte[]> digest(Mac mac, SecretKeySpec key, byte[] input) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> mac.init(key))
+                     .map(_ -> mac.doFinal(input));
     }
 }
