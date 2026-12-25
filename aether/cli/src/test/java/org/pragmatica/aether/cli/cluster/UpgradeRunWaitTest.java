@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
+import org.pragmatica.aether.cli.CliJson;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -138,6 +139,6 @@ class UpgradeRunWaitTest {
     }
 
     private static String warningOf(String json) {
-        return UpgradeRunWait.MAPPER.readTree(json).option().flatMap(UpgradeRunWait::warning).or("");
+        return CliJson.mapper().readTree(json).option().flatMap(UpgradeRunWait::warning).or("");
     }
 }

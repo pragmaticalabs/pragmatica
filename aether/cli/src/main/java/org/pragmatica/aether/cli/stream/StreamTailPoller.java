@@ -7,11 +7,11 @@ import java.io.PrintStream;
 import java.util.List;
 import java.util.function.BiFunction;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
-import org.pragmatica.json.JsonMapper;
 
 import tools.jackson.databind.JsonNode;
 
@@ -25,8 +25,6 @@ import tools.jackson.databind.JsonNode;
 /// the interactive Ctrl-C path stays in [StreamCommand] while the per-poll arithmetic is unit
 /// testable in isolation.
 public sealed interface StreamTailPoller {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     /// Run a polling loop against `/events`. Each iteration fetches a page, prints raw payloads
     /// one per line, advances the offset, and either exits (`--no-follow`) or sleeps before the
     /// next poll. HTTP errors short-circuit to spec exit codes (404→not-found, 410→gone, 5xx→error after retries).
@@ -72,8 +70,10 @@ public sealed interface StreamTailPoller {
             return handleErrorResponse(response, state, err);
         }
 
-        return MAPPER.readTree(response).fold(_ -> handleParseFailure(response, state, err),
-                                              node -> handleSuccess(node, state, out));
+        return CliJson.mapper()
+                      .readTree(response)
+                      .fold(_ -> handleParseFailure(response, state, err),
+                            node -> handleSuccess(node, state, out));
     }
 
     private static PollOutcome handleErrorResponse(String response, PollState state, PrintStream err) {

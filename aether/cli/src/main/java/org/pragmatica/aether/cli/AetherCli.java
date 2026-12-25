@@ -148,10 +148,13 @@ public class AetherCli implements Runnable {
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
         // Before picocli executes: a usage error is printed by `execute` too.
-        cmd.setColorScheme(colorScheme(withoutColor(args, false)));
+        var parsed = parseArguments(args);
+
+        cli.sessionWithoutColor = withoutColor(parsed, args, false);
+        cmd.setColorScheme(colorScheme(cli.sessionWithoutColor));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        return parseArguments(args).map(arguments -> cli.start(cmd, args, arguments))
-                             .or(() -> cmd.execute(args));
+        return parsed.map(arguments -> cli.start(cmd, args, arguments))
+                     .or(() -> cmd.execute(args));
     }
 
     /// #2745 — what one argument vector says, read by picocli's own option model, so every spelling it accepts
@@ -174,11 +177,11 @@ public class AetherCli implements Runnable {
 
     /// #4069 — the CLI's colour is picocli's, on help and usage errors. These arguments say what picocli parses from
     /// them, else `otherwise`; a vector picocli refuses parses to nothing and is read as it is written.
-    private static boolean withoutColor(String[] args, boolean otherwise) {
-        return parseArguments(args).option()
-                             .flatMap(arguments -> parsedBy(arguments).outputOptions()
-                                                           .noColor())
-                             .or(() -> otherwise || Arrays.stream(args).anyMatch(AetherCli::refusesColor));
+    private static boolean withoutColor(Result<CommandLine.ParseResult> parsed, String[] args, boolean otherwise) {
+        return parsed.option()
+                     .flatMap(arguments -> parsedBy(arguments).outputOptions()
+                                                   .noColor())
+                     .or(() -> otherwise || Arrays.stream(args).anyMatch(AetherCli::refusesColor));
     }
 
     private static boolean refusesColor(String arg) {
@@ -198,7 +201,7 @@ public class AetherCli implements Runnable {
 
         lookupConnection(arguments);
         tlsSkipVerify = arguments.matchedOptionValue("-k", false);
-        httpOps = JdkHttpOperations.jdkHttpOperations();
+        httpOps = DeferredHttpOperations.deferredHttpOperations(JdkHttpOperations::jdkHttpOperations);
         if (tlsSkipVerify) {
             skipTlsVerification();
         }
@@ -211,7 +214,6 @@ public class AetherCli implements Runnable {
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
         sessionRequestTimeout = given(arguments, "--request-timeout");
-        sessionWithoutColor = withoutColor(args, false);
         if (isReplMode(arguments)) {
             runRepl(cmd);
 
@@ -496,7 +498,7 @@ public class AetherCli implements Runnable {
             installSessionEndpoint();
         }
 
-        cmd.setColorScheme(colorScheme(withoutColor(replArgs, sessionWithoutColor)));
+        cmd.setColorScheme(colorScheme(withoutColor(parseArguments(replArgs), replArgs, sessionWithoutColor)));
         runReplLine(cmd, replArgs);
     }
 

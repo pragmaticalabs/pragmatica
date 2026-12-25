@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.DeferredHttpOperations;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
@@ -37,8 +38,7 @@ import static org.pragmatica.lang.Option.option;
 public sealed interface ClusterHttpClient {
     record unused() implements ClusterHttpClient {}
 
-    AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(JdkHttpOperations.jdkHttpOperations());
-
+    AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(unsentOperations());
     AtomicReference<Boolean> TLS_SKIP_VERIFY = new AtomicReference<>(false);
     /// A leader-side write refused by the conditional-commit fence answers 409 with this hint in its detail (#2944): nothing was written
     /// and the same request succeeds once the leader's view settles. A 409 without the hint (a floor breach, an already-applied
@@ -222,19 +222,17 @@ public sealed interface ClusterHttpClient {
         }
     }
 
+    private static HttpOperations unsentOperations() {
+        return DeferredHttpOperations.deferredHttpOperations(JdkHttpOperations::jdkHttpOperations);
+    }
+
     /// Runs `action` on the connection state a new process starts with, then puts the previous one back. The statics
     /// reset here are those of [ConnectionState]: `HTTP_OPS_REF`, `TLS_SKIP_VERIFY`, `ENDPOINT_OVERRIDE`,
     /// `ENDPOINT_FROM_CONTEXT`, `API_KEY_OVERRIDE`, `EXPLICIT_API_KEY`, `REQUEST_TIMEOUT`.
     static <T> T fromPristineConnection(Supplier<T> action) {
         var before = ConnectionState.connectionState();
 
-        new ConnectionState(JdkHttpOperations.jdkHttpOperations(),
-                            false,
-                            null,
-                            false,
-                            null,
-                            Option.empty(),
-                            DEFAULT_REQUEST_TIMEOUT).reinstate();
+        new ConnectionState(unsentOperations(), false, null, false, null, Option.empty(), DEFAULT_REQUEST_TIMEOUT).reinstate();
         try {
             return action.get();
         } finally {
