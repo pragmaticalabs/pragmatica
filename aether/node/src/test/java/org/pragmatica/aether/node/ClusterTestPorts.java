@@ -75,9 +75,9 @@ public final class ClusterTestPorts {
     private static final int SWIM_OFFSET = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     private static final int MAX_PORT = 65_535;
     private static final int ATTEMPTS = 200;
-    /// Everything up to the Linux ephemeral floor belongs to fixed and probed test ports: Ember's fixed span
-    /// (~1030-32100, `TEST_PORT_ALLOCATION.md`), its probed pools and scans, the Forge preflight band, and
-    /// `HierarchicalLoadedMovementTest`'s 32400-32600+.
+    /// Everything up to the Linux ephemeral floor belongs to test ports that do not come from this window: Ember's
+    /// probed pools and scans, `EmberPortAllocator`'s blocks (20000-31999), and the Forge preflight band
+    /// (`TEST_PORT_ALLOCATION.md`).
     static final int FIXED_TEST_PORTS_TOP = 32_767;
     static final int MIN_WINDOW_PORTS = 1_000;
     static final Path LOCK_DIR = Path.of("/tmp/aether-test-ports-shared");

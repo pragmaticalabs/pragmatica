@@ -58,7 +58,9 @@ public interface CommunityPlacementParser {
 
             if (source.isEmpty()) {
                 return new ClusterConfigError.ParseFailed("Community " + id
-                                                         + " references a source without worker capacity: " + location.source()).result();
+                                                         + " references a source without worker capacity: " + location.source(),
+                                                          "Community " + id
+                                                         + " references a source without worker capacity").result();
             }
 
             if (location.zone().filter(zone -> !source.unwrap()

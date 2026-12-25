@@ -43,9 +43,8 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class NodeLifecyclePeriodicArmingForgeTest {
-    private static final int BASE_PORT = 22050;
-    private static final int BASE_MGMT_PORT = 22150;
-    private static final int BASE_APP_HTTP_PORT = 22250;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String NODE_PREFIX = "arm";
     private static final String HELD_BACK_ID = NODE_PREFIX + "-3";
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
@@ -62,7 +61,7 @@ class NodeLifecyclePeriodicArmingForgeTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(3, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, NODE_PREFIX);
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), NODE_PREFIX);
         // 2 of 3 started is a Rabia quorum, so the cluster genuinely forms around the held-back node.
         LifecycleAwait.settled("cluster start in setUp()",
                                cluster,

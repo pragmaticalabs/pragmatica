@@ -89,9 +89,9 @@ import static org.awaitility.Awaitility.await;
 class OwnershipFenceBaselineTest {
     private static final Logger log = LoggerFactory.getLogger(OwnershipFenceBaselineTest.class);
     private static final int SIZE = 5;
-    private static final int BASE_PORT = 5760;
-    private static final int BASE_MGMT_PORT = 5860;
-    private static final int BASE_APP_HTTP_PORT = 5960;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String PREFIX = "ofb";
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
@@ -107,7 +107,7 @@ class OwnershipFenceBaselineTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(SIZE, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, PREFIX);
+        cluster = emberCluster(SIZE, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), PREFIX);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());

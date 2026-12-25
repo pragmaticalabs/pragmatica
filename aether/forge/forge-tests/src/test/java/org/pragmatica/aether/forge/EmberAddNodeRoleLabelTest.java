@@ -85,9 +85,9 @@ import static org.awaitility.Awaitility.await;
 class EmberAddNodeRoleLabelTest {
     private static final Logger log = LoggerFactory.getLogger(EmberAddNodeRoleLabelTest.class);
     private static final int INITIAL_CORES = 3;
-    private static final int BASE_PORT = 21500;
-    private static final int BASE_MGMT_PORT = 21600;
-    private static final int BASE_APP_HTTP_PORT = 21700;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration POLL = Duration.ofMillis(250);
@@ -103,7 +103,7 @@ class EmberAddNodeRoleLabelTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "rolelbl");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "rolelbl");
         cluster.withRaisedSwimTimeouts();
         // Identity decorator — captures the provider the cluster will actually use, changes nothing.
         cluster.withComputeProviderDecorator(provider -> {
