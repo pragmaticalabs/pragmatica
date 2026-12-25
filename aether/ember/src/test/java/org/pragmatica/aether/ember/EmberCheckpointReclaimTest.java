@@ -6,10 +6,8 @@ package org.pragmatica.aether.ember;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 import org.pragmatica.aether.node.AetherNode;
@@ -19,9 +17,12 @@ import org.pragmatica.aether.resource.entity.EntityLogSubstrate;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.stream.EvictionListener;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
@@ -36,7 +37,6 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.StorageInstance;
 
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -59,10 +59,10 @@ import static org.pragmatica.aether.node.StreamEntityLogSubstrate.CheckpointRecl
 /// (no resurrection). A's own memory and disk copy is node-private, which B's delete cannot reach (the measured leak, L-12): it is printed,
 /// not asserted away. The identity clause: byte-identical snapshots in two partitions, with and without a lineage, are different blocks.
 ///
-/// Arm b is disabled (#4496). It was written for a replica C that stays cut off until the survivors declare it Dead and then returns with
-/// its process and its DHT engine (the stale `B0` in it) intact. Since #4434 a core the majority removed never returns under its NodeId,
-/// so that scenario cannot happen, and nothing here covers a removed replica's stale copy. Outside the arm as written too: a return after
-/// `tombstone_retention` (1 h by default), when the tombstone is gone (a DHT-level limit); `FULL` replication; node-private copies.
+/// Arm b (#4496): a replica C is cut off, the survivors delete `B0` and the majority removes C (#4434), and the connection returns while C's
+/// process still runs with its stale `B0`. C halts; no survivor holds or reads `B0` at any observation from the delete on. Outside the arm:
+/// an anti-entropy round between C and a survivor (none can happen, C left the survivors' DHT ring); a return after `tombstone_retention`
+/// (1 h by default), when the tombstone is gone (a DHT-level limit); `FULL` replication.
 @PortBudget
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -88,17 +88,10 @@ class EmberCheckpointReclaimTest {
     private static final long WRITES_ACCEPTED_BUDGET_MS = 30_000L;
     /// Three anti-entropy intervals (30 s each) and margin.
     private static final long ANTI_ENTROPY_BUDGET_MS = 150_000L;
-    /// The survivors declared a silenced replica Dead after about 26 s in the v-2516 probe; the budget is generous.
-    private static final long DEAD_BUDGET_MS = 300_000L;
-    /// Silence kept past the Dead verdict, so the survivors act on it before the replica returns (the v-2516 probe's margin).
-    private static final long DEAD_MARGIN_MS = 20_000L;
-    /// The returned replica was a member again 40 s after it returned in the v-2516 probe; the budget is generous.
-    private static final long REJOIN_BUDGET_MS = 240_000L;
-    /// How long the returned replica must stay a member with no replacement core joining: past the leader's deficit debounce (15 s after
-    /// the Dead verdict), by which a replacement would have been provisioned, and the excess scale-down that would follow.
-    private static final long STAY_MS = 30_000L;
-    private static final String DEAD = "Dead";
-    private static final String MEMBER = "Member";
+    /// The survivors declared a silenced replica Dead after about 26 s in the v-2516 probe, and removal follows; the budget is generous.
+    private static final long REMOVAL_BUDGET_MS = 300_000L;
+    /// Between two observations of the survivors while the removed replica's connection is back.
+    private static final long SAMPLE_PAUSE_MS = 10L;
     private static final long OWNERSHIP_BUDGET_MS = 30_000L;
     private static final String KEYSPACE = "reclaim";
     private static final String DHT_PREFIX = "stream-segments/";
@@ -247,73 +240,117 @@ class EmberCheckpointReclaimTest {
         assertThat(nodes).as("control: the block the pointer names is readable through every node").allSatisfy(node -> assertThat(readable(node, pointed(nodeB, 0))).isTrue());
     }
 
-    @Disabled("The majority removes a core it sees as failed (#4434), so a replica declared Dead never returns under its NodeId; the arm ran on the"
-             + " LEGACY engine, which is deleted (#4049). Rewrite for the current engine: #4496")
     @Test
     @Order(3)
     @Timeout(900)
-    void aReplicaDeclaredDead_thatReturns_takesTheTombstone_andNothingResurrectsTheDeletedBlock() {
+    void aReplicaRemovedWhileCutOff_thatReturns_halts_andNothingResurrectsTheDeletedBlock() {
         startAFreshCluster();
         var nodes = cluster().allNodes();
 
         disableAutoHeal(nodes);
         var leader = cluster().currentLeader().or("none");
         var cutOff = nodes.stream().filter(node -> !node.self().id().equals(leader)).findFirst().orElseThrow();
-        var writers = nodes.stream().filter(node -> node != cutOff).toList();
-        var nodeA = writers.get(0);
-        var nodeB = writers.get(1);
+        var survivors = nodes.stream().filter(node -> node != cutOff).toList();
+        var successor = survivors.getFirst();
 
-        save(substrateOf(nodeA), 1, 10L, bytes("written by A at 10"), Option.none());
-        var b0 = pointed(nodeA, 1);
+        // The replica to be cut off writes B0, so no survivor has a node-private copy of it.
+        save(substrateOf(cutOff), 1, 10L, bytes("written by the removed replica at 10"), Option.none());
+        var b0 = pointed(cutOff, 1);
         var key = dhtKey(b0);
 
-        awaitCondition("B's KV names B0", REPLICATION_BUDGET_MS, () -> pointedIfAny(nodeB, 1).filter(b0::equals).isPresent());
+        awaitCondition("the successor's KV names B0", REPLICATION_BUDGET_MS, () -> pointedIfAny(successor, 1).filter(b0::equals).isPresent());
         awaitCondition("control: B0 is live on every replica's DHT engine", REPLICATION_BUDGET_MS, () -> nodes.stream().allMatch(node -> holdsLive(node, key)));
 
         var cutAt = System.currentTimeMillis();
 
         cutOff.blackhole(true);
         try {
-            save(substrateOf(nodeB), 1, 20L, bytes("written by B at 20"), Option.none());
+            save(substrateOf(successor), 1, 20L, bytes("written by the successor at 20"), Option.none());
 
-            assertThat(pointed(nodeB, 1)).as("control: B's pointer names a new block").isNotEqualTo(b0);
-            awaitCondition("B0 leaves the DHT engines B's remove reached (A and B)", DELETE_BUDGET_MS, () -> writers.stream().noneMatch(node -> holdsLive(node, key)));
-            awaitCondition("the survivors declare the cut-off replica Dead", DEAD_BUDGET_MS, () -> stateOf(nodeA, cutOff).equals(DEAD));
-            System.out.printf("NT-63 arm b: replica %s declared Dead after %d ms%n", cutOff.self().id(), System.currentTimeMillis() - cutAt);
-            assertThat(holdsLive(cutOff, key)).as("control: the replica declared Dead still holds the stale B0").isTrue();
-            // Intentional hold margin after the Dead declaration; the stale-B0 control above shows the replica is live.
-            pause(DEAD_MARGIN_MS);
+            assertThat(pointed(successor, 1)).as("control: the successor's pointer names a new block").isNotEqualTo(b0);
+            awaitCondition("B0 leaves the survivors' DHT engines", DELETE_BUDGET_MS, () -> survivors.stream().noneMatch(node -> holdsLive(node, key)));
+            awaitCondition("the survivors remove the cut-off replica", REMOVAL_BUDGET_MS, () -> survivors.stream().allMatch(node -> hasRemoved(node, cutOff)));
+            System.out.printf("NT-63 arm b: replica %s removed %d ms after the cut%n", cutOff.self().id(), System.currentTimeMillis() - cutAt);
+            assertThat(holdsLive(cutOff, key)).as("precondition: the removed replica still holds the stale B0 as its connection returns").isTrue();
+            assertThat(cluster().exitCodeOf(cutOff.self().id())).as("precondition: the removed replica's process still runs").isEqualTo(Option.none());
+            assertAbsent(survivors, b0, "before the connection returns");
         } finally {
             cutOff.blackhole(false);
         }
 
-        var resurrected = new ArrayList<String>();
-        var replacements = new LinkedHashSet<String>();
-        var seen = new ArrayList<String>();
-
-        awaitCondition("the returned replica is a member again and no engine holds a live B0", REJOIN_BUDGET_MS, () -> {
-            writers.stream().filter(node -> holdsLive(node, key)).forEach(node -> resurrected.add(node.self().id()));
-            replacements.addAll(newcomers(nodes));
-            noteChange(seen, stateOf(nodeA, cutOff) + ", live B0 on " + nodes.stream().filter(node -> holdsLive(node, key)).map(node -> node.self().id()).toList(), cutAt);
-
-            return stateOf(nodeA, cutOff).equals(MEMBER) && nodes.stream().noneMatch(node -> holdsLive(node, key));
-        });
-        assertThat(replacements).as("control: no replacement core was provisioned while the replica returned").isEmpty();
-        holdsFor("the returned replica stays a member and no replacement core joins", STAY_MS, () -> stateOf(nodeA, cutOff).equals(MEMBER) && newcomers(nodes).isEmpty());
-        System.out.printf("NT-63 arm b: replica %s a member again %d ms after the cut; its engine entry for B0: %s%n",
-                          cutOff.self().id(),
-                          System.currentTimeMillis() - cutAt,
-                          entry(cutOff, key).map(found -> found.tombstone() ? "tombstone" : "live").or("absent"));
-
-        assertThat(resurrected).as("no writer's engine held a live B0 again while the replica returned").isEmpty();
-        assertThat(readable(nodeB, b0)).as("B's storage does not read B0").isFalse();
-        assertThat(readable(cutOff, b0)).as("the returned replica's storage does not read B0 (no resurrection)").isFalse();
-        System.out.printf("NT-63 arm b L-12: A's node-private copy of B0 readable through A's storage: %s%n", readable(nodeA, b0));
-        assertThat(nodes).as("control: the block the pointer names is readable through every node").allSatisfy(node -> assertThat(readable(node, pointed(nodeB, 1))).isTrue());
+        observeReturn(survivors, cutOff, b0);
+        // Refused as an identity, which the replica can learn only over the returned connection.
+        assertThat(cluster().exitCodeOf(cutOff.self().id())).as("the removed replica halted on what the returned connection told it")
+                  .isEqualTo(Option.some(AetherNode.EXIT_IDENTITY_REFUSED));
+        assertAbsent(survivors, b0, "after the halt");
+        assertThat(survivors).as("control: the block the pointer names is readable through every survivor")
+                  .allSatisfy(node -> assertThat(readable(node, pointed(successor, 1))).isTrue());
     }
 
-    /// The disabled arm b (#4496) declares a replica Dead (the survivors then provision a replacement), which the arms before it would leave
-    /// behind: it starts on a cluster of its own, as its v-2516 probe did. Run 1 on the shared cluster saw the replica declared Dead in 6 s
+    /// Observes the survivors from the moment the connection is back until the removed replica has halted AND a survivor anti-entropy round
+    /// has run since. The round is proven by a probe written straight into one survivor's DHT engine, past replication: only a round carries
+    /// it to the other. No round can involve the removed replica, which left the survivors' DHT ring before the connection returned.
+    private void observeReturn(List<AetherNode> survivors, AetherNode removed, BlockId deleted) {
+        var returnedAt = System.currentTimeMillis();
+        var probeKey = bytes("t4496 anti-entropy probe " + returnedAt);
+        var haltedAfter = Option.<Long>none();
+        var roundAfter = Option.<Long>none();
+        var observations = 0;
+        var observationsBeforeHalt = 0;
+
+        plantOn(survivors.getFirst(), probeKey);
+        while (haltedAfter.isEmpty() || roundAfter.isEmpty()) {
+            var elapsed = System.currentTimeMillis() - returnedAt;
+
+            assertThat(elapsed).as("the removed replica halts (halted after: %s) and a survivor round runs (after: %s)", haltedAfter, roundAfter)
+                      .isLessThan(ANTI_ENTROPY_BUDGET_MS);
+            assertAbsent(survivors, deleted, "+" + elapsed + " ms after the connection returned");
+            observations++;
+            if (haltedAfter.isEmpty()) {
+                observationsBeforeHalt++;
+                haltedAfter = cluster().exitCodeOf(removed.self().id()).map(_ -> elapsed);
+            }
+
+            if (roundAfter.isEmpty() && holdsLive(survivors.getLast(), probeKey)) {
+                roundAfter = Option.some(elapsed);
+            }
+
+            pause(SAMPLE_PAUSE_MS);
+        }
+
+        System.out.printf("NT-63 arm b: halt observed %s ms after the return (%d observations up to it), survivor anti-entropy round seen after %s ms, %d observations in all%n",
+                          haltedAfter.or(-1L),
+                          observationsBeforeHalt,
+                          roundAfter.or(-1L),
+                          observations);
+    }
+
+    private static void assertAbsent(List<AetherNode> survivors, BlockId deleted, String when) {
+        var key = dhtKey(deleted);
+
+        assertThat(survivors).allSatisfy(node -> {
+            assertThat(holdsLive(node, key)).as("%s holds a live B0 %s", node.self().id(), when).isFalse();
+            assertThat(readable(node, deleted)).as("%s reads B0 %s", node.self().id(), when).isFalse();
+        });
+    }
+
+    private static void plantOn(AetherNode node, byte[] key) {
+        node.dhtNode().onPresent(dht -> dht.storage().putVersioned(key, key, 1L).await());
+        assertThat(holdsLive(node, key)).as("control: the probe is on %s", node.self().id()).isTrue();
+    }
+
+    /// The majority has removed `node`: its committed record on `viewer` is DEPARTED and it is out of `viewer`'s DHT ring.
+    private static boolean hasRemoved(AetherNode viewer, AetherNode node) {
+        var departed = viewer.kvStore()
+                             .getTyped(NodeRecordKey.nodeRecordKey(node.self()), NodeRecordValue.class)
+                             .filter(record -> record.phase() == NodePhase.DEPARTED)
+                             .isPresent();
+
+        return departed && viewer.dhtNode()
+                                 .map(dht -> !dht.ring().nodes().contains(node.self()))
+                                 .or(false);
+    }
+
     /// and never a member again.
     private void startAFreshCluster() {
         stopCluster();
@@ -321,38 +358,21 @@ class EmberCheckpointReclaimTest {
         generation++;
     }
 
-    /// With auto-heal on, the leader provisions a replacement core once the Dead replica's absence outlasts its deficit debounce, and then
-    /// scales the returned replica away as the excess (CI ember-shard-2 at 3f6814b5d3, and run 1 on the shared cluster: a race between that
-    /// debounce and the return). The disabled arm b (#4496) is about the DHT tombstone, not auto-heal: its cluster runs with auto-heal off,
-    /// through the consensus-backed switch, and every node must read it off before the cut. Auto-heal off does not bring the replica back:
-    /// since #4434 a core the majority removed never returns under its NodeId. The toggle is retried within the replication budget while the
-    /// leader refuses it as CONFLICT (the cluster's configuration seed is still settling, #2939) or INACTIVE (its topology manager has not
-    /// activated, #4244), and while no node is leader; the leader is re-resolved on each attempt.
+    /// With auto-heal on, the leader provisions a replacement core for the removed replica, which would change the DHT ring under the
+    /// assertions. Arm b is about the tombstone, so its cluster runs with auto-heal off, through the consensus-backed switch, and every node
+    /// must read it off before the cut. The toggle is retried within the replication budget while the leader refuses it as CONFLICT (the
+    /// cluster's configuration seed is still settling, #2939) or INACTIVE (its topology manager has not activated, #4244), and while no node
+    /// is leader; the leader is re-resolved on each attempt.
     private static void disableAutoHeal(List<AetherNode> nodes) {
         assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(nodes, "NT-63 arm b"), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal is disabled for arm b's cluster")
                                                                                                                   .isEqualTo(AutoHealToggle.DISABLED);
         awaitCondition("every node reads auto-heal disabled", REPLICATION_BUDGET_MS, () -> nodes.stream().allMatch(EmberCheckpointReclaimTest::autoHealDisabled));
     }
 
-    /// Nodes in the cluster now that are not among `original`: a replacement core the leader provisioned.
-    private List<String> newcomers(List<AetherNode> original) {
-        var ids = original.stream().map(node -> node.self().id()).toList();
-
-        return cluster().allNodes().stream().map(node -> node.self().id()).filter(id -> !ids.contains(id)).toList();
-    }
-
     private static boolean autoHealDisabled(AetherNode node) {
         return node.clusterTopologyManager()
                    .map(ctm -> !ctm.isAutoHealEnabled())
                    .or(false);
-    }
-
-    /// Prints the returning replica's state each time it changes, so a red run shows where the return stopped.
-    private static void noteChange(List<String> seen, String state, long cutAt) {
-        if (seen.isEmpty() || !seen.getLast().equals(state)) {
-            seen.add(state);
-            System.out.printf("NT-63 arm b: +%d ms replica %s%n", System.currentTimeMillis() - cutAt, state);
-        }
     }
 
     private EmberCluster threeNodes(int basePort) {
@@ -416,17 +436,6 @@ class EmberCheckpointReclaimTest {
         return entry(node, key).filter(found -> !found.tombstone()).isPresent();
     }
 
-    private static String stateOf(AetherNode viewer, AetherNode node) {
-        return viewer.membershipFsm()
-                     .memberStates()
-                     .entrySet()
-                     .stream()
-                     .filter(entry -> entry.getKey().id().equals(node.self().id()))
-                     .map(Map.Entry::getValue)
-                     .findFirst()
-                     .orElse("absent");
-    }
-
     private static byte[] bytes(String text) {
         return text.getBytes(StandardCharsets.UTF_8);
     }
@@ -450,19 +459,6 @@ class EmberCheckpointReclaimTest {
         }
 
         throw new AssertionError("not within " + budgetMs + "ms: " + what);
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    private static void holdsFor(String what, long budgetMs, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + budgetMs;
-
-        while (System.currentTimeMillis() < deadline) {
-            if (!condition.getAsBoolean()) {
-                throw new AssertionError("did not hold for " + budgetMs + "ms: " + what);
-            }
-
-            pause(250L);
-        }
     }
 
     @SuppressWarnings("JBCT-EX-01")
