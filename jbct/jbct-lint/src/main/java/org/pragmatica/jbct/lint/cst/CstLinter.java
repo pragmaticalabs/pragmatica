@@ -252,16 +252,10 @@ public class CstLinter {
         // JBCT-IO-03
                                   new CstIoFactoryCallRule(),
         // JBCT-IO-04
-        // Architecture (JBCT-MIX-*)
-                                  new CstDomainIoRule(),
-        // JBCT-MIX-01
         // Architecture / layering (JBCT-ARCH-*, #452)
-        // Dependency direction — imports point up only (absorbs MIX-01's layering concern)
+        // Dependency direction — imports point up only
                                   new CstArchDirectionRule(),
         // JBCT-ARCH-01
-        // lift(...) confined to the adapter-boundary zone
-                                  new CstArchLiftZoneRule(),
-        // JBCT-ARCH-02
         // A use case must not call another use case
                                   new CstArchUseCaseCouplingRule(),
         // JBCT-ARCH-03
