@@ -35,9 +35,10 @@ class ReturnedNodeMembershipTest {
     private static final NodeId LEADER = new NodeId("core-leader");
     private static final NodeId RETURNED = new NodeId("core-returned");
     private static final NodeId HELPER = new NodeId("core-helper");
-    private static final int LEADER_PORT = 9301;
-    private static final int RETURNED_PORT = 9302;
-    private static final int HELPER_PORT = 9303;
+    /// Addresses on the in-memory wire; no socket is opened.
+    private static final int LEADER_WIRE = 1;
+    private static final int RETURNED_WIRE = 2;
+    private static final int HELPER_WIRE = 3;
     private static final long INCARNATION = 100;
     private static final long SUSPECT_MS = 5_000;
     private static final long SETTLE_MS = 3_000;
@@ -55,10 +56,10 @@ class ReturnedNodeMembershipTest {
     @Test
     void lateAckThenNewerGossip_reopensTheRecord_afterSwimDeclaredTheDeath() {
         var leader = leaderWithScriptedPeers();
-        var probe = network.lastPingTo(RETURNED_PORT).unwrap();
+        var probe = network.lastPingTo(RETURNED_WIRE).unwrap();
 
         // A connected link would contradict the gossiped verdict and hold the node SUSPECT.
-        network.cut(LEADER_PORT, RETURNED_PORT);
+        network.cut(LEADER_WIRE, RETURNED_WIRE);
         gossipAboutReturned(leader, MemberState.FAULTY, INCARNATION);
         assertThat(stateOf(leader, RETURNED)).as("precondition: SWIM holds the node dead").isEqualTo("FAULTY");
         assertThat(recordOf(RETURNED)).as("precondition: so does the record").isEqualTo(DEAD);
@@ -71,7 +72,7 @@ class ReturnedNodeMembershipTest {
     @Test
     void lateAckThenNewerGossip_reopensTheRecord_whenSwimOnlySuspectedTheNode() {
         var leader = leaderWithScriptedPeers();
-        var probe = network.lastPingTo(RETURNED_PORT).unwrap();
+        var probe = network.lastPingTo(RETURNED_WIRE).unwrap();
 
         gossipAboutReturned(leader, MemberState.SUSPECT, INCARNATION);
         record.onSwimDeparted(RETURNED, INCARNATION);
@@ -89,8 +90,8 @@ class ReturnedNodeMembershipTest {
     @MethodSource("tickPhases")
     void mutualDeathVerdict_reopensTheRecordBeforeTheSweep_whenTheHelperOnlySuspectedBoth(long returnedPhase, long helperPhase, boolean helperLost) {
         var leader = leader();
-        var returned = network.node(RETURNED, RETURNED_PORT, INCARNATION, SUSPECT_MS, returnedPhase, Map.of(LEADER, LEADER_PORT, HELPER, HELPER_PORT));
-        var helper = network.node(HELPER, HELPER_PORT, INCARNATION, SUSPECT_MS, helperPhase, Map.of(LEADER, LEADER_PORT, RETURNED, RETURNED_PORT));
+        var returned = network.node(RETURNED, RETURNED_WIRE, INCARNATION, SUSPECT_MS, returnedPhase, Map.of(LEADER, LEADER_WIRE, HELPER, HELPER_WIRE));
+        var helper = network.node(HELPER, HELPER_WIRE, INCARNATION, SUSPECT_MS, helperPhase, Map.of(LEADER, LEADER_WIRE, RETURNED, RETURNED_WIRE));
 
         network.run(SETTLE_MS);
         assertThat(List.of(stateOf(leader, RETURNED), stateOf(leader, HELPER), stateOf(returned, LEADER), stateOf(helper, LEADER), stateOf(helper, RETURNED)))
@@ -113,11 +114,11 @@ class ReturnedNodeMembershipTest {
 
         var healedAt = network.passedMs();
         network.healAll();
-        SwimManualNetwork.reportReconnected(leader, RETURNED, RETURNED_PORT);
-        SwimManualNetwork.reportReconnected(returned, LEADER, LEADER_PORT);
+        SwimManualNetwork.reportReconnected(leader, RETURNED, RETURNED_WIRE);
+        SwimManualNetwork.reportReconnected(returned, LEADER, LEADER_WIRE);
         if (helperLost) {
-            SwimManualNetwork.reportReconnected(leader, HELPER, HELPER_PORT);
-            SwimManualNetwork.reportReconnected(returned, HELPER, HELPER_PORT);
+            SwimManualNetwork.reportReconnected(leader, HELPER, HELPER_WIRE);
+            SwimManualNetwork.reportReconnected(returned, HELPER, HELPER_WIRE);
         }
         network.run(WITHIN_RESIDENCY_MS);
         assertThat(List.of(stateOf(helper, LEADER), stateOf(helper, RETURNED), stateOf(leader, HELPER), stateOf(returned, HELPER)))
@@ -140,9 +141,9 @@ class ReturnedNodeMembershipTest {
     }
 
     private void cutAllLinks() {
-        network.cut(LEADER_PORT, RETURNED_PORT);
-        network.cut(LEADER_PORT, HELPER_PORT);
-        network.cut(RETURNED_PORT, HELPER_PORT);
+        network.cut(LEADER_WIRE, RETURNED_WIRE);
+        network.cut(LEADER_WIRE, HELPER_WIRE);
+        network.cut(RETURNED_WIRE, HELPER_WIRE);
     }
 
     private void runUntilMutualDeath(SwimProtocol leader, SwimProtocol returned) {
@@ -156,7 +157,7 @@ class ReturnedNodeMembershipTest {
     }
 
     private void ackThenNewerGossip(SwimProtocol leader, long probe) {
-        leader.onMessage(addressOf(RETURNED_PORT), Ack.ack(RETURNED, probe, List.of()));
+        leader.onMessage(addressOf(RETURNED_WIRE), Ack.ack(RETURNED, probe, List.of()));
         assertThat(recordOf(RETURNED)).as("precondition: an answer at the old incarnation does not reopen the record").isEqualTo(DEAD);
 
         gossipAboutReturned(leader, MemberState.ALIVE, INCARNATION + 1);
@@ -168,19 +169,19 @@ class ReturnedNodeMembershipTest {
     private SwimProtocol leaderWithScriptedPeers() {
         var leader = leader();
 
-        leader.onMessage(addressOf(HELPER_PORT), pingFromHelper(HELPER, MemberState.ALIVE, INCARNATION, HELPER_PORT));
+        leader.onMessage(addressOf(HELPER_WIRE), pingFromHelper(HELPER, MemberState.ALIVE, INCARNATION, HELPER_WIRE));
         gossipAboutReturned(leader, MemberState.ALIVE, INCARNATION);
         assertThat(recordOf(RETURNED)).as("precondition: the node starts as a member").isEqualTo(MEMBER);
         // Two rounds, one per peer; the younger probe is still inside its timeout.
         network.run(2 * SwimManualNetwork.PERIOD_MS);
-        assertThat(network.lastPingTo(RETURNED_PORT).isPresent()).as("precondition: the node was probed").isTrue();
+        assertThat(network.lastPingTo(RETURNED_WIRE).isPresent()).as("precondition: the node was probed").isTrue();
 
         return leader;
     }
 
     private SwimProtocol leader() {
         record.seed(Set.of(RETURNED, HELPER));
-        var leader = network.node(LEADER, LEADER_PORT, INCARNATION, SUSPECT_MS, 0, Map.of(RETURNED, RETURNED_PORT, HELPER, HELPER_PORT));
+        var leader = network.node(LEADER, LEADER_WIRE, INCARNATION, SUSPECT_MS, 0, Map.of(RETURNED, RETURNED_WIRE, HELPER, HELPER_WIRE));
 
         leader.addObservationListener(observation -> MembershipAssembly.routeSwimEdgeToMembershipFsm(observation, record));
 
@@ -188,7 +189,7 @@ class ReturnedNodeMembershipTest {
     }
 
     private static void gossipAboutReturned(SwimProtocol leader, MemberState state, long incarnation) {
-        leader.onMessage(addressOf(HELPER_PORT), pingFromHelper(RETURNED, state, incarnation, RETURNED_PORT));
+        leader.onMessage(addressOf(HELPER_WIRE), pingFromHelper(RETURNED, state, incarnation, RETURNED_WIRE));
     }
 
     private static Ping pingFromHelper(NodeId subject, MemberState state, long incarnation, int port) {
