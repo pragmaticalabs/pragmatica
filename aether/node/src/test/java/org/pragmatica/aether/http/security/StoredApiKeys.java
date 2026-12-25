@@ -15,9 +15,12 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /// API-key records in a real [KVStore], written the way the cluster writes them, and the management validator over them.
 public final class StoredApiKeys {
@@ -40,12 +43,17 @@ public final class StoredApiKeys {
     }
 
     public void putActive(String keyId, String rawKey) {
-        put(keyId, rawKey, "ACTIVE", -1, 0);
+        put(keyId, active(keyId, rawKey));
     }
 
-    /// Revoked now; the key stays usable for `graceMs`.
+    /// Revoked now; the key stays usable for `graceMs`. A held record is revoked as the product revokes it, keeping its
+    /// credential; with none held, `rawKey` is stored already revoked.
     public void putRevoked(String keyId, String rawKey, long graceMs) {
-        put(keyId, rawKey, "REVOKED", System.currentTimeMillis(), graceMs);
+        var current = kvStore.get(ApiKeyKey.apiKeyKey(keyId))
+                             .map(ApiKeyValue.class::cast)
+                             .or(() -> active(keyId, rawKey));
+
+        put(keyId, current.withRevoked(graceMs));
     }
 
     public void remove(String keyId) {
@@ -54,18 +62,24 @@ public final class StoredApiKeys {
         apply(new KVCommand.Remove<>(key));
     }
 
-    private void put(String keyId, String rawKey, String status, long revokedAt, long graceMs) {
-        AetherKey key = ApiKeyKey.apiKeyKey(keyId);
-        AetherValue value = ApiKeyValue.apiKeyValue(keyId,
-                                                    KvStoreApiKeyValidator.hashKey(rawKey),
-                                                    System.currentTimeMillis(),
-                                                    -1,
-                                                    status,
-                                                    revokedAt,
-                                                    graceMs,
-                                                    "VIEWER");
+    private static ApiKeyValue active(String keyId, String rawKey) {
+        return ApiKeyValue.apiKeyValue(keyId,
+                                       KvStoreApiKeyValidator.hashKey(rawKey),
+                                       System.currentTimeMillis(),
+                                       -1,
+                                       "ACTIVE",
+                                       -1,
+                                       0,
+                                       "VIEWER");
+    }
 
-        apply(new KVCommand.Put<>(key, value));
+    /// The store refuses a write without failing, so a fixture checks that its record is the one now held.
+    private void put(String keyId, ApiKeyValue value) {
+        AetherKey key = ApiKeyKey.apiKeyKey(keyId);
+
+        apply(new KVCommand.Put<AetherKey, AetherValue>(key, value));
+        assertThat(kvStore.get(key)).as("the store accepted the record for key id " + keyId)
+                                    .isEqualTo(Option.some(value));
     }
 
     private void apply(KVCommand<AetherKey> command) {
