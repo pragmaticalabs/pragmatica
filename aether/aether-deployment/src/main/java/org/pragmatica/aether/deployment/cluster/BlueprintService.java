@@ -195,7 +195,7 @@ public interface BlueprintService {
     Option<AetherValue.DeploymentOutcomeValue> attributedOutcome(BlueprintId id);
     List<ExpandedBlueprint> list();
     /// Deletes the blueprint and its outcome record in one write (#759: an outcome left behind would be read by a later publish of the same id).
-    /// Refused while a rollout needs the blueprint, and not possible without a committed leader: see [BlueprintDelete].
+    /// Refused while any version of the blueprint is rolled out, and not possible without a committed leader: see [BlueprintDelete].
     Promise<Unit> delete(BlueprintId id);
     Result<Blueprint> validate(String dsl);
 

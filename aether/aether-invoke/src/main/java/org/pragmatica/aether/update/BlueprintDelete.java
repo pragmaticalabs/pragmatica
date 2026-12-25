@@ -6,7 +6,6 @@ package org.pragmatica.aether.update;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -43,13 +42,12 @@ import org.pragmatica.lang.utils.Causes;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
 
 
-/// #4395: the delete of a blueprint, refused while a rollout needs it. A rollout needs two blueprints: the one it rolls out, and the one that
-/// owns the slices being replaced, which stays their owner until the rollout ends and is what a rollback goes back to.
+/// #4395: the delete of a blueprint, refused while any version of it is rolled out: the rollout runs one version and its rollback another.
 ///
 /// The delete is one [LeaderTransaction], built again from a fresh read while the applier refuses it ([SliceTargetFence#submit]). A start
-/// writes the version routing of every slice it rolls out and does not change the record of the replaced blueprint, so the delete witnesses
-/// the routing of every slice the blueprint declares or owns: a start that commits between the read and the write refuses it, and the next
-/// build finds the rollout. A start that commits after the delete is refused by its own witnesses on the two blueprints.
+/// writes the version routing of every slice it rolls out, and a version of its blueprint owns the target of the first of them, so the delete
+/// witnesses the routing of every slice the blueprint declares or a version of it owns: a start that commits between the read and the write
+/// refuses it, and the next build finds the rollout. A start that commits after the delete is refused by its own witnesses on the blueprints.
 public sealed interface BlueprintDelete {
     /// Removes the blueprint and its outcome record together. A blueprint that is not committed is a success. Fails, with nothing deleted, with
     /// [DeploymentError.BlueprintInRollout], with [SliceTargetFenceError.NoCommittedLeader], or with
@@ -71,10 +69,8 @@ public sealed interface BlueprintDelete {
         var outcomeKey = DeploymentOutcomeKey.deploymentOutcomeKey(id);
         var outcome = removal(outcomeKey, store.get(outcomeKey));
 
-        return committed.flatMap(_ -> activeRollout(store,
-                                                    rollout -> needs(store, rollout, id)))
-                        .fold(Result::unitResult,
-                              rollout -> inRollout(id, rollout))
+        return committed.fold(Result::unitResult,
+                              _ -> ensureNotInRollout(store, id, "deleted"))
                         .flatMap(_ -> SliceTargetFence.transaction(store,
                                                                    List.of(blueprint),
                                                                    List.of(outcome)));
@@ -84,8 +80,13 @@ public sealed interface BlueprintDelete {
         return new Mutation<>(key, read, Option.none());
     }
 
-    private static Result<Unit> inRollout(BlueprintId id, DeploymentValue rollout) {
-        return blueprintInRollout(id, "deleted", rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
+    /// Any version, the replaced one included: a rollout changes only targets that a version of its own blueprint owns.
+    static Result<Unit> ensureNotInRollout(KVStore<AetherKey, AetherValue> store, BlueprintId id, String refused) {
+        return activeRollout(store, id).fold(Result::unitResult, rollout -> inRollout(id, refused, rollout));
+    }
+
+    private static Result<Unit> inRollout(BlueprintId id, String refused, DeploymentValue rollout) {
+        return blueprintInRollout(id, refused, rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
     }
 
     private static List<ReadWitness<AetherKey>> routingWitnesses(KVStore<AetherKey, AetherValue> store,
@@ -110,29 +111,27 @@ public sealed interface BlueprintDelete {
                         .map(Artifact::base);
     }
 
-    /// Not only the declared ones: a blueprint published again with fewer slices owns the target of a dropped slice until it is removed.
-    private static Stream<ArtifactBase> ownedSlices(KVStore<AetherKey, AetherValue> store, BlueprintId id) {
+    /// The slices whose target a version of the blueprint owns, those it no longer declares included: it owns a target until that is removed.
+    static Stream<ArtifactBase> ownedSlices(KVStore<AetherKey, AetherValue> store, BlueprintId id) {
         var owned = new ArrayList<ArtifactBase>();
 
         store.forEach(SliceTargetKey.class,
                       SliceTargetValue.class,
                       (key, target) -> Option.some(target)
-                                             .filter(value -> SliceOwnership.mayRemove(value, id))
+                                             .filter(value -> SliceOwnership.mayChange(value, id))
                                              .onPresent(_ -> owned.add(key.artifactBase())));
 
         return owned.stream();
     }
 
-    /// An active rollout that `concerned` accepts.
-    static Option<DeploymentValue> activeRollout(KVStore<AetherKey, AetherValue> store,
-                                                 Predicate<DeploymentValue> concerned) {
+    private static Option<DeploymentValue> activeRollout(KVStore<AetherKey, AetherValue> store, BlueprintId id) {
         var rollouts = new ArrayList<DeploymentValue>();
 
         store.forEach(DeploymentKey.class,
                       DeploymentValue.class,
                       (_, value) -> Option.some(value)
                                           .filter(BlueprintDelete::isActive)
-                                          .filter(concerned)
+                                          .filter(rollout -> rollsOutAVersionOf(rollout, id))
                                           .onPresent(rollouts::add));
 
         return Option.from(rollouts.stream().findFirst());
@@ -146,25 +145,11 @@ public sealed interface BlueprintDelete {
                      .or(false);
     }
 
-    private static boolean needs(KVStore<AetherKey, AetherValue> store, DeploymentValue rollout, BlueprintId id) {
-        return rollsOut(rollout, id) || replacesSliceOf(store, rollout, id);
-    }
-
-    private static boolean rollsOut(DeploymentValue rollout, BlueprintId id) {
+    private static boolean rollsOutAVersionOf(DeploymentValue rollout, BlueprintId id) {
         return BlueprintId.blueprintId(rollout.blueprintId())
-                          .map(id::equals)
+                          .map(BlueprintId::base)
+                          .map(id.base()::equals)
                           .or(false);
-    }
-
-    private static boolean replacesSliceOf(KVStore<AetherKey, AetherValue> store,
-                                           DeploymentValue rollout,
-                                           BlueprintId id) {
-        return Stream.of(rollout.artifacts().split(","))
-                     .map(String::trim)
-                     .flatMap(base -> ArtifactBase.artifactBase(base).stream())
-                     .map(SliceTargetKey::sliceTargetKey)
-                     .flatMap(key -> SliceTargetFence.committedTarget(store, key).stream())
-                     .anyMatch(target -> SliceOwnership.mayRemove(target, id));
     }
 
     record unused() implements BlueprintDelete {}

@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -13,8 +12,6 @@ import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.CommittedReads;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
@@ -31,19 +28,13 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
-import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
-
 
 /// #4395: the publish of a blueprint, refused when another blueprint owns one of its slices, and while any version of it is rolled out.
 ///
 /// The publish is one [LeaderTransaction], built again from a fresh read while the applier refuses it ([SliceTargetFence#submit]), and the
 /// commit checks every key the decision read ([CommittedReads]). It also writes every target the blueprint owns again, unchanged but for its
-/// time: a rollout start expects the targets it read, so of a start and a publish decided side by side the later to commit is refused and
-/// decided again.
-///
-/// Limit: a start and a publish that have no slice target and no blueprint record in common do not refuse each other.
-/// An operator then sees the rollout and the apply of the publish active side by side. If the publish declares a slice of the rollout, its apply
-/// is not rolled back before the rollout has ended: until then it stays IN_PROGRESS, also when one of its slices failed or its deadline passed.
+/// time: a start is refused unless a version of its blueprint owns the target of its first slice, and it expects the targets it read, so of a
+/// start and a publish decided side by side the later to commit is refused and decided again.
 public sealed interface BlueprintPublish {
     /// Commits the rows `rows` makes from the reads of one build, together with the targets. Fails, with nothing stored, with the cause of
     /// `rows`, [DeploymentError.SliceOwnershipConflict], [DeploymentError.BlueprintInRollout],
@@ -65,8 +56,9 @@ public sealed interface BlueprintPublish {
         var targets = rewrittenTargets(store, reads, blueprint.id());
 
         return SliceOwnershipCheck.ensureMayOwnSlices(reads::target, blueprint)
-                                  .flatMap(_ -> ensureNotInRollout(store,
-                                                                   blueprint.id()))
+                                  .flatMap(_ -> BlueprintDelete.ensureNotInRollout(store,
+                                                                                   blueprint.id(),
+                                                                                   "published"))
                                   .flatMap(_ -> rows.apply(reads))
                                   .flatMap(added -> transaction(store, reads, targets, added));
     }
@@ -85,21 +77,13 @@ public sealed interface BlueprintPublish {
                                             mutations.subList(1, mutations.size()));
     }
 
-    /// The targets of dropped slices too: a blueprint published again with fewer slices owns them until they are removed.
     private static List<Mutation<AetherKey, AetherValue>> rewrittenTargets(KVStore<AetherKey, AetherValue> store,
                                                                            CommittedReads reads,
                                                                            BlueprintId id) {
-        var owned = new ArrayList<SliceTargetKey>();
-
-        store.forEach(SliceTargetKey.class,
-                      SliceTargetValue.class,
-                      (key, target) -> Option.some(target)
-                                             .filter(value -> SliceOwnership.mayChange(value, id))
-                                             .onPresent(_ -> owned.add(key)));
-
-        return owned.stream()
-                    .flatMap(key -> rewritten(reads, key, id).stream())
-                    .toList();
+        return BlueprintDelete.ownedSlices(store, id)
+                              .map(SliceTargetKey::sliceTargetKey)
+                              .flatMap(key -> rewritten(reads, key, id).stream())
+                              .toList();
     }
 
     private static Option<Mutation<AetherKey, AetherValue>> rewritten(CommittedReads reads,
@@ -109,24 +93,6 @@ public sealed interface BlueprintPublish {
                     .filter(target -> SliceOwnership.mayChange(target, id))
                     .map(target -> reads.put(key,
                                              target.rewritten()));
-    }
-
-    private static Result<Unit> ensureNotInRollout(KVStore<AetherKey, AetherValue> store, BlueprintId id) {
-        return BlueprintDelete.activeRollout(store, rollout -> rollsOutAVersionOf(rollout, id)).fold(Result::unitResult,
-                                                                                                     rollout -> inRollout(id,
-                                                                                                                          rollout));
-    }
-
-    private static Result<Unit> inRollout(BlueprintId id, DeploymentValue rollout) {
-        return blueprintInRollout(id, "published", rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
-    }
-
-    /// Any version, the replaced one included: a rollout changes only targets that a version of its own blueprint owns.
-    private static boolean rollsOutAVersionOf(DeploymentValue rollout, BlueprintId id) {
-        return BlueprintId.blueprintId(rollout.blueprintId())
-                          .map(BlueprintId::base)
-                          .map(id.base()::equals)
-                          .or(false);
     }
 
     record unused() implements BlueprintPublish {}

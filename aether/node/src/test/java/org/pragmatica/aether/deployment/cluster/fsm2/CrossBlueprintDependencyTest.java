@@ -1851,6 +1851,22 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS_V2)).as("control: the rollout goes on").containsExactlyInAnyOrderElementsOf(CORES);
     }
 
+    /// 3.0.0 is registered and shares no slice with the rollout. Red when: only the two versions of the rollout are protected.
+    @Test
+    void rolloutActive_theDeleteRequestOfAnotherVersionIsRefused() {
+        registerAVersionWithOtherSlices();
+
+        assertInRollout(requestDelete(SHOP_V3), SHOP_V3, startOfTheNextShop());
+    }
+
+    /// Red when: the delete watches only the slices of its own version.
+    @Test
+    void rolloutStarted_betweenTheReadAndTheWriteOfADelete_theDeleteOfAnotherVersionIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        registerAVersionWithOtherSlices();
+        assertRefusedByTheStartBeforeItsWrite(SHOP_V3, () -> {});
+    }
+
     /// Red when: the refusal does not tell the operator which rollout holds the blueprint and how to end it.
     @Test
     void rolloutActive_theRefusalNamesTheRolloutAndTheWaysOut() {
@@ -1939,6 +1955,11 @@ class CrossBlueprintDependencyTest {
         requestDelete(SHOP).onSuccess(_ -> Assertions.fail("deleted without a leader"))
                            .onFailure(cause -> assertThat(cause).isEqualTo(NoCommittedLeader.INSTANCE));
         assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP)))).isNotEqualTo(Option.none());
+    }
+
+    private void registerAVersionWithOtherSlices() {
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V3)), blueprint(SHOP_V3, true, "attempt-v3", slice(BILLING, 3, 2, Set.of())));
+        h.drain();
     }
 
     private void registerTheNextShop(ResolvedSlice slice) {
