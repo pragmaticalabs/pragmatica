@@ -109,7 +109,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// **Exit.** When no chain of the first part is live and nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is
 /// empty send an EMPTY page to every distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
-/// its recorded token, and every key is still covered then; a failure clears that holder and the run re-plans, so the next node is
+/// its recorded token, no page of the first part told of a loss meanwhile, and every key is still covered then; a failure clears that holder and the run re-plans, so the next node is
 /// paged and probed while the second part is still sending. After a clean probe the run closes once the second part has ended, with no
 /// second probe: a holder lost after its probe is noticed only by a view change or a refusal, or else not at all, and a key the close
 /// finds owed is reported.
@@ -349,6 +349,8 @@ final class DeparturePushRun {
     private final AtomicInteger reconciles = new AtomicInteger();
     private final AtomicInteger viewChanges = new AtomicInteger();
     private final AtomicInteger holderLosses = new AtomicInteger();
+    // Not only a counter: the losses told by pages of the first part, which repeat a running probe ([#afterProbe]).
+    private final AtomicInteger firstPartLosses = new AtomicInteger();
     private final AtomicInteger exitAttempts = new AtomicInteger();
     private final List<Promise<Unit>> events = new CopyOnWriteArrayList<>();
     private final Object transitions = new Object();
@@ -512,12 +514,17 @@ final class DeparturePushRun {
         reconcile();
     }
 
-    /// Trigger 2: a holder lost. Its record is cleared and the run re-plans.
+    /// Trigger 2: a holder lost, told by `page`. Its record is cleared and the run re-plans.
     @Contract
-    private void holderLost(NodeId holder, String why) {
+    private void holderLost(Page page, String why) {
+        var holder = page.target;
         var lost = underTransitions(() -> holders.remove(holder) != null);
 
         holderLosses.incrementAndGet();
+        if (page.part == Part.GAINING) {
+            firstPartLosses.incrementAndGet();
+        }
+
         log.info("Departure push: holder {} lost ({}){}",
                  holder.id(),
                  why,
@@ -1230,7 +1237,7 @@ final class DeparturePushRun {
         }
 
         if (outcome == AttemptResult.FAILED && !page.isProbe()) {
-            holderLost(page.target,
+            holderLost(page,
                        ack.draining()
                        ? "draining"
                        : "token mismatch");
@@ -1349,12 +1356,14 @@ final class DeparturePushRun {
     }
 
     /// Send an EMPTY page to every holder Safe relies on; pass iff each answers in its tenure with its token before the attempts
-    /// deadline and every key is covered by a passed probe then (a loss between a passed probe and the close re-opens the run).
+    /// deadline, no page of the first part told of a loss meanwhile (its re-plan may have paged another node, which the close would
+    /// drop) and every key is covered by a passed probe then.
     private Unit probe(Set<NodeId> reliedOn) {
+        var lossesAtStart = firstPartLosses.get();
         var mark = transition(this::nextMark);
         var probes = transition(() -> registerProbes(reliedOn));
 
-        sendProbes(probes, attemptsDeadline).onSuccess(results -> afterProbe(probes, results, mark));
+        sendProbes(probes, attemptsDeadline).onSuccess(results -> afterProbe(probes, results, lossesAtStart, mark));
 
         return Unit.unit();
     }
@@ -1406,13 +1415,13 @@ final class DeparturePushRun {
     }
 
     @Contract
-    private void afterProbe(List<Page> probes, List<Result<AttemptResult>> results, long mark) {
+    private void afterProbe(List<Page> probes, List<Result<AttemptResult>> results, int lossesAtStart, long mark) {
         var passed = passedProbes(probes, results);
         var refused = refusedProbes(probes, results);
 
         transition(() -> markProbed(passed, mark));
         transition(() -> retireProbes(probes));
-        if (passed.size() == probes.size() && transition(this::closeIfClean)) {
+        if (passed.size() == probes.size() && firstPartLosses.get() == lossesAtStart && transition(this::closeIfClean)) {
             return;
         }
         // P3: past the deadline the deadline probe round owns the close; a probe the deadline cut short proves no loss.
@@ -1422,17 +1431,17 @@ final class DeparturePushRun {
 
         transition(this::releaseExit);
         // Only an explicit refusal is a lost holder; an unanswered probe is not, and triggers no re-push.
-        refused.forEach(target -> holderLost(target, "probe refused"));
+        refused.forEach(probe -> holderLost(probe, "probe refused"));
         maybeExit();
     }
 
-    /// The targets whose probe answer refused it (a draining nack or a token mismatch).
-    private static List<NodeId> refusedProbes(List<Page> probes, List<Result<AttemptResult>> results) {
+    /// The probes whose answer refused them (a draining nack or a token mismatch).
+    private static List<Page> refusedProbes(List<Page> probes, List<Result<AttemptResult>> results) {
         return IntStream.range(0,
                                probes.size())
                         .filter(i -> results.get(i)
                                             .fold(_ -> false, result -> result == AttemptResult.FAILED))
-                        .mapToObj(i -> probes.get(i).target)
+                        .mapToObj(probes::get)
                         .toList();
     }
 
@@ -1467,7 +1476,7 @@ final class DeparturePushRun {
     }
 
     /// Under `transitions`: closes when the second part has ended and nothing is owed. A lost holder leaves its keys owed here: its
-    /// record is gone, and a new one is covered by no probe yet. Losses are not counted: one in the second part alone repeats no probe.
+    /// record is gone, and a new one is covered by no probe yet. A loss told by a page of the second part alone repeats no probe.
     private boolean closeIfClean() {
         return ! partLive(Part.FORMER)
                && owed(true).isEmpty()
