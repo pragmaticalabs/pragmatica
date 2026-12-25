@@ -947,6 +947,13 @@ class AetherCliPostBootstrapKeyTest {
         InProcessCli.run(secondHome, Map.of(), Option.none(), "status");
         assertThat(keysOf(requests)).containsExactly("first-env-key");
         assertThat(keysOf(otherRequests)).containsExactly("null");
+        requests.clear();
+        otherRequests.clear();
+        // `cluster` commands keep their target and key in statics of ClusterHttpClient, `status` does not.
+        InProcessCli.run(home, Map.of(), Option.none(), "cluster", "status");
+        InProcessCli.run(secondHome, Map.of(), Option.none(), "cluster", "status");
+        assertThat(keysOf(requests)).isNotEmpty().containsOnly(BOOTSTRAP_KEY);
+        assertThat(keysOf(otherRequests)).isNotEmpty().containsOnly("null");
     }
 
     /// A connection static added beside these is not reset between two runs unless it joins `ConnectionState`.
