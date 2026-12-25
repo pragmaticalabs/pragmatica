@@ -40,14 +40,16 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
 /// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
 /// and the push would go on to the next node (#3256). A push goes to every replica left (#4457), so only a drain of more nodes than
-/// there are replicas can lose a key: the control and its exact-set counterpart drain one more. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
+/// there are replicas can lose a key: the control and its exact-set counterpart drain one more. Those two only show that the harness
+/// sees a loss, so they run in every [#CONTROL_EVERY]th topology; the drain under test runs in all of them. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureConcurrentJoinTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
+    private static final int CONTROL_EVERY = 10;
 
-    /// 480 topologies, each with three drains. A run past the deadline means a departure push never resolved
-    /// (a page or probe is awaited for ever), not a slow machine.
+    /// 480 topologies. The limit is for a departure push that never resolves (a page or probe awaited for ever); a heavily
+    /// loaded host can also reach it if the work per topology grows, so keep added drains to a sample.
     @Test
     @Timeout(300)
     void concurrentJoinAndDrain_receiverKnowsJoinersThePusherDoesNot() {
@@ -69,10 +71,12 @@ class DHTDepartureConcurrentJoinTest {
                 trials++;
                 lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine);
 
-                var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
+                if (t % CONTROL_EVERY == 0) {
+                    var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
 
-                wideExact += losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine);
-                control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()));
+                    wideExact += losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine);
+                    control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()));
+                }
             }
             System.out.printf("joins=%d trials=%d lost=%d wideExact=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, wideExact, control);
             lostWithJoins += lost;
