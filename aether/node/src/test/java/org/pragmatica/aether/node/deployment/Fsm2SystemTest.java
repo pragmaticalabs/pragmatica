@@ -496,6 +496,22 @@ class Fsm2SystemTest {
             }
         }
 
+        /// #4509. Red when: the answer of a core reaches the FSM before a sample taken after the answer, so the core is joined under a view that is up
+        /// to one poll interval old and may not list it as ready.
+        @Test
+        void aCoreAnswer_reachesTheFsm_behindASampleTakenAfterIt() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 1);
+                becomeLeader(harness);
+
+                harness.memberSources.put(Fsm2Harness.PEER, "answered");
+                harness.system.onPresent(system -> system.onCoreAnswered(Fsm2Harness.PEER, 91L));
+                harness.awaitThat(() -> stepped(harness, "cluster", "CoreAnswered") == 1);
+
+                assertThat(peerSource(harness)).as("the view at the answer").isEqualTo(Option.some("answered"));
+            }
+        }
+
         private static void becomeLeader(Fsm2Harness harness) {
             harness.commitLeader();
             harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));

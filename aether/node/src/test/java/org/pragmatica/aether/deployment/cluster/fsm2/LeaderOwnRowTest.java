@@ -43,18 +43,25 @@ class LeaderOwnRowTest {
     private static final long TOKEN_3 = 0x3333L;
     private static final long RESTARTED_TOKEN_3 = 0x3334L;
     private static final long BEFORE_SUSPICION_MS = 60_000L;
+    private static final long TICK_MS = 30_000L;
     private static final SliceObservedKey PEER_ROW = new SliceObservedKey(CORE_2, ORDERS);
     private static final SliceDesiredKey OWN_GOAL = new SliceDesiredKey(CORE_3, ORDERS);
 
     /// leader-1 is active with one instance on each core, and removes `lost`.
     private static MbWorld earlierLeaderRemoves(NodeId... lost) {
+        return earlierLeaderRemoves(3, ALL_CORES, ALL_CORES, lost);
+    }
+
+    /// leader-1 is active with `target` instances, those on `hosts`, may place on `ready` only, and removes `lost`.
+    private static MbWorld earlierLeaderRemoves(int target, Set<NodeId> hosts, Set<NodeId> ready, NodeId... lost) {
         var earlier = MbWorld.world(CORE_1, CORE_2, CORE_3);
 
         admitPeers(earlier);
         earlier.admit(CORE_3, TOKEN_3);
-        earlier.target(ORDERS, 3, "CORE_ONLY");
-        ALL_CORES.forEach(node -> earlier.directive(node, ActivationDirectiveValue.core())
-                                         .instance(node, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1), earlier.tokens.tokenOf(node)));
+        earlier.target(ORDERS, target, "CORE_ONLY");
+        ALL_CORES.forEach(node -> earlier.directive(node, ActivationDirectiveValue.core()));
+        hosts.forEach(node -> earlier.instance(node, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1), earlier.tokens.tokenOf(node)));
+        earlier.seams(s -> s.withReady(ready));
         earlier.seams(s -> s.withCoreView(Option.some(ALL_CORES)))
                .activate()
                .refreshSeams(s -> s.withCoreView(Option.some(remaining(lost))));
@@ -69,6 +76,15 @@ class LeaderOwnRowTest {
     /// core-3, running as the process `token`, is elected over the state `earlier` committed. As in production, its settings carry its own boot
     /// token and its token source knows the peers only: it reads 0 for core-3 itself.
     private static MbWorld elected(MbWorld earlier, long token) {
+        var next = electedWithoutARow(earlier, token);
+
+        next.h.seedQuietly(new SliceObservedKey(CORE_3, ORDERS), row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_3)));
+
+        return next;
+    }
+
+    /// The same, but core-3 holds no row of the slice.
+    private static MbWorld electedWithoutARow(MbWorld earlier, long token) {
         var next = new MbWorld(Settings.settings(CORE_3, DeploymentAtomicity.ALL_OR_NOTHING, Set.of(), bounds())
                                        .withProcess(process(token)));
 
@@ -76,7 +92,6 @@ class LeaderOwnRowTest {
         next.admit(CORE_3, 0L);
         assertThat(next.tokens.tokenOf(CORE_3)).as("precondition: the token source does not know the leader").isZero();
         earlier.h.snapshot().entries().forEach(entry -> copy(next, entry));
-        next.h.seedQuietly(new SliceObservedKey(CORE_3, ORDERS), row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_3)));
         next.h.commitLeader(CORE_3, 2L);
         next.seams(s -> s.withCountedCores(ALL_CORES).withReady(ALL_CORES).withCoreView(Option.some(ALL_CORES)));
 
@@ -246,5 +261,97 @@ class LeaderOwnRowTest {
         assertThat(w.counts(CORE_2)).as("core-2 answered nothing").isFalse();
         assertThat(w.recordOf(CORE_2)).as("its record is not superseded").isEqualTo(earlier.recordOf(CORE_2));
         assertThat(w.present(PEER_ROW)).as("its row stays until its window resolves").isTrue();
+    }
+
+    /// Target 1, its only instance on core-2; core-2 and core-3 were removed, and core-3 is the active leader. It joined itself and is `ready`
+    /// for the slice, while core-2, whose row is still ACTIVE, is listed and did not answer yet.
+    private static MbWorld leaderBesideAPendingHost(Set<NodeId> ready) {
+        var w = electedWithoutARow(earlierLeaderRemoves(1, Set.of(CORE_2), Set.of(CORE_2, CORE_3), CORE_2, CORE_3), TOKEN_3);
+
+        w.h.seedQuietly(PEER_ROW, row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_2)));
+        w.seams(s -> s.withReady(ready));
+        activated(w);
+        assertThat(w.counts(CORE_3)).as("precondition: the leader joined itself").isTrue();
+        assertThat(w.counts(CORE_2)).as("precondition: core-2 is not joined").isFalse();
+        assertThat(goalOf(w, CORE_2)).as("precondition: the departure removed the goal").isEqualTo(Option.none());
+
+        return w;
+    }
+
+    private static Option<SliceGoal> goalOf(MbWorld w, NodeId node) {
+        return w.h.model().effectiveGoal(MbWorld.pair(node, ORDERS));
+    }
+
+    private static void answers(MbWorld w, NodeId node, long token) {
+        w.h.deliver(new ClusterInput.CoreAnswered(node, token, w.h.model().incarnation()));
+    }
+
+    private static void assertKeptAndNoneCondemned(MbWorld w) {
+        assertThat(goalOf(w, CORE_2)).as("the instance of core-2 is kept").isEqualTo(Option.some(SliceGoal.ACTIVE));
+        assertThat(ALL_CORES).as("none is condemned").noneMatch(node -> goalOf(w, node).equals(Option.some(SliceGoal.UNLOADED)));
+    }
+
+    // Red when: a self-joined leader places on itself the instance of a core whose join is still open.
+    @Test
+    void anInstanceOfAPendingCore_isNotReplacedByTheLeader() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        assertThat(goalOf(w, CORE_3)).as("no replacement at the activation").isEqualTo(Option.none());
+        w.h.advance(BEFORE_SUSPICION_MS);
+        assertThat(goalOf(w, CORE_3)).as("no replacement while core-2 is pending").isEqualTo(Option.none());
+    }
+
+    // Red when: the instance of a pending core was replaced, so it is condemned as a stray once the core answers.
+    @Test
+    void anInstanceOfAPendingCore_isKept_whenTheCoreAnswers() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        answers(w, CORE_2, TOKEN_2);
+        assertKeptAndNoneCondemned(w);
+    }
+
+    // Red when: the same happens although the readiness view lists every core before the answer.
+    @Test
+    void anInstanceOfAPendingCore_isKept_whenTheCoreIsReadyBeforeItAnswers() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        w.refreshSeams(s -> s.withReady(ALL_CORES));
+        answers(w, CORE_2, TOKEN_2);
+        assertKeptAndNoneCondemned(w);
+        assertThat(goalOf(w, CORE_3)).as("no second instance").isEqualTo(Option.none());
+    }
+
+    // Red when: the hold outlives the join window of a core that never answers, or the window's end replaces the instance.
+    @Test
+    void anInstanceOfAPendingCore_isKept_whenItsWindowCompletes() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        w.refreshSeams(s -> s.withReady(ALL_CORES));
+        w.h.advance(ms(w.h.settings.bounds().coreSuspicion()) + TICK_MS + 1L);
+        assertThat(w.counts(CORE_2)).as("precondition: the window joined core-2").isTrue();
+        assertKeptAndNoneCondemned(w);
+        assertThat(goalOf(w, CORE_3)).as("no second instance").isEqualTo(Option.none());
+    }
+
+    // Red when: one pending core holds the whole target back instead of its own share.
+    @Test
+    void aPendingCore_holdsItsOwnShareOnly() {
+        var w = elected(earlierLeaderRemoves(CORE_2, CORE_3), TOKEN_3);
+
+        w.h.seedQuietly(PEER_ROW, row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_2)));
+        activated(w);
+        assertThat(w.counts(CORE_2)).as("precondition: core-2 is pending").isFalse();
+        assertThat(w.present(OWN_GOAL)).as("the leader's own instance is placed").isTrue();
+        assertThat(goalOf(w, CORE_1)).as("the instance of core-1 stays").isEqualTo(Option.some(SliceGoal.ACTIVE));
+    }
+
+    // Red when: the share of a pending core that is removed stays held.
+    @Test
+    void aRemovedPendingCore_releasesItsShareAtOnce() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        assertThat(goalOf(w, CORE_3)).as("precondition: the share is held").isEqualTo(Option.none());
+        w.h.deliver(new ClusterInput.NodeRemoved(CORE_2));
+        assertThat(goalOf(w, CORE_3)).as("placed with no time elapsed").isEqualTo(Option.some(SliceGoal.LOADED));
     }
 }
