@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -34,23 +35,28 @@ import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
 
 
 /// A real `streams` storage instance over a temp directory (one `LocalDiskTier`, the logs beside it), seen through a recording
-/// proxy: the proxy logs `putReclaimAnchor`, `seal` and `deleteRef` calls in order and lets a test replace the first two with a
+/// proxy: the proxy logs `putReclaimAnchor`, `seal` and `deleteRef` calls in order and lets a test replace each with a
 /// Promise it holds (failed, or resolved by hand). Everything else is the real instance.
 final class StreamsFixture {
     static final int PARTITION = 0;
     static final int MAX_BYTES = 1 << 20;
 
     /// What `putReclaimAnchor`, `seal` and `deleteRef` were called with, in call order: `putReclaimAnchor`, `seal`, `deleteRef:<name>`.
-    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    /// Copy-on-write: the storage records on its own threads while a test reads.
+    final List<String> events = new CopyOnWriteArrayList<>();
     /// The version of every `putReclaimAnchor` call, in call order.
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
+    /// Answers `deleteRef` instead of the instance.
+    volatile Supplier<Promise<Unit>> deleteOverride;
     /// Answers a block `get` instead of the instance; it is handed the real `get` to call when it wants the real answer.
     volatile UnaryOperator<Supplier<Promise<Option<byte[]>>>> getOverride = UnaryOperator.identity();
     /// Run before a `seal`, and before a `putReclaimAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
     volatile Runnable beforeSeal = () -> {};
     volatile Runnable beforeAnchor = () -> {};
+    /// Run once a `deleteRef` is recorded, before it reaches the instance or its override.
+    volatile Runnable beforeDelete = () -> {};
     /// The instance writes the anchor and the storage is told that it did not: a failed write a restart still finds.
     volatile boolean anchorAnswerLost;
     /// How many block `get` calls the storage made.
@@ -112,7 +118,16 @@ final class StreamsFixture {
     }
 
     AhsePartitionStorage open() {
-        return AhsePartitionStorage.open(instance, UID, PARTITION).await().unwrap();
+        return tryOpen().unwrap();
+    }
+
+    /// [#open], for a test that expects the open to fail.
+    Result<AhsePartitionStorage> tryOpen() {
+        return AhsePartitionStorage.open(instance, UID, PARTITION).await();
+    }
+
+    StorageInstance instance() {
+        return instance;
     }
 
     /// Appends `count` records under epoch (1, 1), makes them durable, and returns the offset of the last one.
@@ -200,7 +215,8 @@ final class StreamsFixture {
 
     private Object recordedDelete(Object[] args) {
         events.add("deleteRef:" + args[0]);
-        return null;
+        beforeDelete.run();
+        return deleteOverride == null ? null : deleteOverride.get();
     }
 
     private static Object delegate(StorageInstance real, Method method, Object[] args) throws Throwable {

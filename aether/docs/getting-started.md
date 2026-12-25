@@ -481,8 +481,12 @@ still be billing. The same happens when this machine has no bootstrap ledger for
 the cluster (it was bootstrapped elsewhere, or the ledger is gone): nothing is
 looked for at the provider, and `--keep-resources` is the way to remove the
 entry once you have dealt with the servers. From a repo checkout,
-`tools/cloud-reaper.sh --cluster <name>` (add `--destroy` to delete) is a
-label-driven safety net that finds anything a failed teardown left behind.
+`tools/cloud-reaper.sh --cluster <name>` (Hetzner only; add `--destroy` to delete)
+is a label-driven safety net for what a failed teardown left behind. It selects
+only resources labelled for that cluster, and says how many unlabelled Aether
+resources (`aether-node-id` with no cluster label) it left alone;
+`--include-unlabelled` lists and selects those too, and they may belong to another
+cluster.
 
 ---
 

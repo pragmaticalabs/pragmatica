@@ -90,10 +90,17 @@ docker ps --filter label=aether.cluster=us-prod --filter label=aether.node-id=no
 
 ### Cross-cluster reaping
 
-`tools/cloud-reaper.sh` scopes by `aether-cluster` to avoid touching the wrong cluster's resources. Always pass `--cluster <name>`:
+`tools/cloud-reaper.sh` (Hetzner only) is a dry run unless `--destroy` is given. With `--cluster <name>` it selects only the resources labelled for exactly that cluster (`aether-cluster=<name>` or `aether-chaos-cluster=<name>`). Without `--cluster` it selects every Aether resource in the account, all clusters included, so always pass it:
 
 ```sh
-./tools/cloud-reaper.sh --cluster us-prod --provider hetzner
+./tools/cloud-reaper.sh --cluster us-prod             # list
+./tools/cloud-reaper.sh --cluster us-prod --destroy   # delete, after a 5 second abort window
+```
+
+Resources that carry `aether-node-id` and no cluster label may belong to any cluster. A `--cluster` run leaves them alone and says how many it left. `--include-unlabelled` selects them as well; with `--destroy` it lists them and asks for confirmation before deleting anything, unless `--force` is given. Declining deletes nothing.
+
+```sh
+./tools/cloud-reaper.sh --cluster us-prod --include-unlabelled   # list, unlabelled ones included
 ```
 
 ## See also

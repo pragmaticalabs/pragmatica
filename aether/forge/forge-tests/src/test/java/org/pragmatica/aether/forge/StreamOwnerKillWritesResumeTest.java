@@ -58,21 +58,6 @@ class StreamOwnerKillWritesResumeTest extends AbstractMultiPartitionStream {
     private static final long FIRST_POST_KILL_SEQ = 1_000_000L;
 
     @Override
-    int basePort() {
-        return 7700;
-    }
-
-    @Override
-    int baseMgmtPort() {
-        return 7740;
-    }
-
-    @Override
-    int baseAppHttpPort() {
-        return 7770;
-    }
-
-    @Override
     String nodePrefix() {
         return "okw";
     }
