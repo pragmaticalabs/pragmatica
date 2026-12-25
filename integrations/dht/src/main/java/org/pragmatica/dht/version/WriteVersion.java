@@ -28,7 +28,8 @@ import org.pragmatica.serialization.Codec;
 /// Two writers can read equal HLC values, so a reading alone does not tell their writes apart: each replica would keep
 /// whichever it met first, and the failed writer's rollback would delete the other writer's entry. With the writer in
 /// the order, writes of different writers never have equal versions and every replica orders them the same way. One
-/// writer's own versions differ because its clock never answers the same reading twice.
+/// writer's own versions differ because the node stamps every write from one clock, which never answers the same
+/// reading twice while the process runs.
 ///
 /// The reading is an opaque [Reading]: no code outside this package can take the number out of it, so nothing can
 /// order or match writes by the number alone. The answers a caller may need (expiry, digest input, wire size, text)
@@ -36,17 +37,13 @@ import org.pragmatica.serialization.Codec;
 @Codec
 public record WriteVersion(Reading reading, NodeId writer) implements Comparable<WriteVersion> {
     /// The version of an entry or an answer no writer stamped: older than every stamped one.
-    public static final WriteVersion UNSTAMPED = new WriteVersion(new Reading(0L), new NodeId(""));
+    public static final WriteVersion UNSTAMPED = writeVersion(HlcTimestamp.ZERO, HlcTimestamp.ZERO.nodeId());
 
     /// The packed HLC value. Package-private on purpose, see [WriteVersion].
     @Codec
     record Reading(long packed) {
-        static Reading reading(HlcTimestamp time) {
+        private static Reading reading(HlcTimestamp time) {
             return new Reading(time.packed());
-        }
-
-        HlcTimestamp by(NodeId writer) {
-            return new HlcTimestamp(packed, writer);
         }
     }
 
@@ -86,7 +83,7 @@ public record WriteVersion(Reading reading, NodeId writer) implements Comparable
     }
 
     private HlcTimestamp timestamp() {
-        return reading.by(writer);
+        return new HlcTimestamp(reading.packed(), writer);
     }
 
     private byte[] writerBytes() {

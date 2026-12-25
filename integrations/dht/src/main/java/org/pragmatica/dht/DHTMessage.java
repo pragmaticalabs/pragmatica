@@ -300,7 +300,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
             this(key, value, version, epochIncarnation, epochTerm, epochCounter, false);
         }
 
-        /// The store's per-key order: owner epoch first, then HLC version (#345 piece 1c, #1818). A positive result
+        /// The store's per-key order: owner epoch first, then version (#345 piece 1c, #1818, #4617). A positive result
         /// means this entry wins over `other` wherever both meet.
         public int compareOrder(KeyValue other) {
             var byIncarnation = Long.compare(epochIncarnation, other.epochIncarnation);

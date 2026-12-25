@@ -22,8 +22,8 @@ import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.dht.version.WriteVersion;
 
 
-/// The metadata an engine keeps BESIDE a stored value (A6, the repair plane): the entry's key, its stamp (HLC
-/// version and owner epoch), whether it is a tombstone, the CRC32 of its value and the value's length. Repair
+/// The metadata an engine keeps BESIDE a stored value (A6, the repair plane): the entry's key, its stamp (version
+/// and owner epoch), whether it is a tombstone, the CRC32 of its value and the value's length. Repair
 /// compares and pages partitions by stamps, so a digest round reads no value and a page is sized before any value
 /// is read. The value CRC is computed once, when the value is stored.
 ///
@@ -37,9 +37,9 @@ public record KeyStamp(byte[] key,
                        boolean tombstone,
                        long valueCrc,
                        int valueLength) {
-    /// Fixed per-entry cost on the wire beyond key and value: the stamp's four longs, the tombstone flag and the
-    /// length prefixes of the key and value arrays, rounded up.
-    public static final int ENTRY_OVERHEAD_BYTES = 64;
+    /// Fixed per-entry cost on the wire beyond key and value: the stamp's four longs, the tombstone flag, the type
+    /// tags and the length prefixes, rounded up. The id of the version's writer varies and is counted apart.
+    public static final int ENTRY_OVERHEAD_BYTES = 80;
 
     public KeyStamp {
         key = key.clone();
@@ -74,12 +74,13 @@ public record KeyStamp(byte[] key,
         return crc.getValue();
     }
 
-    /// The bytes this entry costs in a migration page: key, value and the fixed per-entry overhead.
+    /// The bytes this entry costs in a migration page: key, value, the id of the version's writer and the fixed per-entry
+    /// overhead.
     public long transferBytes() {
-        return (long) key.length + valueLength + ENTRY_OVERHEAD_BYTES;
+        return (long) key.length + valueLength + version.writerLength() + ENTRY_OVERHEAD_BYTES;
     }
 
-    /// The store's per-key order against an entry: owner epoch first, then HLC version (#345 piece 1c, #1818) — the
+    /// The store's per-key order against an entry: owner epoch first, then version (#345 piece 1c, #1818, #4617) — the
     /// order of [DHTMessage.KeyValue#compareOrder]. A non-negative result means this stamp is at least as new.
     public int compareOrder(DHTMessage.KeyValue other) {
         var byEpoch = compareEpoch(other);
