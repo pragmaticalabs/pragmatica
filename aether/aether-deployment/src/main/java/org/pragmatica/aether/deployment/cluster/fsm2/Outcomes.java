@@ -41,6 +41,7 @@ import org.pragmatica.lang.Option;
 /// update (B-055); under BEST_EFFORT it merges the failure into the outcome record (B-056).
 public sealed interface Outcomes {
     String MARKED_CAUSE = "A declared slice is marked permanently failed";
+    String NOTHING_RESTORED = "rollback-restored-nothing";
 
     // -- the apply ------------------------------------------------------------------------------------------------
     /// An apply is outstanding for `artifact` when every non-registerOnly blueprint that declares it has an open apply of its
@@ -350,13 +351,15 @@ public sealed interface Outcomes {
 
         var committed = m.outcomes.get(id);
         var attempt = apply.map(DeploymentApplyValue::attemptId).or("");
+        var named = apply.flatMap(DeploymentApplyValue::previous);
+        var previous = named.flatMap(recorded -> held(m, recorded));
+        var unrestored = named.filter(_ -> previous.isEmpty()).map(recorded -> nothingRestored(id, recorded));
         var outcome = DeploymentOutcomeValue.rolledBack(failing,
-                                                        cause,
+                                                        unrestored.map(told -> cause + "; " + told).or(cause),
                                                         ctx.nowMs(),
                                                         successorVersion(committed),
                                                         attempt);
         var outcomeKey = new DeploymentOutcomeKey(id);
-        var previous = apply.flatMap(DeploymentApplyValue::previous).flatMap(recorded -> held(m, recorded));
         var newer = previous.flatMap(restored -> newerPublish(m, id, restored));
         var putBack = previous.filter(_ -> newer.isEmpty());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
@@ -375,10 +378,20 @@ public sealed interface Outcomes {
                                                                            value.blueprint().id())))
                              .or(() -> overtakerWitnesses(m, blueprint, putBack));
 
+        unrestored.onPresent(told -> ctx.warn(NOTHING_RESTORED, id.asString(), told));
         Outbox.direct(m,
                       TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 
         return m;
+    }
+
+    /// #4534: the apply named `predecessor`, and [#held] has nothing to deploy for it: its own rollback removed it. A first publish names none.
+    private static String nothingRestored(BlueprintId id, AppBlueprintValue predecessor) {
+        return id.asString()
+             + " was rolled back and nothing was restored: its predecessor " + predecessor.blueprint()
+                                                                                          .id()
+                                                                                          .asString()
+             + " was rolled back too. Publish an earlier version again.";
     }
 
     /// #4534: the previous record an apply holds only points to a version. If a rollback put another record of that version back since, the
