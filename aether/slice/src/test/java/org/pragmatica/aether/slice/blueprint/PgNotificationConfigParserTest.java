@@ -58,14 +58,14 @@ class PgNotificationConfigParserTest {
 
         /// #1455: `channels = "orders"` (a string) read as no channels and the section kept an empty list.
         @Test
-        void parse_channelsNotAnArray_isRefusedNamingKeyAndValue() {
+        void parse_channelsNotAnArray_isRefusedNamingKeyAndExpectedType() {
             PgNotificationConfigParser.parse("""
                 [pg-notifications.order-events]
                 channels = "orders_changed"
                 """)
                                       .onSuccess(configs -> org.junit.jupiter.api.Assertions.fail("must refuse, parsed " + configs))
-                                      .onFailure(cause -> assertThat(cause.message()).contains("channels")
-                                                                                     .contains("orders_changed"));
+                                      .onFailure(cause -> assertThat(cause.message()).contains("channels: expected array of strings")
+                                                                                     .doesNotContain("orders_changed"));
         }
 
         @Test
