@@ -13,6 +13,7 @@ import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
