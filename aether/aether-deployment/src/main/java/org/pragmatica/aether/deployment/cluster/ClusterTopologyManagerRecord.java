@@ -1467,7 +1467,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void recordInventoryWait(Cause cause) {
         var waits = inventoryWaitCount.incrementAndGet();
 
-        inventoryWaitRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        inventoryWaitRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         if (waits % INVENTORY_WAIT_LOG_EVERY == 1) {
             log.warn("CTM: provisioning waits for a complete inventory ({} waits so far): {}", waits, cause.message());
         }
@@ -1726,7 +1726,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private static Option<ClusterBootstrapConfig> parseConfig(String toml) {
-        return ClusterBootstrapConfigParser.parse(toml).option();
+        return ClusterBootstrapConfigParser.parseStored(toml).option();
     }
 
     /// RFC-0017 stage 5 — the instance type for a provision of `intendedRole`, resolved from the
@@ -1759,7 +1759,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// provisioning timeout), but never counted by a breaker.
     @Contract
     private void recordRefusal(String key, Cause cause) {
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         breakers.refuseUntil(key,
                              nowMs() + autoHealConfig.provisioningTimeout().millis());
     }
@@ -1818,9 +1818,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Override
     public Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
         return committedToml().fold(() -> Result.success(ProvisionContext.DEFAULT_SOURCE_NAME),
-                                    toml -> ClusterBootstrapConfigParser.parse(toml).fold(cause -> new ReplacementConfigUnparseable(cause.message()).<SourceName> result(),
-                                                                                          config -> soleSourceDeclaring(config,
-                                                                                                                        intendedRole).map(SourceProfile::name)));
+                                    toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(cause -> new ReplacementConfigUnparseable(cause.message()).<SourceName> result(),
+                                                                                                config -> soleSourceDeclaring(config,
+                                                                                                                              intendedRole).map(SourceProfile::name)));
     }
 
     private static Result<SourceProfile> soleSourceDeclaring(ClusterBootstrapConfig config, NodeRole role) {
@@ -2387,9 +2387,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// never consult user-data, so an absent render is correct there.
     private Result<Option<String>> renderReplacementUserData(ProvisionContext context, NodeRole intendedRole) {
         return committedToml().fold(() -> Result.success(Option.none()),
-                                    toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> renderFromConfig(config,
-                                                                                                                        context,
-                                                                                                                        intendedRole)));
+                                    toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> renderFromConfig(config,
+                                                                                                                              context,
+                                                                                                                              intendedRole)));
     }
 
     private Result<Option<String>> renderFromConfig(ClusterBootstrapConfig config,
@@ -2540,7 +2540,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                               nowMs(),
                                               autoHealConfig.provisioningTimeout().millis());
 
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         if (failures >= MAX_CONSECUTIVE_PROVISIONING_FAILURES) {
             log.warn("CTM v2: provisioning circuit for source {} TRIPPED after {} consecutive failures — suspending provisioning for {}ms (last: {})",
                      source,

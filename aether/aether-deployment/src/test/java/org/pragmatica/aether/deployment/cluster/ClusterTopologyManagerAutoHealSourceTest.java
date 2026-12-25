@@ -32,6 +32,7 @@ import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -128,7 +129,17 @@ class ClusterTopologyManagerAutoHealSourceTest {
     private final AtomicReference<java.util.function.Function<NodeId, Result<SourceName>>> committedSource =
         new AtomicReference<>(node -> Causes.cause("no placement for " + node.id()).result());
     private final List<String> events = new CopyOnWriteArrayList<>();
+    private final List<String> warningTexts = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Option<ClusterConfigValue>> committedConfig = new AtomicReference<>(Option.none());
+    private final AtomicReference<Option<Cause>> providerFailure = new AtomicReference<>(Option.none());
     private ClusterTopologyManager manager;
+
+    /// A provider's refusal whose log text says more than its client text.
+    private record ProviderRefused(String message, String clientMessage) implements Cause {
+        static ProviderRefused providerRefused(String message, String clientMessage) {
+            return new ProviderRefused(message, clientMessage);
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -142,15 +153,8 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                                 NodeInfo.nodeInfo(PEER_B, NodeAddress.nodeAddress("10.0.0.3", 6000).unwrap())));
         var observerRouter = quietRouter();
         var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
-        var configValue = Option.some(new ClusterConfigValue(Option.some(TWO_CLOUD_SOURCES_TOML),
-                                                             "prod-cluster",
-                                                             "1.0.0",
-                                                             List.of(new AetherValue.TopologyEntry("eu-1", "core", 3)),
-                                                             3,
-                                                             9,
-                                                             "cloud",
-                                                             1L,
-                                                             System.currentTimeMillis()));
+        var configValue = configHolding(TWO_CLOUD_SOURCES_TOML);
+        committedConfig.set(configValue);
         var kv = new KVStore<StructuredKey, Object>(quietRouter(), noSerializer(), noDeserializer());
 
         kv.process(kv.createBatch(List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(SELF, 1)),
@@ -175,10 +179,13 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                                                 AutoHealConfig.autoHealConfig(timeSpan(1).millis(), AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT).unwrap(),
                                                                 DeploymentMap.deploymentMap(),
                                                                 snapshotSource,
-                                                                () -> configValue,
+                                                                committedConfig::get,
                                                                 _ -> Promise.success(List.of()),
                                                                 () -> ClusterPhase.NORMAL);
-        manager.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warning -> events.add(warning.code().code())));
+        manager.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warning -> {
+            warningTexts.add(warning.message());
+            events.add(warning.code().code());
+        }));
         manager.activate();
     }
 
@@ -235,6 +242,73 @@ class ClusterTopologyManagerAutoHealSourceTest {
 
         assertThat(requestedSources()).as("dispatched to the source the first read named").containsExactly("eu-2");
         assertThat(outcome.unwrap()).isEqualTo(ProvisionDisposition.dispatched(timeSpan(15).minutes()));
+    }
+
+    /// The recorded failure is shown to every role by the provisioning diagnostics, so it carries the client text of the cause.
+    @Test
+    void committedConfigurationDoesNotParse_theRecordedFailureNeverQuotesIt() {
+        committedConfig.set(configHolding("[cluster]\nplanted-config-value\n"));
+
+        heal(Option.some(UNPLACED));
+
+        assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
+            .isEqualTo("The committed cluster configuration does not parse");
+    }
+
+    @Test
+    void committedConfigurationHasAWrongTypedValue_theWarningNeverQuotesIt() {
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("count = 2", "count = \"planted-config-value\"")));
+
+        heal(Option.some(UNPLACED));
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !events.isEmpty());
+        assertThat(warningTexts).hasSize(1).noneMatch(text -> text.contains("planted-config-value"));
+    }
+
+    @Test
+    void committedConfigurationHasARefusedValue_theWarningNeverQuotesIt() {
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("replacement_ceiling = \"6m\"",
+                                                                         "replacement_ceiling = \"planted-config-value\"")));
+
+        heal(Option.some(UNPLACED));
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !events.isEmpty());
+        assertThat(warningTexts).hasSize(1).noneMatch(text -> text.contains("planted-config-value"));
+    }
+
+    @Test
+    void committedConfigurationHasARefusedValue_theRecordedFailureOfAPlacedNodeNeverQuotesIt() {
+        committedSource.set(_ -> SourceName.sourceName("eu-1"));
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("replacement_ceiling = \"6m\"",
+                                                                         "replacement_ceiling = \"planted-config-value\"")));
+
+        heal(Option.some(FROM_SECOND));
+
+        assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
+            .isNotEmpty()
+            .doesNotContain("planted-config-value");
+    }
+
+    @Test
+    void providerRefusesTheReplacement_theRecordedFailureIsTheClientText() {
+        placeNode(FROM_SECOND, SECOND);
+        providerFailure.set(Option.some(ProviderRefused.providerRefused("refused: planted-config-value", "refused by the provider")));
+
+        heal(Option.some(FROM_SECOND));
+
+        assertThat(requests).as("the provider was asked").isNotEmpty();
+        assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
+            .contains("refused by the provider")
+            .doesNotContain("planted-config-value");
+    }
+
+    @Test
+    void committedConfigurationHasAWrongTypedValue_theReplacementReasonNeverQuotesIt() {
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("count = 2", "count = \"planted-config-value\"")));
+
+        assertThat(manager.sourceOfSourcelessNode(NodeRole.CORE).fold(Cause::message, _ -> "<resolved>"))
+            .contains("does not parse")
+            .doesNotContain("planted-config-value");
     }
 
     /// Several sources declare the role and the departed node has no committed source: any pick would be a guess at which provider to bill, so
@@ -332,6 +406,18 @@ class ClusterTopologyManagerAutoHealSourceTest {
         assertThat(defaults.committedSourceOf(FROM_SECOND).isEmpty()).isTrue();
     }
 
+    private static Option<ClusterConfigValue> configHolding(String toml) {
+        return Option.some(new ClusterConfigValue(Option.some(toml),
+                                                  "prod-cluster",
+                                                  "1.0.0",
+                                                  List.of(new AetherValue.TopologyEntry("eu-1", "core", 3)),
+                                                  3,
+                                                  9,
+                                                  "cloud",
+                                                  1L,
+                                                  System.currentTimeMillis()));
+    }
+
     private Result<ProvisionDisposition> heal(Option<NodeId> failedPeer) {
         return manager.provisionReplacement(NodeId.randomNodeId(), failedPeer, MEMBERS, NodeRole.CORE).await();
     }
@@ -352,6 +438,10 @@ class ClusterTopologyManagerAutoHealSourceTest {
             public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
                 requests.add(request);
 
+                return providerFailure.get().map(Cause::<InstanceInfo>promise).or(() -> created(request));
+            }
+
+            private Promise<InstanceInfo> created(ProvisionRequest request) {
                 return Promise.success(new InstanceInfo(InstanceId.instanceId("native-" + requests.size()).unwrap(),
                                                         InstanceStatus.RUNNING,
                                                         List.of("127.0.0.1"),

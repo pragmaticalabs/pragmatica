@@ -715,8 +715,8 @@ public sealed interface ManagementApiResponses {
     /// needs before scaling a multi-source cluster.
     record TopologyEntryInfo(String sourceName, String role, int count) {}
 
-    record ClusterConfigResponse(String tomlContent,
-                                 String clusterName,
+    /// The summary of the stored configuration, for every role. The text is in [ClusterConfigTextResponse] only.
+    record ClusterConfigResponse(String clusterName,
                                  String version,
                                  int coreCount,
                                  List<TopologyEntryInfo> desiredTopology,
@@ -725,6 +725,18 @@ public sealed interface ManagementApiResponses {
                                  String deploymentType,
                                  long configVersion,
                                  long updatedAt) {}
+
+    /// The stored configuration text with its summary, for `aether cluster export`. ADMIN only.
+    record ClusterConfigTextResponse(String tomlContent,
+                                     String clusterName,
+                                     String version,
+                                     int coreCount,
+                                     List<TopologyEntryInfo> desiredTopology,
+                                     int coreMin,
+                                     int coreMax,
+                                     String deploymentType,
+                                     long configVersion,
+                                     long updatedAt) {}
 
     record LoadBalancerStatusInfo(String type, String nodeId, String appEndpoint, String mgmtEndpoint) {}
 
