@@ -10,8 +10,11 @@ import java.util.stream.IntStream;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.testing.RequiresDocker;
 
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -26,6 +29,7 @@ import static org.assertj.core.api.Assertions.fail;
 @RequiresDocker
 class KafkaBridgeBrokerTest {
     private static final String IMAGE = "apache/kafka:4.1.0";
+    private static final int RECORDS_PER_PARTITION = 50;
     private static KafkaContainer broker;
     private static KafkaConfig config;
 
@@ -99,23 +103,59 @@ class KafkaBridgeBrokerTest {
         return all;
     }
 
+    /// Sends one partition's records while the broker cannot answer, and lets it answer only when several of their batches
+    /// are in flight. Without that the order across batches was not tested, and the test says so.
+    private static void sendWithBatchesInFlight(Producer<byte[], byte[]> kafka,
+                                                KafkaProducerClient producer,
+                                                String topic,
+                                                int partition) {
+        try {
+            broker.getDockerClient().pauseContainerCmd(broker.getContainerId()).exec();
+            var sends = IntStream.range(0, RECORDS_PER_PARTITION)
+                                 .mapToObj(i -> producer.send(record(topic, partition, "p" + partition + "-" + i)))
+                                 .toList();
+
+            // One of the requests in flight may be a metadata request, so three of them mean at least two batches.
+            PollUntil.pollUntil(() -> requestsInFlight(kafka), count -> count >= 3, Duration.ofSeconds(10))
+                     .assertMet("order not tested: fewer than two batches of partition " + partition + " in flight");
+            unpauseIfPaused();
+            assertAllSent(sends);
+        } finally {
+            unpauseIfPaused();
+        }
+    }
+
+    private static int requestsInFlight(Producer<byte[], byte[]> kafka) {
+        return kafka.metrics()
+                    .entrySet()
+                    .stream()
+                    .filter(metric -> metric.getKey().group().equals("producer-metrics"))
+                    .filter(metric -> metric.getKey().name().equals("requests-in-flight"))
+                    .mapToInt(metric -> ((Number) metric.getValue().metricValue()).intValue())
+                    .sum();
+    }
+
     @Test
     void produceThenFetch_preservesPerPartitionOrder() {
         var topic = newTopic(3);
-        var producer = KafkaProducerClient.kafkaProducerClient(config).unwrap();
-        var sends = new ArrayList<Promise<SendReceipt>>();
+        // No batching, so every record is a batch of its own and a partition has as many batches in flight as the client allows.
+        var properties = config.producerProperties();
+
+        properties.put("batch.size", 0);
+        var kafka = new KafkaProducer<byte[], byte[]>(properties);
+        var producer = KafkaProducerClient.kafkaProducerClient(kafka, config);
+
         // One awaited record per partition first. On a partition that was just created, the broker can reject the first of
         // several batches in flight while its leader is not ready and accept a later one; the retry of the rejected batch
         // is then out of order until the delivery timeout (KAFKA-15591; the producer's javadoc names the limit).
+        assertAllSent(IntStream.range(0, 3)
+                               .mapToObj(p -> settled(producer.send(record(topic, p, "warm-" + p))))
+                               .toList());
+        // One partition at a time against a paused broker: every produce request in flight then holds a batch of it.
         for (var p = 0; p < 3; p++) {
-            assertThat(producer.send(record(topic, p, "warm-" + p)).await().isSuccess()).isTrue();
+            sendWithBatchesInFlight(kafka, producer, topic, p);
         }
 
-        for (var i = 0; i < 30; i++) {
-            sends.add(producer.send(record(topic, i % 3, "p" + (i % 3) + "-" + i)));
-        }
-
-        assertAllSent(sends);
         var partitions = List.of(Partition.partition(topic, 0).unwrap(),
                                  Partition.partition(topic, 1).unwrap(),
                                  Partition.partition(topic, 2).unwrap());
@@ -123,9 +163,9 @@ class KafkaBridgeBrokerTest {
 
         consumer.assign(partitions).await();
         consumer.seekToBeginning(partitions).await();
-        var fetched = pollUntil(consumer, 33);
+        var fetched = pollUntil(consumer, 3 + 3 * RECORDS_PER_PARTITION);
 
-        assertThat(fetched).hasSize(33);
+        assertThat(fetched).hasSize(3 + 3 * RECORDS_PER_PARTITION);
         for (var p = 0; p < 3; p++) {
             var partition = p;
             var values = fetched.stream()
@@ -136,7 +176,7 @@ class KafkaBridgeBrokerTest {
             var expected = new ArrayList<String>();
 
             expected.add("warm-" + partition);
-            for (var i = partition; i < 30; i += 3) {
+            for (var i = 0; i < RECORDS_PER_PARTITION; i++) {
                 expected.add("p" + partition + "-" + i);
             }
 

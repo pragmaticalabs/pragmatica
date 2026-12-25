@@ -68,7 +68,7 @@ See [TLS Certificate Management](../operators/tls-certificates.md) for the renew
 
 **What to do.** Create the topic beforehand, and await one send per partition before sending more.
 
-**Why.** The broker decides this. It was measured on Apache Kafka 4.1.0 and 4.4.0 brokers. Kafka lists a change for 4.5.0 ([KAFKA-15591](https://issues.apache.org/jira/browse/KAFKA-15591)), which has not been tested here.
+**Why.** The broker decides this. It was measured on single brokers of Apache Kafka 4.1.0 and 4.4.0. Kafka lists a change for 4.5.0 ([KAFKA-15591](https://issues.apache.org/jira/browse/KAFKA-15591)), which has not been tested here.
 
 ## State transfer is bounded by the transport frame (32 MiB)
 
