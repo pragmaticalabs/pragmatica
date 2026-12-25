@@ -36,13 +36,6 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 class ClusterFsmFailedStepLatchTest {
     /// Lane L7h: the leader heartbeat timer (1 s) is a step of its own; this test's controls count steps and injected failures under the
     /// manual clock, so its heartbeat interval lies far beyond every advance it makes.
-    /// The waits here look as late as they did before the module's waits looked at once. NOT awaited by [ClusterRig#settle()], and relied on
-    /// by these tests: the outcome of each answered submission has been delivered and stepped, so the planted fault has fired before the
-    /// clock is moved.
-    private static ClusterRig rig() {
-        return new ClusterRig().lookingLate(Duration.ofMillis(100));
-    }
-
     private static final Timing QUIET_HEARTBEAT = Timing.DEFAULT.withHeartbeatInterval(3_600_000L);
 
     private static final String PASSES = "aether_deployment_fsm_reconcile_passes_total";
@@ -55,6 +48,13 @@ class ClusterFsmFailedStepLatchTest {
         return batch.stream()
                     .anyMatch(command -> command instanceof KVCommand.LeaderTransaction<?, ?> tx
                                          && tx.mutations().stream().anyMatch(mutation -> mutation.key() instanceof AetherKey.SliceDesiredKey));
+    }
+
+    /// The waits here look as late as they did before the module's waits looked at once. NOT awaited by [ClusterRig#settle()], and relied on
+    /// by these tests: the outcome of each answered submission has been delivered and stepped, so the planted fault has fired before the
+    /// clock is moved.
+    private static ClusterRig rig() {
+        return new ClusterRig().lookingLate(Duration.ofMillis(100));
     }
 
     private static long goalBatches(ClusterRig rig) {
