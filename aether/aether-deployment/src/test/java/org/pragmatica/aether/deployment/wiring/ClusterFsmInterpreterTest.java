@@ -8,6 +8,7 @@ import java.lang.reflect.RecordComponent;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.Level;
@@ -491,9 +492,17 @@ class ClusterFsmInterpreterTest {
             }
         }
 
-        /// Whether `batch` holds an ADMITTED write of core-2's record.
-        private static boolean admitsCore2(List<KVCommand<AetherKey>> batch) {
-            return admissionsOfCore2(batch) > 0;
+        /// Commits `batch` as the engine would, except one that admits core-2: that one is counted and never answered.
+        private static Promise<List<Object>> withholdAdmission(ClusterRig rig,
+                                                               AtomicLong admissions,
+                                                               List<KVCommand<AetherKey>> batch) {
+            var admitted = admissionsOfCore2(batch);
+
+            admissions.addAndGet(admitted);
+
+            return admitted > 0
+                   ? Promise.promise()
+                   : Promise.success(rig.applier.commit(batch));
         }
 
         /// The ADMITTED writes of core-2's record in `batch`: two that leave in one batch count twice.
@@ -524,8 +533,9 @@ class ClusterFsmInterpreterTest {
                 rig.departed(ClusterRig.CORE_2, new AetherValue.ProcessIncarnation(1L, 0x0AL));
                 rig.supplied = listing(Set.of(SELF, ClusterRig.CORE_2));
                 rig.activate();
+                var admissions = new AtomicLong();
                 // The admission leaves for the engine and is never answered.
-                rig.cluster.script = batch -> admitsCore2(batch) ? Promise.promise() : Promise.success(rig.applier.commit(batch));
+                rig.cluster.script = batch -> withholdAdmission(rig, admissions, batch);
                 var flushes = rig.countOf("Flush");
 
                 rig.holdConsumerAt("Flush");
@@ -534,16 +544,15 @@ class ClusterFsmInterpreterTest {
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the first answer").isTrue();
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the repeat, queued behind it").isTrue();
                 rig.release();
-                // The first answer's step queues the Flush that submits the admission: a barrier delivered once both answers are stepped is
-                // behind that Flush, and one delivered earlier can overtake it.
-                rig.awaitThat(() -> rig.countOf("CoreAnswered") == 2);
+                // The first answer's step queues the Flush that submits the admission, so a barrier delivered before that step is ahead of the
+                // Flush and `settle` alone can return before the write has left. Wait for the write, then settle for a second one.
+                rig.awaitThat(() -> admissions.get() > 0);
                 rig.settle();
                 assertThat(rig.countOf("CoreAnswered")).as("control: both answers were stepped").isEqualTo(2);
                 assertThat(model(rig).record(ClusterRig.CORE_2).map(AetherValue.NodeDepartureValue::state)).as("control: the admission is still in flight")
                                                                                                              .isEqualTo(Option.some(AetherValue.DepartureState.DEPARTED));
 
-                assertThat(rig.cluster.applied.stream().mapToLong(CoreAnswers::admissionsOfCore2).sum()).as("one ADMITTED write for both answers")
-                                                                                                       .isOne();
+                assertThat(admissions.get()).as("one ADMITTED write for both answers").isOne();
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the next pong: the write already joined the core").isFalse();
             }
         }
