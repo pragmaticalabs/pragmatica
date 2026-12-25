@@ -232,7 +232,7 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
                                                                                       lift));
     }
 
-    // A string or byte array read of SQL NULL yields an empty value, so a required part is read as an object, which fails.
+    // A required string or byte array part is read as an object, which fails on SQL NULL.
     private static JavaTypeAccessor.AccessorInfo requiredAccessor(String columnType) {
         var accessor = JavaTypeAccessor.forField(columnType);
 

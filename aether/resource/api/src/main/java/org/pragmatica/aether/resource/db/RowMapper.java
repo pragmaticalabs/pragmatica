@@ -11,6 +11,7 @@ import org.pragmatica.lang.Result;
 public interface RowMapper<T> {
     Result<T> map(RowAccessor row);
 
+    /// Every read but [RowAccessor#getOptional] fails on SQL NULL, including a `String` or `byte[]` read.
     interface RowAccessor {
         Result<String> getString(String column);
         Result<Integer> getInt(String column);

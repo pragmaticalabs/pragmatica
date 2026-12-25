@@ -29,11 +29,7 @@ final class JdbcRowAccessor implements RowAccessor {
     @Override
     public Result<String> getString(String column) {
         try {
-            var value = rs.getString(column);
-
-            return rs.wasNull()
-                   ? Result.success("")
-                   : Result.success(option(value).or(""));
+            return option(rs.getString(column)).toResult(nullValue("getString(" + column + ")"));
         } catch (SQLException e) {
             return DatabaseConnectorError.queryFailed("getString(" + column + ")", e).result();
         }
@@ -94,11 +90,7 @@ final class JdbcRowAccessor implements RowAccessor {
     @Override
     public Result<byte[]> getBytes(String column) {
         try {
-            var value = rs.getBytes(column);
-
-            return rs.wasNull()
-                   ? Result.success(new byte[0])
-                   : Result.success(option(value).or(new byte[0]));
+            return option(rs.getBytes(column)).toResult(nullValue("getBytes(" + column + ")"));
         } catch (SQLException e) {
             return DatabaseConnectorError.queryFailed("getBytes(" + column + ")", e).result();
         }
