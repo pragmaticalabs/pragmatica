@@ -39,6 +39,7 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.SwimSuspe
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.SwimUnknown;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.UpHysteresisMet;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -156,6 +157,10 @@ public final class MembershipFsm {
     /// needs to be confirmed" is the same epistemic budget. AetherNode wires the live configured
     /// value through the dedicated overload.
     private static final TimeSpan DEFAULT_DEPARTURE_TIMEOUT = MembershipConfig.membershipConfig().splitTimeout();
+    /// Default drain grace: how long a node that received the DRAIN may still answer and push before its grace deadline
+    /// halts it ([`DrainProcedure#DEFAULT_DRAIN_TIMEOUT`], the grace every node drains with). An acknowledged drain is
+    /// not expired before it has passed, see [`#drainGrace`].
+    private static final TimeSpan DEFAULT_DRAIN_GRACE = DrainProcedure.DEFAULT_DRAIN_TIMEOUT;
     /// Default join-grace window (M10, cluster-topology-overhaul Wave 7): a tracked member that
     /// NEVER reaches MEMBER within this window of its first observation is reaped OBSERVED→DEAD
     /// via [`JoinGraceExpiredNeverHealthy`] (never silently counted, never a permanent ghost in
@@ -334,6 +339,10 @@ public final class MembershipFsm {
     /// re-checks the state under the per-member monitor before terminalizing (the
     /// `cancel(false)`-cannot-stop-a-running-task race, same discipline as the eviction backstop).
     private final TimeSpan departureTimeout;
+    /// The drain grace of the draining node (#4457). From the first acknowledgement of a drain its DEPARTING timeout lasts
+    /// this grace plus [`#departureTimeout`]: until the grace has passed the node may still answer and push, so the
+    /// timer must not declare it dead, which would also let the leader command the next queued drain.
+    private final TimeSpan drainGrace;
     /// Join-grace window (M10, Wave 7) — see [`#DEFAULT_JOIN_GRACE`]. Armed on tracking creation
     /// and re-armed on a fenced rejoin (DEAD→OBSERVED); cancelled on promotion to MEMBER and on
     /// death. A firing timer dispatches [`JoinGraceExpiredNeverHealthy`], which the state table
@@ -348,12 +357,14 @@ public final class MembershipFsm {
                           long suspectHintTtlMs,
                           TimeSpan evictionBackstop,
                           TimeSpan departureTimeout,
+                          TimeSpan drainGrace,
                           TimeSpan joinGrace) {
         this.observer = observer;
         this.wallClockMs = wallClockMs;
         this.suspectHintTtlMs = suspectHintTtlMs;
         this.evictionBackstop = evictionBackstop;
         this.departureTimeout = departureTimeout;
+        this.drainGrace = drainGrace;
         this.joinGrace = joinGrace;
     }
 
@@ -372,6 +383,7 @@ public final class MembershipFsm {
                                  Long.MAX_VALUE,
                                  DEFAULT_EVICTION_BACKSTOP,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
@@ -384,6 +396,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  DEFAULT_EVICTION_BACKSTOP,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
@@ -401,6 +414,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  evictionBackstop,
                                  departureTimeout,
+                                 DEFAULT_DRAIN_GRACE,
                                  joinGrace);
     }
 
@@ -417,6 +431,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  DEFAULT_EVICTION_BACKSTOP,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
@@ -432,19 +447,43 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  evictionBackstop,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
-    /// Deepest factory (Wave 7): everything explicit, including the DEPARTING-timeout and
-    /// join-grace windows — lets the deterministic FSM-simulation tests drive the H2/M10 timers
-    /// with near-zero windows.
+    /// Factory with explicit DEPARTING-timeout and join-grace windows (Wave 7) and the default drain grace — lets the
+    /// deterministic FSM-simulation tests drive the H2/M10 timers with near-zero windows.
     public static MembershipFsm membershipFsm(FsmObserver<MembershipState, MembershipEvent> observer,
                                               LongSupplier wallClockMs,
                                               long suspectHintTtlMs,
                                               TimeSpan evictionBackstop,
                                               TimeSpan departureTimeout,
                                               TimeSpan joinGrace) {
-        return new MembershipFsm(observer, wallClockMs, suspectHintTtlMs, evictionBackstop, departureTimeout, joinGrace);
+        return membershipFsm(observer,
+                             wallClockMs,
+                             suspectHintTtlMs,
+                             evictionBackstop,
+                             departureTimeout,
+                             DEFAULT_DRAIN_GRACE,
+                             joinGrace);
+    }
+
+    /// Deepest factory: everything explicit, including the drain grace that an acknowledged drain adds to its DEPARTING
+    /// timeout (#4457).
+    public static MembershipFsm membershipFsm(FsmObserver<MembershipState, MembershipEvent> observer,
+                                              LongSupplier wallClockMs,
+                                              long suspectHintTtlMs,
+                                              TimeSpan evictionBackstop,
+                                              TimeSpan departureTimeout,
+                                              TimeSpan drainGrace,
+                                              TimeSpan joinGrace) {
+        return new MembershipFsm(observer,
+                                 wallClockMs,
+                                 suspectHintTtlMs,
+                                 evictionBackstop,
+                                 departureTimeout,
+                                 drainGrace,
+                                 joinGrace);
     }
 
     /// Register the confirmed-departure listener invoked ONCE per fresh edge into DEAD — at the
@@ -867,9 +906,10 @@ public final class MembershipFsm {
     /// (#1054). LATCHED for the member's current drain episode ([`MemberTracking#drainAcknowledged`]): a drainee
     /// that acknowledged and then halted stops ponging, and the leader's readiness sweep forgets it within
     /// `pingInterval × 3` — long before the DEPARTING timeout — so the acknowledgement cannot be a live read at
-    /// expiry. An acknowledged drain terminalizes at expiry; only a never-acknowledged drain with no death evidence
-    /// is withdrawn. Never creates tracking for an id this FSM has not observed: a pong alone is not membership
-    /// evidence. Idempotent — production calls it on every `DRAINING` pong.
+    /// expiry. The FIRST acknowledgement of the episode also moves the expiry to the drain grace plus the DEPARTING timeout,
+    /// counted from now (#4457); a repeated one moves nothing. An acknowledged drain terminalizes at expiry; only a
+    /// never-acknowledged drain with no death evidence is withdrawn. Never creates tracking for an id this FSM has
+    /// not observed: a pong alone is not membership evidence. Idempotent — production calls it on every `DRAINING` pong.
     @Contract
     public void onDrainAcknowledged(NodeId id) {
         Option.option(members.get(id)).onPresent(tracking -> tracking.inTransition(tracking::latchDrainAcknowledgement));
@@ -1702,6 +1742,7 @@ public final class MembershipFsm {
                                           this::reachabilityLatchedEdge,
                                           wallClockMs,
                                           departureTimeout,
+                                          drainGrace.plus(departureTimeout),
                                           joinGrace,
                                           node -> joinGraceReapEligibility.test(node),
                                           () -> onePlaneWorkerEviction,
@@ -1866,7 +1907,8 @@ public final class MembershipFsm {
         /// each drain episode starts unacknowledged and an acknowledgement observed before the drain can never
         /// pre-arm it. A newer incarnation cannot carry a latch forward either: in DEPARTING the only
         /// newer-incarnation edge is the `SwimHealthy` recovery to MEMBER, which ends the episode, so the next drain
-        /// re-enters DEPARTING and resets. Read only by [`#isWithdrawableDrain`]. Mutated only under this monitor.
+        /// re-enters DEPARTING and resets. Read by [`#isWithdrawableDrain`] and by the latch itself, which moves the
+        /// expiry only on the first acknowledgement. Mutated only under this monitor.
         private boolean drainAcknowledged = false;
         /// Transport-connectivity flag for the join-grace reaper gate (gate RCA fix,
         /// 2026-06-11): flipped by the [`PeerConnected`] / [`PeerDisconnected`] events already
@@ -1907,11 +1949,15 @@ public final class MembershipFsm {
         /// ([`#dispatch`]).
         private Option<ScheduledFuture<?>> evictionBackstopHandle = Option.none();
         /// Pending DEPARTING timeout (H2, Wave 7). `Some(future)` while the member is in DEPARTING;
-        /// armed on the fresh edge INTO `Departing`, cancelled on any edge OUT of it (recovery or
+        /// armed on the fresh edge INTO `Departing`, re-armed once by the drain's first acknowledgement
+        /// ([`#latchDrainAcknowledgement`]), cancelled on any edge OUT of it (recovery or
         /// death via another path). The firing task re-checks the state under this monitor
         /// ([`#terminalizeIfStillDeparting`]) so a recovery racing the fired-but-not-yet-run task
         /// can never be killed. Mutated only under the per-member monitor.
         private Option<ScheduledFuture<?>> departureTimeoutHandle = Option.none();
+        /// Number of the latest DEPARTING-timeout arming; a fired task of an earlier arming is void
+        /// ([`#expireDeparture`]). Mutated only under the per-member monitor.
+        private long departureArming = 0;
         /// Pending join-grace reaper (M10, Wave 7). Armed on tracking creation and on a fenced
         /// rejoin (DEAD→OBSERVED edge); cancelled on promotion to MEMBER and on death. The firing
         /// task dispatches [`JoinGraceExpiredNeverHealthy`], a state-table no-op everywhere but
@@ -1923,6 +1969,9 @@ public final class MembershipFsm {
         /// DEPARTING timeout window — the manager's [`MembershipFsm#departureTimeout`], captured at
         /// construction. Final → monitor-free read.
         private final TimeSpan departureTimeout;
+        /// DEPARTING timeout window of an acknowledged drain, counted from its first acknowledgement: the manager's
+        /// [`MembershipFsm#drainGrace`] plus [`#departureTimeout`]. Final → monitor-free read.
+        private final TimeSpan acknowledgedDepartureTimeout;
         /// Join-grace window — the manager's [`MembershipFsm#joinGrace`], captured at construction.
         /// Final → monitor-free read.
         private final TimeSpan joinGrace;
@@ -1944,6 +1993,7 @@ public final class MembershipFsm {
                                Consumer<NodeId> onReachabilityLatched,
                                LongSupplier wallClockMs,
                                TimeSpan departureTimeout,
+                               TimeSpan acknowledgedDepartureTimeout,
                                TimeSpan joinGrace,
                                Predicate<NodeId> joinGraceReapEligibility,
                                BooleanSupplier onePlaneEviction,
@@ -1964,6 +2014,7 @@ public final class MembershipFsm {
             this.onReachabilityLatched = onReachabilityLatched;
             this.wallClockMs = wallClockMs;
             this.departureTimeout = departureTimeout;
+            this.acknowledgedDepartureTimeout = acknowledgedDepartureTimeout;
             this.joinGrace = joinGrace;
             this.joinGraceReapEligibility = joinGraceReapEligibility;
         }
@@ -2184,7 +2235,7 @@ public final class MembershipFsm {
         private synchronized void enteredDeparting(MembershipEvent triggeringEvent, List<Runnable> emissions) {
             drainInitiated = triggeringEvent instanceof DrainRequested;
             drainAcknowledged = false;
-            armDepartureTimeout();
+            armDepartureTimeout(departureTimeout);
             emissions.add(() -> onEnteredDeparting.accept(id, triggeringEvent));
         }
 
@@ -2466,17 +2517,33 @@ public final class MembershipFsm {
             evictionBackstopHandle = Option.none();
         }
 
-        /// Arm the DEPARTING timeout (H2, Wave 7): after [`#departureTimeout`] of remaining in
+        /// Arm the DEPARTING timeout (H2, Wave 7): after `window` of remaining in
         /// DEPARTING the member terminalizes to DEAD via a delayed `Stopped` — a drainer that went
         /// silent must not wedge in DEPARTING forever (the pre-Wave-7 inescapable trap). Replaces
-        /// any stale handle defensively; armed only from the fresh-edge-into-DEPARTING branch of
-        /// [`#dispatch`], so no double-arm occurs in practice.
-        private synchronized void armDepartureTimeout() {
+        /// the handle of an earlier arming. Armed from the fresh-edge-into-DEPARTING branch of [`#dispatch`] with
+        /// [`#departureTimeout`], and once more by the first acknowledgement of a drain with
+        /// [`#acknowledgedDepartureTimeout`].
+        private synchronized void armDepartureTimeout(TimeSpan window) {
             cancelDepartureTimeout();
             if (!retired) {
-                departureTimeoutHandle = Option.some(SharedScheduler.schedule(this::terminalizeIfStillDeparting,
-                                                                              departureTimeout));
+                var arming = ++departureArming;
+
+                departureTimeoutHandle = Option.some(SharedScheduler.schedule(() -> expireDeparture(arming), window));
             }
+        }
+
+        /// The DEPARTING timeout of `arming` fired. A task that was already waiting for the transition guard when the
+        /// acknowledgement re-armed the timeout cannot be cancelled; its arming is no longer the latest, so it does nothing.
+        private void expireDeparture(long arming) {
+            synchronized (transitionGuard) {
+                if (isLatestDepartureArming(arming)) {
+                    terminalizeIfStillDeparting();
+                }
+            }
+        }
+
+        private synchronized boolean isLatestDepartureArming(long arming) {
+            return arming == departureArming;
         }
 
         /// Cancel the pending DEPARTING timeout if armed, and clear the handle. Idempotent; called
@@ -2501,7 +2568,8 @@ public final class MembershipFsm {
         /// `DrainUnacknowledged` instead, which withdraws the member to MEMBER: no DEAD edge, no REMOVED
         /// delta, so no `NodeRemoved` and no container reap. An ACKNOWLEDGED drain terminalizes here
         /// whether or not the target still pongs: the acknowledgement is latched, never re-read, so a
-        /// drainee that halted after acknowledging still dies at expiry. A drain delivered after a
+        /// drainee that halted after acknowledging still dies at expiry, which its first acknowledgement moved past
+        /// the end of its drain grace (#4457). A drain delivered after a
         /// withdrawal still ends in exactly one death, through SWIM's FAULTY edge.
         private void terminalizeIfStillDeparting() {
             synchronized (transitionGuard) {
@@ -2526,9 +2594,21 @@ public final class MembershipFsm {
         /// holds the transition guard, so a latch cannot land between a firing expiry's read of
         /// [`#isWithdrawableDrain`] and its dispatch. Harmless outside a drain-initiated DEPARTING: the flag is
         /// read only there, and every entry into DEPARTING clears it.
+        ///
+        /// The first acknowledgement of a drain-initiated DEPARTING also re-arms the timeout (#4457): the node drains from
+        /// now for at most its grace and may answer and push until then, so the expiry is the grace plus
+        /// [`#departureTimeout`] from now. The node repeats the acknowledgement on every pong; a repeated one leaves the
+        /// timeout alone, or a node that never halts would never expire.
         @Contract
         private synchronized void latchDrainAcknowledgement() {
+            if (drainAcknowledged) {
+                return;
+            }
+
             drainAcknowledged = true;
+            if (drainInitiated && isDeparting()) {
+                armDepartureTimeout(acknowledgedDepartureTimeout);
+            }
         }
 
         /// The withdrawal predicate (#1054), all reads under ONE monitor acquisition: this DEPARTING

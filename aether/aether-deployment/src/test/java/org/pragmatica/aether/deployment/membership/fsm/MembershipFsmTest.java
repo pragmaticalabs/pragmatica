@@ -190,6 +190,9 @@ class MembershipFsmTest {
     class DepartingTimeoutH2 {
         /// Short enough to fire promptly within the awaitility ceiling.
         private static final TimeSpan FIRING_TIMEOUT = TimeSpan.timeSpan(80).millis();
+        /// The grace an acknowledged drain adds to its timeout, short for the same reason; its timing is pinned by
+        /// `MembershipFsmAcknowledgedDrainTest`.
+        private static final TimeSpan FIRING_DRAIN_GRACE = TimeSpan.timeSpan(80).millis();
         /// Long enough that it CANNOT fire during a synchronous assertion.
         private static final TimeSpan LONG_TIMEOUT = TimeSpan.timeSpan(30).seconds();
 
@@ -199,6 +202,7 @@ class MembershipFsmTest {
                                                NO_HINT_DECAY,
                                                SHORT_BACKSTOP,
                                                departureTimeout,
+                                               FIRING_DRAIN_GRACE,
                                                LONG_TIMEOUT);
         }
 
