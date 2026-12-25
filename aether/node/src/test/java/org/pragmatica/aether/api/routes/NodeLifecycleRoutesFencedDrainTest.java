@@ -423,11 +423,17 @@ class NodeLifecycleRoutesFencedDrainTest {
     // ---- A3: the floor's warnings belong to an accepted request ----
 
     /// Every warning raised so far has been handed off: a marker sent through the same FIFO sink has arrived behind them.
+    /// The list is read no earlier than 100 ms after the marker left: the marker can overtake a warning raised from a commit
+    /// continuation (#4247), and a row asserting that nothing was raised would pass before the warning arrived.
     private List<OperatorWarningCode> warningCodesAfterFlush() {
         var marker = OperatorWarning.operatorWarning(OperatorWarningCode.DEPLOY_WARNING, "flush-" + flushes.incrementAndGet(), "flush");
 
         warningSink.accept(marker);
-        await().alias("the flush marker warning").atMost(OBSERVED).until(() -> warnings.contains(marker));
+        await().alias("the flush marker warning")
+               .atMost(OBSERVED)
+               .pollDelay(Duration.ofMillis(100))
+               .pollInterval(Duration.ofMillis(100))
+               .until(() -> warnings.contains(marker));
 
         return warnings.stream().map(OperatorWarning::code).toList();
     }
