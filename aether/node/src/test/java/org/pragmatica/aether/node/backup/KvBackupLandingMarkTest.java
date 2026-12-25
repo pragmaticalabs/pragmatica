@@ -470,7 +470,12 @@ class KvBackupLandingMarkTest {
                                  ++slot);
     }
 
+    /// Metadata is created without a start: the first start of the term is a step of its own.
     private void commitMeta(int partition, PartitionMetaValue value) {
+        if (kvStore.get(metaKey(partition)).isEmpty()) {
+            transact(metaKey(partition), Option.some(unstarted(value)));
+        }
+
         transact(metaKey(partition), Option.some(value));
         assertThat(kvStore.get(metaKey(partition))).as("the applier admitted the metadata")
                   .isEqualTo(Option.some(value));
@@ -492,6 +497,18 @@ class KvBackupLandingMarkTest {
                                                                       List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
                                                                                                                              kvStore.get(key),
                                                                                                                              replacement))));
+    }
+
+    private static PartitionMetaValue unstarted(PartitionMetaValue value) {
+        return PartitionMetaValue.partitionMetaValue(value.owner(),
+                                                     value.activeOwner(),
+                                                     value.epoch(),
+                                                     value.isr(),
+                                                     value.replicas(),
+                                                     List.of(),
+                                                     value.pendingFence(),
+                                                     value.cf(),
+                                                     value.revision() - 1);
     }
 
     private static PartitionMetaValue started(long term, long revision) {
