@@ -541,7 +541,10 @@ class BlueprintServiceInstance implements BlueprintService {
 
     @Override
     public Promise<AbortResult> abort(BlueprintId id, String attempt) {
-        return Causes.cause("abort is not written yet").promise();
+        return BlueprintAbort.abort(cluster, store, id, attempt).onFailure(cause -> log.warn("Failed to abort deployment {} of blueprint {}: {}",
+                                                                                             attempt,
+                                                                                             id.asString(),
+                                                                                             cause.message()));
     }
 
     @Override
