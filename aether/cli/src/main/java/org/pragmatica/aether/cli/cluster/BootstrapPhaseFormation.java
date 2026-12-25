@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapError;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -96,7 +97,7 @@ sealed interface BootstrapPhaseFormation {
 
     @Contract
     private static void persistApiKeyFile(ClusterName clusterName, String apiKey) {
-        var keyFile = Path.of(System.getProperty("user.home"), ".aether", "clusters", clusterName.value(), "api-key");
+        var keyFile = CliEnvironment.underHome(".aether", "clusters", clusterName.value(), "api-key");
         // #287: the persisted admin api-key file must be owner-only (0600). Replaces the deprecated
         // File.setReadable/setWritable dance with POSIX permissions via SecureFiles.
         ensureParentDir(keyFile).flatMap(_ -> SecureFiles.writeSecure(keyFile, apiKey))

@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -17,21 +18,30 @@ import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 
+import org.pragmatica.aether.cli.cluster.ClusterHttpClient;
+import org.pragmatica.lang.Option;
 import org.pragmatica.portbind.HeldPort;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -48,6 +58,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 ///
 /// `AetherCliEndpointPrecedenceTest` cannot see this: it exports the context's env var into the child,
 /// which a fresh shell after bootstrap never has.
+///
+/// Most runs are in-process ([InProcessCli]). Real processes: `status_emptyKeyFile_stopsBeforeAnyRequest` (error exit
+/// code), `status_afterBootstrap_...` (success exit code, `user.home`), `replLineApiKey_isNotCarriedToTheNextLine`
+/// (redirected stdin) and `replSession_endOfInput_...` (end of input).
+@Isolated("swaps System.in, System.out and System.err")
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AetherCliPostBootstrapKeyTest {
     private static final String BOOTSTRAP_KEY = "bootstrap-generated-key-2133";
     private static final String OTHER_KEY = "key-of-the-other-cluster";
@@ -107,6 +123,11 @@ class AetherCliPostBootstrapKeyTest {
 
     private record CliRun(int exit, String output) {}
 
+    private static final List<String> CLEARED_VARIABLES = List.of("AETHER_API_KEY",
+                                                                  "AETHER_ENDPOINT",
+                                                                  "HCLOUD_TOKEN",
+                                                                  "AETHER_FRESH_API_KEY");
+
     private CliRun runCli(String... args) throws IOException, InterruptedException {
         return runCliWithContextEnv(null, args);
     }
@@ -117,6 +138,23 @@ class AetherCliPostBootstrapKeyTest {
     }
 
     private CliRun runCliWithInput(java.io.File input, String contextEnvKey, String... args) throws IOException, InterruptedException {
+        var variables = new HashMap<>(System.getenv());
+
+        CLEARED_VARIABLES.forEach(variables::remove);
+        if (contextEnvKey != null) {
+            variables.put("AETHER_FRESH_API_KEY", contextEnvKey);
+        }
+
+        var outcome = InProcessCli.run(home,
+                                       variables,
+                                       Option.some(input.toPath()),
+                                       args);
+
+        return new CliRun(outcome.exit(), outcome.output());
+    }
+
+    /// The same run in a child JVM.
+    private CliRun startCli(java.io.File input, String contextEnvKey, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -129,10 +167,7 @@ class AetherCliPostBootstrapKeyTest {
         var output = Files.createTempFile(home, "cli-", ".out");
         var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile());
 
-        builder.environment().remove("AETHER_API_KEY");
-        builder.environment().remove("AETHER_ENDPOINT");
-        builder.environment().remove("HCLOUD_TOKEN");
-        builder.environment().remove("AETHER_FRESH_API_KEY");
+        CLEARED_VARIABLES.forEach(builder.environment()::remove);
         if (contextEnvKey != null) {
             builder.environment().put("AETHER_FRESH_API_KEY", contextEnvKey);
         }
@@ -174,7 +209,8 @@ class AetherCliPostBootstrapKeyTest {
 
     @Test
     void status_emptyKeyFile_stopsBeforeAnyRequest() throws Exception {
-        assertStoppedBeforeAnyRequest(runWithEmptyKeyFile("status"));
+        Files.writeString(savedKeyFile(), "");
+        assertStoppedBeforeAnyRequest(startCli(new java.io.File("/dev/null"), "stale-exported-key", "status"));
     }
 
     @Test
@@ -282,7 +318,9 @@ class AetherCliPostBootstrapKeyTest {
 
     @Test
     void replLineApiKey_isNotCarriedToTheNextLine() throws Exception {
-        var run = runRepl("--api-key explicit-key status", "status", "cluster status", "exit");
+        var input = Files.write(home.resolve("repl.in"),
+                                List.of("--api-key explicit-key status", "status", "cluster status", "exit"));
+        var run = startCli(input.toFile(), "stale-exported-key");
 
         assertThat(requests).as("output:\n%s",
                                 run.output())
@@ -435,7 +473,9 @@ class AetherCliPostBootstrapKeyTest {
 
     @Test
     void status_afterBootstrap_freshShell_dialsTheActiveClusterWithItsSavedKey() throws Exception {
-        runCli("status");
+        var run = startCli(new java.io.File("/dev/null"), null, "status");
+
+        assertThat(run.exit()).as("output:\n%s", run.output()).isZero();
         assertThat(requests).as("the active context is dialled").isNotEmpty();
         assertThat(requests.getFirst()).as("the saved key travels, or the operator gets a bare 401 (#2133)")
                   .endsWith("key=" + BOOTSTRAP_KEY);
@@ -656,8 +696,16 @@ class AetherCliPostBootstrapKeyTest {
         }
     }
 
-    private SSLContext selfSignedServerContext() throws IOException, InterruptedException, GeneralSecurityException {
-        var store = home.resolve("server.p12");
+    private static SSLContext serverContext;
+
+    /// One key pair for the class: `keytool` is a process of its own.
+    @BeforeAll
+    static void createServerContext(@TempDir Path keys) throws IOException, InterruptedException, GeneralSecurityException {
+        serverContext = selfSignedServerContext(keys);
+    }
+
+    private static SSLContext selfSignedServerContext(Path directory) throws IOException, InterruptedException, GeneralSecurityException {
+        var store = directory.resolve("server.p12");
         var keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
                                          "-genkeypair",
                                          "-keyalg",
@@ -690,7 +738,7 @@ class AetherCliPostBootstrapKeyTest {
     }
 
     private SelfSignedCluster selfSignedCluster() throws Exception {
-        var context = selfSignedServerContext();
+        var context = serverContext;
         var cluster = new SelfSignedCluster(HeldPort.tcp(50, InetAddress.getLoopbackAddress()),
                                             new CopyOnWriteArrayList<>(),
                                             new CopyOnWriteArrayList<>());
@@ -815,7 +863,7 @@ class AetherCliPostBootstrapKeyTest {
         assertThat(run.output()).as("the refusal for %s", what).contains(BLANK_REFUSAL);
     }
 
-    private Executable refusedProcess(String... args) {
+    private Executable refusedRun(String... args) {
         return () -> {
             requests.clear();
             var run = runCli(args);
@@ -830,23 +878,23 @@ class AetherCliPostBootstrapKeyTest {
     /// #2745 — `-c "$NODE"` with `NODE` empty names no cluster. It must not mean the active one, with its saved key.
     @Test
     void blankEndpoint_anySpelling_isRefusedBeforeAnyRequest() {
-        assertAll(refusedProcess("-c", "", "status"),
-                  refusedProcess("-c=", "status"),
-                  refusedProcess("--connect", "", "status"),
-                  refusedProcess("--connect=", "status"),
-                  refusedProcess("--endpoint", "", "status"),
-                  refusedProcess("--endpoint=", "status"),
-                  refusedProcess("-c", "  ", "status"),
-                  refusedProcess("-c", "", "cluster", "status"),
-                  refusedProcess("--connect=", "cluster", "status"));
+        assertAll(refusedRun("-c", "", "status"),
+                  refusedRun("-c=", "status"),
+                  refusedRun("--connect", "", "status"),
+                  refusedRun("--connect=", "status"),
+                  refusedRun("--endpoint", "", "status"),
+                  refusedRun("--endpoint=", "status"),
+                  refusedRun("-c", "  ", "status"),
+                  refusedRun("-c", "", "cluster", "status"),
+                  refusedRun("--connect=", "cluster", "status"));
     }
 
     @Test
     void blankClusterName_isRefusedBeforeAnyRequest() {
-        assertAll(refusedProcess("cluster", "status", "--cluster", ""),
-                  refusedProcess("cluster", "status", "--cluster="),
-                  refusedProcess("cluster", "destroy", "--cluster", "", "--yes", "--keep-resources"),
-                  refusedProcess("cluster", "destroy", "--cluster=", "--yes", "--keep-resources"));
+        assertAll(refusedRun("cluster", "status", "--cluster", ""),
+                  refusedRun("cluster", "status", "--cluster="),
+                  refusedRun("cluster", "destroy", "--cluster", "", "--yes", "--keep-resources"),
+                  refusedRun("cluster", "destroy", "--cluster=", "--yes", "--keep-resources"));
     }
 
     @Test
@@ -869,5 +917,51 @@ class AetherCliPostBootstrapKeyTest {
             requests.clear();
             assertRefusedBeforeAnyRequest(runRepl(line, "exit"), line);
         }
+    }
+
+    @Test
+    void replSession_endOfInput_endsTheSessionWithExitZero() throws Exception {
+        var input = Files.writeString(home.resolve("repl.in"), "status");
+        var run = startCli(input.toFile(), null);
+
+        assertThat(keysOf(requests)).as("output:\n%s", run.output()).containsExactly(BOOTSTRAP_KEY);
+        assertThat(run.exit()).as("output:\n%s", run.output()).isZero();
+    }
+
+    /// Nothing of one in-process run reaches the next: not its environment, its home directory or its connection.
+    @Test
+    void twoRunsInOneJvm_theSecondSeesNothingOfTheFirst(@TempDir Path secondHome) throws Exception {
+        otherCluster = recordingServer(otherRequests);
+        var dir = Files.createDirectories(secondHome.resolve(".aether"));
+
+        Files.writeString(dir.resolve("clusters.toml"),
+                          "[current]\ncontext = \"second\"\n\n[clusters.second]\nendpoint = \"http://127.0.0.1:" + otherCluster.getAddress()
+                                                                                                                               .getPort()
+                         + "\"\n");
+        InProcessCli.run(home,
+                         Map.of("AETHER_API_KEY", "first-env-key"),
+                         Option.none(),
+                         "--api-key",
+                         "first-typed-key",
+                         "--request-timeout",
+                         "7",
+                         "status");
+        InProcessCli.run(secondHome, Map.of(), Option.none(), "status");
+        assertThat(keysOf(requests)).containsExactly("first-typed-key");
+        assertThat(keysOf(otherRequests)).containsExactly("null");
+    }
+
+    /// A connection static added beside these is not reset between two runs unless it joins `ConnectionState`.
+    @Test
+    void connectionStatics_areTheOnesARunResets() {
+        assertThat(Arrays.stream(ClusterHttpClient.class.getDeclaredFields())
+                         .filter(field -> field.getType() == AtomicReference.class)
+                         .map(Field::getName)).containsExactlyInAnyOrder("HTTP_OPS_REF",
+                                                                         "TLS_SKIP_VERIFY",
+                                                                         "ENDPOINT_OVERRIDE",
+                                                                         "ENDPOINT_FROM_CONTEXT",
+                                                                         "API_KEY_OVERRIDE",
+                                                                         "EXPLICIT_API_KEY",
+                                                                         "REQUEST_TIMEOUT");
     }
 }
