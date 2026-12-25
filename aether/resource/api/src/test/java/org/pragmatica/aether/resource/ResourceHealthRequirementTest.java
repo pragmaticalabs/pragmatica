@@ -68,7 +68,7 @@ class ResourceHealthRequirementTest {
 
             provide(provider, "a", "store", value).onSuccess(_ -> Assertions.fail("accepted"))
                    .onFailure(cause -> assertThat(cause.message()).contains("store.health")
-                                                 .contains("\"" + value + "\""));
+                                                 .contains("'" + value + "'"));
             assertThat(factory.opened).isEmpty();
             assertThat(provider.provisionedResources()).isEmpty();
         }
