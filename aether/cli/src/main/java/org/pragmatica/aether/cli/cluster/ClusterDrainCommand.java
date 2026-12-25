@@ -68,7 +68,7 @@ class ClusterDrainCommand implements Callable<Integer> {
                                                                  ClusterHttpClient.forceQuery(overrideFloor),
                                                                  "{}"))
                             .flatMap(MAPPER::readTree)
-                            .fold(this::onFailure, this::onDrainInitiated);
+                            .fold(this::onDrainFailed, this::onDrainInitiated);
     }
 
     private int onDrainInitiated(JsonNode root) {
@@ -107,6 +107,26 @@ class ClusterDrainCommand implements Callable<Integer> {
         System.err.printf("Failed to drain: %s%n", message);
 
         return ExitCode.ERROR;
+    }
+
+    /// The routes refuse any node that is not READY with a 409, a draining one included. With `--wait` the node's own
+    /// lifecycle state decides: a draining node is waited for like an accepted drain, anything else stays an error.
+    private int onDrainFailed(Cause cause) {
+        if (waitForCompletion && isConflict(cause) && isDrainingNow()) {
+            System.out.printf("Node already draining: %s%n", cause.message());
+
+            return pollUntilDrained();
+        }
+
+        return onFailure(cause);
+    }
+
+    private static boolean isConflict(Cause cause) {
+        return cause instanceof ClusterHttpClient.HttpError.ApiError apiError && apiError.statusCode() == 409;
+    }
+
+    private boolean isDrainingNow() {
+        return isDrainingState(describeState(ClusterHttpClient.fetch(NODE_LIFECYCLE_GET, List.of(nodeId))));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
