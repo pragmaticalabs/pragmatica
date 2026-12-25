@@ -673,7 +673,7 @@ class ControlledTimeTest {
             var promise = Promise.<Unit>promise();
 
             Thread.currentThread().interrupt();
-            var result = promise.await(timeSpan(0).nanos());
+            var result = promise.await(timeSpan(1).nanos());
             var flag = Thread.interrupted();
 
             assertThat(flag).isTrue();
