@@ -19,10 +19,12 @@ import java.util.zip.ZipEntry;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
@@ -31,11 +33,13 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
@@ -63,6 +67,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
@@ -74,7 +79,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// by the engine gives the application back the version it ran before.
 ///
 /// Faked: consensus, and the nodes that would run the slices. The blueprints go through the production `BlueprintService`, the rollout through
-/// the production `DeploymentManager`, both over the store the production cluster FSM reads. No test reads the apply record.
+/// the production `DeploymentManager`, both over the store the production cluster FSM reads. No test asserts on the apply record; an abort is its
+/// marked row ([#abort]).
 class SecondPublishTest {
     private static final String SHOP = "org.example:shop:1.0.0";
     private static final String SHOP_V2 = "org.example:shop:2.0.0";
@@ -92,6 +98,7 @@ class SecondPublishTest {
     private FsmHarness h;
     private ClusterNode<KVCommand<AetherKey>> cluster;
     private BlueprintService service;
+    private Repository repository;
 
     /// What another client commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
@@ -116,14 +123,19 @@ class SecondPublishTest {
                           blueprintJar(SHOP_V3, ORDERS_V3),
                           artifact(PAYMENTS),
                           blueprintJar(PAYMENTS, BILLING, STOCK));
-        Repository repository = artifact -> Result.lift(Causes::fromThrowable,
+        repository = artifact -> Result.lift(Causes::fromThrowable,
                                                         () -> jars.get(artifact)
                                                                   .toUri()
                                                                   .toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
 
-        h = LcSupport.active();
+        serve(LcSupport.active());
+    }
+
+    /// The blueprint service and the cluster FSM of the test work on the store of `harness`.
+    private void serve(FsmHarness harness) {
+        h = harness;
         cluster = new StoreNode();
         service = BlueprintService.blueprintService(cluster, h.store, repository, true);
     }
@@ -538,7 +550,182 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after the rollback").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
+    // -- the operator's abort --------------------------------------------------------------------------------------------
+    /// No node reports 2.0.0. Red when: the mark does not end the deployment, or the end does not give 1.0.0 back, under either mode.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abortedDeployment_thePredecessorComesBack(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        abort(SHOP_V2);
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(storedSlices(SHOP_V2)).as("slices of the aborted version").isEmpty();
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// Red when: the abort of a deployment with no predecessor leaves its blueprint or its target.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abortedFirstDeployment_isRemoved(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        publish(SHOP, ORDERS);
+        assertOpen(SHOP);
+        assertThat(targetOf(ORDERS)).as("control: target of the open deployment").isEqualTo(Option.some(ORDERS.version()));
+        abort(SHOP);
+        nodesFollowTheirGoals();
+        assertAborted(SHOP);
+        assertThat(storedBlueprint(SHOP)).as("blueprint of the aborted version").isEqualTo(Option.none());
+        assertThat(targetOf(ORDERS)).as("target of its slice").isEqualTo(Option.none());
+        assertThat(running(ORDERS)).as("nodes that run its slice").isEmpty();
+    }
+
+    /// The nodes run 2.0.0 and its completion is submitted when the mark commits. Red when: that completion, or one derived after it, ends the
+    /// deployment.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abortedDeployment_whileItsCompletionIsInFlight_isNotCompleted(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        h.clearLog();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.SUCCEEDED);
+        nodesFollowTheirGoals();
+        assertOpen(SHOP_V2);
+        assertThat(running(ORDERS_V2)).as("control: nodes that run 2.0.0").hasSize(3);
+        var completion = h.submits(ClusterModel.SubmitKind.SUCCEEDED).getLast();
+
+        h.holdKinds = Set.of();
+        abort(SHOP_V2);
+        h.settleHeld(completion,
+                     h.applyHeld(completion.correlationId()));
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The rollback is lost with the leader that sent it. Red when: the next leader does not derive the abort from the committed mark.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abortedDeployment_whoseLeaderIsLost_theNextLeaderRollsBack(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        abort(SHOP_V2);
+        h.drain();
+        assertOpen(SHOP_V2);
+        h.deliver(new ClusterInput.Deactivate());
+        h.loseKinds = Set.of();
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The rolling update outlasts the apply deadline. Red when: the abort, or the deadline of the aborted deployment, ends it before the rolling
+    /// update has ended, or the abort is forgotten by then.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abortedDeployment_duringARollingUpdateOfItsSlice_isRolledBackOnceThatHasEnded(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        rollingUpdateOfOrders();
+        var before = recordsOfTheShop();
+
+        abort(SHOP_V2);
+        h.drain();
+        h.advanceBySeconds(16 * 60);
+        assertThat(recordsOfTheShop()).as("records of the application during the rolling update").isEqualTo(before);
+        assertThat(targetOf(ORDERS)).as("target during the rolling update").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(warnings()).doesNotContain(Deadlines.EXCEEDED);
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The failure of the slice was submitted before the mark and commits after it; it does not touch the marked row. Red when: the FAILED it
+    /// writes closes the aborted deployment, so nothing rolls back.
+    @Test
+    void abortedDeployment_whoseEarlierFailureCommitsLater_isRolledBack() {
+        serve(DeploymentAtomicity.BEST_EFFORT);
+        openTheSecondVersion();
+        h.clearLog();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.FAILURE);
+        reportFailure(ORDERS_V2);
+        h.drain();
+        var failure = h.submits(ClusterModel.SubmitKind.FAILURE).getLast();
+
+        h.holdKinds = Set.of();
+        assertOpen(SHOP_V2);
+        abort(SHOP_V2);
+        var settlement = h.applyHeld(failure.correlationId());
+
+        assertThat(statusOf(SHOP_V2)).as("control: the failure committed after the mark").isEqualTo("FAILED");
+        h.settleHeld(failure, settlement);
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The slice fails after the mark, before the tick that acts on it. Red when: the rollback names the failure and not the abort.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abortedDeployment_whoseSliceFailsAfterTheMark_endsAsAborted(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        abort(SHOP_V2);
+        reportFailure(ORDERS_V2);
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// Red when: an aborted deployment goes on refusing the publishes of its application, or ends the next one.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void publish_afterTheDeploymentWasAborted_isDeployed(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        abort(SHOP_V2);
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        runs(SHOP_V2, ORDERS_V2);
+        assertThat(runningOrders()).isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+        runs(SHOP_V3, ORDERS_V3);
+        assertThat(runningOrders()).isEqualTo("3.0.0 of " + SHOP_V3 + " on 3 nodes");
+    }
+
     // -- helpers ----------------------------------------------------------------------------------------------------------
+    private void serve(DeploymentAtomicity atomicity) {
+        serve(LcSupport.leader(atomicity, 0.5, CORE_1, CORE_2, CORE_3).activate());
+    }
+
+    /// What an abort commits: the open apply row of the application with the mark. The FSM reads it at the next drain.
+    private void abort(String id) {
+        var key = DeploymentApplyKey.deploymentApplyKey(blueprintId(id));
+
+        h.seed(key,
+               h.store.getTyped(key, DeploymentApplyValue.class)
+                      .unwrap()
+                      .withAbortRequested());
+    }
+
+    private void assertAborted(String id) {
+        assertThat(statusOf(id)).as("end of the aborted deployment").isEqualTo("ROLLED_BACK");
+        assertThat(outcomeOf(id).map(DeploymentOutcomeValue::cause)).as("its cause")
+                  .isEqualTo(Option.some("aborted by operator"));
+        assertThat(outcomeOf(id).map(DeploymentOutcomeValue::failingSlices)).as("its failing slices")
+                  .isEqualTo(Option.some(List.of()));
+    }
+
+    private void rollingUpdateOfOrders() {
+        h.seed(new VersionRoutingKey(ORDERS.base()),
+               new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 1, 1, h.wallMs));
+        h.drain();
+    }
+
     /// 1.0.0 has completed and 2.0.0 is open: no node reports its slice.
     private void openTheSecondVersion() {
         runs(SHOP, ORDERS);
@@ -631,6 +818,14 @@ class SecondPublishTest {
 
     /// A node reports that it can never run the slice.
     private void fail(Artifact slice) {
+        reportFailure(slice);
+        h.drain();
+        h.advanceBySeconds(60);
+        nodesFollowTheirGoals();
+    }
+
+    /// The FSM reads the report at the next drain.
+    private void reportFailure(Artifact slice) {
         var holder = CORES.stream()
                           .filter(core -> h.store.get(new SliceDesiredKey(core, slice))
                                                  .isPresent())
@@ -638,9 +833,6 @@ class SecondPublishTest {
                           .orElseThrow();
 
         LcSupport.node(h, holder, 11).fails(slice, true);
-        h.drain();
-        h.advanceBySeconds(60);
-        nodesFollowTheirGoals();
     }
 
     private void assertOpen(String id) {

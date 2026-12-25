@@ -47,6 +47,16 @@ class OpenApplyTest {
         assertThat(OpenApply.isOpen(deploying(ATTEMPT), APPLY, outcome(DeploymentOutcomeStatus.SUCCEEDED, OLDER))).isTrue();
     }
 
+    // #4534. Red when: an outcome closes an apply the operator aborted, so the rollback that ends it is never derived.
+    @Test
+    void isOpen_whenAborted_whateverItsOutcome() {
+        for (var status : DeploymentOutcomeStatus.values()) {
+            assertThat(OpenApply.isOpen(deploying(ATTEMPT), APPLY.withAbortRequested(), outcome(status, ATTEMPT)))
+                    .as("%s", status)
+                    .isTrue();
+        }
+    }
+
     // Red when: a record that a newer publish of the blueprint left behind counts as open.
     @Test
     void isNotOpen_whenTheBlueprintIsAtAnotherAttempt() {
