@@ -881,7 +881,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor and (b) initiates ALIVE->SUSPECT for a
     /// currently-ALIVE, ever-healthy peer (see [#applyUnreachableHint]). `PeerReachable`
     /// retracts the transport's own `LINK_LOST` hint while the link is connected
-    /// ([#retractLinkLostHint]); `PeerResponsive` retracts ClusterSync's own `PEER_UNRESPONSIVE`
+    /// ([#retractLinkLostHint]) and has a FAULTY peer probed once ([#probeFaultyPeer]); `PeerResponsive` retracts ClusterSync's own `PEER_UNRESPONSIVE`
     /// hint on a pong ([#retractPeerUnresponsiveHint]). Neither touches SWIM state — SWIM
     /// gossip/probe-ack is the sole authority on liveness and recovery. Transport may
     /// accelerate DEATH suspicion, never report life: a peer driven SUSPECT this way still
@@ -906,11 +906,29 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// A link to `peer` was established under its verified identity: retract the transport's own
     /// `LINK_LOST` hint ([#retractLinkLostHint]) and any identity refutation (#1830) — the identity
-    /// answered, so the refutation no longer describes it.
+    /// answered, so the refutation no longer describes it. A peer held FAULTY is probed once (#4713,
+    /// [#probeFaultyPeer]): the link says it is worth asking, only its answer says it is alive.
     private void applyReachableHint(NodeId peer) {
         requireConfined("applyReachableHint");
         retractLinkLostHint(peer);
         refutedIdentities.remove(peer);
+        probeFaultyPeer(peer);
+    }
+
+    /// #4713: ping `peer` once if it is held FAULTY. Probe selection skips FAULTY peers ([#isProbable]), so two nodes
+    /// that hold each other FAULTY do not meet again by themselves unless a third node relays (#4643): the residency sweep
+    /// ([#cleanupFaultyMembers]) only forgets the peer, and a later seed or ANNOUNCE has to bring it back.
+    /// Called per event, never per round: this node's own isolation ended ([#clearIsolationOnReconnect]) or the link to
+    /// `peer` came up ([#applyReachableHint]). So a peer that is really gone costs one Ping per event. Nothing is
+    /// re-admitted here: the peer comes back by its own higher incarnation. A lost Ping is not repeated before
+    /// the next event.
+    private void probeFaultyPeer(NodeId peer) {
+        requireConfined("probeFaultyPeer");
+        if (isStopped()) {
+            return;
+        }
+
+        option(members.get(peer)).filter(member -> member.state() == MemberState.FAULTY).onPresent(this::sendFaultyPing);
     }
 
     /// Apply a transport `IdentityRefuted` observation (#1830): a dial to `peer`'s address was answered
@@ -1220,7 +1238,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        selectIsolationProbeTarget().onPresent(this::sendIsolationPing).onEmpty(() -> announceWhileAlone(lt));
+        selectIsolationProbeTarget().onPresent(this::sendFaultyPing).onEmpty(() -> announceWhileAlone(lt));
     }
 
     /// #3028 D4b: a latched node whose member map is empty (every peer swept) has no peer left to ping, so it asks ONE
@@ -1267,16 +1285,17 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// The piggyback leads with this node's identity entry ([#ackPiggyback]), so the self-`Alive` claim a peer's death
     /// notice answers is always present, whatever the gossip buffer holds. No pending probe is registered (D4): a lost isolation ping is the expected outcome while isolated, so its
-    /// timeout must neither raise the LHM score nor send PingReqs nor suspect the peer. Design-out: the send failure
-    /// is absorbed at debug level because the next round retries another peer.
-    private void sendIsolationPing(SwimMember target) {
-        requireConfined("sendIsolationPing");
+    /// timeout must neither raise the LHM score nor send PingReqs nor suspect the peer. The same holds for the ping of a
+    /// FAULTY peer after a heal ([#probeFaultyPeer]). Design-out: the send failure is absorbed at debug level because the
+    /// next isolated round retries another peer, and after a heal the next event does.
+    private void sendFaultyPing(SwimMember target) {
+        requireConfined("sendFaultyPing");
         var ping = Ping.ping(selfId, sequenceCounter.incrementAndGet(), ackPiggyback());
 
         lastProbedAt.put(target.nodeId(), probeOrdinal.incrementAndGet());
         transport.send(target.address(),
                        ping)
-                 .onFailure(cause -> LOG.debug("SWIM isolation ping to {} failed: {}",
+                 .onFailure(cause -> LOG.debug("SWIM ping to FAULTY peer {} failed: {}",
                                                target.nodeId().id(),
                                                cause.message()));
     }
@@ -2249,7 +2268,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     /// Clear the self-isolation latch on the first reconnection evidence and expire the
-    /// isolation-era FAULTY backlog (P2). A no-op when not isolated.
+    /// isolation-era FAULTY backlog (P2). A no-op when not isolated. The isolation ping stops with the latch, so each peer
+    /// still held FAULTY is probed once here (#4713, [#probeFaultyPeer]).
     private void clearIsolationOnReconnect(NodeId peer) {
         if (!unlatchSelfIsolation()) {
             return;
@@ -2261,6 +2281,7 @@ public final class SwimProtocol implements SwimMessageHandler {
                 + "FAULTY dissemination entries — not gossiping stale death verdicts into the healed cluster",
                  peer.id(),
                  dropped);
+        List.copyOf(members.keySet()).forEach(this::probeFaultyPeer);
     }
 
     /// Clear the latch; `true` when it was set. Runs on [#stateExecutor] (#3529), the same executor as the
