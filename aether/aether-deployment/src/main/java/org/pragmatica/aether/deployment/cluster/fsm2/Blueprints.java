@@ -365,6 +365,12 @@ public sealed interface Blueprints {
         return Reconcile.request(m, ctx);
     }
 
+    /// The committed row of `id` as far as the notifications tell: the refused publish, where [ClusterModel#blueprints] keeps the earlier value.
+    static Option<AppBlueprintValue> committed(ClusterModel m, BlueprintId id) {
+        return m.refusedPublishes.get(id)
+                                 .orElse(() -> m.blueprints.get(id));
+    }
+
     private static ClusterModel warnRejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         ctx.warn(REJECTED,
                  id.asString(),
@@ -375,27 +381,11 @@ public sealed interface Blueprints {
     }
 
     // -- admission without a notification: the rebuild and a refusal reindex ---------------------------------------
-    /// The rule of C2 for a blueprint read from the committed state. A refusal that is already closed is read from its outcome record: with the
-    /// apply record gone, nothing else tells it from a blueprint that deployed long ago.
+    /// The rule of C2 for a blueprint read from the committed state.
     static ClusterModel admit(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        return refusalCommitted(m, id, value) || refused(m, value)
+        return refused(m, value)
                ? Indexer.indexRefused(m, id, value)
                : Indexer.indexBlueprint(m, id, value);
-    }
-
-    private static boolean refusalCommitted(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        return m.outcomes.get(id)
-                         .filter(outcome -> outcome.describesAttempt(value.attemptId()))
-                         .filter(outcome -> REJECTED.equals(outcome.cause()))
-                         .isPresent() && !ownsTarget(m, id, value.blueprint());
-    }
-
-    private static boolean ownsTarget(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
-                       .anyMatch(slice -> m.targets.get(slice.artifact().base())
-                                                   .map(target -> SliceOwnership.mayRemove(target, id))
-                                                   .or(false));
     }
 
     /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
@@ -1058,7 +1048,7 @@ public sealed interface Blueprints {
     }
 
     /// An open apply whose blueprint is committed but whose targets are not all committed gets C4's batch again, at most
-    /// once per bound per blueprint. The open apply of a refused blueprint is closed instead, and so is that of a refused publish.
+    /// once per bound per blueprint. The open apply of a refused blueprint or publish is rolled back instead.
     static ClusterModel redrive(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget() * 1_000_000L;
 
@@ -1081,12 +1071,8 @@ public sealed interface Blueprints {
     private static ClusterModel redriveOne(ClusterModel m, Ctx ctx, DeploymentApplyValue apply, long boundNs) {
         var id = apply.blueprintId();
 
-        if (isRefusedPublish(m, apply)) {
-            return Outcomes.fail(m, ctx, id, foreignSlices(m, m.refusedPublishes.get(id)), REJECTED);
-        }
-
-        if (hasRefusedApply(m, id)) {
-            return Outcomes.fail(m, ctx, id, foreignSlices(m, m.blueprints.get(id)), REJECTED);
+        if (isRefusedPublish(m, apply) || hasRefusedApply(m, id)) {
+            return Outcomes.rollback(m, ctx, id, foreignSlices(m, committed(m, id)), REJECTED);
         }
 
         var throttled = m.redriveAt.get(id).map(at -> ctx.monoNs() - at < boundNs).or(false);

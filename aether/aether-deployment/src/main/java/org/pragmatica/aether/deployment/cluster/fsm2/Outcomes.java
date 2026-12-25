@@ -294,12 +294,13 @@ public sealed interface Outcomes {
 
     /// Nothing is rolled back while any slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller
     /// asks: the rollout needs the blueprint record. The apply stays open, so the tick asks again once the rollout has ended.
-    private static ClusterModel rollback(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
-        if (rollbackInFlight(m, id) || inRollingUpdate(m, id)) {
+    static ClusterModel rollback(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
+        var blueprint = Blueprints.committed(m, id);
+
+        if (rollbackInFlight(m, id) || blueprint.filter(value -> inRollingUpdate(m, value)).isPresent()) {
             return m;
         }
 
-        var blueprint = m.blueprints.get(id);
         var apply = m.apply(id);
 
         if (blueprint.isEmpty() || apply.isEmpty()) {
@@ -338,8 +339,13 @@ public sealed interface Outcomes {
         return m;
     }
 
-    private static boolean inRollingUpdate(ClusterModel m, BlueprintId id) {
-        return declaredArtifacts(m, id).anyMatch(artifact -> m.routings.containsKey(artifact.base()));
+    private static boolean inRollingUpdate(ClusterModel m, AppBlueprintValue rolledBack) {
+        return rolledBack.blueprint()
+                         .loadOrder()
+                         .stream()
+                         .map(slice -> slice.artifact()
+                                            .base())
+                         .anyMatch(m.routings::containsKey);
     }
 
     /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
@@ -381,12 +387,15 @@ public sealed interface Outcomes {
                      .or(List.of());
     }
 
-    /// `value` is what an apply overwrote, so a put of exactly this value is the rollback of that apply: a publish is stamped anew.
+    /// `value` is what an apply overwrote, as recorded or under the attempt of that apply ([#restoration]), so a put of it is the rollback of
+    /// that apply: a publish is stamped anew.
     static boolean isPreviousOfAnApply(ClusterModel m, AppBlueprintValue value) {
         return m.applies.values()
                         .stream()
                         .anyMatch(apply -> apply.previous()
-                                                .equals(Option.some(value)));
+                                                .filter(previous -> value.equals(previous) || value.equals(underAttempt(previous,
+                                                                                                                        apply.attemptId())))
+                                                .isPresent());
     }
 
     /// R-4.1.2: `previous` is the same-id value the attempt overwrote, or the blueprint of the prior committed version
@@ -530,7 +539,7 @@ public sealed interface Outcomes {
     }
 
     /// Closes the open apply of `id` FAILED with `cause`, in one transaction with the apply record's removal.
-    static ClusterModel fail(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
+    private static ClusterModel fail(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
         var apply = m.apply(id);
         var outcomeKey = new DeploymentOutcomeKey(id);
 
