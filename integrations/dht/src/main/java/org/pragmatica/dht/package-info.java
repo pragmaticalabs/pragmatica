@@ -64,9 +64,15 @@
 ///   the key at once through a deliverer that had already acked is not measured. With MaxDrain = 1 every `Halt` leads to a state
 ///   outside CONSTRAINT `Active`: TLC checks the invariants there but does not count it, so `report` and `code` count the
 ///   same distinct states although `Deadline` adds halts (a probe adding NoLastCopyLoss to `report` is red at `Halt`).
-/// - Since #3225 the `exhaust` fallback matters for NoLastCopyLoss only when no named node lies within the first rf nodes of
-///   the walk (otherwise the final-primary candidates give a target): `noexhaust` is red at N=3 RF=3 MaxStale=0, where rf
-///   equals the ring size and a drainer holding an under-replicated key counts the existing replicas as holders.
+/// - `exhaust`, `selfcheck` and `pruned` choose no page since the former replicas are paged too (#4457): every member of the
+///   post-departure set gets one whatever they say, so no data invariant can see them at the code. They still choose the gaining
+///   members, and so what makes a key Safe. `noexhaust`, `noselfcheck`, `nofallback` and `nopruned` therefore switch `former`
+///   off with their guard: they pin it for the code before #4457 only.
+/// - At the code, `noexhaustreport` pins `exhaust`: without it no holder makes the key Safe, and the drainer halts with the key
+///   reported at risk while every survivor holds it (`reported` passes at the same bounds). `selfcheck` and `pruned` have no such row.
+/// - Without `former`, the `exhaust` fallback matters for NoLastCopyLoss only when no named node lies within the first rf nodes
+///   of the walk (otherwise the final-primary candidates give a target, #3225): `noexhaust` is red at N=3 RF=3 MaxStale=0, where
+///   rf equals the ring size and a drainer holding an under-replicated key counts the existing replicas as holders.
 /// - `nopruned` cannot turn NoLastCopyLoss red at any bound: with `selfcheck` and `exhaust` the delta branch always has a
 ///   target and, without `Deadline`, a pending page keeps its drainer alive. The `pruned` guard protects replica degree;
 ///   ReplicaDegree is the invariant under which `nopruned` is red.
@@ -138,6 +144,9 @@
 /// \*               probe (`nackasack`, red)
 /// \*   probefirst - the exit attempt waits for the pages of the first part only (#4457: claimExit); without it, it waits for the
 /// \*               former replicas' pages too, so a silent one keeps a refusing holder unnoticed (`probewaits`, red)
+/// \*   former    - the former replicas are paged too (#4457: drainTargets' second part); without it, only the gaining members and
+/// \*               the candidates are. It hides `exhaust`, `selfcheck` and `pruned` from every data invariant, so a row that
+/// \*               checks one without them drops it too
 /// \* A known-bad models the code its defect lived in, so a fix named after it stays off there: every fail row that drops a
 /// \* fix, and `waves`, omits replan, exit and revoke (#3580: with exit on, emptyset, nocodrain and waves find no violation
 /// \* in 900 s, measured when the exit re-read could still add a key; with replan or revoke alone on, each still fails).
@@ -145,7 +154,7 @@
 ///
 /// AllFixes == {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
 ///              "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses",
-///              "probefirst"}
+///              "probefirst", "former"}
 /// ASSUME Fixed \subseteq AllFixes /\ Flap \in {"none", "peer", "self", "settle"}
 /// Fix(f) == f \in Fixed
 ///
@@ -218,7 +227,8 @@
 ///        ELSE {}
 /// \* DeparturePushRun.drainTargets: every member of the post-departure set, the former replicas too (#4457), plus the candidates
 /// \* (both parts of Targets) ...
-/// DrainTargets(R, d, excl, rf) == Walk(R \ excl, rf) \cup Candidates(R, d, excl, rf)
+/// DrainTargets(R, d, excl, rf) ==
+///     (IF Fix("former") THEN Walk(R \ excl, rf) ELSE GainingTargets(R, d, excl, rf)) \cup Candidates(R, d, excl, rf)
 /// \* ... and its deliverers: the gaining members when there are no candidates, else the candidates outside `excl` (the first
 /// \* unnamed node, or none).
 /// Deliverers(R, d, excl, rf) ==
@@ -383,6 +393,10 @@
 ///     /\ \E t \in SafeBy(d, view[d], leaving[d]) : Refuses(t)
 /// ProbeNotHeld == \A d \in Nodes : RefusedHolder(d) => ENABLED Replan(d)
 ///
+/// \* A drainer that held the key halts with it reported delivered. Only for configs in which every push can succeed: one drainer,
+/// \* no stale entry, no `Deadline`. ReportTruthful does not see a report that is needlessly at risk.
+/// KeyReported == \A d \in drainers : (phase[d] = "halted" /\ held0[d]) => delivered[d]
+///
 /// AllHalted == \A d \in drainers : phase[d] = "halted"
 ///
 /// \* #3209: a key whose copies were all on drainers ends on a member of the final replica set (the ring without the drainers;
@@ -505,7 +519,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "self"
-///           Fixed = {"drainset", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+///           Fixed = {"drainset", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -514,7 +529,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "self"
-///           Fixed = {"drainset", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+///           Fixed = {"drainset", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -523,7 +539,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "self"
-///           Fixed = {"codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+///           Fixed = {"codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -532,7 +549,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "peer"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "accept", "primary", "deliverer", "namedself"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "accept", "primary", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT ReceiverAgrees
 /// ```
 ///
@@ -560,7 +578,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "former"}
 /// INVARIANT NoLastCopyLoss
 /// INVARIANT ReportTruthful
 /// INVARIANT ReceiverAgrees
@@ -580,7 +598,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "self"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -589,7 +608,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "self"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -625,7 +645,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "none"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "deliverer", "namedself"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -634,7 +655,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "peer"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "deliverer", "namedself"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "deliverer", "namedself",
+///                    "former"}
 /// INVARIANT ReplicaPlacement
 /// ```
 ///
@@ -643,7 +665,8 @@
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "none"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer",
+///                    "former"}
 /// INVARIANT ReceiverAgrees
 /// ```
 ///
@@ -661,7 +684,8 @@
 ///           Deadline = TRUE
 ///           HaltFair = TRUE
 ///           Flap = "peer"
-///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "namedself"}
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "namedself",
+///                    "former"}
 /// INVARIANT ReportTruthful
 /// ```
 ///
@@ -743,7 +767,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "closefirst", "nackrefuses", "probefirst"}
+///                    "replan", "exit", "revoke", "close", "closefirst", "nackrefuses", "probefirst", "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -753,7 +777,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves", "nackrefuses", "probefirst"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "nackrefuses", "probefirst", "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -763,7 +787,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "lostleaves", "closefirst", "nackrefuses", "probefirst"}
+///                    "replan", "exit", "revoke", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -773,7 +797,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "probefirst"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "probefirst", "former"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -783,7 +807,26 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "former"}
 /// INVARIANT ProbeNotHeld
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:reported
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+/// INVARIANT KeyReported
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:noexhaustreport
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed = {"drainset", "codrain", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
+/// INVARIANT KeyReported
 /// ```
 package org.pragmatica.dht;
