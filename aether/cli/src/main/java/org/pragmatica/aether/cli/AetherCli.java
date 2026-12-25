@@ -154,19 +154,19 @@ public class AetherCli implements Runnable {
         return option(arguments.<T> matchedOptionValue(name, null));
     }
 
+    /// The command object picocli filled while parsing these arguments: its fields hold what they say.
+    private static AetherCli parsedBy(CommandLine.ParseResult arguments) {
+        return (AetherCli) arguments.commandSpec()
+                                    .userObject();
+    }
+
     /// #4069 — the CLI's colour is picocli's, on help and usage errors. These arguments say what picocli parses from
     /// them, else `otherwise`; a vector picocli refuses parses to nothing and is read as it is written.
     private static boolean withoutColor(String[] args, boolean otherwise) {
         return parseArguments(args).option()
-                             .flatMap(AetherCli::givenNoColor)
-                             .or(() -> otherwise || Arrays.stream(args)
-                                                          .anyMatch(AetherCli::refusesColor));
-    }
-
-    /// The option is inherited, so any command level may carry it; the deepest one is the last written.
-    private static Option<Boolean> givenNoColor(CommandLine.ParseResult arguments) {
-        return option(arguments.subcommand()).flatMap(AetherCli::givenNoColor)
-                     .orElse(() -> given(arguments, "--no-color"));
+                             .flatMap(arguments -> parsedBy(arguments).outputOptions()
+                                                           .noColor())
+                             .or(() -> otherwise || Arrays.stream(args).anyMatch(AetherCli::refusesColor));
     }
 
     private static boolean refusesColor(String arg) {
@@ -252,7 +252,7 @@ public class AetherCli implements Runnable {
     @SuppressWarnings("JBCT-UTIL-02")
     private void lookupConnection(CommandLine.ParseResult arguments) {
         Option<String> connectArg = given(arguments, "-c");
-        Option<Path> configArg = AetherCli.<String> given(arguments, "--config").map(Path::of);
+        var configArg = option(parsedBy(arguments).configPath).map(Path::of);
 
         connectArg.onPresent(this::useFlagAddress).onEmpty(() -> setAddressFromConfigOrBelow(configArg));
     }
@@ -339,7 +339,6 @@ public class AetherCli implements Runnable {
     @Contract
     void readConfigFromPath(Path path) {
         ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
-        configPath = path.toString();
     }
 
     private void setAddressFromConfig(AetherConfig config) {

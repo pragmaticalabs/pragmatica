@@ -84,7 +84,9 @@ class ClusterDestroyFailoverTest {
         originalVmSweeper = ClusterDestroyCommand.vmSweeper;
         var ledger = BootstrapState.initialState(CLUSTER, "h", "now")
                                    .withSource("core-source",
-                                               SourceCleanupHandle.sourceCleanupHandle("hetzner", none(), Map.of()))
+                                               SourceCleanupHandle.sourceCleanupHandle("hetzner",
+                                                                                       none(),
+                                                                                       Map.of()))
                                    .withCollectedAddresses(List.of("10.0.0.1", "10.0.0.2", "10.0.0.3"));
 
         ClusterDestroyCommand.stateLoader = name -> success(some(ledger));

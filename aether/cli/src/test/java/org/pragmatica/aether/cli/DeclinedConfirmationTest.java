@@ -5,12 +5,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
 import picocli.CommandLine;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3942 — the confirmations outside `cluster`: a declined one exits 8. Nothing listens in these tests, so a command
 /// that went on after the refusal would end with another code.

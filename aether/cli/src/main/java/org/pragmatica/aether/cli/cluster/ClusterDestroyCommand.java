@@ -694,7 +694,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     private static String keptEntryNote(ClusterName clusterName) {
         return retryCanSucceed(clusterName)
                ? "KEPT (cloud cleanup not completed, see above — then retry 'aether cluster destroy --cluster " + clusterName
-                 + " --yes')"
+                + " --yes')"
                : "KEPT (cloud cleanup not completed, see above; a plain retry cannot complete it)";
     }
 

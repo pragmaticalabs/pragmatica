@@ -11,17 +11,21 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
 import picocli.CommandLine;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3942 — a declined confirmation is a cancelled command: exit 8, and nothing that changes the cluster is sent.
 class ClusterDeclinedConfirmationTest {
@@ -97,7 +101,9 @@ class ClusterDeclinedConfirmationTest {
         public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
             requests.add(request.method() + " " + request.uri().getPath());
 
-            return Promise.success(new HttpResult<>(200, HttpHeaders.of(Map.of(), (a, b) -> true), (T) "{}"));
+            return Promise.success(new HttpResult<>(200,
+                                                    HttpHeaders.of(Map.of(), (a, b) -> true),
+                                                    (T)"{}"));
         }
     }
 }

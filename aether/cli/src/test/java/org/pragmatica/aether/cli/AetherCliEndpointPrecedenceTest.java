@@ -731,7 +731,7 @@ class AetherCliEndpointPrecedenceTest {
                                  endpointOf(server),
                                  "--request-timeout",
                                  sessionSeconds);
-            var segments = output.split("aether> ", - 1);
+            var segments = output.split("aether> ", -1);
 
             assertThat(segments).as(output).hasSize(4);
 

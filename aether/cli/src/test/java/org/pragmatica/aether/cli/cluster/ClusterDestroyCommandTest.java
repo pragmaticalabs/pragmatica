@@ -225,11 +225,13 @@ class ClusterDestroyCommandTest {
             var sweeps = new AtomicInteger(0);
 
             ClusterDestroyCommand.vmSweeper = (state, name) -> sweepCounted(sweeps);
-            for (var ledger : List.of(ledgerWithoutSource(), ledgerWithoutSource().withSource("cloud", sourceHandle("aws")))) {
+            for (var ledger : List.of(ledgerWithoutSource(),
+                                      ledgerWithoutSource().withSource("cloud", sourceHandle("aws")))) {
                 ClusterDestroyCommand.stateLoader = name -> Result.success(some(ledger));
                 assertFalse(new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME),
                             () -> "nothing was looked for over " + ledger.sources());
             }
+
             assertEquals(0, sweeps.get());
         }
 

@@ -65,6 +65,8 @@ class AetherCliColorTest {
     void noColorWithAValue_isObeyed() throws Exception {
         assertThat(runCli("/dev/null", "--no-color=true", "--help")).contains("Usage").doesNotContain(ESCAPE);
         assertThat(runCli("/dev/null", "--no-color=false", "--help")).contains(ESCAPE);
+        // Named at the root, read after a subcommand has been parsed.
+        assertThat(runCli("/dev/null", "--no-color", "cluster", "--help")).contains("Usage").doesNotContain(ESCAPE);
         assertThat(runCli("/dev/null", "--no-color=true", "--no-such-option")).contains("Unknown option")
                   .doesNotContain(ESCAPE);
         var lines = Files.writeString(home.resolve("lines"), "cluster --help\nexit\n").toString();
@@ -78,9 +80,10 @@ class AetherCliColorTest {
         var lines = Files.writeString(home.resolve("lines"), "cluster --help --no-color=false\nexit\n").toString();
 
         assertThat(runCli(lines, "--no-color")).contains("aether>", ESCAPE);
-        var both = Files.writeString(home.resolve("both"), "cluster --help --no-color=false\ncluster --help\nexit\n")
+        var both = Files.writeString(home.resolve("both"),
+                                     "cluster --help --no-color=false\ncluster --help\nexit\n")
                         .toString();
-        var segments = runCli(both, "--no-color").split("aether> ", - 1);
+        var segments = runCli(both, "--no-color").split("aether> ", -1);
 
         assertThat(segments).hasSize(4);
         assertThat(segments[1]).contains(ESCAPE);
