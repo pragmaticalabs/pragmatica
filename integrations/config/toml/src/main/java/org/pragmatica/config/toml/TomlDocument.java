@@ -290,7 +290,7 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     ///
     /// Absent is empty, silently. Present and accepted by `parser` is the parsed value. Present and
     /// rejected by `parser` is empty AND recorded as a mismatch (#1455), so the parser's
-    /// [#requireNoTypeMismatches()] gate refuses the load naming section, key, raw value and
+    /// [#requireNoTypeMismatches()] gate refuses the load naming section, key, found type and
     /// `expected` instead of letting the caller's default stand in for what was written.
     ///
     /// @param section  the section name (empty string for root)
