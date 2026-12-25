@@ -1,5 +1,6 @@
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,7 +39,7 @@ class MemoryStorageEngineCapacityPathsTest {
     }
 
     private void fill(String name, int size) {
-        assertThat(engine.putVersioned(key(name), new byte[size], ++version).await().isSuccess()).isTrue();
+        assertThat(engine.putVersioned(key(name), new byte[size], writeVersionAt(++version)).await().isSuccess()).isTrue();
     }
 
     private void assertRefusedAtSixtyOfHundred(Cause cause) {
@@ -63,8 +64,8 @@ class MemoryStorageEngineCapacityPathsTest {
     void theOverloadsWithoutTheRepairFlag_areClientWrites() {
         fill("a", 60);
 
-        assertRefusedAtSixtyOfHundred(failureOf(engine.putVersioned(key("b"), new byte[60], ++version, 0L, 0L, 0L)));
-        assertRefusedAtSixtyOfHundred(failureOf(engine.putVersionedDisplacing(key("c"), new byte[60], ++version, 0L, 0L, 0L)));
+        assertRefusedAtSixtyOfHundred(failureOf(engine.putVersioned(key("b"), new byte[60], writeVersionAt(++version), 0L, 0L, 0L)));
+        assertRefusedAtSixtyOfHundred(failureOf(engine.putVersionedDisplacing(key("c"), new byte[60], writeVersionAt(++version), 0L, 0L, 0L)));
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(60L);
     }
 
@@ -72,10 +73,10 @@ class MemoryStorageEngineCapacityPathsTest {
     void aDisplacingPut_isRefusedAboveTheCapUnlessItIsARepair_andReportsTheRefusal() {
         fill("a", 60);
 
-        assertRefusedAtSixtyOfHundred(failureOf(engine.putVersionedDisplacing(key("b"), new byte[60], ++version, 0L, 0L, 0L, false)));
+        assertRefusedAtSixtyOfHundred(failureOf(engine.putVersionedDisplacing(key("b"), new byte[60], writeVersionAt(++version), 0L, 0L, 0L, false)));
         assertThat(engine.getEntry(key("b")).await().or(Option.<KeyValue>none()).isPresent()).as("nothing stored").isFalse();
 
-        assertThat(engine.putVersionedDisplacing(key("b"), new byte[60], ++version, 0L, 0L, 0L, true).await().isSuccess()).isTrue();
+        assertThat(engine.putVersionedDisplacing(key("b"), new byte[60], writeVersionAt(++version), 0L, 0L, 0L, true).await().isSuccess()).isTrue();
         assertThat(engine.usedBytes("stream-segments")).as("a repair is accounted past the cap").isEqualTo(120L);
     }
 
@@ -83,8 +84,8 @@ class MemoryStorageEngineCapacityPathsTest {
     void putReplica_inBothForms_aboveTheCap_isStoredAndCounted() {
         fill("a", 100);
 
-        assertThat(engine.putReplica(key("r1"), new byte[30], ++version, 0L, 0L, 0L).await().or(false)).isTrue();
-        assertThat(engine.putReplica(new KeyValue(key("r2"), new byte[20], ++version, 0L, 0L, 0L), true).await().or(false)).isTrue();
+        assertThat(engine.putReplica(key("r1"), new byte[30], writeVersionAt(++version), 0L, 0L, 0L).await().or(false)).isTrue();
+        assertThat(engine.putReplica(new KeyValue(key("r2"), new byte[20], writeVersionAt(++version), 0L, 0L, 0L), true).await().or(false)).isTrue();
 
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(150L);
     }
@@ -94,14 +95,14 @@ class MemoryStorageEngineCapacityPathsTest {
     @Test
     void aboveTheCap_aClientWriteThatAddsNothing_isNotRefused() {
         fill("a", 100);
-        engine.putVersionedDisplacing(key("b"), new byte[60], ++version, 0L, 0L, 0L, true).await();
+        engine.putVersionedDisplacing(key("b"), new byte[60], writeVersionAt(++version), 0L, 0L, 0L, true).await();
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(160L);
 
-        assertThat(engine.putVersioned(key("b"), new byte[60], ++version).await().or(false)).as("same size, newer version").isTrue();
-        assertThat(engine.putVersioned(key("b"), new byte[10], ++version).await().or(false)).as("shrinking").isTrue();
-        assertThat(engine.putVersioned(key("b"), new byte[10], BASE - 10).await().isSuccess()).as("an older version is superseded, not refused")
+        assertThat(engine.putVersioned(key("b"), new byte[60], writeVersionAt(++version)).await().or(false)).as("same size, newer version").isTrue();
+        assertThat(engine.putVersioned(key("b"), new byte[10], writeVersionAt(++version)).await().or(false)).as("shrinking").isTrue();
+        assertThat(engine.putVersioned(key("b"), new byte[10], writeVersionAt(BASE - 10)).await().isSuccess()).as("an older version is superseded, not refused")
                                                                                                 .isTrue();
-        assertThat(engine.putVersioned(key("b"), new byte[10], BASE - 10).await().or(true)).isFalse();
+        assertThat(engine.putVersioned(key("b"), new byte[10], writeVersionAt(BASE - 10)).await().or(true)).isFalse();
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(110L);
     }
 
@@ -122,8 +123,8 @@ class MemoryStorageEngineCapacityPathsTest {
         };
         var gated = memoryStorageEngine(gate, DhtPrefixAccounting.dhtPrefixAccounting(CAP));
 
-        gated.putVersioned(key("a"), new byte[60], ++version, 1L, 1L, 1L).await();
-        gated.putVersioned(key("b"), new byte[60], ++version, 1L, 1L, 2L).await();
+        gated.putVersioned(key("a"), new byte[60], writeVersionAt(++version), 1L, 1L, 1L).await();
+        gated.putVersioned(key("b"), new byte[60], writeVersionAt(++version), 1L, 1L, 2L).await();
 
         assertThat(advances).as("only the accepted put advanced it").containsExactly(SEG + "a");
     }
@@ -134,11 +135,11 @@ class MemoryStorageEngineCapacityPathsTest {
         var tombstoneVersion = BASE + 500;
 
         fill("a", 60);
-        engine.removeVersioned(key("a"), tombstoneVersion, 0L, 0L, 0L).await();
+        engine.removeVersioned(key("a"), writeVersionAt(tombstoneVersion), 0L, 0L, 0L).await();
         fill("b", 100);
 
-        var restored = engine.restoreIfExactly(key("a"), tombstoneVersion, 0L, 0L, 0L,
-                                               Option.some(new KeyValue(key("a"), new byte[60], BASE, 0L, 0L, 0L))).await();
+        var restored = engine.restoreIfExactly(key("a"), writeVersionAt(tombstoneVersion), 0L, 0L, 0L,
+                                               Option.some(new KeyValue(key("a"), new byte[60], writeVersionAt(BASE), 0L, 0L, 0L))).await();
 
         assertThat(restored.or(false)).isTrue();
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(160L);
@@ -148,7 +149,7 @@ class MemoryStorageEngineCapacityPathsTest {
     @Test
     void aWriteOverATombstone_underTheCap_releasesTheTombstoneBytes() {
         fill("a", 10);
-        engine.removeVersioned(key("a"), ++version, 0L, 0L, 0L).await();
+        engine.removeVersioned(key("a"), writeVersionAt(++version), 0L, 0L, 0L).await();
         assertThat(engine.tombstoneBytes("stream-segments")).isPositive();
 
         fill("a", 10);
@@ -169,7 +170,7 @@ class MemoryStorageEngineCapacityPathsTest {
             fill("k" + i, 5);
         }
         for (var i = 0; i < 2; i++) {
-            engine.removeVersioned(keys.get(i), ++version, 0L, 0L, 0L).await();
+            engine.removeVersioned(keys.get(i), writeVersionAt(++version), 0L, 0L, 0L).await();
         }
 
         var collected = keys.stream()
@@ -203,7 +204,7 @@ class MemoryStorageEngineCapacityPathsTest {
         for (var path : List.of("clear", "shutdown")) {
             fill("live-" + path, 10);
             fill("dead-" + path, 10);
-            engine.removeVersioned(key("dead-" + path), ++version, 0L, 0L, 0L).await();
+            engine.removeVersioned(key("dead-" + path), writeVersionAt(++version), 0L, 0L, 0L).await();
 
             if (path.equals("clear")) {
                 engine.clear().await();
@@ -245,7 +246,7 @@ class MemoryStorageEngineCapacityPathsTest {
         var plain = memoryStorageEngine();
 
         assertThat(plain.maxBytes("stream-segments")).isEqualTo(Long.MAX_VALUE);
-        assertThat(plain.putVersioned(key("big"), new byte[10_000], BASE).await().or(false)).isTrue();
+        assertThat(plain.putVersioned(key("big"), new byte[10_000], writeVersionAt(BASE)).await().or(false)).isTrue();
         assertThat(plain.usedBytes("no-such-prefix")).isZero();
         assertThat(plain.tombstoneBytes("no-such-prefix")).isZero();
     }

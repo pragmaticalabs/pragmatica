@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -107,7 +108,7 @@ class MemoryStorageEngineCloseTest {
         var engine = holding();
         engine.closeToWrites();
 
-        assertThat(engine.removeIfExactly(HELD, STAMP, 0L, 0L, 0L).await().or(false)).isTrue();
+        assertThat(engine.removeIfExactly(HELD, writeVersionAt(STAMP), 0L, 0L, 0L).await().or(false)).isTrue();
         assertThat(engine.getEntry(HELD).await().or(Option.none()).isPresent()).isFalse();
     }
 
@@ -178,8 +179,8 @@ class MemoryStorageEngineCloseTest {
     private static Promise<?> write(StorageEngine engine, int kind, byte[] key) {
         return switch (kind % 4) {
             case 0 -> engine.put(key, key);
-            case CLIENT_PUT -> engine.putVersioned(key, key, STAMP, 0L, 0L, 0L);
-            case CLIENT_REMOVE -> engine.removeVersioned(key, STAMP, 0L, 0L, 0L);
+            case CLIENT_PUT -> engine.putVersioned(key, key, writeVersionAt(STAMP), 0L, 0L, 0L);
+            case CLIENT_REMOVE -> engine.removeVersioned(key, writeVersionAt(STAMP), 0L, 0L, 0L);
             default -> engine.putReplica(entry(key), true);
         };
     }
@@ -192,14 +193,14 @@ class MemoryStorageEngineCloseTest {
 
         writes.put("put/2", engine -> engine.put(NEW, NEW));
         writes.put("remove/1", engine -> engine.remove(HELD));
-        writes.put("putVersioned/3", engine -> engine.putVersioned(NEW, NEW, LATER));
-        writes.put("putVersioned/6", engine -> engine.putVersioned(HELD, NEW, LATER, 0L, 0L, 0L));
-        writes.put("putVersioned/7", engine -> engine.putVersioned(NEW, NEW, LATER, 0L, 0L, 0L, true));
-        writes.put("putVersionedDisplacing/6", engine -> engine.putVersionedDisplacing(HELD, NEW, LATER, 0L, 0L, 0L));
-        writes.put("putVersionedDisplacing/7", engine -> engine.putVersionedDisplacing(NEW, NEW, LATER, 0L, 0L, 0L, true));
-        writes.put("removeVersioned/5", engine -> engine.removeVersioned(HELD, LATER, 0L, 0L, 0L));
-        writes.put("removeVersionedDisplacing/5", engine -> engine.removeVersionedDisplacing(HELD, LATER, 0L, 0L, 0L));
-        writes.put("putReplica/6", engine -> engine.putReplica(NEW, NEW, LATER, 0L, 0L, 0L));
+        writes.put("putVersioned/3", engine -> engine.putVersioned(NEW, NEW, writeVersionAt(LATER)));
+        writes.put("putVersioned/6", engine -> engine.putVersioned(HELD, NEW, writeVersionAt(LATER), 0L, 0L, 0L));
+        writes.put("putVersioned/7", engine -> engine.putVersioned(NEW, NEW, writeVersionAt(LATER), 0L, 0L, 0L, true));
+        writes.put("putVersionedDisplacing/6", engine -> engine.putVersionedDisplacing(HELD, NEW, writeVersionAt(LATER), 0L, 0L, 0L));
+        writes.put("putVersionedDisplacing/7", engine -> engine.putVersionedDisplacing(NEW, NEW, writeVersionAt(LATER), 0L, 0L, 0L, true));
+        writes.put("removeVersioned/5", engine -> engine.removeVersioned(HELD, writeVersionAt(LATER), 0L, 0L, 0L));
+        writes.put("removeVersionedDisplacing/5", engine -> engine.removeVersionedDisplacing(HELD, writeVersionAt(LATER), 0L, 0L, 0L));
+        writes.put("putReplica/6", engine -> engine.putReplica(NEW, NEW, writeVersionAt(LATER), 0L, 0L, 0L));
         writes.put("putReplica/2", engine -> engine.putReplica(entry(NEW), true));
         writes.put("dropPartition/2", engine -> engine.dropPartition(ring, partition));
         writes.put("collectTombstones/3", engine -> engine.collectTombstones(ring, partition, Long.MAX_VALUE));
@@ -209,13 +210,13 @@ class MemoryStorageEngineCloseTest {
 
     private static StorageEngine holding() {
         var engine = memoryStorageEngine();
-        engine.putVersioned(HELD, HELD, STAMP, 0L, 0L, 0L).await();
+        engine.putVersioned(HELD, HELD, writeVersionAt(STAMP), 0L, 0L, 0L).await();
 
         return engine;
     }
 
     private static DHTMessage.KeyValue entry(byte[] key) {
-        return new DHTMessage.KeyValue(key, key, LATER, 0L, 0L, 0L);
+        return new DHTMessage.KeyValue(key, key, writeVersionAt(LATER), 0L, 0L, 0L);
     }
 
     private static Set<String> stamps(StorageEngine engine) {
