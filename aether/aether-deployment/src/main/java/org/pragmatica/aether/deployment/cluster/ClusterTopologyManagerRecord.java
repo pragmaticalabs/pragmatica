@@ -2214,6 +2214,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         var capacity = workerCapacity(entry, actual);
 
+        capacity.noLongerKept().forEach(this::raiseSlotReopened);
         capacity.newlyKept().forEach(this::raiseNeverJoined);
         var delta = capacity.missing(entry.count());
         var pending = delta != 0 || !capacity.expired().isEmpty();
@@ -2338,6 +2339,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                kept.id(),
                                original.id(),
                                kept.id(),
+                               kept.id());
+    }
+
+    @Contract
+    private void raiseSlotReopened(NodeId kept) {
+        OperatorWarnings.raise(log,
+                               warningSink.get(),
+                               OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED,
+                               kept.id(),
+                               "Worker {} no longer holds its slot: it joined, is gone, was cleared by an operator, or the configuration of its source changed",
                                kept.id());
     }
 

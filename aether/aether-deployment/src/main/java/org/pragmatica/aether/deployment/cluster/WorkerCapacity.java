@@ -23,24 +23,28 @@ import org.pragmatica.consensus.NodeId;
 /// @param expired   workers that never joined within the limit and were not a replacement of such a worker: terminated, then replaced once
 /// @param kept      replacement to the original it replaced, neither of which joined: not capacity, but it holds the slot
 /// @param newlyKept the entries of `kept` this observation added, which the operator has not been told about
+/// @param noLongerKept workers the operator was told are kept and which hold no slot any more
 record WorkerCapacity(Set<NodeId> serving,
                       Set<NodeId> waiting,
                       Set<NodeId> uncertain,
                       Set<NodeId> expired,
                       Map<NodeId, NodeId> kept,
-                      Map<NodeId, NodeId> newlyKept) {
+                      Map<NodeId, NodeId> newlyKept,
+                      Set<NodeId> noLongerKept) {
     static WorkerCapacity workerCapacity(Set<NodeId> serving,
                                          Set<NodeId> waiting,
                                          Set<NodeId> uncertain,
                                          Set<NodeId> expired,
                                          Map<NodeId, NodeId> kept,
-                                         Map<NodeId, NodeId> newlyKept) {
+                                         Map<NodeId, NodeId> newlyKept,
+                                         Set<NodeId> noLongerKept) {
         return new WorkerCapacity(Set.copyOf(serving),
                                   Set.copyOf(waiting),
                                   Set.copyOf(uncertain),
                                   Set.copyOf(expired),
                                   Map.copyOf(kept),
-                                  Map.copyOf(newlyKept));
+                                  Map.copyOf(newlyKept),
+                                  Set.copyOf(noLongerKept));
     }
 
     /// The workers that count.

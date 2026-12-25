@@ -84,6 +84,8 @@ final class WorkerJoinWatch {
         private final Deque<NodeId> awaitingReplacement = new ArrayDeque<>();
         private final Map<NodeId, NodeId> replacementOf = new HashMap<>();
         private final Set<NodeId> kept = new HashSet<>();
+        /// The kept workers the operator has been told about: each is told once, and once again when it is no longer kept.
+        private final Set<NodeId> announced = new HashSet<>();
 
         private Slots(Object configuration) {
             this.configuration = configuration;
@@ -95,6 +97,7 @@ final class WorkerJoinWatch {
 
             next.firstSeen.putAll(firstSeen);
             next.joinedOnce.addAll(joinedOnce);
+            next.announced.addAll(announced);
 
             return next;
         }
@@ -203,15 +206,21 @@ final class WorkerJoinWatch {
                              standings.getOrDefault(Standing.KEPT, Set.of()));
         var newlyKept = new HashMap<>(kept);
 
-        newlyKept.keySet().removeAll(slots.kept);
+        newlyKept.keySet().removeAll(slots.announced);
+        var noLongerKept = new HashSet<>(slots.announced);
+
+        noLongerKept.removeAll(kept.keySet());
         slots.kept.addAll(kept.keySet());
+        slots.announced.removeAll(noLongerKept);
+        slots.announced.addAll(kept.keySet());
 
         return WorkerCapacity.workerCapacity(standings.getOrDefault(Standing.SERVING, Set.of()),
                                              standings.getOrDefault(Standing.WAITING, Set.of()),
                                              standings.getOrDefault(Standing.UNCERTAIN, Set.of()),
                                              standings.getOrDefault(Standing.EXPIRED, Set.of()),
                                              kept,
-                                             newlyKept);
+                                             newlyKept,
+                                             noLongerKept);
     }
 
     private static Map<NodeId, NodeId> originals(Slots slots, Set<NodeId> replacements) {

@@ -860,6 +860,9 @@ public enum OperatorWarningCode {
     /// replacement is kept for inspection and holds the slot: no further worker is created for it until the kept one joins, is cleared or removed by
     /// an operator, or the configuration of its source changes. Subject is the kept node; the message names both. Raised once per kept node and leader.
     WORKER_NEVER_JOINED("worker-never-joined", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#WORKER_NEVER_JOINED]: the kept worker joined, is gone, was cleared by an operator, or the configuration of its source
+    /// changed, so its slot is open again (#2360).
+    WORKER_NEVER_JOINED_RESOLVED("worker-never-joined-resolved", "deployment", WarningLevel.INFO, WORKER_NEVER_JOINED),
     /// An upload was refused 429 because this node's `[app-http.upload] max_concurrent` was reached (#2410): the node is holding
     /// as many upload bodies as it allows. Subject is the node. Raised once, on the transition into saturation, per node, not
     /// per refused request; a refusal for one principal's own cap is a client error and raises nothing. Closed by

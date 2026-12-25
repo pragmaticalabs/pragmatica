@@ -3300,6 +3300,8 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.DHT_DEPARTURE_HOLD_ENDED,
                 // the unpublish-bound recovery of #3174 (H3b)
                 OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED,
+                // the kept worker that never joined holds its slot no more (#2360)
+                OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED,
                 // the datasource recoveries of #2973: demand back within the server limit, a refused server answering again
                 OperatorWarningCode.DATASOURCE_DEMAND_WITHIN_SERVER_LIMIT,
                 OperatorWarningCode.DATASOURCE_SERVER_ACCEPTING_CONNECTIONS,
@@ -3354,6 +3356,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.STREAM_SEGMENT_DISK_PRESSURE,
                 OperatorWarningCode.PROVISION_ADMISSION_DEFERRED,
                 OperatorWarningCode.AUTO_HEAL_SCALING_HELD,
+                OperatorWarningCode.WORKER_NEVER_JOINED,
                 OperatorWarningCode.CORE_CAPACITY_AWAITING_DURABLE,
                 OperatorWarningCode.CORE_REPLACEMENT_SOURCE_UNRESOLVED,
                 OperatorWarningCode.CORE_VOTER_SYNCING_STUCK,

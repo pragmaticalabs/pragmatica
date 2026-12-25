@@ -1374,6 +1374,15 @@ class ClusterTopologyManagerWorkerReconcileTest {
         return warningTexts.stream().filter(text -> text.contains("never joined")).toList();
     }
 
+    private void assertSlotReopenedOnce(String kept) {
+        await().until(() -> !slotReopenedWarnings().isEmpty());
+        assertThat(slotReopenedWarnings()).singleElement().asString().contains(kept);
+    }
+
+    private List<String> slotReopenedWarnings() {
+        return warningTexts.stream().filter(text -> text.contains("no longer holds its slot")).toList();
+    }
+
     @Test
     void reconcile_dispatchedWorker_emptyListing_createsNothing() {
         seedOneWorker();
@@ -1421,6 +1430,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.calls).containsExactly("terminate " + X, "create " + replacement);
         await().until(() -> !neverJoinedWarnings().isEmpty());
         assertThat(neverJoinedWarnings()).singleElement().asString().contains(X, replacement);
+        assertThat(slotReopenedWarnings()).isEmpty();
     }
 
     @Test
@@ -1429,6 +1439,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         join(kept);
         passAfter(1_000);
         assertThat(lifecycleManager.provisionedNodeIds()).hasSize(1);
+        assertSlotReopenedOnce(kept);
 
         lifecycleManager.joined.clear();
         passAfter(1_000);
@@ -1439,11 +1450,13 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
     @Test
     void reconcile_keptWorkerRemovedByTheOperator_opensTheSlot() {
-        lifecycleManager.vanish(keepTheReplacementOfX());
+        var kept = keepTheReplacementOfX();
+        lifecycleManager.vanish(kept);
 
         passAfter(1_000);
 
         assertThat(lifecycleManager.provisionedNodeIds()).hasSize(2);
+        assertSlotReopenedOnce(kept);
     }
 
     @Test
@@ -1455,6 +1468,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         assertThat(lifecycleManager.provisionedNodeIds()).hasSize(2);
         assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(X);
+        assertSlotReopenedOnce(kept);
     }
 
     @Test
@@ -1465,6 +1479,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         passAfter(1_000);
 
         assertThat(lifecycleManager.calls).containsExactly("terminate " + X, "create " + kept, "terminate " + kept, "create " + lastCreated());
+        assertSlotReopenedOnce(kept);
     }
 
     @Test
