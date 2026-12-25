@@ -4,21 +4,21 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -53,15 +53,16 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -75,7 +76,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// A failed reap is retried every sixth of it (300 ms); a refused reap and a drain's grace take the whole of it; a mark is re-checked every
     /// five of it (9 s), which is longer than a test needs.
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
-    private static final Duration PATIENCE = Duration.ofSeconds(15);
+    private static final TimeSpan PATIENCE = timeSpan(15).seconds();
+    private static final TimeSpan AT_ONCE = timeSpan(5).millis();
     /// For a test that needs the re-check: it comes every 3 s, and a failed reap is retried every 100 ms.
     private static final long SHORT_WINDOW_MILLIS = 600;
     /// For a test that needs the whole bound of a refused reap: its retries take 3.6 s.
@@ -122,6 +124,10 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
     private LogCapture log;
     private ClusterTopologyManager ctm;
+
+    /// Timers, retries and awaits run on this clock; it moves only inside a call of the test.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     @BeforeEach
     void setUp() {
@@ -1021,7 +1027,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         lost();
         awaitAtOnce(() -> logged("DEFERRED") == 1);
         rejoinedAs("i-2");
-        await().pollDelay(Duration.ofMillis(2 * SHORT_WINDOW_MILLIS)).atMost(PATIENCE).until(() -> true);
+        time.advance(timeSpan(2 * SHORT_WINDOW_MILLIS).millis());
 
         live.remove(LOST);
         ctm.onSwimFaulty(LOST);
@@ -1264,18 +1270,19 @@ class ClusterTopologyManagerMarkAnswersTest {
         return log.messages().stream().filter(message -> message.contains(fragment) && message.contains(LOST.id())).count();
     }
 
-    /// As [#awaitUntil], for a state the test must act on well within one retry interval.
-    private static void awaitAtOnce(Callable<Boolean> condition) {
-        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1)).atMost(PATIENCE).until(condition);
+    /// As [#awaitUntil], for a state the test must act on well within one retry interval. The limit is shorter than the
+    /// shortest interval used here (10 ms), so no retry runs while waiting.
+    private void awaitAtOnce(BooleanSupplier condition) {
+        time.until(condition, AT_ONCE);
     }
 
-    private static void awaitUntil(Callable<Boolean> condition) {
-        await().atMost(PATIENCE).until(condition);
+    private void awaitUntil(BooleanSupplier condition) {
+        time.until(condition, PATIENCE);
     }
 
     /// Three retry intervals of a failed reap: long enough for a second, wrong act of a chain to show.
-    private static void settle() {
-        await().pollDelay(Duration.ofMillis(PROVISIONING_WINDOW_MILLIS / 2)).atMost(PATIENCE).until(() -> true);
+    private void settle() {
+        time.advance(timeSpan(PROVISIONING_WINDOW_MILLIS / 2).millis());
     }
 
     private Map<NodeId, UnconfirmedTerminationValue> readMarks() {
