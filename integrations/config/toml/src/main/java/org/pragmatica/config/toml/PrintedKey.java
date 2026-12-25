@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 
 
 /// The printed form of a configuration key: the text logs, refusals and events show. The segment that follows
-/// `api-keys` (or a misspelling of it: `api_keys`, `api-key`) is itself a secret and is printed as `<redacted>`; every other key is printed as it is written.
+/// `api-keys` (or another spelling of it: `api_keys`, `api-key`, `apikeys`) is itself a secret and is printed as `<redacted>`; every other key is printed as it is written.
 ///
 /// The printed form is never a lookup key: storing, replicating and reading use the key itself.
 public sealed interface PrintedKey {
@@ -17,11 +17,11 @@ public sealed interface PrintedKey {
 
     /// Everything after the section name is taken, because the secret may itself hold dots, spaces or quotes; only a
     /// known field name at the very end is kept.
-    Pattern SECRET_SEGMENT = Pattern.compile("(api[-_]keys?[\"'\\s]*\\.).+?(\\.(?:name|roles|authorization_role))?\\z",
+    Pattern SECRET_SEGMENT = Pattern.compile("(api[-_]?keys?[\"'\\s]*\\.).+?(\\.(?:name|roles|authorization_role))?\\z",
                                              Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     /// A section, bare or as a printed `[section]` label, whose keys are the secret segments.
-    Pattern SECRET_NAMES_SECTION = Pattern.compile("api[-_]keys?[\"'\\s\\]]*\\z", Pattern.CASE_INSENSITIVE);
+    Pattern SECRET_NAMES_SECTION = Pattern.compile("api[-_]?keys?[\"'\\s\\]]*\\z", Pattern.CASE_INSENSITIVE);
 
     /// The printed form of a key, a section name, or a text that ends with one.
     static String printedKey(String text) {
