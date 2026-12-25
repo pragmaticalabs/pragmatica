@@ -38,7 +38,7 @@ final class DurableDeleteCluster {
 
     final AtomicLong clock = new AtomicLong(System.currentTimeMillis());
     final Set<NodeId> unreachable = ConcurrentHashMap.newKeySet();
-    /// While true, a put request is parked instead of delivered: the writer sees no evidence from any replica and applies its own
+    /// While true, a put or remove request is parked instead of delivered: the writer sees no evidence from any replica and applies its own
     /// slot, and [#deliverHeld] then lets the replicas' (late) answers decide the quorum (#3720, the rollback of #1818).
     volatile boolean holding;
     private final List<Map.Entry<NodeId, ProtocolMessage>> held = new CopyOnWriteArrayList<>();
@@ -157,6 +157,10 @@ final class DurableDeleteCluster {
         return held.size();
     }
 
+    List<ProtocolMessage> heldRequests() {
+        return held.stream().map(Map.Entry::getValue).toList();
+    }
+
     void deliverHeld() {
         var due = List.copyOf(held);
 
@@ -169,7 +173,7 @@ final class DurableDeleteCluster {
             return;
         }
 
-        if (holding && message instanceof DHTMessage.PutRequest) {
+        if (holding && (message instanceof DHTMessage.PutRequest || message instanceof DHTMessage.RemoveRequest)) {
             held.add(Map.entry(target, message));
 
             return;
