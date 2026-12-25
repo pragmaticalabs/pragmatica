@@ -246,7 +246,7 @@ public sealed interface Placement {
         var eligible = Set.copyOf(audience);
         var desired = target.targetInstances();
         var placed = placedOn(m, artifact, eligible);
-        var held = Holds.heldSlots(m, ctx, artifact);
+        var held = Holds.heldSlots(m, ctx, artifact) + heldByPendingCores(m, ctx, artifact);
 
         scaleToDesired(m, ctx, artifact, target, audience, placed, held);
 
@@ -270,7 +270,8 @@ public sealed interface Placement {
                    .toList();
     }
 
-    /// A held slot (#3374) counts as missing and gets no goal: only what is missing beyond the held slots is placed.
+    /// A held slot counts as missing and gets no goal: only what is missing beyond the held slots is placed. `held` is the slots of dead workers
+    /// ([Holds], #3374) plus those of pending cores ([#heldByPendingCores], #4509).
     private static ClusterModel scaleToDesired(ClusterModel m,
                                                Ctx ctx,
                                                Artifact artifact,
@@ -305,6 +306,33 @@ public sealed interface Placement {
     /// Everything that is missing is held.
     private static boolean isWaitingForHeld(int placed, int held, int desired) {
         return placed < desired && placed + held >= desired;
+    }
+
+    /// #4509: the live instances on cores whose join is still open ([Liveness#isPending]). They are not placed, but a scale-up leaves their share
+    /// free: a replacement placed now would make the instance a stray once its core answers. The hold ends with the core's answer, the end of its
+    /// join window or its removal. A core that drains holds nothing: it accepts no new work and exits, so its share is placed on a ready peer at
+    /// once. Only the scale-up and its report read it.
+    /// A slot is held once: an id that died as a worker and is listed again as a core is a pending core whose row is still the dead worker's, and
+    /// that slot is already counted by [Holds#heldSlots].
+    private static int heldByPendingCores(ClusterModel m, Ctx ctx, Artifact artifact) {
+        return (int) Idx.members(m.observedByArtifact, artifact)
+                        .toList()
+                        .stream()
+                        .filter(node -> isPendingCore(m, node) && !Holds.holds(m, ctx, node, artifact))
+                        .flatMap(node -> Rows.current(m,
+                                                      SlicePair.slicePair(node, artifact))
+                                             .stream())
+                        .filter(row -> Rows.isLive(row.state()))
+                        .count();
+    }
+
+    private static boolean isPendingCore(ClusterModel m, NodeId node) {
+        return m.seams.countedCores()
+                      .contains(node)
+               && m.departed.contains(node)
+               && !m.seams.draining()
+                          .contains(node)
+               && Liveness.isPending(m, node);
     }
 
     /// A count that differs from the target is reported and resets the imbalance clock; a matching one may be levelled. Nothing is adjusted,

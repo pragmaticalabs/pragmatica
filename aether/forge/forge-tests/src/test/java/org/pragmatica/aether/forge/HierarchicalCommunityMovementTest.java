@@ -40,11 +40,12 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalCommunityMovementTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, 29400, 29500, 29600, "movement");
+        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "movement");
         LifecycleAwait.settled("start movement cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(),
                        TimeUnit.MILLISECONDS)

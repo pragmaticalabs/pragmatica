@@ -88,9 +88,9 @@ class MultiSourceCommunitySmokeTest {
     private static final String COMMUNITY_A = SOURCE_A + "-w-0";
     private static final String COMMUNITY_B = SOURCE_B + "-w-0";
     private static final String DEFAULT_COMMUNITY = "default-w-0";
-    private static final int BASE_PORT = 22650;
-    private static final int BASE_MGMT_PORT = 22750;
-    private static final int BASE_APP_HTTP_PORT = 22850;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration MINT_TIMEOUT = Duration.ofSeconds(120);
@@ -100,14 +100,14 @@ class MultiSourceCommunitySmokeTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "msrc");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "msrc");
         // #491 raised SWIM/membership timeouts: nine in-JVM nodes contend for the same machine's
         // cores, and the default windows read scheduling stalls as SUSPECT churn.
         cluster.withRaisedSwimTimeouts();
         // #915: bounded, and named on expiry. Untimed, this await() parks until the start resolves
         // and ignores JUnit's lifecycle interrupt (#914), so a start that never settles reached the
         // 8-minute backstop and reported a class-level ERROR at ~515s naming no step at all.
-        LifecycleAwait.settled(INITIAL_CORES + "-core cluster start (ports " + BASE_PORT + "+)",
+        LifecycleAwait.settled(INITIAL_CORES + "-core cluster start (ports " + portBlock.cluster() + "+)",
                                cluster,
                                cluster.start());
         awaitFormation("leader elected among " + INITIAL_CORES + " cores",

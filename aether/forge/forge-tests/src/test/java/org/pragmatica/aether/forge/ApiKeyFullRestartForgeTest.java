@@ -74,9 +74,8 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiKeyFullRestartForgeTest {
-    private static final int BASE_PORT = 31900;
-    private static final int BASE_MGMT_PORT = 32000;
-    private static final int BASE_APP_HTTP_PORT = 32100;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 3;
     private static final String PREFIX_A = "akr";
     private static final String PREFIX_B = "akrb";
@@ -159,7 +158,7 @@ class ApiKeyFullRestartForgeTest {
 
     // --- clusters -----------------------------------------------------------
     private EmberCluster startCluster(String prefix, RestoreMode restore) {
-        var next = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, prefix);
+        var next = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), prefix);
         // MUST precede start(): every node reads the mode, the key map and the backup config at construction.
         next.withAppHttpSecurity(SecurityMode.API_KEY,
                                  Map.of(CONFIG_API_KEY,

@@ -145,7 +145,8 @@ public sealed interface Holds {
                                      .count();
     }
 
-    private static boolean holds(ClusterModel m, Ctx ctx, NodeId node, Artifact artifact) {
+    /// Whether the slot of `artifact` on `node` is one of them.
+    static boolean holds(ClusterModel m, Ctx ctx, NodeId node, Artifact artifact) {
         return held(m, ctx, node).filter(hold -> hold.artifacts()
                                                      .contains(artifact))
                    .isPresent();

@@ -6,8 +6,6 @@ package org.pragmatica.aether.cli;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.pragmatica.json.JsonMapper;
-
 import tools.jackson.databind.JsonNode;
 
 
@@ -16,8 +14,6 @@ import tools.jackson.databind.JsonNode;
 /// TABLE output of `aether blueprints publish`, whose success line alone would hide them. `deploy` and `apply` print
 /// the whole JSON body and need nothing here. The key is empty when nothing warned.
 public sealed interface DeployWarnings {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     /// What the TABLE output of `aether blueprints publish` prints after its success line: the rejected stream
     /// bindings (#1336), then the deploy warnings (#1564) — the only place a TABLE operator sees either.
     static List<String> publishTableFooter(String json) {
@@ -31,10 +27,11 @@ public sealed interface DeployWarnings {
     /// One line per deploy warning (#1564), in response order; empty when the key is absent or the body does
     /// not parse (the caller's formatter has already surfaced a parse problem by then).
     static List<String> lines(String json) {
-        return MAPPER.readTree(json)
-                     .map(root -> root.path("warnings"))
-                     .map(DeployWarnings::render)
-                     .or(List.of());
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(root -> root.path("warnings"))
+                      .map(DeployWarnings::render)
+                      .or(List.of());
     }
 
     private static List<String> render(JsonNode bindings) {

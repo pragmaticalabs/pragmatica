@@ -26,6 +26,8 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
+import org.pragmatica.testing.PollUntil;
+import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
 
@@ -58,9 +60,14 @@ class RabiaEngineUnsolicitedSyncResponseTest {
         engine.stop().await();
     }
 
+    private void settle() {
+        engine.settleForTesting().await();
+        engine.settleForTesting().await();
+    }
+
     private void deliverOneColdReply() throws InterruptedException {
         engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        Thread.sleep(400);
+        settle();
     }
 
     @Test
@@ -74,7 +81,8 @@ class RabiaEngineUnsolicitedSyncResponseTest {
     void processSyncResponse_unsolicitedWhileGuardPending_doesNotActivate() throws InterruptedException {
         var _ = engine.start();
         engine.clusterState(ClusterStateNotification.active());
-        Thread.sleep(150);
+        PollUntil.pollUntil(checks::get, count -> count >= 1, Duration.ofSeconds(5)).assertMet("the guard ran");
+        settle();
         assertThat(checks.get()).as("guard is running").isEqualTo(1);
         deliverOneColdReply();
         assertThat(engine.isActive()).as("activated from an unsolicited reply while the guard is pending").isFalse();

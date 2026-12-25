@@ -40,6 +40,7 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalCapacityFallbackTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     private final java.util.concurrent.atomic.AtomicInteger preferredAttempts = new java.util.concurrent.atomic.AtomicInteger();
@@ -50,7 +51,7 @@ class HierarchicalCapacityFallbackTest {
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, 4320, 4420, 4520, "fallback");
+        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "fallback");
         cluster.withComputeProviderDecorator(this::refusePreferred);
         LifecycleAwait.settled("start fallback cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(),

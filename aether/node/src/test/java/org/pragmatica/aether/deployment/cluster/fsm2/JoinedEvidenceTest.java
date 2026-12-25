@@ -606,7 +606,7 @@ class JoinedEvidenceTest {
          .activate();
 
         assertThat(w.h.model().inherited.toList()).containsExactly(left);
-        assertThat(w.h.model().joined.isEmpty()).as("joined starts empty").isTrue();
+        assertThat(w.h.model().joined.toList()).as("joined starts with the leader only").containsExactly(FsmHarness.SELF);
     }
 
     // Red when: the notification of the very record the Rebuild snapshot already holds takes the node out of `inherited` (only a changed record does).
@@ -884,7 +884,7 @@ class JoinedEvidenceTest {
          .record(N, DepartureState.DEPARTED, E, TOKEN_2, DepartureCause.NODE_REMOVED)
          .activate();
 
-        assertThat(w.h.model().joined.isEmpty()).as("not at Rebuild").isTrue();
+        assertThat(w.h.model().joined.toList()).as("not at Rebuild: only the leader itself").containsExactly(FsmHarness.SELF);
         assertThat(w.h.submits(SubmitKind.ADMISSION)).isEmpty();
         assertThat(stateOf(w, N)).isEqualTo(Option.some(DepartureState.DEPARTED));
         w.h.advance(TICK_MS + 1);

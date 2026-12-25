@@ -1,0 +1,2 @@
+### Changed (2026-12-25 — #3954: consensus tests wait for the effect instead of a fixed time)
+- **No more fixed waits for asynchronous effects in the converted consensus tests** (#3954). They now use the engine's settle witness or a bounded poll, or drop waits that preceded a synchronous call. The phase cleanup test, which passed without any cleanup having run, now runs a real sweep and asserts the old phase is gone. Tests only, no product change.

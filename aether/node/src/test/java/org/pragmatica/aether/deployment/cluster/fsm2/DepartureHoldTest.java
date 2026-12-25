@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
@@ -262,6 +263,122 @@ class DepartureHoldTest {
                                                     .filter(value -> value.goal() == SliceGoal.ACTIVE && value.generation()
                                                                                                               .equals(gen(7L)))
                                                     .isPresent()).isTrue());
+    }
+
+    /// Both kinds of hold at once: `w` has instances on workers that will die, and `pending` are cores with an instance each that are recorded as
+    /// departed, listed again and did not answer yet (#4509). Every node may host the slice; core-1 and the surviving worker are free.
+    private MbWorld besidePendingCores(MbWorld w, int instances, NodeId... pending) {
+        var cores = Stream.concat(Stream.of(CORE_1), Stream.of(pending)).collect(Collectors.toSet());
+
+        w.target(ORDERS, instances, "ALL");
+        Stream.of(pending).forEach(core -> seedPending(w, core));
+        w.seams(seams -> seams.withCountedCores(cores)
+                              .withCoreView(Option.some(cores))).activate();
+        w.h.drain();
+        assertThat(pending).as("precondition: their joins are open")
+                  .allMatch(core -> Liveness.isPending(w.h.model(),
+                                                       core));
+
+        return w;
+    }
+
+    private static void seedPending(MbWorld w, NodeId core) {
+        w.record(core,
+                 DepartureState.DEPARTED,
+                 1L,
+                 MbWorld.tokenOf(core),
+                 DepartureCause.NODE_REMOVED)
+         .admit(core,
+                MbWorld.tokenOf(core));
+        w.h.seedQuietly(new SliceObservedKey(core, ORDERS),
+                        row(SliceObservedState.ACTIVE, 1L, gen(1L), process(MbWorld.tokenOf(core))));
+    }
+
+    private static long scaleUpReports(MbWorld w) {
+        return w.h.effects(ClusterEffect.Audit.class)
+                  .stream()
+                  .filter(audit -> audit.action()
+                                        .equals("reconciliation-scale-up"))
+                  .count();
+    }
+
+    // Red when: the scale-up or its report leaves out one of the two holds: the slot of a dead worker or that of a pending core.
+    @Test
+    void deadWorkerAndPendingCore_bothSlotsAreHeld_andEachEndsWithItsOwnHold() {
+        var w = besidePendingCores(seeded(2, dead, survivor), 2, CORE_2);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, JUST_BEFORE_THE_BOUND_MS);
+        assertThat(goalsOn(w, CORE_1, survivor)).as("both missing instances are held").isZero();
+        assertThat(scaleUpReports(w)).as("nothing is adjusted, so nothing is reported").isZero();
+        pass(w, PAST_THE_BOUND_MS);
+        assertThat(goalsOn(w, CORE_1, survivor)).as("control: the dead worker's slot only").isEqualTo(1L);
+        assertThat(scaleUpReports(w)).as("control: that adjustment is reported").isPositive();
+        assertThat(w.present(new SliceDesiredKey(CORE_2, ORDERS))).as("core-2 is still pending").isFalse();
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2,
+                                                  MbWorld.tokenOf(CORE_2),
+                                                  w.h.model().incarnation(),
+                                                  w.h.seams));
+        w.h.drain();
+        assertThat(w.present(new SliceDesiredKey(CORE_2, ORDERS))).as("control: its instance is kept once it answers")
+                  .isTrue();
+        assertThat(goalsOn(w, CORE_1, survivor)).as("and no third one is placed").isEqualTo(1L);
+    }
+
+    // Red when: the pass goes on to scale up although more is held than is missing: neither kind of hold covers it alone, both exceed it.
+    @Test
+    void moreSlotsHeldThanMissing_placesNothing() {
+        var alsoDead = node("worker-3");
+        var workers = seeded(3, dead, alsoDead, survivor).instance(alsoDead,
+                                                                   ORDERS,
+                                                                   SliceGoal.ACTIVE,
+                                                                   SliceObservedState.ACTIVE,
+                                                                   gen(1L),
+                                                                   MbWorld.tokenOf(alsoDead));
+        var w = besidePendingCores(workers, 3, CORE_2, CORE_3);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        w.h.deliver(new ClusterInput.WorkerLeave(alsoDead));
+        pass(w, JUST_BEFORE_THE_BOUND_MS);
+        assertThat(goalsOn(w, CORE_1, survivor)).as("three are missing and four are held").isZero();
+        assertThat(scaleUpReports(w)).as("nothing is reported").isZero();
+        pass(w, PAST_THE_BOUND_MS);
+        assertThat(goalsOn(w, CORE_1, survivor)).as("control: the cores hold two of the three").isEqualTo(1L);
+    }
+
+    // Red when: the slot of an id that died as a worker and is listed again as a core is counted by both holds, which leaves another slot empty.
+    @Test
+    void deadWorkerListedAsACore_holdsOneSlot() {
+        var spare = node("worker-3");
+        var another = node("worker-4");
+        var w = seeded(3, dead, survivor, spare, another).instance(survivor,
+                                                                   ORDERS,
+                                                                   SliceGoal.ACTIVE,
+                                                                   SliceObservedState.ACTIVE,
+                                                                   gen(1L),
+                                                                   MbWorld.tokenOf(survivor))
+                      .seams(seams -> seams.withReady(Set.of(CORE_1, dead, survivor)))
+                      .activate()
+                      .announce(COMMUNITY, survivor, survivor, dead, spare, another);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        w.refreshSeams(seams -> seams.withCountedCores(Set.of(CORE_1, dead))
+                                     .withCoreView(Option.some(Set.of(CORE_1, dead))));
+        w.h.drain();
+        assertThat(Liveness.isPending(w.h.model(), dead)).as("precondition: a pending core").isTrue();
+        assertThat(Holds.holds(w.h.model(),
+                               new Ctx(w.h.settings, w.h.wallMs, w.h.monoNs),
+                               dead,
+                               ORDERS)).as("precondition: and a held worker")
+                  .isTrue();
+        assertThat(goalsOn(w, spare, another)).as("precondition: one more is wanted and nobody is ready for it")
+                  .isZero();
+        w.refreshSeams(seams -> seams.withReady(Set.of(CORE_1, survivor, spare, another)));
+        pass(w, A_PASS_MS, survivor, spare, another);
+        assertThat(goalsOn(w, spare, another)).as("the slot nobody holds is placed, the held one is not").isEqualTo(1L);
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS, survivor, spare, another);
+        assertThat(goalsOn(w, spare, another)).as("the pending core holds its slot after the worker's hold")
+                  .isEqualTo(1L);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

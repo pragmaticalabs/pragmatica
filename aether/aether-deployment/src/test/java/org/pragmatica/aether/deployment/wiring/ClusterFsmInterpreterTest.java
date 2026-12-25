@@ -15,12 +15,15 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.testlogging.LogCapture;
@@ -444,6 +447,147 @@ class ClusterFsmInterpreterTest {
 
                 assertThat(rig.countOf("KvPut")).as("the committed fact was stepped").isGreaterThan(puts);
                 assertThat(model(rig).seams().localAlive()).as("the localAlive sample was stepped").isEqualTo(Option.some(Set.of(SELF)));
+            }
+        }
+    }
+
+    /// #4509: the pong feed of `CoreAnswered`.
+    @Nested
+    class CoreAnswers {
+        private static Seams listing(Set<NodeId> view) {
+            return Seams.UNWIRED.withCountedCores(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3))
+                        .withReady(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3))
+                        .withCoreView(Option.some(view));
+        }
+
+        private static ClusterModel model(ClusterRig rig) {
+            return ((ClusterState.Active) rig.interpreter.state()).model();
+        }
+
+        // Red when: a core that was removed and is listed again in the same activation is refused because the same process answered before, so it
+        // waits the whole suspicion window.
+        @Test
+        void aCoreListedAgain_inTheSameActivation_isJoinedAtOnceByTheSameToken() {
+            try (var rig = new ClusterRig()) {
+                rig.activate();
+                rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
+                rig.settle();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the first listing: fed").isTrue();
+                rig.settle();
+                assertThat(Liveness.isPending(model(rig), ClusterRig.CORE_2)).as("control: the first answer joined the core").isFalse();
+
+                rig.interpreter.deliver(new ClusterInput.NodeRemoved(ClusterRig.CORE_2));
+                rig.interpreter.refreshSeams(listing(Set.of(SELF)));
+                rig.awaitThat(() -> model(rig).isDeparted(ClusterRig.CORE_2));
+                rig.settle();
+                rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
+                rig.settle();
+                assertThat(Liveness.isPending(model(rig), ClusterRig.CORE_2)).as("control: listed again, its join is open").isTrue();
+
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the second listing: fed again").isTrue();
+                rig.settle();
+                assertThat(model(rig).isDeparted(ClusterRig.CORE_2)).as("joined with no time elapsed").isFalse();
+            }
+        }
+
+        /// Whether `batch` holds an ADMITTED write of core-2's record.
+        private static boolean admitsCore2(List<KVCommand<AetherKey>> batch) {
+            return batch.stream()
+                        .anyMatch(command -> command instanceof KVCommand.LeaderTransaction<?, ?> tx
+                                             && tx.mutations().stream().anyMatch(CoreAnswers::isAdmissionOfCore2));
+        }
+
+        private static boolean isAdmissionOfCore2(KVCommand.Mutation<?, ?> mutation) {
+            return mutation.key().equals(NodeDepartureKey.nodeDepartureKey(ClusterRig.CORE_2))
+                   && mutation.replacement()
+                              .map(value -> value instanceof AetherValue.NodeDepartureValue record && record.state() == AetherValue.DepartureState.ADMITTED)
+                              .or(false);
+        }
+
+        // Red when: an answer that repeats while the ADMITTED write of the join is in flight writes the record a second time.
+        @Test
+        void aRepeatedAnswer_whileTheAdmissionIsInFlight_writesNothingTwice() {
+            try (var rig = new ClusterRig()) {
+                rig.departed(ClusterRig.CORE_2, new AetherValue.ProcessIncarnation(1L, 0x0AL));
+                rig.supplied = listing(Set.of(SELF, ClusterRig.CORE_2));
+                rig.activate();
+                // The admission leaves for the engine and is never answered.
+                rig.cluster.script = batch -> admitsCore2(batch) ? Promise.promise() : Promise.success(rig.applier.commit(batch));
+                var flushes = rig.countOf("Flush");
+
+                rig.holdConsumerAt("Flush");
+                rig.interpreter.deliver(new ClusterInput.Flush());
+                rig.awaitThat(() -> rig.countOf("Flush") > flushes);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the first answer").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the repeat, queued behind it").isTrue();
+                rig.release();
+                rig.settle();
+                assertThat(rig.countOf("CoreAnswered")).as("control: both answers were stepped").isEqualTo(2);
+                assertThat(model(rig).record(ClusterRig.CORE_2).map(AetherValue.NodeDepartureValue::state)).as("control: the admission is still in flight")
+                                                                                                             .isEqualTo(Option.some(AetherValue.DepartureState.DEPARTED));
+
+                assertThat(rig.cluster.applied.stream().filter(CoreAnswers::admitsCore2)).as("one ADMITTED write for both answers").hasSize(1);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the next pong: the write already joined the core").isFalse();
+            }
+        }
+
+        // Red when: a sample that is queued behind an answer replaces the one the answer was given under, so the core is joined under a view that does
+        // not list it as ready.
+        @Test
+        void anAnswer_isSteppedUnderItsOwnSample_whenALaterOneIsQueuedBehindIt() {
+            try (var rig = new ClusterRig()) {
+                var ready = listing(Set.of(SELF, ClusterRig.CORE_2));
+
+                rig.activate();
+                rig.interpreter.refreshSeams(ready.withReady(Set.of(SELF)));
+                rig.settle();
+                var flushes = rig.countOf("Flush");
+
+                rig.holdConsumerAt("Flush");
+                rig.interpreter.deliver(new ClusterInput.Flush());
+                rig.awaitThat(() -> rig.countOf("Flush") > flushes);
+                rig.interpreter.refreshSeams(ready);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, ready)).as("precondition: fed").isTrue();
+                rig.interpreter.refreshSeams(ready.withDraining(Set.of(ClusterRig.CORE_3)));
+                rig.releaseUntil("CoreAnswered");
+                rig.awaitThat(() -> rig.countOf("CoreAnswered") == 1);
+                var atTheAnswer = model(rig).seams();
+                var pending = Liveness.isPending(model(rig), ClusterRig.CORE_2);
+
+                rig.release();
+                assertThat(atTheAnswer.draining()).as("precondition: the later sample is not stepped yet").isEmpty();
+                assertThat(atTheAnswer.ready()).as("the view the core is joined under").isEqualTo(ready.ready());
+                assertThat(pending).as("the core is joined by the same step").isFalse();
+            }
+        }
+
+        // Red when: an answer is fed before the core is listed, after it is joined or while Dormant; when a repeat is held back while the join is
+        // still open; or when an answer fed in one activation is refused in the next.
+        @Test
+        void anAnswer_isFedWhileTheJoinIsOpen_andNotBeforeTheListing() {
+            try (var rig = new ClusterRig()) {
+                rig.activate();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("unlisted: not fed").isFalse();
+                rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
+                rig.settle();
+                var flushes = rig.countOf("Flush");
+
+                rig.holdConsumerAt("Flush");
+                rig.interpreter.deliver(new ClusterInput.Flush());
+                rig.awaitThat(() -> rig.countOf("Flush") > flushes);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("listed: fed").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the next pong, before the first is stepped").isTrue();
+                rig.release();
+                rig.settle();
+                assertThat(rig.countOf("CoreAnswered")).isEqualTo(2);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("joined: not fed").isFalse();
+
+                rig.interpreter.deactivate();
+                rig.settle();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("Dormant: not fed").isFalse();
+                rig.supplied = listing(Set.of(SELF, ClusterRig.CORE_2));
+                rig.activate();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("a new activation").isTrue();
             }
         }
     }
