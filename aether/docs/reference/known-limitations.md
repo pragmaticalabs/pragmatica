@@ -132,6 +132,11 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   `timeouts.cluster.core_absence` (default 10s) drains itself. The decision is local and needs no write to
   the core, which an isolated community cannot complete.
   `[mechanism: CoreAbsenceDetector starts its clock at the first core ping or pong and drains a worker once the silence reaches core_absence]`
+  **Requests that run longer than 5 s on a cut-off worker are killed (#3374).** Core absence ends the drain of
+  a worker 5 s later at the latest, also a drain that was already running for another reason; a departure
+  push of a commanded drain that is still running then is cut. The 5 s is a guess, not a measured value, and
+  is not configurable. A drain that core absence does not touch keeps its 30 s.
+  `[mechanism: DrainProcedure adds a second exit timer of ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE on the first CORE_ABSENCE; the earlier timer ends the drain]`
   `core_absence >= community_absence` (default 20s) is refused at config load. The ordering is a timing
   margin, not a no-double-active guarantee.
 - **A community with silent members is not demoted (#4451).** The deployment engine counts every roster
