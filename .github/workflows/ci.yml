@@ -509,7 +509,8 @@ jobs:
         run: tools/ci-record-started-images.sh start started-images.txt
         timeout-minutes: 2
 
-      # aether/node alone in its group has the runner to itself and runs 3 test forks; beside other modules it keeps the pom's 2.
+      # aether/node alone in its group has the runner to itself and runs 3 test forks. Elsewhere 2: aether/aether-deployment and
+      # aether/aether-stream read the same property and run beside other modules.
       # Default fork heap is a quarter of the runner's 16 GB, so 3 forks may take 12 GB and 4 would take all of it.
       # Ember's and Consensus's tests run in their shard jobs; postgres-async's integration tests are off by default and on here.
       # aether.requireDocker: a live-database test that finds no Docker daemon FAILS here instead of self-skipping (#2591, #3089).
