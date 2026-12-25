@@ -140,6 +140,10 @@ public sealed interface NodeCodecs {
         types.add(IsoDateTime.class);
         types.add(Currency.class);
         types.add(Money.class);
+        // Every type named by @CodecFor is on this list, so a node does not boot without a codec for it (#4459).
+        types.add(URI.class);
+        types.add(UUID.class);
+        types.add(OffsetDateTime.class);
 
         return types;
     }

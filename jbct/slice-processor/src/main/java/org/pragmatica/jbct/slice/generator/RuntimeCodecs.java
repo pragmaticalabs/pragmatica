@@ -26,6 +26,10 @@ final class RuntimeCodecs {
 
     private RuntimeCodecs() {}
 
+    static Set<String> registered() {
+        return REGISTERED;
+    }
+
     static boolean isRegistered(TypeRef type) {
         return REGISTERED.stream().anyMatch(type::isSameAs);
     }

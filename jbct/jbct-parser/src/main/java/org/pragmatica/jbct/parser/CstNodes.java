@@ -299,7 +299,7 @@ public final class CstNodes {
     // ===== Package =====
     /// Extract the package name from a CompilationUnit root, or `""` if no `package` decl.
     public static String packageName(Cursor root) {
-        return findFirst(root, RuleKind.PACKAGE_DECL).flatMap(pd -> findFirst(pd, RuleKind.QUALIFIED_NAME))
+        return findFirst(root, RuleKind.PACKAGE_DECL).flatMap(pd -> childByRule(pd, RuleKind.QUALIFIED_NAME))
                         .map(CstNodes::text)
                         .or("");
     }
