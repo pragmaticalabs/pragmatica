@@ -24,7 +24,9 @@ class ConvertedModuleClockTest {
     /// Relative to the repository root: a module directory (its `src/main/java` is read), or a source directory under
     /// some `src/main/java`, for a module that is only partly converted.
     private static final List<String> CONVERTED =
-        List.of("integrations/swim", "integrations/consensus/src/main/java/org/pragmatica/consensus/leader");
+        List.of("integrations/swim",
+                "integrations/consensus/src/main/java/org/pragmatica/consensus/leader",
+                "integrations/dht/src/main/java/org/pragmatica/dht/holder");
 
     private static final Pattern DIRECT = Pattern.compile(String.join("|",
                                                                       "System\\s*(\\.|::)\\s*(nanoTime|currentTimeMillis)",

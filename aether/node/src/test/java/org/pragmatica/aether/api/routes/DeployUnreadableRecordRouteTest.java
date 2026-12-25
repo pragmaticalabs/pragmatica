@@ -8,7 +8,6 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.List;
-import java.util.Map;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
@@ -152,14 +151,14 @@ class DeployUnreadableRecordRouteTest {
     }
 
     private static DeployRoutes.DeployRequest request(String blueprint, String strategy) {
-        var stages = List.of(Map.of("trafficPercent", 5), Map.of("trafficPercent", 50));
+        var stages = List.of(new DeployRoutes.CanaryStageBody(5, null), new DeployRoutes.CanaryStageBody(50, null));
 
         return new DeployRoutes.DeployRequest(blueprint,
                                               strategy,
                                               null,
                                               null,
                                               null,
-                                              Map.of("stages", stages),
+                                              new DeployRoutes.CanaryBody(stages),
                                               null,
                                               null);
     }
