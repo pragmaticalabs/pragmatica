@@ -370,6 +370,8 @@ class AdmissionEpochTest {
         w.h.policy = FsmHarness.SettlePolicy.LOSE;
         w.h.seedRemove(new ActivationDirectiveKey(W1));
         w.h.drain();
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE_REMOVAL)).as("precondition: R-4.3.3 was submitted, and it is lost")
+                  .isNotEmpty();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.seed(new NodeDepartureKey(W1),
                  new NodeDepartureValue(DepartureState.ADMITTED, 1L, process(0xBBBBL), Option.none(), w.h.wallMs));
@@ -387,6 +389,8 @@ class AdmissionEpochTest {
         w.h.policy = FsmHarness.SettlePolicy.LOSE;
         w.h.seedRemove(new ActivationDirectiveKey(W1));
         w.h.drain();
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE_REMOVAL)).as("precondition: R-4.3.3 was submitted, and it is lost")
+                  .isNotEmpty();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.seed(new NodeDepartureKey(W1),
                  new NodeDepartureValue(DepartureState.ADMITTED, 1L, process(0xBBBBL), Option.none(), w.h.wallMs));
@@ -402,6 +406,8 @@ class AdmissionEpochTest {
         w.h.policy = FsmHarness.SettlePolicy.LOSE;
         w.h.seedRemove(new ActivationDirectiveKey(W1));
         w.h.drain();
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE_REMOVAL)).as("precondition: R-4.3.3 was submitted, and it is lost")
+                  .isNotEmpty();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.seed(new ActivationDirectiveKey(W1), ActivationDirectiveValue.core());
         w.h.advance(w.h.settings.submissionExpiry() + w.h.settings.timing().tick());
