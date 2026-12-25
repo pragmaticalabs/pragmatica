@@ -3,6 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.db;
 
+import java.util.List;
+import java.util.function.Supplier;
+
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -20,6 +23,10 @@ import static org.pragmatica.lang.Result.success;
 /// the offending `column` and carries the underlying [Cause], so it surfaces on the [Result] /
 /// `Promise` the caller is already on. Generated factories wrap each value-object column decode
 /// with [#guard(String, Result)].
+///
+/// A composite value object is read from one column per part and only ever built by its `lift`, from all its parts.
+/// A strict composite is wrapped with [#guard(String, Result)] under the name of its field; an `Option` composite is
+/// read with [#optionalComposite(String, List, Supplier)], where a partly NULL composite is a [PartialComposite].
 public sealed interface RowDecodeError extends Cause {
     /// A row value in `column` failed to decode; `cause` is the underlying validation or
     /// row-access failure.
@@ -35,8 +42,38 @@ public sealed interface RowDecodeError extends Cause {
         }
     }
 
-    /// Wraps a single-column decode so any failure carries the column name as a typed cause.
-    /// Used by generated row mappers around a value-object column's `lift`.
+    /// The optional composite `field` is neither wholly NULL nor complete: some column holds a value while the
+    /// required `columns` hold none.
+    record PartialComposite(String field, List<String> columns) implements RowDecodeError {
+        public static PartialComposite partialComposite(String field, List<String> columns) {
+            return new PartialComposite(field, List.copyOf(columns));
+        }
+
+        @Override
+        public String message() {
+            return "Composite '" + field + "' is partly NULL: no value in column(s) " + String.join(", ", columns);
+        }
+
+        @Override
+        public String clientMessage() {
+            return message();
+        }
+    }
+
+    /// Whether one column of an `Option` composite holds a value. A `required` column belongs to a part which is not
+    /// itself an `Option`.
+    record ColumnPresence(String column, boolean required, boolean present) {
+        public static ColumnPresence columnPresence(String column, boolean required, boolean present) {
+            return new ColumnPresence(column, required, present);
+        }
+
+        private boolean missing() {
+            return required && !present;
+        }
+    }
+
+    /// Wraps a decode so any failure carries the name of the column, or of the composite field, as a typed cause.
+    /// Used by generated row mappers around a value object's `lift`.
     static <T> Result<T> guard(String column, Result<T> decoded) {
         return decoded.mapError(cause -> new RowDecode(column, cause));
     }
@@ -52,5 +89,42 @@ public sealed interface RowDecodeError extends Cause {
 
     private static <T> Result<Option<T>> present(Result<T> decoded) {
         return decoded.map(Option::some);
+    }
+
+    /// The presence of a column which a part of an `Option` composite needs, from its `getOptional` read.
+    static <V> Result<ColumnPresence> required(String column, Result<Option<V>> read) {
+        return read.map(value -> ColumnPresence.columnPresence(column, true, value.isPresent()));
+    }
+
+    /// The presence of the column of an `Option` part, from its `getOptional` read.
+    static <V> Result<ColumnPresence> optional(String column, Result<Option<V>> read) {
+        return read.map(value -> ColumnPresence.columnPresence(column, false, value.isPresent()));
+    }
+
+    /// Decodes an `Option` composite: empty when none of its columns holds a value, a [PartialComposite] when a
+    /// required column holds none while another column holds one, otherwise the value `decode` builds.
+    static <T> Result<Option<T>> optionalComposite(String field,
+                                                   List<Result<ColumnPresence>> columns,
+                                                   Supplier<Result<T>> decode) {
+        return guard(field, Result.allOf(columns)).flatMap(presences -> composite(field, presences, decode));
+    }
+
+    private static <T> Result<Option<T>> composite(String field,
+                                                   List<ColumnPresence> columns,
+                                                   Supplier<Result<T>> decode) {
+        return columns.stream()
+                      .anyMatch(ColumnPresence::present)
+               ? complete(field, columns, decode)
+               : success(none());
+    }
+
+    private static <T> Result<Option<T>> complete(String field,
+                                                  List<ColumnPresence> columns,
+                                                  Supplier<Result<T>> decode) {
+        var missing = columns.stream().filter(ColumnPresence::missing).map(ColumnPresence::column).toList();
+
+        return missing.isEmpty()
+               ? present(decode.get())
+               : PartialComposite.partialComposite(field, missing).result();
     }
 }

@@ -12,6 +12,8 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.api.AlertManager;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.dht.EntityPartitionArc;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
@@ -388,6 +390,18 @@ public final class RetentionRoutes implements RouteSource {
         public interface AlertSink {
             @Contract
             void raise(String name, String message);
+        }
+
+        /// The node's sink: each violation is injected as an operator alert.
+        public static AlertSink injectingSink(AlertManager alertManager) {
+            return (name, message) -> alertManager.inject(name,
+                                                          ALERT_SEVERITY,
+                                                          message,
+                                                          Option.none(),
+                                                          Option.none(),
+                                                          RequestOrigin.systemOrigin(RequestOrigin.SystemActor.RETENTION_WATCH))
+                                                  .onFailure(cause -> LOG.warn("Retention alert injection failed: {}",
+                                                                               cause.message()));
         }
 
         private RetentionInvariantWatch(StreamPartitionManager partitionManager,
