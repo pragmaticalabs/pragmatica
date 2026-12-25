@@ -22,13 +22,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Promise;
@@ -43,6 +44,7 @@ import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimMessage.PingReq;
 import org.pragmatica.swim.SwimTransport.SwimMessageHandler;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -688,6 +690,9 @@ class SwimProtocolTest {
     /// acknowledged by a peer (proven by an inbound SWIM Ping) or the 60-attempt cap is hit.
     @Nested
     class AnnounceSelfSuppression {
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
         private RecordingTransport transport;
         private RecordingListener listener;
         private SwimProtocol protocol;
@@ -701,7 +706,7 @@ class SwimProtocolTest {
         }
 
         @Test
-        void announceJoin_notYetAcknowledged_sendsAnnounce() throws InterruptedException {
+        void announceJoin_notYetAcknowledged_sendsAnnounce() {
             // No quorum signal exists any more — the only stop conditions are the join ack and the cap.
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
@@ -716,10 +721,10 @@ class SwimProtocolTest {
         /// #1840: a call with no seeds seeds the node's identity and announces nothing, so a node can hold its
         /// announcement back (a worker until it is assigned) without going silent about who it is.
         @Test
-        void announceJoin_noSeeds_seedsIdentityAndAnnouncesNothing() throws InterruptedException {
+        void announceJoin_noSeeds_seedsIdentityAndAnnouncesNothing() {
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 7L, 1234L, List.of());
 
-            Thread.sleep(1_200L); // span at least two 500ms announce ticks
+            time.never(() -> announceCount(transport) > 0, timeSpan(1_200L).millis()); // span at least two 500ms announce ticks
 
             assertThat(announceCount(transport)).as("no seeds: nothing to announce to").isZero();
             assertThat(protocol.selfIncarnation()).as("the identity is seeded all the same").isEqualTo(7L);
@@ -727,12 +732,12 @@ class SwimProtocolTest {
 
         /// #1840: an identity-only call arms no loop, so it must not cancel the loop an earlier call armed.
         @Test
-        void announceJoin_noSeeds_leavesARunningAnnounceLoopAlone() throws InterruptedException {
+        void announceJoin_noSeeds_leavesARunningAnnounceLoopAlone() {
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
             waitUntil(() -> announceCount(transport) >= 1, 3_000L);
 
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, 0L, List.of());
-            Thread.sleep(200L); // let an in-flight attempt drain
+            time.advance(timeSpan(200L).millis()); // let an in-flight attempt drain
 
             var afterIdentityOnlyCall = announceCount(transport);
 
@@ -744,7 +749,7 @@ class SwimProtocolTest {
         /// The seed's address-candidate probe is an ordinary Ping. If this node's Ack to it is lost the seed never
         /// accepts the ANNOUNCE, so a Ping alone must not end the retries.
         @Test
-        void announceJoin_inboundPingReceived_keepsAnnouncing() throws InterruptedException {
+        void announceJoin_inboundPingReceived_keepsAnnouncing() {
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
             waitUntil(() -> announceCount(transport) >= 1, 3_000L);
@@ -759,7 +764,7 @@ class SwimProtocolTest {
         }
 
         @Test
-        void announceJoin_joinAckReceived_cancelsAnnounceLoop() throws InterruptedException {
+        void announceJoin_joinAckReceived_cancelsAnnounceLoop() {
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
             waitUntil(() -> announceCount(transport) >= 1, 3_000L);
@@ -769,11 +774,11 @@ class SwimProtocolTest {
             protocol.onMessage(ADDR_A, Ack.ack(NODE_A, 0L, List.of()));
 
             // The loop must stop announcing by the following tick; allow an in-flight attempt to drain first.
-            Thread.sleep(200L);
+            time.advance(timeSpan(200L).millis());
 
             var afterAck = announceCount(transport);
 
-            Thread.sleep(1_200L); // span at least two 500ms announce ticks
+            time.never(() -> announceCount(transport) != afterAck, timeSpan(1_200L).millis()); // span at least two 500ms announce ticks
             assertThat(announceCount(transport))
                 .as("announce loop must cancel once the join ack arrives")
                 .isEqualTo(afterAck);
@@ -782,11 +787,11 @@ class SwimProtocolTest {
         /// The join-ack latch belongs to one join attempt: a node that joins again must announce again, however the
         /// previous attempt ended.
         @Test
-        void announceJoin_afterAnEarlierJoinWasAcknowledged_announcesAgain() throws InterruptedException {
+        void announceJoin_afterAnEarlierJoinWasAcknowledged_announcesAgain() {
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
             waitUntil(() -> announceCount(transport) >= 1, 3_000L);
             protocol.onMessage(ADDR_A, Ack.ack(NODE_A, 0L, List.of()));
-            Thread.sleep(1_200L);
+            time.advance(timeSpan(1_200L).millis());
 
             var afterFirstJoin = announceCount(transport);
 
@@ -801,7 +806,7 @@ class SwimProtocolTest {
         /// #501: the announce loop is a periodic task on the shared scheduler; `stop()` must cancel it
         /// like the probe tick, or a stopped protocol keeps sending ANNOUNCE for up to 30s.
         @Test
-        void stop_cancelsTheAnnounceLoop_noAnnounceAfterStop() throws InterruptedException {
+        void stop_cancelsTheAnnounceLoop_noAnnounceAfterStop() {
             protocol.start();
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
@@ -813,10 +818,10 @@ class SwimProtocolTest {
             // NIT (review 2026-09-14): cancel(false) does not interrupt an attempt already running,
             // so sample AFTER a settle shorter than the 500ms period — an in-flight attempt drains
             // into `afterStop` instead of landing between the sample and the assertion.
-            Thread.sleep(200L);
+            time.advance(timeSpan(200L).millis());
 
             var afterStop = announceCount(transport);
-            var ticks = observeSchedulerTicks(1_200L); // span at least two 500ms announce ticks
+            var ticks = observeSchedulerTicks(1_200L, () -> announceCount(transport) != afterStop); // span at least two 500ms announce ticks
 
             assertThat(ticks)
                 .as("positive control: the shared scheduler was executing throughout the window in "
@@ -833,7 +838,7 @@ class SwimProtocolTest {
         /// running-check returned `PROTOCOL_NOT_RUNNING` and cancelled nothing. The loop's lifetime
         /// must depend on `stop()` alone, never on whether the probe tick happens to be armed.
         @Test
-        void stopWithoutStart_cancelsTheAnnounceLoop() throws InterruptedException {
+        void stopWithoutStart_cancelsTheAnnounceLoop() {
             // No start() — the probe tick is never armed.
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
@@ -847,10 +852,10 @@ class SwimProtocolTest {
                     + "announce cancel must not be conditional on that result")
                 .isTrue();
 
-            Thread.sleep(200L);
+            time.advance(timeSpan(200L).millis());
 
             var afterStop = announceCount(transport);
-            var ticks = observeSchedulerTicks(1_200L);
+            var ticks = observeSchedulerTicks(1_200L, () -> announceCount(transport) != afterStop);
 
             assertThat(ticks)
                 .as("positive control: the shared scheduler was executing throughout the window")
@@ -865,7 +870,7 @@ class SwimProtocolTest {
         /// loop with `tickFuture` empty, which every later `stop()` early-returned past. `stop()` must
         /// REFUSE the announce, not merely cancel a handle it may never see.
         @Test
-        void announceJoinAfterStop_armsNothing() throws InterruptedException {
+        void announceJoinAfterStop_armsNothing() {
             protocol.start();
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
@@ -875,7 +880,7 @@ class SwimProtocolTest {
                 .isGreaterThanOrEqualTo(1);
 
             protocol.stop();
-            Thread.sleep(200L);
+            time.advance(timeSpan(200L).millis());
 
             var afterStop = announceCount(transport);
             // Nothing advances the self-incarnation once the protocol is stopped, so it is a stable
@@ -891,7 +896,7 @@ class SwimProtocolTest {
                     + "proves it armed a loop instead")
                 .isEqualTo(incarnationBefore);
 
-            var ticks = observeSchedulerTicks(1_200L);
+            var ticks = observeSchedulerTicks(1_200L, () -> announceCount(transport) != afterStop);
 
             assertThat(ticks)
                 .as("positive control: the shared scheduler was executing throughout the window")
@@ -902,7 +907,7 @@ class SwimProtocolTest {
 
             // The reviewer's literal sequence ends with a second stop(); it must stay frozen.
             protocol.stop();
-            Thread.sleep(700L);
+            time.never(() -> announceCount(transport) != afterStop, timeSpan(700L).millis());
             assertThat(announceCount(transport))
                 .as("still no announce after the second stop()")
                 .isEqualTo(afterStop);
@@ -912,13 +917,13 @@ class SwimProtocolTest {
         /// protocol must be able to announce again, or a node that stops and restarts SWIM would
         /// silently never rejoin.
         @Test
-        void restartedProtocol_announcesAgain() throws InterruptedException {
+        void restartedProtocol_announcesAgain() {
             protocol.start();
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
             waitUntil(() -> announceCount(transport) >= 1, 3_000L);
             protocol.stop();
-            Thread.sleep(200L);
+            time.advance(timeSpan(200L).millis());
 
             var afterStop = announceCount(transport);
 
@@ -938,7 +943,7 @@ class SwimProtocolTest {
         /// ADDR_B, so a retained loop keeps hitting ADDR_A while a cancelled one cannot, however
         /// loaded the box is.
         @Test
-        void reAnnounce_cancelsThePreviousLoop_supersededSeedGoesSilent() throws InterruptedException {
+        void reAnnounce_cancelsThePreviousLoop_supersededSeedGoesSilent() {
             protocol.start();
             protocol.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A));
 
@@ -951,7 +956,7 @@ class SwimProtocolTest {
 
             // Shorter than the 500ms period: an attempt in flight at the supersede drains into the
             // sample, a retained loop still gets two full ticks inside the window measured below.
-            Thread.sleep(200L);
+            time.advance(timeSpan(200L).millis());
 
             var supersededCount = announceCount(transport, ADDR_A);
 
@@ -971,14 +976,15 @@ class SwimProtocolTest {
         /// Deterministic in-flight pin: the transport parks inside the send to ADDR_A, `stop()` runs
         /// while it is parked, and the remaining seed must never be announced to.
         @Test
-        void stopDuringAnAttempt_doesNotAnnounceToTheRemainingSeeds() throws InterruptedException {
+        void stopDuringAnAttempt_doesNotAnnounceToTheRemainingSeeds() {
             var blocking = new ParkingTransport();
             var local = SwimTestProtocols.swimProtocol(swimConfig(), blocking, new RecordingListener(), SELF_ID, SELF_ADDR)
                                     .fold(cause -> null, v -> v);
 
             local.announceJoin(nodeInfoFor(SELF_ID, SELF_ADDR), "", 0L, List.of(ADDR_A, ADDR_B));
 
-            assertThat(blocking.entered.await(5, TimeUnit.SECONDS))
+            time.until(() -> blocking.entered.getCount() == 0, timeSpan(5).seconds());
+            assertThat(blocking.entered.getCount() == 0)
                 .as("positive control: an attempt is genuinely in flight, parked inside the send to "
                     + "the first seed — the measurement below is taken on a LIVE attempt, not a dead one")
                 .isTrue();
@@ -987,9 +993,10 @@ class SwimProtocolTest {
                 .isEqualTo(1);
 
             local.stop();
-            blocking.release.countDown();
+            blocking.release.succeed(Unit.unit());
 
-            Thread.sleep(1_200L); // two further announce periods
+            time.never(() -> announceCount(blocking, ADDR_B) > 0 || announceCount(blocking, ADDR_A) > 1,
+                       timeSpan(1_200L).millis()); // two further announce periods
 
             assertThat(announceCount(blocking, ADDR_B))
                 .as("an attempt in flight across stop() must not announce to the remaining seeds")
@@ -1003,7 +1010,7 @@ class SwimProtocolTest {
         /// attempt is demonstrably mid-flight. Records like [`RecordingTransport`] in every other way.
         private static final class ParkingTransport extends RecordingTransport {
             private final CountDownLatch entered = new CountDownLatch(1);
-            private final CountDownLatch release = new CountDownLatch(1);
+            private final Promise<Unit> release = Promise.promise();
             private final AtomicInteger announces = new AtomicInteger(0);
 
             @Override
@@ -1012,11 +1019,8 @@ class SwimProtocolTest {
 
                 if (message instanceof Announce && announces.incrementAndGet() == 1) {
                     entered.countDown();
-                    try {
-                        release.await(5, TimeUnit.SECONDS);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
+                    // Parked in a Promise, which the controllable clock does not count as running work.
+                    release.await(timeSpan(5).seconds());
                 }
 
                 return result;
@@ -1040,14 +1044,14 @@ class SwimProtocolTest {
         /// task on the SAME scheduler that carries the announce loop for the measurement window and
         /// report how many times it fired. An empty read from a stalled scheduler and an empty read
         /// from a cancelled loop are otherwise indistinguishable.
-        private static int observeSchedulerTicks(long windowMs) throws InterruptedException {
+        private int observeSchedulerTicks(long windowMs, BooleanSupplier happened) {
             var ticks = new AtomicInteger(0);
             var control = SharedScheduler.scheduleAtFixedRate(ticks::incrementAndGet,
                                                               timeSpan(200).millis(),
                                                               timeSpan(200).millis());
 
             try {
-                Thread.sleep(windowMs);
+                time.never(happened, timeSpan(windowMs).millis());
             } finally {
                 control.cancel(false);
             }
@@ -1055,10 +1059,9 @@ class SwimProtocolTest {
             return ticks.get();
         }
 
-        /// Waits for the condition; the deadline bounds only a failure (a pass returns at once), so it never drops below 10 s whatever the caller passes.
-        /// A miss is silent: the caller's own assertion decides.
-        private static void waitUntil(java.util.function.BooleanSupplier condition, long timeoutMs) {
-            pollUntil(condition::getAsBoolean, met -> met, Duration.ofMillis(Math.max(timeoutMs, 10_000L)), Duration.ofMillis(25));
+        /// Drives the clock until the condition holds; the limit bounds only a failure, so it never drops below 10 s of simulated time.
+        private void waitUntil(BooleanSupplier condition, long timeoutMs) {
+            time.until(condition, timeSpan(Math.max(timeoutMs, 10_000L)).millis());
         }
 
         private static NodeInfo nodeInfoFor(NodeId id, InetSocketAddress addr) {
