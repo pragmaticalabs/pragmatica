@@ -8,7 +8,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.Map;
 import java.util.UUID;
@@ -92,6 +94,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply.blueprintRegistrationInApply;
+import static org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationWhileRunning.blueprintRegistrationWhileRunning;
 
 
 public interface BlueprintService {
@@ -613,12 +616,18 @@ class BlueprintServiceInstance implements BlueprintService {
                                                          String artifactCoords,
                                                          boolean registerOnly,
                                                          boolean force) {
+        if (registerOnly && ownsATarget(expanded.id())) {
+            return ensureSameContent(expanded, declaredRoutes, bindings, migrations, artifactCoords).map(_ -> published(expanded,
+                                                                                                                        bindings))
+                                    .async();
+        }
+
         var attemptId = newAttemptId();
 
         return BlueprintPublish.publish(cluster,
                                         store,
                                         expanded,
-                                        reads -> ensureNoOpenApply(reads,
+                                        reads -> ensureRegistrable(reads,
                                                                    expanded.id(),
                                                                    registerOnly).flatMap(_ -> ensureMigrationsAllowed(reads,
                                                                                                                       expanded.id(),
@@ -632,9 +641,72 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                              artifactCoords,
                                                                                              registerOnly,
                                                                                              attemptId)))
-                               .map(_ -> PublishedBlueprint.publishedBlueprint(expanded,
-                                                                               bindings.rejected(),
-                                                                               bindings.warnings()));
+                               .map(_ -> published(expanded, bindings));
+    }
+
+    private static PublishedBlueprint published(ExpandedBlueprint expanded, StreamBindings bindings) {
+        return PublishedBlueprint.publishedBlueprint(expanded, bindings.rejected(), bindings.warnings());
+    }
+
+    /// A version that owns a target runs, so a registration of it writes nothing: what it would store must be stored already. The status, the
+    /// attempt and the time of a record are no content.
+    private Result<Unit> ensureSameContent(ExpandedBlueprint expanded,
+                                           Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                                           StreamBindings bindings,
+                                           Map<String, List<MigrationEntry>> migrations,
+                                           String artifactCoords) {
+        var id = expanded.id();
+        var reads = CommittedReads.committedReads(store);
+        var sameRow = reads.get(AppBlueprintKey.appBlueprintKey(id),
+                                AppBlueprintValue.class)
+                           .filter(row -> row.blueprint()
+                                             .equals(expanded) && row.declaredRoutes()
+                                                                     .equals(declaredRoutes))
+                           .isPresent();
+        var sameBindings = reads.get(BlueprintStreamBindingsKey.blueprintStreamBindingsKey(id),
+                                     BlueprintStreamBindingsValue.class)
+                                .filter(stored -> Set.copyOf(stored.bindings()).equals(Set.copyOf(bindings.bound())))
+                                .isPresent();
+        var sameMigrations = buildSchemaMigrationCommands(migrations, artifactCoords, id).stream()
+                                                         .allMatch(put -> sameMigration(reads, put));
+
+        return ensureNoOpenApply(reads, id, true).flatMap(_ -> sameRow && sameBindings && sameMigrations
+                                                               ? Result.unitResult()
+                                                               : blueprintRegistrationWhileRunning(id).result());
+    }
+
+    private static boolean sameMigration(CommittedReads reads, Put<AetherKey, AetherValue> put) {
+        return Option.all(reads.get(put.key(),
+                                    SchemaVersionValue.class),
+                          Option.some(put.value())
+                                .filter(SchemaVersionValue.class::isInstance)
+                                .map(SchemaVersionValue.class::cast))
+                     .map((stored, declared) -> stored.currentVersion() == declared.currentVersion()
+                                                && stored.lastMigration()
+                                                         .equals(declared.lastMigration())
+                                                && stored.artifactCoords()
+                                                         .equals(declared.artifactCoords())
+                                                && stored.owningBlueprint()
+                                                         .equals(declared.owningBlueprint()))
+                     .or(false);
+    }
+
+    private boolean ownsATarget(BlueprintId id) {
+        var owners = new HashSet<BlueprintId>();
+
+        store.forEach(AetherKey.SliceTargetKey.class,
+                      AetherValue.SliceTargetValue.class,
+                      (_, target) -> owners.add(target.owningBlueprint()));
+
+        return owners.contains(id);
+    }
+
+    /// The publish reads the targets of the declared slices before it asks, so a version that becomes an owner meanwhile refuses the commit, and
+    /// the rebuilt one is refused here.
+    private Result<Unit> ensureRegistrable(CommittedReads reads, BlueprintId id, boolean registerOnly) {
+        return ensureNoOpenApply(reads, id, registerOnly).flatMap(_ -> registerOnly && ownsATarget(id)
+                                                                       ? blueprintRegistrationWhileRunning(id).result()
+                                                                       : Result.unitResult());
     }
 
     private Result<Unit> ensureMigrationsAllowed(CommittedReads reads,

@@ -283,6 +283,25 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
+    /// 409 — a register-only publish, with other content, of a version that owns a slice target: a registration runs nothing, and this version
+    /// runs. Nothing was stored.
+    record BlueprintRegistrationWhileRunning(BlueprintId blueprint) implements DeploymentError {
+        public static BlueprintRegistrationWhileRunning blueprintRegistrationWhileRunning(BlueprintId blueprint) {
+            return new BlueprintRegistrationWhileRunning(blueprint);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not registered: this version is deployed, and a registration cannot change its content. Publish it to deploy the new content.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
     /// 404 — the blueprint named in the request is not registered on this cluster. This is THE
     /// variant behind #569: it was the observed 500 on `POST /api/deploy`.
     record BlueprintNotFound(String blueprintId) implements DeploymentError {

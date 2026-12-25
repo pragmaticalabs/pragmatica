@@ -92,6 +92,11 @@ public sealed interface Blueprints {
     static ClusterModel onBlueprintPut(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         var expanded = value.blueprint();
         var put = Routes.classify(m, id, value);
+
+        if (put == Routes.Put.ACTIVATED) {
+            return Routes.reconcile(Indexer.indexBlueprint(m, id, value), ctx, id, put);
+        }
+
         var restored = restored(m, id, value, put);
         // A restored version lost no more than the slices another blueprint took meanwhile: `restoredSlices` leaves those out.
         if (!restored && conflictingOwner(m, value).isPresent()) {

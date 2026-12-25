@@ -6,11 +6,13 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
@@ -183,7 +185,7 @@ public sealed interface SliceTargetFence {
                     .map(leader -> transaction(leader,
                                                List.of(),
                                                writes,
-                                               others));
+                                               withActivations(store, writes, others)));
     }
 
     /// As [#transaction(KVStore, List, List)], with the mutations `before` ahead of the target writes. Subscribers are notified in the order
@@ -194,7 +196,39 @@ public sealed interface SliceTargetFence {
                                                                          List<Mutation<AetherKey, AetherValue>> after) {
         return store.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
                     .toResult(SliceTargetFenceError.NoCommittedLeader.INSTANCE)
-                    .map(leader -> transaction(leader, before, writes, after));
+                    .map(leader -> transaction(leader,
+                                               before,
+                                               writes,
+                                               withActivations(store, writes, after)));
+    }
+
+    /// `others`, then the owner of every written target put as [AppBlueprintValue#activated] where it was only registered: a version that owns
+    /// a target runs, so its row says so from the same commit on. The puts go last, so a subscriber reads them against the new targets.
+    private static List<Mutation<AetherKey, AetherValue>> withActivations(KVStore<AetherKey, AetherValue> store,
+                                                                          List<TargetWrite> writes,
+                                                                          List<Mutation<AetherKey, AetherValue>> others) {
+        return Stream.concat(others.stream(),
+                             writes.stream()
+                                   .flatMap(write -> write.mutation()
+                                                          .replacement()
+                                                          .stream())
+                                   .filter(SliceTargetValue.class::isInstance)
+                                   .map(SliceTargetValue.class::cast)
+                                   .map(SliceTargetValue::owningBlueprint)
+                                   .distinct()
+                                   .flatMap(owner -> activation(store, owner).stream()))
+                     .toList();
+    }
+
+    private static Option<Mutation<AetherKey, AetherValue>> activation(KVStore<AetherKey, AetherValue> store,
+                                                                       BlueprintId owner) {
+        var key = AppBlueprintKey.appBlueprintKey(owner);
+
+        return store.getTyped(key, AppBlueprintValue.class)
+                    .filter(AppBlueprintValue::registerOnly)
+                    .map(row -> new Mutation<AetherKey, AetherValue>(key,
+                                                                     Option.some(row),
+                                                                     Option.some(row.activated())));
     }
 
     private static LeaderTransaction<AetherKey, AetherValue> transaction(LeaderValue leader,

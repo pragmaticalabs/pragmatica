@@ -353,7 +353,7 @@ public sealed interface Outcomes {
                                                         successorVersion(committed),
                                                         attempt);
         var outcomeKey = new DeploymentOutcomeKey(id);
-        var previous = apply.flatMap(DeploymentApplyValue::previous);
+        var previous = apply.flatMap(DeploymentApplyValue::previous).map(recorded -> asCommitted(m, id, recorded));
         var newer = previous.flatMap(restored -> newerPublish(m, id, restored));
         var putBack = previous.filter(_ -> newer.isEmpty());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
@@ -379,6 +379,18 @@ public sealed interface Outcomes {
 
     private static boolean inRollingUpdate(ClusterModel m, BlueprintId id) {
         return declaredArtifacts(m, id).anyMatch(artifact -> m.routings.containsKey(artifact.base()));
+    }
+
+    /// The committed row of the publish the apply of `id` recorded, where that is another version's and still stands: it may have become the owner
+    /// of a target since it was recorded, and the rollback restores what it is now.
+    private static AppBlueprintValue asCommitted(ClusterModel m, BlueprintId id, AppBlueprintValue recorded) {
+        var recordedId = recorded.blueprint().id();
+
+        return m.blueprints.get(recordedId)
+                           .filter(_ -> !recordedId.equals(id))
+                           .filter(committed -> committed.attemptId()
+                                                         .equals(recorded.attemptId()))
+                           .or(recorded);
     }
 
     /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
