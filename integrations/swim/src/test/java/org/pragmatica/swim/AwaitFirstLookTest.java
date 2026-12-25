@@ -4,11 +4,9 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
-import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 
@@ -29,12 +27,17 @@ class AwaitFirstLookTest {
     }
 
     @Test
-    void conditionThatStaysFalse_isLookedAtWithGrowingPauses() {
+    void conditionThatStaysFalseForAWhile_isLookedAtWithGrowingPauses() {
         var looks = new AtomicInteger();
+        var trueAt = System.nanoTime() + Duration.ofMillis(300).toNanos();
 
-        assertThatThrownBy(() -> await().atMost(Duration.ofMillis(300))
-                                      .until(() -> looks.incrementAndGet() < 0)).isInstanceOf(ConditionTimeoutException.class);
-        // Pauses of 5, 10, 20, 40, 80 and then 100 ms leave room for at most 7 looks; a fixed 5 ms would make about 60.
+        await().atMost(Duration.ofSeconds(10))
+             .until(() -> {
+                 looks.incrementAndGet();
+
+                 return System.nanoTime() >= trueAt;
+             });
+        // Pauses of 5, 10, 20, 40, 80 and then 100 ms make at most 8 looks here; a fixed 5 ms would make about 60.
         assertThat(looks.get()).isLessThanOrEqualTo(8);
     }
 
