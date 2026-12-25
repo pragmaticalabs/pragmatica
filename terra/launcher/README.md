@@ -30,7 +30,7 @@ With `-pl` or `-rf` the check also covers the modules you left out; if it names 
 - which of two resource directories a file comes from: the copy in `target/classes` has to match one of them;
 - an old copy of an unfiltered file in a directory that is declared twice, once with `<filtering>`: there only the copies are compared.
 
-A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it.
+A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it in every build, also after `mvn clean`. Use resource filtering instead, or let the plugin write into a directory declared as a `<resource>`.
 
 On Windows use `bin\terra.cmd`. Run from any directory. Termination closes admission, drains accepted HTTP work and pub-sub, and releases resources; a handler that never finishes prevents graceful shutdown.
 

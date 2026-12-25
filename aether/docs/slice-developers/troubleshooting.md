@@ -181,8 +181,8 @@ module, build it too: `mvn clean package -pl <module> -am` with every named modu
 - The same file in two resource directories: the copy in `target/classes` has to match one of them, not a particular one.
 - A directory that is declared twice, once with `<filtering>` and once without: only the copies are compared, because filtering changes
   them by design. Maven copies a filtered file in every build, but an unfiltered one only when it is newer than its copy.
-- A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it. Let
-  the plugin write to a directory that is declared as a `<resource>` instead.
+- A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it
+  in every build, also after `mvn clean`. Use resource filtering instead, or let the plugin write into a directory declared as a `<resource>`.
 
 ### "Circular dependency detected"
 

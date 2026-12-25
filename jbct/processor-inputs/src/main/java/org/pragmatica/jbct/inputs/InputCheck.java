@@ -261,6 +261,11 @@ public final class InputCheck {
             return Option.some(path + " was added");
         }
 
+        if (current.equals(OUTDATED)) {
+            return Option.some(path
+                              + " was changed (if a plugin changes it in target/classes, use resource filtering or let the plugin write into a directory declared as a <resource>)");
+        }
+
         return Option.some(current.equals(InputRecord.ABSENT)
                            ? path
                             + " was removed (if a plugin generates it into target/classes, declare its directory as a <resource>)"
