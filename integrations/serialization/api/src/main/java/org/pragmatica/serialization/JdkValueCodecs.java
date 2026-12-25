@@ -17,6 +17,7 @@ package org.pragmatica.serialization;
 
 import java.math.BigInteger;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -97,8 +98,17 @@ sealed interface JdkValueCodecs {
         return new UUID(high, buf.readLong());
     }
 
+    // A URI travels as its string, in UTF-8. A URI that the reader would not parse back equal from those bytes (a
+    // relativized `b:c`, an unpaired surrogate) is refused at the writer, so it never arrives as a different URI.
     private static void writeUri(ByteBuf buf, URI value) {
-        writeString(buf, value.toString());
+        var text = value.toString();
+        var carried = new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+
+        if (!URI.create(carried).equals(value)) {
+            throw new IllegalArgumentException("URI '" + value + "' has no string form that reads back equal");
+        }
+
+        writeString(buf, text);
     }
 
     private static URI readUri(ByteBuf buf) {
@@ -168,8 +178,16 @@ sealed interface JdkValueCodecs {
         writeString(buf, value.getId());
     }
 
+    // `ZoneId.of` accepts spellings no writer sends (`UTC+2`, `+2`) and normalizes them; those are refused.
     private static ZoneId readZoneId(ByteBuf buf) {
-        return ZoneId.of(readString(buf));
+        var id = readString(buf);
+        var zone = ZoneId.of(id);
+
+        if (!zone.getId().equals(id)) {
+            throw new IllegalArgumentException("'" + id + "' is not the id of zone " + zone.getId());
+        }
+
+        return zone;
     }
 
     private static void writeOffsetDateTime(ByteBuf buf, OffsetDateTime value) {
@@ -240,8 +258,16 @@ sealed interface JdkValueCodecs {
         writeString(buf, tag);
     }
 
+    // `forLanguageTag` drops what it cannot parse instead of failing, so a tag that is not the locale's own is refused.
     private static Locale readLocale(ByteBuf buf) {
-        return Locale.forLanguageTag(readString(buf));
+        var tag = readString(buf);
+        var locale = Locale.forLanguageTag(tag);
+
+        if (!locale.toLanguageTag().equals(tag)) {
+            throw new IllegalArgumentException("'" + tag + "' is not a well formed language tag");
+        }
+
+        return locale;
     }
 
     private static void writeCurrency(ByteBuf buf, Currency value) {
