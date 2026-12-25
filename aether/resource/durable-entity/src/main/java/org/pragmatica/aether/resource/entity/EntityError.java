@@ -16,6 +16,26 @@ public sealed interface EntityError extends Cause {
     /// without constraining the key type `K` to implement any particular contract.
     String key();
 
+    /// An entity key or a timer token holds an unpaired UTF-16 surrogate, so it has no UTF-8 form and the log
+    /// cannot keep it. Refused before anything is queued, held or written. Neither the message nor [#key] repeats
+    /// the refused text.
+    enum NoUtf8Form implements EntityError {
+        KEY("Durable entity key"),
+        TIMER_TOKEN("Durable entity timer token");
+        private final String subject;
+        NoUtf8Form(String subject) {
+            this.subject = subject;
+        }
+        @Override
+        public String key() {
+            return "";
+        }
+        @Override
+        public String message() {
+            return subject + " refused: it has an unpaired UTF-16 surrogate, so it has no UTF-8 form";
+        }
+    }
+
     /// A [DurableEntity#create] was issued for a key that already holds state.
     record EntityAlreadyExists(String key) implements EntityError {
         @Override
