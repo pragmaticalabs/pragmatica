@@ -77,9 +77,9 @@ public final class SpiResourceProvider implements ResourceProvider {
     /// share key, holds its holders in the same value, and every transition is one per-key `compute` (see [SharedPools]).
     private final SharedPools sharedPools;
     private final PoolDemandGuard guard;
-    /// What each holder of a shared pool asks for ([HealthRequirement]). It is only read together with the pool's current
-    /// holders, so a line left behind by a holder that is gone counts for nothing; `releaseScope` removes it.
-    private final Map<SharedHolding, HealthRequirement> sharedHoldings = new ConcurrentHashMap<>();
+    /// What each holder of a shared pool asks for ([HealthRequirement]). A line counts only while its scope holds the pool
+    /// by the slot the line names, so one left behind by an earlier holding counts for nothing; `releaseScope` removes it.
+    private final Map<SharedHolding, HoldingLine> sharedHoldings = new ConcurrentHashMap<>();
 
     /// The providers of slice class loaders ([SliceScopedResourceProvider]). Weak: a loaded slice holds its overlay, and
     /// an entry here must not keep the class loader of an unloaded one.
@@ -420,15 +420,26 @@ public final class SpiResourceProvider implements ResourceProvider {
                                              Fn0<Promise<Provisioned<?>>> provision,
                                              String label,
                                              HealthRequirement requirement) {
-        sharedHoldings.put(holding, requirement);
+        var acquired = sharedPools.acquire(holding.poolKey(), holding.scope(), shareable, provision, label);
+        var line = writeLine(holding, requirement);
 
-        return sharedPools.acquire(holding.poolKey(),
-                                   holding.scope(),
-                                   shareable,
-                                   provision,
-                                   label)
-                          .flatMap(view -> refuseUncheckedPool(holding, requirement).map(_ -> view))
-                          .withFailure(_ -> sharedHoldings.remove(holding));
+        return acquired.flatMap(view -> refuseUncheckedPool(holding, requirement).map(_ -> view))
+                       .withFailure(_ -> line.onPresent(written -> sharedHoldings.remove(holding, written)));
+    }
+
+    /// Written after the acquire, because only then the scope has a slot. An acquire that failed at once left none, and no
+    /// line is written.
+    private Option<HoldingLine> writeLine(SharedHolding holding, HealthRequirement requirement) {
+        return sharedPools.entry(holding.poolKey())
+                          .flatMap(holding::slotIn)
+                          .map(slot -> HoldingLine.holdingLine(requirement, slot))
+                          .onPresent(line -> sharedHoldings.put(holding, line));
+    }
+
+    private boolean isCurrent(SharedHolding holding, HoldingLine line) {
+        return sharedPools.entry(holding.poolKey())
+                          .filter(entry -> holding.holds(entry, line))
+                          .isPresent();
     }
 
     /// A refused holder stays a holder until its scope is released, which the unwind of the failed load does: the same
@@ -556,9 +567,13 @@ public final class SpiResourceProvider implements ResourceProvider {
                           sharedHoldings.entrySet()
                                         .stream()
                                         .filter(line -> line.getKey()
-                                                            .holds(poolKey, entry))
+                                                            .poolKey()
+                                                            .equals(poolKey))
+                                        .filter(line -> line.getKey()
+                                                            .holds(entry,
+                                                                   line.getValue()))
                                         .map(line -> line.getKey()
-                                                         .toHolder(line.getValue()))
+                                                         .toHolder(line.getValue().requirement()))
                                         .sorted(Comparator.comparing(ResourceHolder::slice).thenComparing(ResourceHolder::section))
                                         .toList());
     }
@@ -752,8 +767,10 @@ public final class SpiResourceProvider implements ResourceProvider {
                 closeFutures.add(cached.flatMap(this::closeThroughOwningFactory));
             }
         }
-
-        sharedHoldings.keySet().removeIf(holding -> scope.equals(holding.scope()));
+        // Not every line of the scope: a close above may already have let the same slice take a pool again.
+        sharedHoldings.entrySet()
+                      .removeIf(line -> scope.equals(line.getKey().scope()) && !isCurrent(line.getKey(),
+                                                                                          line.getValue()));
         if (closeFutures.isEmpty()) {
             return Promise.unitPromise();
         }
@@ -1105,13 +1122,27 @@ public final class SpiResourceProvider implements ResourceProvider {
             return new SharedHolding(poolKey, configSection, scope);
         }
 
-        boolean holds(Object key, SharedPools.SharedEntry entry) {
-            return poolKey.equals(key) && entry.holders()
-                                               .containsKey(scope);
+        /// The slot by which the scope holds the pool now.
+        Option<Promise<?>> slotIn(SharedPools.SharedEntry entry) {
+            return option(entry.holders().get(scope));
+        }
+
+        /// Compares identities: every holding has a slot of its own.
+        boolean holds(SharedPools.SharedEntry entry, HoldingLine line) {
+            return entry.holders()
+                        .get(scope) == line.slot();
         }
 
         ResourceHolder toHolder(HealthRequirement requirement) {
             return ResourceHolder.resourceHolder(scope, configSection, requirement);
+        }
+    }
+
+    /// What one holding asks for. `slot` is the promise [SharedPools] makes for each holding, so it tells this holding from
+    /// an earlier or a later one of the same slice.
+    private record HoldingLine(HealthRequirement requirement, Promise<?> slot) {
+        static HoldingLine holdingLine(HealthRequirement requirement, Promise<?> slot) {
+            return new HoldingLine(requirement, slot);
         }
     }
 }
