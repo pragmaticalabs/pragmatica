@@ -191,7 +191,8 @@ public final class ApiKeyRoutes implements RouteSource {
 
     private static Promise<Boolean> isAccepted(ManageableNode node,
                                                KVCommand.FencedWrite<AetherKey, AetherValue> write) {
-        return node.<Object> apply(List.of(write)).map(results -> isTaken(write, results));
+        return node.<Object> apply(List.of(write))
+                   .map(results -> isTaken(write, results));
     }
 
     /// Whether the store took the write, read from the result that carries the write's own id.
@@ -332,8 +333,7 @@ public final class ApiKeyRoutes implements RouteSource {
 
     /// An expired key, or a revocation whose grace runs out within `graceMs` from now.
     private static boolean endsNoLater(ApiKeyValue held, long graceMs) {
-        return !held.isActive()
-               && (!held.isRevoked() || held.revokedAt() + held.gracePeriodMs() - System.currentTimeMillis() <= graceMs);
+        return ! held.isActive() && (!held.isRevoked() || held.revokedAt() + held.gracePeriodMs() - System.currentTimeMillis() <= graceMs);
     }
 
     private static Decision.Write<AetherKey, Revocation> revocation(RevokeKeyRequest request, ApiKeyValue value) {
