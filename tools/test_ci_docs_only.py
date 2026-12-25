@@ -18,6 +18,9 @@ SCRIPT = Path(__file__).resolve().parent / "ci" / "docs-only.py"
 SPEC = importlib.util.spec_from_file_location("docs_only", SCRIPT)
 docs = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(docs)
+GROUPS_SPEC = importlib.util.spec_from_file_location("ci_test_groups", SCRIPT.parent.parent / "ci-test-groups.py")
+groups = importlib.util.module_from_spec(GROUPS_SPEC)
+GROUPS_SPEC.loader.exec_module(groups)
 
 
 class VerdictTest(unittest.TestCase):
@@ -178,7 +181,22 @@ class WorkflowTest(unittest.TestCase):
 
     def test_no_other_job_reads_the_verdict(self):
         readers = {ident for ident, block in self.jobs.items() if "push-dedupe.outputs.docs_only" in block}
-        self.assertEqual(readers, self.SKIPPED_WHOLE | set(self.GUARDED))
+        self.assertEqual(readers, self.SKIPPED_WHOLE | set(self.GUARDED) | {"test-group", "build-and-test"})
+
+    def step(self, job, name):
+        return next(s for s in re.split(r"^      - ", self.jobs[job], flags=re.M)[1:] if s.startswith(f"name: {name}"))
+
+    def test_a_documentation_change_runs_the_document_readers_and_nothing_else_in_a_test_group(self):
+        full = "needs.push-dedupe.outputs.docs_only != 'true'"   # anything but 'true', an empty answer included, runs all
+        for name in ("Pre-pull this group", "Record the images", "Test this group's modules", "Docker-hidden control"):
+            with self.subTest(step=name):
+                self.assertRegex(self.step("test-group", name), rf"(?m)^        if: .*{re.escape(full)}")
+        readers = self.step("test-group", "Test the document readers")
+        self.assertIn("if: needs.push-dedupe.outputs.docs_only == 'true' && steps.plan.outputs.modules != ''", readers)
+        self.assertIn("-Dtest=", readers)
+        self.assertIn("ci-test-groups.py docs-plan", self.step("test-group", "Plan this group"))
+        self.assertIn("verify-reports $DOCS_ONLY reports", self.step("build-and-test", "Every grouped module reported"))
+        self.assertIn("docs_only == 'true' && '--docs-only' || ''", self.step("build-and-test", "Every grouped module reported"))
 
     def test_push_dedupe_publishes_the_verdict_and_cannot_fail_on_it(self):
         block = self.jobs["push-dedupe"]
@@ -188,6 +206,62 @@ class WorkflowTest(unittest.TestCase):
 
     def test_static_gates_runs_these_pins(self):
         self.assertIn("-p test_ci_docs_only.py", self.jobs["static-gates"])
+
+
+class DocReadersTest(unittest.TestCase):
+    """tools/ci-doc-readers.txt is what a documentation-only change still runs. The pin is textual: a test source that names a
+    document must be listed or excused. A test that walks the tree and reads documents without naming one is not seen."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tree = Path(temp.name)
+
+    def write(self, path, text):
+        (self.tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.tree / path).write_text(text)
+
+    def test_every_test_source_that_names_a_document_is_listed_or_excused(self):
+        self.assertEqual(groups.unlisted_readers(), [])
+
+    def test_a_test_that_starts_naming_a_document_is_reported(self):
+        for literal in ('"../docs/reference/a.md"', '"docs"', '"changelog.d"', '"CHANGELOG.md"', '".md"', '"aether/docs/x"'):
+            with self.subTest(literal=literal):
+                self.write("m/src/test/java/p/NewTest.java", f"class NewTest {{ String s = {literal}; }}\n")
+                self.assertEqual(len(groups.unlisted_readers(self.tree, {"m"}, {}, {})), 1)
+
+    def test_comments_name_no_document_and_an_excuse_covers_only_its_own_literal(self):
+        self.write("m/src/test/java/p/NewTest.java", '/// reads "docs/a.md"\n// "b.md"\nString column = "docs";\n')
+        excused = {("m", "NewTest"): {'"docs"'}}
+        self.assertEqual(groups.unlisted_readers(self.tree, {"m"}, {}, excused), [])
+        self.write("m/src/test/java/p/NewTest.java", 'String column = "docs";\nString page = "b.md";\n')
+        self.assertEqual(len(groups.unlisted_readers(self.tree, {"m"}, {}, excused)), 1)
+
+    def test_a_helper_needs_its_whole_module(self):
+        self.write("m/src/test/java/p/Corpus.java", 'String root = "docs";\n')
+        self.assertEqual(len(groups.unlisted_readers(self.tree, {"m"}, {"m": {"Corpus"}}, {})), 1)
+        self.assertEqual(groups.unlisted_readers(self.tree, {"m"}, {"m": {"*"}}, {}), [])
+
+    def test_every_listed_reader_exists_in_a_grouped_module(self):
+        listed, excused = groups.read_doc_readers()
+        grouped = {module for owner, module in groups.read_groups() if not owner.startswith("job:")}
+        self.assertEqual(set(listed) - grouped, set())
+        for (module, name) in [(m, n) for m, names in listed.items() for n in names if n != "*"] + list(excused):
+            with self.subTest(module=module, name=name):
+                self.assertTrue(list((groups.ROOT / module / "src/test/java").rglob(f"{name}.java")))
+
+    def test_the_plan_of_a_group_is_its_listed_modules(self):
+        rows = [("g1", "a"), ("g1", "b"), ("g1", "c"), ("g2", "d")]
+        self.assertEqual(groups.docs_plan("g1", rows, {"a": {"*"}, "c": {"YTest", "XTest"}, "d": {"ZTest"}}),
+                         {"modules": "a,c", "whole": "a", "classed": "c", "tests": "XTest,YTest"})
+
+    def test_a_listed_reader_that_wrote_no_report_is_a_problem(self):
+        rows, listed = [("g1", "a"), ("g1", "c")], {"a": {"*"}, "c": {"XTest"}}
+        self.write("a/target/surefire-reports/TEST-p.ATest.xml", "<testsuite><testcase/></testsuite>")
+        self.write("c/target/surefire-reports/TEST-p.OtherTest.xml", "<testsuite><testcase/></testsuite>")
+        self.assertEqual(len(groups.verify_doc_reports(self.tree, rows, listed)), 1)
+        self.write("c/target/surefire-reports/TEST-p.XTest.xml", "<testsuite><testcase/></testsuite>")
+        self.assertEqual(groups.verify_doc_reports(self.tree, rows, listed), [])
 
 
 if __name__ == "__main__":
