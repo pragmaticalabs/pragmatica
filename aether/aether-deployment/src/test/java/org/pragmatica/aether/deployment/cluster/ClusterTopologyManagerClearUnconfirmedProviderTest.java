@@ -413,6 +413,21 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         assertThat(kvStore.get(RESERVATION_KEY).isEmpty()).as("the slot is returned").isTrue();
     }
 
+    /// The operator's force stands: the next automatic re-check does not undo the clear, and the slot of the machine that runs is still kept.
+    /// Red when: the reap asks an operator-attested node for its recorded instance again.
+    @Test
+    void reapRetired_afterAForcedClear_whileTheRecordedInstanceRuns_isConfirmed_andKeepsTheSlot() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        var provider = new ByIdProvider(Map.of(RECORDED, Promise.success(instance(RECORDED, InstanceStatus.RUNNING))));
+        var ctm = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED);
+
+        ctm.setRetirementRefusal(_ -> Option.none());
+        assertThat(ctm.clearUnconfirmed(RETIRED, "alice", "unknown", true).await().isSuccess()).as("fixture: the forced clear").isTrue();
+        assertThat(ctm.reapRetired(RETIRED, SourceName.DEFAULT, true).await().isSuccess()).as("the operator answered for it").isTrue();
+        assertThat(kvStore.get(RESERVATION_KEY).isPresent()).as("the slot is kept").isTrue();
+    }
+
     private void assertUnreachable(Promise<Unit> clear, String instance) {
         clear.await()
              .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("an unreadable instance must not clear"))
