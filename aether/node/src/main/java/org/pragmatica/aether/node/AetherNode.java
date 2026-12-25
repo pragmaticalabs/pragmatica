@@ -3518,7 +3518,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                             endpointRegistry,
                                                                                                             topicSubscriptionRegistry,
                                                                                                             scheduledTaskRegistry,
-                                                                                                            scheduledTaskStateRegistry,
                                                                                                             scheduledTaskDrainHookRef,
                                                                                                             deploymentManager,
                                                                                                             operatorWarningSink,

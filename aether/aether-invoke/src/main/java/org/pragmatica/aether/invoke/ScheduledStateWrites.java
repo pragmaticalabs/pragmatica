@@ -30,8 +30,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 
-/// The outcome-row writes of one scheduler (#3857): one at a time per row, each built on the COMMITTED row as it is after the
-/// previous one settled. What waits is the change, not a row, so nothing committed meanwhile (a late answer, another
+/// The outcome-row writes of one node (#3857), its scheduler's fires and its manual runs alike: nothing else on the node writes
+/// such a row. One at a time per row, each built on the COMMITTED row, read from the store, as it is after the previous one
+/// settled. What waits is the change, not a row, so nothing committed meanwhile (a late answer, another
 /// writer's run) is overwritten from memory. The next write starts when the promise of the one in flight settles, however it
 /// settles.
 ///
@@ -46,13 +47,15 @@ import org.slf4j.LoggerFactory;
 /// **Lost writes.** A write that times out, is not accepted or is refused is not repeated: its runs and skips may be missing
 /// from the task's counters. The observer is told of every lost write, the log once per row until a write of it lands again.
 ///
-/// Accepted limit: a write in flight from another writer, or one of this scheduler's own that timed out and is committed
-/// later, can still replace the row.
+/// Accepted limits: a write in flight from another node, or one of this scheduler's own that timed out and is committed later,
+/// can still replace the row; an own write applied after this scheduler's next claim of the task is committed is refused and
+/// counted as lost.
 final class ScheduledStateWrites {
     private static final Logger log = LoggerFactory.getLogger(ScheduledStateWrites.class);
 
     enum LostWrite implements Cause {
-        REFUSED("refused: the claim it was made under is no longer the committed one");
+        REFUSED("refused: the claim it was made under is no longer the committed one"),
+        STOPPED("not written: the scheduler stopped");
         private final String message;
         LostWrite(String message) {
             this.message = message;
@@ -64,7 +67,14 @@ final class ScheduledStateWrites {
     }
 
     private sealed interface Entry {
-        record Change(Option<OwnRun> claims, UnaryOperator<Option<ScheduledTaskStateValue>> change) implements Entry {}
+        /// `answer` settles as the write that carried the change did.
+        record Change(Option<OwnRun> claims,
+                      UnaryOperator<Option<ScheduledTaskStateValue>> change,
+                      Promise<Unit> answer) implements Entry {
+            static Change change(Option<OwnRun> claims, UnaryOperator<Option<ScheduledTaskStateValue>> change) {
+                return new Change(claims, change, Promise.promise());
+            }
+        }
 
         record LateAnswer(Supplier<Promise<Unit>> attempt) implements Entry {}
     }
@@ -95,7 +105,19 @@ final class ScheduledStateWrites {
     void submit(ScheduledTaskStateKey key,
                 Option<OwnRun> claims,
                 UnaryOperator<Option<ScheduledTaskStateValue>> change) {
-        enqueue(key, new Entry.Change(claims, change));
+        enqueue(key, Entry.Change.change(claims, change));
+    }
+
+    /// Queues a change as [#submit] does. The promise settles as the write that carried it did: it landed (or changed nothing),
+    /// it was lost, or the scheduler stopped before it was written.
+    Promise<Unit> submitAnswered(ScheduledTaskStateKey key,
+                                 Option<OwnRun> claims,
+                                 UnaryOperator<Option<ScheduledTaskStateValue>> change) {
+        var entry = Entry.Change.change(claims, change);
+
+        enqueue(key, entry);
+
+        return entry.answer();
     }
 
     /// Queues a late answer: `attempt` runs once what was queued before it has settled.
@@ -108,7 +130,21 @@ final class ScheduledStateWrites {
     @Contract
     void stop() {
         stopped = true;
-        waiting.clear();
+        waiting.keySet().forEach(this::dropWaiting);
+    }
+
+    @Contract
+    private void dropWaiting(ScheduledTaskStateKey key) {
+        Option.option(waiting.remove(key)).onPresent(entries -> answer(entries, LostWrite.STOPPED.result()));
+    }
+
+    @Contract
+    private static void answer(List<Entry> entries, Result<Unit> result) {
+        entries.stream()
+               .filter(Entry.Change.class::isInstance)
+               .map(Entry.Change.class::cast)
+               .forEach(change -> change.answer()
+                                        .resolve(result));
     }
 
     /// Rows with a write in flight or waiting (test seam).
@@ -130,7 +166,9 @@ final class ScheduledStateWrites {
 
     @Contract
     private void enqueue(ScheduledTaskStateKey key, Entry entry) {
-        if (!stopped) {
+        if (stopped) {
+            answer(List.of(entry), LostWrite.STOPPED.result());
+        } else {
             waiting.merge(key, List.of(entry), ScheduledStateWrites::joined);
             writeNext(key);
         }
@@ -197,7 +235,7 @@ final class ScheduledStateWrites {
             settled(key);
         } else {
             switch (batch.getFirst()) {
-                case Entry.LateAnswer late -> late.attempt().get().onResult(result -> finished(key, result));
+                case Entry.LateAnswer late -> late.attempt().get().onResult(result -> finished(key, batch, result));
                 case Entry.Change first -> onceClaimAnswered(first.claims(),
                                                              () -> writeChanged(key, first.claims(), batch));
             }
@@ -218,8 +256,18 @@ final class ScheduledStateWrites {
         changed(base,
                 unlessStopped(batch)).filter(row -> !base.equals(Option.some(row)))
                .map(row -> row.boundTo(token))
-               .onPresent(row -> put(key, row, binding, token))
-               .onEmpty(() -> settled(key));
+               .onPresent(row -> put(key, batch, row, binding, token))
+               .onEmpty(() -> unwritten(key, batch));
+    }
+
+    /// Nothing to write: the changes left the row as it is, or the scheduler stopped.
+    @Contract
+    private void unwritten(ScheduledTaskStateKey key, List<Entry> batch) {
+        answer(batch,
+               stopped
+               ? LostWrite.STOPPED.result()
+               : Result.unitResult());
+        settled(key);
     }
 
     /// A scheduler that stopped while the batch waited for a claim's answer writes nothing.
@@ -243,11 +291,13 @@ final class ScheduledStateWrites {
 
     @Contract
     private void put(ScheduledTaskStateKey key,
+                     List<Entry> batch,
                      ScheduledTaskStateValue row,
                      Option<OwnRun> binding,
                      Option<String> token) {
         writer.apply(new KVCommand.Put<>(key, row))
               .onResult(result -> finished(key,
+                                           batch,
                                            result.flatMap(_ -> admitted(key, row, binding, token))));
     }
 
@@ -274,8 +324,9 @@ final class ScheduledStateWrites {
     /// one that timed out may still be committed and would then count twice. Mechanism: the next change is built on the
     /// committed row, so nothing else is lost with it.
     @Contract
-    private void finished(ScheduledTaskStateKey key, Result<Unit> result) {
+    private void finished(ScheduledTaskStateKey key, List<Entry> batch, Result<Unit> result) {
         result.onSuccess(_ -> losing.remove(key)).onFailure(cause -> lost(key, cause));
+        answer(batch, result);
         settled(key);
     }
 

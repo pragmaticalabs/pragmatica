@@ -38,6 +38,7 @@ import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.messaging.MessageRouter;
@@ -447,6 +448,50 @@ class ScheduledStateWriteOrderTest {
         assertThat(node.row().totalExecutions()).as("the fire is counted").isEqualTo(1);
     }
 
+    /// The answer of a manual run says whether its row was written: a scheduler that stopped writes none, neither the one that
+    /// waits nor one handed over later.
+    @Test
+    void inject_whoseRowIsNotWrittenBecauseTheSchedulerStopped_isAnsweredSo() {
+        var node = new Node(ExecutionMode.ALL);
+        var claim = node.manager.claimForManualRun(node.task).await().unwrap().unwrap();
+
+        node.hold();
+        node.fire();
+        var waiting = claim.recordOutcome(Result.unitResult(), Time.millis());
+
+        node.manager.stop();
+        var afterStop = claim.recordOutcome(Result.unitResult(), Time.millis());
+
+        assertThat(waiting.await(timeSpan(5).seconds())).isEqualTo(ScheduledStateWrites.LostWrite.STOPPED.result());
+        assertThat(afterStop.await(timeSpan(5).seconds())).isEqualTo(ScheduledStateWrites.LostWrite.STOPPED.result());
+        assertThat(node.stateWrites).as("the fire's write only").hasSize(1);
+    }
+
+    /// The late answer of an inject waits behind the inject's own row and is counted on it, like a fire's.
+    @Test
+    void lateAnswerOfAnInject_whoseRowStillWaits_resolvesItOnceWritten() {
+        var node = new Node(ExecutionMode.ALL);
+        var claim = node.manager.claimForManualRun(node.task).await().unwrap().unwrap();
+        var lateOutcome = Promise.<Unit> promise();
+        var unknown = SliceInvokerError.CompletionUnknown.completionUnknown(ARTIFACT, METHOD, FIRE_FAILED, lateOutcome);
+
+        node.hold();
+        node.fire();
+        var fired = Time.millis();
+
+        awaitUntil(() -> Time.millis() > fired);
+        var recorded = claim.recordOutcome(unknown.result(), Time.millis());
+
+        lateOutcome.succeed(Unit.unit());
+        assertThat(recorded.isResolved()).as("premise: the inject's row waits").isFalse();
+        node.commitHeld();
+        assertThat(recorded.await(timeSpan(5).seconds()).unwrap().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_UNKNOWN);
+        awaitUntil(() -> node.row()
+                             .lateResolutions() == 1);
+        assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
+        assertThat(node.row().totalExecutions()).as("the fire and the inject").isEqualTo(2);
+    }
+
     /// Another node's inject holds the claim of a SINGLE-mode task and writes the shared row bound to it. The leader's waiting
     /// fire was made under the claim before, so the applier refuses its row: no queue spans two nodes, the claim does.
     @Test
@@ -601,17 +646,15 @@ class ScheduledStateWriteOrderTest {
             stub.lateOutcomes.get(index).succeed(Unit.unit());
         }
 
-        /// A manual run that failed, as the inject route records it. Returns when the run started.
+        /// A manual run that failed, recorded as the inject route does. Returns when the run started; its row may still wait.
         long injectFailing() {
             var claim = manager.claimForManualRun(task).await().unwrap().unwrap();
             var before = Time.millis();
 
             awaitUntil(() -> Time.millis() > before);
             var firedAt = Time.millis();
-            var prior = applier.getTyped(stateKey, ScheduledTaskStateValue.class);
 
-            commit(stateKey, ScheduledTaskStateValue.failureState(prior, 0L, firedAt, "inject failed"));
-            claim.release().await();
+            claim.recordOutcome(FIRE_FAILED.result(), firedAt).onResultRun(claim::release);
 
             return firedAt;
         }

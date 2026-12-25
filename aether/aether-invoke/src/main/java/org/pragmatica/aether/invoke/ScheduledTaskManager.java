@@ -148,7 +148,17 @@ public interface ScheduledTaskManager {
     /// (#1155). The holder MUST call [ManualClaim#release] exactly once, after its invocation settles.
     interface ManualClaim {
         Promise<Unit> release();
+
+        /// Records how the run started at `firedAt` ended, behind the outcomes this node queued for the task before it, so an
+        /// earlier fire never replaces it (#3857). For a SINGLE-mode task the write is bound to this claim, so call it BEFORE
+        /// [#release]. Resolves with the recorded outcome once its write has landed, and fails when that write was lost. Only a
+        /// manager with a state writer records; the default hold fails.
+        default Promise<ScheduledTaskStateValue> recordOutcome(Result<Unit> outcome, long firedAt) {
+            return OUTCOME_NOT_RECORDED.promise();
+        }
     }
+
+    Cause OUTCOME_NOT_RECORDED = Causes.cause("This manager has no task state to record a manual run in");
 
     /// Claims `task` for a manual run: a hold when no fire or other manual run holds it, none when one does. The default
     /// takes the in-process claim only, which is all a manager without a cluster claim store has.
@@ -1013,6 +1023,56 @@ public interface ScheduledTaskManager {
             }
         }
 
+        /// The outcome of a manual run, queued like a fire's: success, failure, or UNKNOWN with its late answer to follow. The
+        /// failure message is the one meant for clients.
+        static Promise<ScheduledTaskStateValue> recordManualOutcome(Context ctx,
+                                                                    ScheduledTask task,
+                                                                    Option<ScheduledTaskClaims.OwnRun> claims,
+                                                                    Result<Unit> outcome,
+                                                                    long firedAt) {
+            var written = new AtomicReference<ScheduledTaskStateValue>();
+            var recorded = ctx.stateWrites.submitAnswered(stateKeyFor(ctx, task),
+                                                          claims,
+                                                          prior -> Option.some(manualRow(prior, outcome, firedAt)).onPresent(written::set));
+
+            outcome.onFailure(cause -> resolveManualLate(ctx, task, cause, written));
+
+            return recorded.map(_ -> written.get());
+        }
+
+        private static ScheduledTaskStateValue manualRow(Option<ScheduledTaskStateValue> prior,
+                                                         Result<Unit> outcome,
+                                                         long firedAt) {
+            return outcome.fold(cause -> manualFailureRow(prior, cause, firedAt),
+                                _ -> ScheduledTaskStateValue.successState(prior, 0, firedAt));
+        }
+
+        /// A timeout of a REMOTE run says nothing about the callee: UNKNOWN, neither an execution nor a failure (#1723).
+        private static ScheduledTaskStateValue manualFailureRow(Option<ScheduledTaskStateValue> prior,
+                                                                Cause cause,
+                                                                long firedAt) {
+            return cause instanceof SliceInvokerError.CompletionUnknown
+                   ? ScheduledTaskStateValue.unknownOutcomeState(prior, 0, firedAt)
+                   : ScheduledTaskStateValue.failureState(prior, 0, firedAt, cause.clientMessage());
+        }
+
+        @Contract
+        private static void resolveManualLate(Context ctx,
+                                              ScheduledTask task,
+                                              Cause cause,
+                                              AtomicReference<ScheduledTaskStateValue> written) {
+            if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
+                unknown.lateOutcome()
+                       .onSuccess(_ -> resolveLate(ctx, task, written, ScheduledTaskStateValue::lateSuccessState))
+                       .onFailure(late -> resolveLate(ctx,
+                                                      task,
+                                                      written,
+                                                      (base, run) -> ScheduledTaskStateValue.lateFailureState(base,
+                                                                                                              run,
+                                                                                                              late.clientMessage())));
+            }
+        }
+
         private static ScheduledTaskStateValue lateFailure(ScheduledTask task,
                                                            ScheduledTaskStateValue base,
                                                            ScheduledTaskStateValue written,
@@ -1377,19 +1437,31 @@ public interface ScheduledTaskManager {
 
             return ctx.claim(key)
                    ? ctx.claims.acquire(task)
-                               .map(ticket -> heldBy(key, ticket))
+                               .map(ticket -> heldBy(task, key, ticket))
                    : Promise.success(Option.none());
         }
 
-        private Option<ManualClaim> heldBy(ScheduledTaskKey key, Option<ScheduledTaskClaims.Ticket> ticket) {
-            return ticket.map(held -> manualHold(key, held))
+        private Option<ManualClaim> heldBy(ScheduledTask task,
+                                           ScheduledTaskKey key,
+                                           Option<ScheduledTaskClaims.Ticket> ticket) {
+            return ticket.map(held -> manualHold(task, key, held))
                          .onEmpty(() -> ctx.release(key));
         }
 
-        private ManualClaim manualHold(ScheduledTaskKey key, ScheduledTaskClaims.Ticket ticket) {
-            return () -> ticket.release()
-                               .onResultRun(() -> ctx.release(key))
-                               .mapToUnit();
+        private ManualClaim manualHold(ScheduledTask task, ScheduledTaskKey key, ScheduledTaskClaims.Ticket ticket) {
+            return new ManualClaim() {
+                @Override
+                public Promise<Unit> release() {
+                    return ticket.release()
+                                 .onResultRun(() -> ctx.release(key))
+                                 .mapToUnit();
+                }
+
+                @Override
+                public Promise<ScheduledTaskStateValue> recordOutcome(Result<Unit> outcome, long firedAt) {
+                    return TaskOps.recordManualOutcome(ctx, task, ticket.claims(), outcome, firedAt);
+                }
+            };
         }
 
         @Override

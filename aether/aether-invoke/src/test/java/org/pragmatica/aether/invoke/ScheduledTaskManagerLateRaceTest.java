@@ -302,6 +302,7 @@ class ScheduledTaskManagerLateRaceTest {
         node.fireUnknown();
         node.failingLate = true;
         node.answerLate(0);
+        awaitUntil(() -> node.row().lateResolutions() == 1);
         node.fire();
         awaitUntil(() -> node.row().fireSeq() == 2);
 
@@ -320,6 +321,7 @@ class ScheduledTaskManagerLateRaceTest {
         node.fire();
         node.loseHeld();
         node.answerLate(0);
+        awaitUntil(() -> node.row().lateResolutions() == 1);
         node.fire();
         awaitUntil(() -> node.row().fireSeq() == 2);
 

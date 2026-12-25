@@ -289,7 +289,6 @@ public sealed interface SliceRuntimeAssembly {
                               EndpointRegistry endpointRegistry,
                               TopicSubscriptionRegistry topicSubscriptionRegistry,
                               ScheduledTaskRegistry scheduledTaskRegistry,
-                              ScheduledTaskStateRegistry scheduledTaskStateRegistry,
                               AtomicReference<Runnable> scheduledTaskDrainHookRef,
                               DeploymentManager deploymentManager,
                               OperatorWarningSink operatorWarningSink,
@@ -317,7 +316,6 @@ public sealed interface SliceRuntimeAssembly {
         var endpointRegistry = in.endpointRegistry();
         var topicSubscriptionRegistry = in.topicSubscriptionRegistry();
         var scheduledTaskRegistry = in.scheduledTaskRegistry();
-        var scheduledTaskStateRegistry = in.scheduledTaskStateRegistry();
         var scheduledTaskDrainHookRef = in.scheduledTaskDrainHookRef();
         var deploymentManager = in.deploymentManager();
         var operatorWarningSink = in.operatorWarningSink();
@@ -335,7 +333,6 @@ public sealed interface SliceRuntimeAssembly {
 
         deferredInvoker.setDelegate(sliceInvoker);
         var scheduledTaskManager = schedulerOver(scheduledTaskRegistry,
-                                                 scheduledTaskStateRegistry,
                                                  sliceInvoker,
                                                  config.self(),
                                                  kvStore,
@@ -361,25 +358,27 @@ public sealed interface SliceRuntimeAssembly {
         return new SliceInvokerOutputs(sliceInvoker, scheduledTaskManager);
     }
 
-    /// The node's scheduler over its committed state: the store it reads and the command path it writes through.
+    /// The node's scheduler over its committed state. A task's row is read from the store, not from the registry fed by its
+    /// notifications: that one can be behind a row already committed, and a write built on it would drop the row (#3857).
     static ScheduledTaskManager schedulerOver(ScheduledTaskRegistry registry,
-                                              ScheduledTaskStateRegistry stateRegistry,
                                               SliceInvoker invoker,
                                               NodeId self,
                                               KVStore<AetherKey, AetherValue> committed,
                                               Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> apply,
                                               LeaderManager leaderManager,
                                               ScheduledFireObserver observer) {
+        var claimStore = ScheduledClaimStore.scheduledClaimStore(committed, apply);
+
         return ScheduledTaskManager.scheduledTaskManager(registry,
                                                          invoker,
                                                          self,
                                                          command -> apply.apply(List.of(command))
                                                                          .mapToUnit(),
-                                                         stateRegistry::stateFor,
+                                                         claimStore::readState,
                                                          leaderManager,
                                                          ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
                                                          observer,
-                                                         ScheduledClaimStore.scheduledClaimStore(committed, apply));
+                                                         claimStore);
     }
 
     /// What `appHttpServer` reads from the assembly built so far.

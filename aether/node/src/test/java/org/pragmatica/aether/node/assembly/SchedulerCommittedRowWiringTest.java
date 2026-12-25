@@ -12,7 +12,6 @@ import java.util.function.BooleanSupplier;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
-import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.invoke.SliceInvoker;
 import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.slice.ExecutionMode;
@@ -58,11 +57,9 @@ class SchedulerCommittedRowWiringTest {
         var once = ScheduledTaskStateValue.successState(Option.none(), 0L, 1L);
         var committed = ScheduledTaskStateValue.successState(Option.some(once), 0L, 2L);
         var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var undelivered = ScheduledTaskStateRegistry.scheduledTaskStateRegistry();
 
         process(List.of(new KVCommand.Put<>(ROW, committed)));
         var scheduler = SliceRuntimeAssembly.schedulerOver(registry,
-                                                           undelivered,
                                                            succeedingInvoker(),
                                                            SELF,
                                                            store,

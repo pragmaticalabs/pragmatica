@@ -9,7 +9,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import java.util.function.UnaryOperator;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -17,13 +16,11 @@ import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskExecutionsB
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskNodeExecution;
-import org.pragmatica.aether.invoke.ScheduledClaimStore;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
 import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.invoke.SliceInvoker;
-import org.pragmatica.aether.invoke.SliceInvokerError;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.slice.ExecutionMode;
@@ -47,18 +44,15 @@ import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.http.routing.PathParameter.aString;
 
 
 @SuppressWarnings("JBCT-RET-01")
 public final class ScheduledTaskRoutes implements RouteSource {
-    private static final Logger log = LoggerFactory.getLogger(ScheduledTaskRoutes.class);
     private static final Cause TASK_NOT_FOUND = Causes.cause("Scheduled task not found");
     private static final String DEV_MODE_ENV = "AETHER_INSECURE_DEV_MODE";
 
@@ -341,23 +335,48 @@ public final class ScheduledTaskRoutes implements RouteSource {
 
     /// `/inject` takes the claim a scheduled fire takes (#1155), for the whole invocation: an unclaimed inject could overlap a
     /// running SINGLE-mode fire, on this node or on the leader, which is the double run the claim exists to prevent. The
-    /// injected outcome is written by this route itself, so it is not gated on the claim release as a scheduled fire's is.
+    /// injected outcome is recorded through the scheduler ([ScheduledTaskManager.ManualClaim#recordOutcome]) before the claim is
+    /// given up, so an earlier fire of this node whose row still waits never replaces it (#3857).
     private Promise<ScheduledTaskInjectResponse> invokeHoldingClaim(ScheduledTask task,
                                                                     ScheduledTaskInjectRequest req,
                                                                     ScheduledTaskManager.ManualClaim held) {
-        return injectUnderClaim(task, req).onResultRun(held::release);
+        return injectUnderClaim(task, req, held).onResultRun(held::release);
     }
 
-    private Promise<ScheduledTaskInjectResponse> injectUnderClaim(ScheduledTask task, ScheduledTaskInjectRequest req) {
-        var stateKey = injectStateKeyFor(task);
-        var previousExecutionMs = stateRegistry.stateFor(stateKey).map(ScheduledTaskStateValue::lastExecutionAt).or(0L);
+    private Promise<ScheduledTaskInjectResponse> injectUnderClaim(ScheduledTask task,
+                                                                  ScheduledTaskInjectRequest req,
+                                                                  ScheduledTaskManager.ManualClaim held) {
+        var previousExecutionMs = stateRegistry.stateFor(injectStateKeyFor(task))
+                                               .map(ScheduledTaskStateValue::lastExecutionAt)
+                                               .or(0L);
         var firedAt = System.currentTimeMillis();
 
         return invoker.invokeAwaitingCompletion(task.artifact(),
                                                 task.methodName(),
                                                 Unit.unit())
-                      .onFailure(cause -> writeFailureBestEffort(stateKey, cause, firedAt))
-                      .flatMap(_ -> writeSuccessAndRespond(stateKey, req, previousExecutionMs, firedAt));
+                      .fold(outcome -> recordAndRespond(held, req, previousExecutionMs, outcome, firedAt));
+    }
+
+    private static Promise<ScheduledTaskInjectResponse> recordAndRespond(ScheduledTaskManager.ManualClaim held,
+                                                                         ScheduledTaskInjectRequest req,
+                                                                         long previousExecutionMs,
+                                                                         Result<Unit> outcome,
+                                                                         long firedAt) {
+        var recorded = held.recordOutcome(outcome, firedAt);
+        // FER: a failed run answers with its own cause whether or not its row could be recorded; a lost row is counted and
+        // logged by the scheduler's writer.
+        return outcome.fold(cause -> recorded.fold(_ -> cause.promise()),
+                            _ -> recorded.map(row -> injectResponse(req, previousExecutionMs, row)));
+    }
+
+    private static ScheduledTaskInjectResponse injectResponse(ScheduledTaskInjectRequest req,
+                                                              long previousExecutionMs,
+                                                              ScheduledTaskStateValue row) {
+        return new ScheduledTaskInjectResponse(req.section(),
+                                               req.artifact(),
+                                               req.method(),
+                                               previousExecutionMs,
+                                               row.lastExecutionAt());
     }
 
     /// Mirrors `ScheduledTaskManager.TaskOps#stateKeyFor` so `/inject` writes land on the same
@@ -374,64 +393,6 @@ public final class ScheduledTaskRoutes implements RouteSource {
                                                              task.methodName(),
                                                              nodeSupplier.get().self())
                : ScheduledTaskStateKey.scheduledTaskStateKey(task.configSection(), task.artifact(), task.methodName());
-    }
-
-    /// The row is built on the one committed when the run ends, not when it started: a late answer of an earlier fire can
-    /// be committed during the invocation, and the whole-row write must keep it.
-    private Promise<ScheduledTaskInjectResponse> writeSuccessAndRespond(ScheduledTaskStateKey stateKey,
-                                                                        ScheduledTaskInjectRequest req,
-                                                                        long previousExecutionMs,
-                                                                        long firedAt) {
-        var value = ScheduledTaskStateValue.successState(stateRegistry.stateFor(stateKey), 0, firedAt);
-        KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
-
-        return nodeSupplier.get()
-                           .apply(List.of(command))
-                           .map(_ -> new ScheduledTaskInjectResponse(req.section(),
-                                                                     req.artifact(),
-                                                                     req.method(),
-                                                                     previousExecutionMs,
-                                                                     value.lastExecutionAt()));
-    }
-
-    /// The callee's response arrived after the injected fire had been recorded as UNKNOWN, or the invoker gave the fire up.
-    /// Written by compare-and-set on the COMMITTED row ([ScheduledClaimStore#resolveLate]), so what a newer fire committed
-    /// meanwhile stands. A row that is gone has nothing to resolve.
-    private void resolveLateOutcome(ScheduledTaskStateKey stateKey,
-                                    ScheduledTaskStateValue written,
-                                    UnaryOperator<ScheduledTaskStateValue> resolution) {
-        var node = nodeSupplier.get();
-        // FER: a late answer that cannot be recorded is dropped with a warning; the old fire's counters stay incomplete
-        // and, if it is still the newest fire, its outcome stays UNKNOWN.
-        ScheduledClaimStore.scheduledClaimStore(node.kvStore(),
-                                                node::apply)
-                           .resolveLate(stateKey, written, resolution)
-                           .onFailure(cause -> log.warn("Injected fire {} late answer may not be recorded, counters may be incomplete: {}",
-                                                        stateKey,
-                                                        cause.message()));
-    }
-
-    /// A fire that ended without a success. A timeout of a REMOTE fire says nothing about the callee, so its outcome is
-    /// recorded as UNKNOWN and counted neither as an execution nor as a failure (#1723); anything else is a failure.
-    private void writeFailureBestEffort(ScheduledTaskStateKey stateKey, Cause cause, long firedAt) {
-        var priorState = stateRegistry.stateFor(stateKey);
-        var value = cause instanceof SliceInvokerError.CompletionUnknown
-                    ? ScheduledTaskStateValue.unknownOutcomeState(priorState, 0, firedAt)
-                    : ScheduledTaskStateValue.failureState(priorState, 0, firedAt, cause.clientMessage());
-        KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
-
-        nodeSupplier.get().apply(List.of(command));
-        if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
-            unknown.lateOutcome()
-                   .onSuccess(_ -> resolveLateOutcome(stateKey,
-                                                      value,
-                                                      base -> ScheduledTaskStateValue.lateSuccessState(base, value)))
-                   .onFailure(late -> resolveLateOutcome(stateKey,
-                                                         value,
-                                                         base -> ScheduledTaskStateValue.lateFailureState(base,
-                                                                                                          value,
-                                                                                                          late.clientMessage())));
-        }
     }
 
     /// Stable total-order over scheduled tasks so positional access into the response

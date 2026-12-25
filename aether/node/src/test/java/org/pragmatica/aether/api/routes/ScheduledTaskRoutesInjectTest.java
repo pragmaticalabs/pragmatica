@@ -13,6 +13,8 @@ import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectReque
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectResponse;
 import org.pragmatica.aether.api.routes.ScheduledTaskRoutes.TaskStateResponse;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.invoke.ScheduledClaimStore;
+import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
@@ -37,11 +39,13 @@ import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
@@ -94,7 +98,7 @@ class ScheduledTaskRoutesInjectTest {
     private ScheduledTaskRoutes routesWithDevMode(boolean enabled) {
         BooleanSupplier devMode = () -> enabled;
         return ScheduledTaskRoutes.scheduledTaskRoutes(registry,
-                                                       stubManager(),
+                                                       recordingManager(),
                                                        () -> node.asManageableNode(),
                                                        invoker.asSliceInvoker(),
                                                        stateRegistry,
@@ -103,7 +107,7 @@ class ScheduledTaskRoutesInjectTest {
 
     private ScheduledTaskRoutes routesWith(RecordingInvoker withInvoker) {
         return ScheduledTaskRoutes.scheduledTaskRoutes(registry,
-                                                       stubManager(),
+                                                       recordingManager(),
                                                        () -> node.asManageableNode(),
                                                        withInvoker.asSliceInvoker(),
                                                        stateRegistry,
@@ -237,7 +241,7 @@ class ScheduledTaskRoutesInjectTest {
 
             remoteLike.failure = org.pragmatica.aether.invoke.SliceInvokerError.CompletionUnknown.completionUnknown(Artifact.artifact(ARTIFACT).unwrap(), MethodName.methodName(METHOD).unwrap(), org.pragmatica.lang.utils.Causes.cause("timed out"), lateOutcome);
             var routes = ScheduledTaskRoutes.scheduledTaskRoutes(registry,
-                                                                  stubManager(),
+                                                                  managerOver(store),
                                                                   () -> nodeOverRealStore(store, SELF_NODE),
                                                                   remoteLike.asSliceInvoker(),
                                                                   stateRegistry,
@@ -318,6 +322,26 @@ class ScheduledTaskRoutesInjectTest {
         @Override public void stop() {}
         @Override public boolean tryClaim(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) { return free && claimed.incrementAndGet() > 0; }
         @Override public void release(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) { released.incrementAndGet(); }
+        @Override public Promise<Option<ManualClaim>> claimForManualRun(ScheduledTask task) {
+            return Promise.success(tryClaim(keyOf(task)) ? Option.some(hold(task)) : Option.none());
+        }
+
+        private static ScheduledTaskKey keyOf(ScheduledTask task) {
+            return ScheduledTaskKey.scheduledTaskKey(task.configSection(), task.artifact(), task.methodName());
+        }
+
+        private ManualClaim hold(ScheduledTask task) {
+            return new ManualClaim() {
+                @Override public Promise<Unit> release() {
+                    ClaimManager.this.release(keyOf(task));
+                    return Promise.unitPromise();
+                }
+
+                @Override public Promise<ScheduledTaskStateValue> recordOutcome(Result<Unit> outcome, long firedAt) {
+                    return Promise.success(ScheduledTaskStateValue.successState(Option.none(), 0, firedAt));
+                }
+            };
+        }
     }
 
     @Nested
@@ -479,7 +503,7 @@ class ScheduledTaskRoutesInjectTest {
             localRegistry.addTask(SECTION, ARTIFACT, METHOD, ExecutionMode.ALL);
             var localInvoker = new RecordingInvoker();
             var routes = ScheduledTaskRoutes.scheduledTaskRoutes(localRegistry,
-                                                                  stubManager(),
+                                                                  managerOver(store),
                                                                   () -> nodeOverRealStore(store, SELF_NODE),
                                                                   localInvoker.asSliceInvoker(),
                                                                   new StubStateRegistry(),
@@ -741,15 +765,42 @@ class ScheduledTaskRoutesInjectTest {
         };
     }
 
-    private static ScheduledTaskManager stubManager() {
-        return new ScheduledTaskManager() {
-            @Override public void onLeaderChange(LeaderChange leaderChange) {}
-            @Override public void onQuorumStateChange(ClusterStateNotification notification) {}
-            @Override public int activeTimerCount() { return 0; }
-            @Override public void stop() {}
-            @Override public boolean tryClaim(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) { return true; }
-            @Override public void release(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) {}
-        };
+    /// A real scheduler: an inject's row is written by its queue. It writes to the recording node and reads the stubbed registry.
+    private ScheduledTaskManager recordingManager() {
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker.asSliceInvoker(),
+                                                         SELF_NODE,
+                                                         command -> node.asManageableNode()
+                                                                        .<Object> apply(List.of(command))
+                                                                        .mapToUnit(),
+                                                         stateRegistry::stateFor,
+                                                         noLeader());
+    }
+
+    /// A real scheduler that claims, reads and writes in `store`, as the node's wiring does.
+    private ScheduledTaskManager managerOver(KVStore<AetherKey, AetherValue> store) {
+        var claimStore = ScheduledClaimStore.scheduledClaimStore(store, nodeOverRealStore(store, SELF_NODE)::apply);
+
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker.asSliceInvoker(),
+                                                         SELF_NODE,
+                                                         command -> nodeOverRealStore(store, SELF_NODE).<Object> apply(List.of(command))
+                                                                                                       .mapToUnit(),
+                                                         claimStore::readState,
+                                                         noLeader(),
+                                                         ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                         ScheduledFireObserver.NONE,
+                                                         claimStore);
+    }
+
+    private static LeaderManager noLeader() {
+        return (LeaderManager) Proxy.newProxyInstance(LeaderManager.class.getClassLoader(),
+                                                      new Class[]{LeaderManager.class},
+                                                      (_, method, _) -> switch (method.getName()) {
+                                                          case "isLeader" -> false;
+                                                          case "leader", "currentLeaderEpoch" -> Option.none();
+                                                          default -> null;
+                                                      });
     }
 
     private static final class StubRegistry implements ScheduledTaskRegistry {

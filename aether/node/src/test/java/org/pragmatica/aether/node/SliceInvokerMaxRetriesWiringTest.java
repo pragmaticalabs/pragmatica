@@ -16,7 +16,6 @@ import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
-import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
 import org.pragmatica.aether.node.assembly.SliceRuntimeAssembly;
 import org.pragmatica.aether.slice.DeferredSliceInvokerFacade;
@@ -92,7 +91,6 @@ class SliceInvokerMaxRetriesWiringTest {
                                                                  EndpointRegistry.endpointRegistry(),
                                                                  mock(TopicSubscriptionRegistry.class),
                                                                  mock(ScheduledTaskRegistry.class),
-                                                                 mock(ScheduledTaskStateRegistry.class),
                                                                  new AtomicReference<>(),
                                                                  mock(DeploymentManager.class),
                                                                  OperatorWarningSink.logOnly(),
