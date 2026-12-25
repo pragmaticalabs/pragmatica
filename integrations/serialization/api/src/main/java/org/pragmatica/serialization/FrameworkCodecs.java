@@ -347,6 +347,8 @@ public sealed interface FrameworkCodecs {
             set.add(codec.read(buf));
         }
 
+        refuseCollapsed("Set", "elements", len, set.size());
+
         return Set.copyOf(set);
     }
 
@@ -395,7 +397,21 @@ public sealed interface FrameworkCodecs {
             map.put(key, val);
         }
 
+        refuseCollapsed("Map", "keys", len, map.size());
+
         return Map.copyOf(map);
+    }
+
+    /// Values distinct where they are sent can be equal where they arrive (a `String` keeps no unpaired surrogate), and a
+    /// set or map would then hold fewer than were sent. The refusal names counts, never a value.
+    private static void refuseCollapsed(String type, String unit, int announced, int arrived) {
+        if (arrived < announced) {
+            throw new IllegalArgumentException(type
+                                              + " announced " + announced
+                                              + " " + unit
+                                              + ", " + arrived
+                                              + " distinct arrived");
+        }
     }
 
     private static void writeByteArray(SliceCodec codec, ByteBuf buf, byte[] value) {

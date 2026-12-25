@@ -72,7 +72,6 @@ class JdkValueCodecsRefusalTest {
         var buffer = Unpooled.buffer();
 
         codec.write(buffer, "a\uD800b\uDC00");
-
         assertEquals("a?b?", codec.<Object> read(buffer));
         assertArrivesEqual("za\u017C\u00F3\u0142\u0107 \uD83D\uDE00 \u0000\uFEFF");
     }
@@ -176,9 +175,7 @@ class JdkValueCodecsRefusalTest {
         var buffer = Unpooled.buffer();
 
         codec.write(buffer, Set.of("a\uD800", "a\uDC00"));
-        assertReadRefused(buffer,
-                          IllegalArgumentException.class,
-                          "Set announced 2 elements, 1 distinct arrived");
+        assertReadRefused(buffer, IllegalArgumentException.class, "Set announced 2 elements, 1 distinct arrived");
     }
 
     @Test
@@ -186,8 +183,6 @@ class JdkValueCodecsRefusalTest {
         var buffer = Unpooled.buffer();
 
         codec.write(buffer, Map.of("a\uD800", 1, "a\uDC00", 2));
-        assertReadRefused(buffer,
-                          IllegalArgumentException.class,
-                          "Map announced 2 keys, 1 distinct arrived");
+        assertReadRefused(buffer, IllegalArgumentException.class, "Map announced 2 keys, 1 distinct arrived");
     }
 }
