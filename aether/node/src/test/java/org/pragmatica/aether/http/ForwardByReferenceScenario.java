@@ -242,6 +242,8 @@ final class ForwardByReferenceScenario {
             var answeredWhileDeleteHeld = releaseHeldDeletes(fault, tier, pending);
             var answer = pending.get(WAIT.millis(), TimeUnit.MILLISECONDS);
 
+            tier.disarm();
+
             return new Outcome(answer.status(),
                                answer.sentSha(),
                                slice.servedSha.get(),
@@ -270,7 +272,7 @@ final class ForwardByReferenceScenario {
             return false;
         }
 
-        tier.deleteEntered().await(WAIT);
+        tier.deleteEntered().await(WAIT).unwrap();
         var answered = fault == Fault.PEER_UNREACHABLE_SLOW_DELETE && answeredWithinWindow(pending);
 
         tier.releaseDeletes();
@@ -315,18 +317,22 @@ final class ForwardByReferenceScenario {
 
     private static void slowDeletesToB(Link toB, DelayedDeleteTier tier) {
         toB.unreachable.set(true);
-        tier.holdDeletes();
+        toB.onRefused.set(tier::holdDeletes);
     }
 
     private static void failingDeletesToB(Link toB, DelayedDeleteTier tier) {
         slowDeletesToB(toB, tier);
-        tier.failDeletes();
+        toB.onRefused.set(() -> holdFailingDeletes(tier));
     }
 
     private static void failingDeletesOversized(Link toB, DelayedDeleteTier tier) {
         toB.oversized.set(true);
-        tier.holdDeletes();
+        toB.onRefused.set(() -> holdFailingDeletes(tier));
+    }
+
+    private static void holdFailingDeletes(DelayedDeleteTier tier) {
         tier.failDeletes();
+        tier.holdDeletes();
     }
 
     private static ContentStore sliceStore(StorageInstance storage) {
@@ -525,6 +531,9 @@ final class ForwardByReferenceScenario {
 
         final AtomicReference<Runnable> beforeDelivery = new AtomicReference<>(() -> {});
 
+        /// Run when this link refuses a forward, before the sender learns of it.
+        final AtomicReference<Runnable> onRefused = new AtomicReference<>(() -> {});
+
         Link(NodeId target) {
             this.target = target;
         }
@@ -537,8 +546,14 @@ final class ForwardByReferenceScenario {
         @Override
         public Result<Unit> validateOutboundMessage(ProtocolMessage message) {
             return oversized.get()
-                   ? OutboundMessageLimit.TooLarge.FACTORY.apply(OutboundMessageLimit.MAX_TRANSFER_BYTES + 1).result()
+                   ? refuseOversized()
                    : Result.unitResult();
+        }
+
+        private Result<Unit> refuseOversized() {
+            onRefused.get().run();
+
+            return OutboundMessageLimit.TooLarge.FACTORY.apply(OutboundMessageLimit.MAX_TRANSFER_BYTES + 1).result();
         }
 
         @Override
@@ -546,6 +561,7 @@ final class ForwardByReferenceScenario {
             switch (message) {
                 case HttpForwardRequest request when unreachable.get() -> {
                     requests.incrementAndGet();
+                    onRefused.get().run();
 
                     return Promise.success(new WriteOutcome.NoPeerState(nodeId));
                 }

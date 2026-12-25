@@ -23,8 +23,10 @@ import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
 
-/// A tier that delegates everything and, once armed, finishes no delete before the test releases it. The seam makes "the
-/// answer is observable before the delete has finished" deterministic instead of a matter of scheduler luck (#2915).
+/// A tier that delegates everything and, once armed, finishes no delete of a stored object before the test releases it.
+/// Deleting a stored object only reads its manifest from the tier and drops references (the blocks are collected later),
+/// so the delete is held, or failed, at that read. The seam makes "the answer is observable before the delete has
+/// finished" deterministic instead of a matter of scheduler luck (#2915).
 final class DelayedDeleteTier implements StorageTier {
     private final StorageTier delegate;
     private final AtomicBoolean holdDeletes = new AtomicBoolean();
@@ -50,33 +52,39 @@ final class DelayedDeleteTier implements StorageTier {
         released.resolve(Result.unitResult());
     }
 
-    /// Once armed, every delete ends in a failure instead of removing the block (#2921).
+    /// Once armed, every delete ends in a failure instead of removing the object (#2921).
     void failDeletes() {
         failDeletes.set(true);
     }
 
-    @Override
-    public Promise<Unit> delete(BlockId id) {
-        return holdDeletes.get()
-               ? deleteOnceReleased(id)
-               : deleteOutcome(id);
-    }
-
-    private Promise<Unit> deleteOnceReleased(BlockId id) {
-        deleteEntered.resolve(Result.unitResult());
-
-        return released.flatMap(_ -> deleteOutcome(id));
-    }
-
-    private Promise<Unit> deleteOutcome(BlockId id) {
-        return failDeletes.get()
-               ? Causes.cause("the delete failed").promise()
-               : delegate.delete(id);
+    /// Back to plain delegation, so the test can inspect what is left.
+    void disarm() {
+        holdDeletes.set(false);
+        failDeletes.set(false);
     }
 
     @Override
     public Promise<Option<byte[]>> get(BlockId id) {
-        return delegate.get(id);
+        return holdDeletes.get()
+               ? getOnceReleased(id)
+               : getOutcome(id);
+    }
+
+    private Promise<Option<byte[]>> getOnceReleased(BlockId id) {
+        deleteEntered.resolve(Result.unitResult());
+
+        return released.flatMap(_ -> getOutcome(id));
+    }
+
+    private Promise<Option<byte[]>> getOutcome(BlockId id) {
+        return failDeletes.get()
+               ? Causes.cause("the delete failed").promise()
+               : delegate.get(id);
+    }
+
+    @Override
+    public Promise<Unit> delete(BlockId id) {
+        return delegate.delete(id);
     }
 
     @Override
