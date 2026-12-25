@@ -720,18 +720,26 @@ public final class DistributedDHTClient implements DHTClient {
                : cause;
     }
 
+    /// Only a local put that reported the entry written has an accept to take back. One that was skipped, failed or stored
+    /// nothing left the slot as others made it: catch-up may have placed this very write there, over an older value (#4617).
     private Promise<Boolean> rollBackLocalAccept(byte[] key,
                                                  WriteStamp stamp,
                                                  Promise<StorageEngine.Displaced> localWrite) {
-        return localWrite.fold(result -> node.storage()
-                                             .restoreIfExactly(key,
-                                                               stamp.version(),
-                                                               stamp.epochIncarnation(),
-                                                               stamp.epochTerm(),
-                                                               stamp.epochCounter(),
-                                                               result.fold(_ -> Option.<DHTMessage.KeyValue> none(),
-                                                                           StorageEngine.Displaced::prior)))
-                         .onSuccess(restored -> logRollback(key, restored));
+        return localWrite.fold(result -> result.option()
+                                               .filter(StorageEngine.Displaced::written)
+                                               .map(displaced -> restoreDisplaced(key, stamp, displaced))
+                                               .or(Promise.success(false)));
+    }
+
+    private Promise<Boolean> restoreDisplaced(byte[] key, WriteStamp stamp, StorageEngine.Displaced displaced) {
+        return node.storage()
+                   .restoreIfExactly(key,
+                                     stamp.version(),
+                                     stamp.epochIncarnation(),
+                                     stamp.epochTerm(),
+                                     stamp.epochCounter(),
+                                     displaced.prior())
+                   .onSuccess(restored -> logRollback(key, restored));
     }
 
     @Contract
