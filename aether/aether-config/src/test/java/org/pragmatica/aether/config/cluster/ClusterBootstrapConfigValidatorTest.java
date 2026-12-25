@@ -465,22 +465,6 @@ class ClusterBootstrapConfigValidatorTest {
     }
 
     @Nested
-    class CoreTopologyChecks {
-
-        @Test
-        void validate_maxUnavailableTooHigh_returnsError() {
-            var topology = coreTopology(none(), none(), 3);
-            var config = clusterBootstrapConfig(clusterIdentity("test", "1.0.0").unwrap(),
-                                                topology, validForgeConfig().sources(), Map.of(),
-                                                infrastructureConfig(),
-                                                defaultOperationsConfig(), java.util.Map.of());
-            validate(config)
-                .onSuccess(v -> Assertions.fail("Expected failure"))
-                .onFailure(cause -> assertThat(cause.message()).contains("REQ-3.3.7"));
-        }
-    }
-
-    @Nested
     class PerSource {
 
         @Test
@@ -1207,7 +1191,7 @@ class ClusterBootstrapConfigValidatorTest {
                                        none(), Map.of(), Map.of(NodeRole.CORE, coreRole), List.of());
 
             return clusterBootstrapConfig(clusterIdentity("dev-local", "1.0.0").unwrap(),
-                                          coreTopology(some(5), some(max), 1), Map.of("local", source), Map.of(),
+                                          coreTopology(some(5), some(max)), Map.of("local", source), Map.of(),
                                           infrastructureConfig(), defaultOperationsConfig(), java.util.Map.of());
         }
 

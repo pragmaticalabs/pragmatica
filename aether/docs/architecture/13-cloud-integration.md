@@ -28,7 +28,7 @@ graph TB
 
     subgraph Consumers["Runtime Consumers"]
         NLM["NodeLifecycleManager"]
-        CDM["ClusterDeploymentManager"]
+        CDM["ClusterFsm"]
         LBM["LoadBalancerManager"]
         AN["AetherNode (discovery)"]
         CFG["ConfigurationProvider<br/>(secrets resolution)"]

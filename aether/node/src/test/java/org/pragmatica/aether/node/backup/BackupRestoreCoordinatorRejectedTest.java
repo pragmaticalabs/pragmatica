@@ -38,7 +38,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -621,7 +620,6 @@ class BackupRestoreCoordinatorRejectedTest {
                                                  Option<BackupRestoreCoordinator.Source> source,
                                                  Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
         return BackupRestoreCoordinator.backupRestoreCoordinator(self,
-                                                                 DeploymentEngine.FSM2,
                                                                  kvStore,
                                                                  this::apply,
                                                                  source,

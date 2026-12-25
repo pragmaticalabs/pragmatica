@@ -1372,7 +1372,7 @@ final class DefaultStorageInstance implements StorageInstance {
 
     private Unit reportAnchorCorrupt(String part, Cause cause) {
         if (cause instanceof AnchorError.AnchorCorrupt || cause instanceof AnchorError.AnchorDiverged || cause instanceof AnchorError.AnchorKeyMalformed) {
-            degrade.get().degradedFor(OperatorWarningCode.STORAGE_ANCHOR_CORRUPT, part, "{}", cause.message());
+            degrade.get().degradedFor(OperatorWarningCode.STORAGE_ANCHOR_CORRUPT, part, "{}", cause);
         }
 
         return unit();

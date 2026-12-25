@@ -46,13 +46,6 @@ class OperatorWarningWiringTest {
         assertThat(code).containsOnlyOnce("kvDispatchEvents.operatorWarnings(operatorWarningSink);");
     }
 
-    /// #1109 / #3103: the leader's committed-target gate raises into the node's ONE sink (bound to the aggregator by
-    /// `assembly_bindsOneSinkToThisNodesAggregator`); `AetherNodeLeaderAwaitedTargetBootTest` watches what the leader hands to its sink.
-    @Test
-    void assembly_givesTheSinkToTheClusterDeploymentManager() {
-        assertThat(assemblyCode()).containsOnlyOnce("clusterDeploymentManager.setOperatorWarningSink(operatorWarningSink);");
-    }
-
     @Test
     void assembly_givesTheSinkToSwimCoreAbsenceAndReplication() {
         var code = assemblyCode();
@@ -114,13 +107,6 @@ class OperatorWarningWiringTest {
     @Test
     void assembly_givesTheSinkToTheStreamConsumerManager() {
         assertThat(assemblyCode()).containsOnlyOnce("streamConsumerManager.setOperatorWarningSink(operatorWarningSink);");
-    }
-
-    /// #1935: a declared stream consumer that cannot be registered reaches this node's sink. The deployment test hands
-    /// the context a test sink, so un-binding it here left every unit test green.
-    @Test
-    void assembly_givesTheSinkToNodeDeployment() {
-        assertThat(assemblyCode()).containsOnlyOnce("nodeDeploymentManager.setOperatorWarningSink(operatorWarningSink);");
     }
 
     /// #1654: genesis seat warnings raised by the consensus engine reach this node's sink. Only a genesis with a dead seat

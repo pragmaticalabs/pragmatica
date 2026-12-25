@@ -143,7 +143,8 @@ All keys implement the `AetherKey` sealed interface. Each key type represents a 
 | Key Type | Pattern | Description |
 |----------|---------|-------------|
 | `SliceTargetKey` | `slice-target/{artifact}` | Desired deployment state (instance count, blueprint) |
-| `SliceNodeKey` | `slices/{nodeId}/{artifact}` | Per-node slice state (LOADING, ACTIVE, etc.) |
+| `SliceDesiredKey` | `slice-desired/{nodeId}/{artifact}` | Leader's goal per node and slice (LOADED, ACTIVE, UNLOADED) |
+| `SliceObservedKey` | `slice-observed/{nodeId}/{artifact}` | Per-node slice state written by that node (LOADING, ACTIVE, etc.) |
 | `EndpointKey` | `endpoints/{artifact}/{method}:{instance}` | Service discovery - which node hosts which method |
 | `HttpNodeRouteKey` | `http-node-routes/{method}:{path}:{nodeId}` | HTTP route-to-node mapping (one entry per node per route) |
 | `AppBlueprintKey` | `app-blueprint/{name}:{version}` | Application blueprints |
@@ -197,8 +198,9 @@ KV-Store changes emit local events via `KVNotificationRouter`:
 graph TB
     KV["KV-Store Commit"] --> KNR["KVNotificationRouter"]
 
-    KNR -->|"SliceTargetKey put"| CDM["ClusterDeploymentManager<br/>Schedules deployment"]
-    KNR -->|"SliceNodeKey put"| NDM["NodeDeploymentManager<br/>Executes lifecycle"]
+    KNR -->|"SliceTargetKey put"| CDM["ClusterFsm<br/>Schedules deployment"]
+    KNR -->|"SliceDesiredKey put"| NDM["NodeFsm<br/>Executes lifecycle"]
+    KNR -->|"SliceObservedKey put/remove"| CDM
     KNR -->|"EndpointKey put/remove"| ER["EndpointRegistry<br/>Updates routing cache"]
     KNR -->|"HttpNodeRouteKey put/remove"| HRR["HttpRouteRegistry<br/>Updates route table"]
     KNR -->|"TopicSubscriptionKey put"| TSR["TopicSubscriptionRegistry<br/>Updates subscribers"]
@@ -223,7 +225,7 @@ When every round-2 vote in a binary round is `VQUESTION`, the next round's value
 
 ## Leader Election
 
-Although Rabia is leaderless for consensus, Aether needs a "leader" for coordination tasks (ClusterDeploymentManager, MetricsAggregator, ControlLoop). The `LeaderManager` provides this.
+Although Rabia is leaderless for consensus, Aether needs a "leader" for coordination tasks (ClusterFsm, MetricsAggregator, ControlLoop). The `LeaderManager` provides this.
 
 ### Two Election Modes
 
