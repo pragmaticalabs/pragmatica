@@ -8,6 +8,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -50,6 +51,8 @@ class NettySwimTransportSharedPortTest {
     private final AtomicReference<SwimTransport> transport = new AtomicReference<>();
     /// When set, a decrypt parks on this latch (after being recorded), so the receive queue can be filled behind it.
     private final AtomicReference<CountDownLatch> blockDecryptOn = new AtomicReference<>();
+    /// Runs inside every decrypt, on the receive thread, as the gossip-key divergence gate does.
+    private final AtomicReference<Runnable> onDecrypt = new AtomicReference<>(() -> {});
     private SharedSocketFixture socket;
 
     @AfterEach
@@ -158,6 +161,29 @@ class NettySwimTransportSharedPortTest {
         }
     }
 
+    /// A node stop can begin and run inline on the receive thread (the gossip-key divergence gate exits from a decrypt), and that
+    /// thread goes on to stop the node's storage. An interrupt left on it would fail every later wait and close the files it writes.
+    @Test
+    void stop_onTheReceiveThread_doesNotLeaveThatThreadInterrupted() throws Exception {
+        socket = SharedSocketFixture.boundAndPublished(port);
+        var swim = startSwim();
+        var interruptedAfterStop = new CompletableFuture<Boolean>();
+
+        onDecrypt.set(() -> {
+            swim.stop();
+            interruptedAfterStop.complete(Thread.currentThread().isInterrupted());
+        });
+
+        try (var sender = HeldPort.udp()) {
+            send(sender, UdpDemux.SWIM_TAG, FRAME);
+
+            assertThat(interruptedAfterStop.get(WAIT.toSeconds(), TimeUnit.SECONDS))
+                .as("the stop must not interrupt the thread that runs it").isFalse();
+            assertThat(decryptThreads.getFirst().getName()).as("control: the stop ran on the receive thread").isEqualTo("swim-receive");
+            assertThat(port.hasReceiver()).as("control: the transport did stop").isFalse();
+        }
+    }
+
     @Test
     void send_writesFromTheSharedSocket_underTheSwimTag() throws Exception {
         socket = SharedSocketFixture.boundAndPublished(port);
@@ -242,6 +268,7 @@ class NettySwimTransportSharedPortTest {
                 decrypted.incrementAndGet();
                 firstDecrypt.countDown();
                 parkWhileBlocked();
+                onDecrypt.get().run();
 
                 return Result.success(ciphertext);
             }
