@@ -1,6 +1,7 @@
 package org.pragmatica.kafka;
 
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.DisconnectException;
 import org.apache.kafka.common.errors.NotEnoughReplicasAfterAppendException;
@@ -113,5 +114,13 @@ class KafkaErrorTest {
     @Test
     void message_fatal_namesTheClientClassWithoutItsText() {
         assertThat(KafkaError.fromSend(new AuthenticationException("secret-value")).message()).isEqualTo("Kafka operation failed, fatal: AuthenticationException");
+    }
+
+    @Test
+    void message_wrappedFailure_namesTheInnermostCauseClassWithoutItsText() {
+        var failure = new KafkaException("Failed to construct kafka producer",
+                                         new KafkaException("secret-value", new ConfigException("secret-value")));
+
+        assertThat(KafkaError.fromOperation(failure).message()).isEqualTo("Kafka operation failed, fatal: KafkaException, caused by ConfigException");
     }
 }

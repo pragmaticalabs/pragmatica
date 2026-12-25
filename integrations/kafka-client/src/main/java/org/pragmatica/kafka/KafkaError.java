@@ -1,6 +1,10 @@
 package org.pragmatica.kafka;
 
+import java.util.Objects;
+import java.util.stream.Stream;
+
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 
 import org.apache.kafka.common.KafkaException;
@@ -27,6 +31,7 @@ public sealed interface KafkaError extends Cause {
     /// so nothing reached the network. A miss here errs toward [OutcomeUnknown], the safe direction.
     String METADATA_FAILED = "Failed to update metadata after";
     String METADATA_MISSING = "Topic";
+    int MAX_CAUSE_DEPTH = 16;
     String FORCED_CLOSE = "Producer is closed forcefully";
     /// A `send` blocked in the metadata wait when the producer closed: it never reached the network.
     String CLOSED_DURING_SEND = "Producer closed while send in progress";
@@ -133,11 +138,25 @@ public sealed interface KafkaError extends Cause {
         };
     }
 
-    /// The message names the client failure's class and never its text: client texts quote configuration values
-    /// (`ConfigException` the rejected value, the SSL engine the keystore path). The text stays in `source()`.
+    /// The message names the client failure's class, with the innermost cause's class when there is one (a client that
+    /// cannot be built throws a bare `KafkaException` around the reason), and never their text: client texts quote
+    /// configuration values (`ConfigException` the rejected value, the SSL engine the keystore path). The text stays in
+    /// `source()`.
     private static String describe(String summary, Throwable failure) {
-        return summary + ": " + failure.getClass()
-                                       .getSimpleName();
+        var named = summary + ": " + failure.getClass().getSimpleName();
+
+        return innermostCause(failure).map(cause -> named + ", caused by " + cause.getClass()
+                                                                                  .getSimpleName())
+                             .or(named);
+    }
+
+    /// The walk is bounded, so a cyclic cause chain cannot hang it.
+    private static Option<Throwable> innermostCause(Throwable failure) {
+        return Option.from(Stream.iterate(failure.getCause(),
+                                          Objects::nonNull,
+                                          Throwable::getCause)
+                                 .limit(MAX_CAUSE_DEPTH)
+                                 .reduce((_, deeper) -> deeper));
     }
 
     private static boolean isMetadataTimeout(TimeoutException failure) {
