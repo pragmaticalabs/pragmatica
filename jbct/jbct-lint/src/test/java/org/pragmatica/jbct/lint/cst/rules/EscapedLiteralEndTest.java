@@ -115,6 +115,16 @@ class EscapedLiteralEndTest {
     }
 
     @Test
+    void chainLength_quoteInABlockComment_countsTheChain() {
+        assertThat(rulesFor(member("Object run() { return of(1 /* \" */).a().b().c().d().e().f(\"x\"); }"))).contains("JBCT-SEQ-01");
+    }
+
+    @Test
+    void lambdaComplexity_textBlockDelimiterInALineComment_countsTheStatements() {
+        assertThat(rulesFor(member("void run(List<String> xs) { xs.forEach(x -> { // \"\"\"\n log(x); record(x); }); log(\"\"\"\n  hi\n  \"\"\"); }"))).contains("JBCT-LAM-01");
+    }
+
+    @Test
     void chainLength_callsInsideLiterals_areNotCounted() {
         assertThat(rulesFor(member("Object run() { return \".a().b().c().d().e().f()\".trim(); }"))).doesNotContain("JBCT-SEQ-01");
     }
