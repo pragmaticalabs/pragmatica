@@ -57,6 +57,7 @@ class Fsm2E15RelaunchTest {
     private static final String BLUEPRINT_ID = "forge.test:f4-e15:1.0.0";
 
     private final HttpOperations http = jdkHttpOperations();
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @AfterEach
@@ -68,7 +69,7 @@ class Fsm2E15RelaunchTest {
 
     @Test
     void haltedCore_relaunchedAsAReplacement_staysDeparted_andPlacementIsRestored() {
-        var victim = haltOnQuorumLoss("f4ra", 34000);
+        var victim = haltOnQuorumLoss("f4ra");
         var departed = departure(victim).unwrap();
         var violations = new CopyOnWriteArrayList<String>();
 
@@ -81,7 +82,7 @@ class Fsm2E15RelaunchTest {
 
     @Test
     void haltedCore_relaunchedUnderItsOldNodeId_isNeverAdmitted_andItsRowsStayGone() {
-        var victim = haltOnQuorumLoss("f4rb", 34400);
+        var victim = haltOnQuorumLoss("f4rb");
         var departed = departure(victim).unwrap();
         var violations = new CopyOnWriteArrayList<String>();
 
@@ -117,8 +118,8 @@ class Fsm2E15RelaunchTest {
     }
 
     /// Five FSM2 cores, echo x 3 placed, then a non-leader core hosting an instance silenced until it drains itself (exit 2).
-    private NodeId haltOnQuorumLoss(String prefix, int basePort) {
-        cluster = emberCluster(5, basePort, basePort + 100, basePort + 200, prefix);
+    private NodeId haltOnQuorumLoss(String prefix) {
+        cluster = emberCluster(5, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), prefix);
         cluster.withComputeProviderDecorator(Fsm2EngineMarkerMixedClusterTest.BlockedProvisioning::new);
         LifecycleAwait.settled("E15 cluster start", cluster, cluster.start());
         awaitTrue("a leader",

@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.json.JsonMapper;
@@ -32,8 +33,6 @@ import static org.pragmatica.lang.Result.success;
 @Command(name = "apply", description = {"Apply cluster configuration changes (scale-only in this release)", "", "Applies scale changes only: a role's worker/core count going up or down. Rollout of other changes", "(adding, modifying or removing sources or roles) is not available in this release.", "", "With --cluster <name>, the file's [cluster] name is rewritten to <name> before it is applied,", "as 'aether cluster bootstrap --cluster' does, so a cluster bootstrapped under an override accepts its own TOML."})
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterApplyCommand implements Callable<Integer> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     @Parameters(index = "0", description = "Path to aether-cluster.toml config file")
     private Path configFile;
 
@@ -80,7 +79,7 @@ class ClusterApplyCommand implements Callable<Integer> {
 
     private Result<Long> fetchCurrentVersion() {
         return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET)
-                                .flatMap(MAPPER::readTree)
+                                .flatMap(CliJson.mapper()::readTree)
                                 .map(node -> node.path("configVersion")
                                                  .asLong(0));
     }
@@ -104,7 +103,7 @@ class ClusterApplyCommand implements Callable<Integer> {
 
     /// R-WIRE (TS PR0): serialised by `JsonMapper`, so the cluster stores exactly the text read from the file.
     private static Result<String> buildApplyJson(String tomlContent, long expectedVersion) {
-        return MAPPER.writeAsString(Map.of("tomlContent", tomlContent, "expectedVersion", expectedVersion));
+        return CliJson.mapper().writeAsString(Map.of("tomlContent", tomlContent, "expectedVersion", expectedVersion));
     }
 
     private static int onFailure(Cause cause) {

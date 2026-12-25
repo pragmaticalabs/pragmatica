@@ -6,8 +6,6 @@ package org.pragmatica.aether.cli;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.pragmatica.json.JsonMapper;
-
 import tools.jackson.databind.JsonNode;
 
 
@@ -16,15 +14,14 @@ import tools.jackson.databind.JsonNode;
 /// output of `aether blueprints publish`, whose success line alone would hide them. `deploy` and `apply`
 /// print the whole JSON body and need nothing here. The key is absent when nothing was rejected.
 public sealed interface RejectedStreamBindings {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     /// One line per rejected binding, in response order; empty when the key is absent or the body does
     /// not parse (the caller's formatter has already surfaced a parse problem by then).
     static List<String> lines(String json) {
-        return MAPPER.readTree(json)
-                     .map(root -> root.path("rejectedStreamBindings"))
-                     .map(RejectedStreamBindings::render)
-                     .or(List.of());
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(root -> root.path("rejectedStreamBindings"))
+                      .map(RejectedStreamBindings::render)
+                      .or(List.of());
     }
 
     private static List<String> render(JsonNode bindings) {

@@ -28,30 +28,46 @@ public interface EmailerService {
 
     Promise<EmailerStatus> status(StatusRequest request);
 
-    static EmailerService emailerService(@Notify NotificationSender sender,
-                                         @DeliveryStatusPublisher Publisher<DeliveryStatusEvent> statusPublisher) {
-        return new emailerService(sender, statusPublisher, new AtomicLong(), new AtomicLong());
+    @FunctionalInterface
+    interface DeliverNotification {
+        String FROM_ADDRESS = "notifications@notification-hub.example";
+
+        Promise<Unit> deliver(NotificationEvent event);
+
+        static DeliverNotification deliverNotification(@Notify NotificationSender sender) {
+            return event -> sender.send(email(event))
+                                  .mapToUnit();
+        }
+
+        private static Notification email(NotificationEvent event) {
+            return Notification.Email.email(FROM_ADDRESS,
+                                            List.of(recipientFor(event)),
+                                            "Notification from " + event.senderId(),
+                                            NotificationBody.Text.text(event.message()));
+        }
+
+        private static String recipientFor(NotificationEvent event) {
+            return event.channel() + "@notification-hub.example";
+        }
     }
 
-    record emailerService(NotificationSender sender,
+    static EmailerService emailerService(DeliverNotification delivery,
+                                         @DeliveryStatusPublisher Publisher<DeliveryStatusEvent> statusPublisher) {
+        return new emailerService(delivery, statusPublisher, new AtomicLong(), new AtomicLong());
+    }
+
+    record emailerService(DeliverNotification delivery,
                           Publisher<DeliveryStatusEvent> statusPublisher,
                           AtomicLong sentCount,
                           AtomicLong failedCount) implements EmailerService {
-        private static final String FROM_ADDRESS = "notifications@notification-hub.example";
-
         @Override
         public Promise<Unit> processNotification(NotificationEvent event) {
-            var email = Notification.Email.email(FROM_ADDRESS,
-                                                 List.of(recipientFor(event)),
-                                                 "Notification from " + event.senderId(),
-                                                 NotificationBody.Text.text(event.message()));
-
-            return sender.send(email)
-                         .onSuccess(_ -> sentCount.incrementAndGet())
-                         .onFailure(_ -> failedCount.incrementAndGet())
-                         .map(_ -> true)
-                         .recover(_ -> false)
-                         .flatMap(delivered -> publishStatus(event, delivered));
+            return delivery.deliver(event)
+                           .onSuccess(_ -> sentCount.incrementAndGet())
+                           .onFailure(_ -> failedCount.incrementAndGet())
+                           .map(_ -> true)
+                           .recover(_ -> false)
+                           .flatMap(delivered -> publishStatus(event, delivered));
         }
 
         /// The CO-DEPLOYED TOPIC publish (#1216): this slice and the analytics slice that consumes
@@ -70,10 +86,6 @@ public interface EmailerService {
         @Override
         public Promise<EmailerStatus> status(StatusRequest request) {
             return Promise.success(emailerStatus(sentCount.get(), failedCount.get()));
-        }
-
-        private static String recipientFor(NotificationEvent event) {
-            return event.channel() + "@notification-hub.example";
         }
     }
 }
