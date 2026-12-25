@@ -91,9 +91,11 @@ import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply.blueprintRegistrationInApply;
+import static org.pragmatica.aether.update.DeploymentError.ApplicationDeploymentOpen.applicationDeploymentOpen;
 
 
+/// Every publish, register-only or deploying, is refused ([org.pragmatica.aether.update.DeploymentError.ApplicationDeploymentOpen], 409) while a
+/// deployment of any version of the application is open (#4534).
 public interface BlueprintService {
     /// #1336: the answer carries the stream declarations the publish did not bind, by field and rule —
     /// see [PublishedBlueprint]. A rule whose violation leaves nothing to bind fails the publish instead
@@ -103,8 +105,7 @@ public interface BlueprintService {
     /// Publish an artifact-based blueprint with explicit register-only semantics.
     /// When `registerOnly == true`, the blueprint definition is stored in KV (so the
     /// strategy-based deploy can later locate the upgrade target) and nothing is deployed: no apply
-    /// opens. Refused ([org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply], 409)
-    /// while an apply of the same version is open; the record of an ended one is removed.
+    /// opens. The record of an ended apply of the application, of any version, is removed.
     /// When `registerOnly == false`, behaves as the default `publishFromArtifact` —
     /// the new version is immediately activated.
     Promise<PublishedBlueprint> publishFromArtifact(String artifactCoords, boolean registerOnly);
@@ -619,11 +620,10 @@ class BlueprintServiceInstance implements BlueprintService {
                                         store,
                                         expanded,
                                         reads -> ensureNoOpenApply(reads,
-                                                                   expanded.id(),
-                                                                   registerOnly).flatMap(_ -> ensureMigrationsAllowed(reads,
-                                                                                                                      expanded.id(),
-                                                                                                                      migrations,
-                                                                                                                      force))
+                                                                   expanded.id()).flatMap(_ -> ensureMigrationsAllowed(reads,
+                                                                                                                       expanded.id(),
+                                                                                                                       migrations,
+                                                                                                                       force))
                                                                   .map(_ -> buildAllCommands(reads,
                                                                                              expanded,
                                                                                              declaredRoutes,
@@ -647,15 +647,17 @@ class BlueprintServiceInstance implements BlueprintService {
     }
 
     // -- the apply record (phase-3 design 8.3 B17, spec Q8, R-4.1.1..R-4.1.3, NT-86, NT-118) -----------------------------
-    /// #4395: a register-only publish deploys nothing, so nothing would ever close an apply it opened, and over an open apply it would take away
-    /// the record that the running deployment succeeds or is rolled back by.
-    private static Result<Unit> ensureNoOpenApply(CommittedReads reads, BlueprintId id, boolean registerOnly) {
+    /// #4534: one deployment of an application at a time. All versions share the apply record, so any publish over an open apply would take away
+    /// the record that the running deployment succeeds or is rolled back by. The commit enforces it: the record read here, absent or not, is
+    /// expected or witnessed by the write.
+    private static Result<Unit> ensureNoOpenApply(CommittedReads reads, BlueprintId id) {
         return OpenApply.openApply(reads,
                                    id.base())
-                        .filter(_ -> registerOnly)
                         .fold(Result::unitResult,
-                              open -> blueprintRegistrationInApply(id,
-                                                                   open.openedAt()).result());
+                              open -> applicationDeploymentOpen(id,
+                                                                open.blueprintId(),
+                                                                open.attemptId(),
+                                                                open.openedAt()).result());
     }
 
     private Option<Put<AetherKey, AetherValue>> applyRecord(ExpandedBlueprint expanded,
@@ -843,7 +845,8 @@ class BlueprintServiceInstance implements BlueprintService {
         if (!migrations.isEmpty()) {
             commands.addAll(buildSchemaMigrationCommands(migrations, artifactCoords, expanded.id()));
         }
-        // #4395: a register-only publish starts no attempt, so it removes what an ended one left; [#ensureNoOpenApply] refused it over an open apply.
+        // #4395: a register-only publish starts no attempt, so it removes what an ended one of any version left; [#ensureNoOpenApply] refused it
+        // over an open one.
         var applyKey = DeploymentApplyKey.deploymentApplyKey(expanded.id());
         var ended = Stream.of(applyKey, outcomeKey).filter(_ -> registerOnly);
 

@@ -59,8 +59,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError.NoCommittedLeader;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.DeploymentError.ApplicationDeploymentOpen;
 import org.pragmatica.aether.update.DeploymentError.BlueprintInRollout;
-import org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply;
 import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentState;
@@ -1653,37 +1653,40 @@ class CrossBlueprintDependencyTest {
                                                                       .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         assertThat(applyOf(SHOP).isPresent()).as("control: its record").isTrue();
         var before = recordsOf(SHOP);
-        var openedAt = applyOf(SHOP).map(DeploymentApplyValue::openedAt).unwrap();
+        var open = applyOf(SHOP).unwrap();
         var published = publishArtifact(SHOP, true);
 
         assertRefusedAndUnchanged(published, SHOP, before);
-        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationInApply.class, refusal -> {
+        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(ApplicationDeploymentOpen.class, refusal -> {
             assertThat(refusal.blueprint()).isEqualTo(blueprintId(SHOP));
-            assertThat(refusal.openedAt()).isEqualTo(openedAt);
+            assertThat(refusal.open()).isEqualTo(blueprintId(SHOP));
+            assertThat(refusal.attemptId()).isEqualTo(open.attemptId());
+            assertThat(refusal.openedAt()).isEqualTo(open.openedAt());
             assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
         }));
     }
 
-    /// Red when: a publish that deploys is refused over the open apply of the same version, as a register-only one is.
+    /// Red when: a publish that deploys opens the next apply over the open one of the same version.
     @Test
-    void deployingPublish_overAnOpenApplyOfTheSameVersion_opensTheNextApply() {
-        var first = applyOf(SHOP).map(DeploymentApplyValue::attemptId).unwrap();
-
-        publishArtifact(SHOP, false).onFailure(cause -> Assertions.fail(cause.message()));
-
-        assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId).unwrap()).isNotEqualTo(first);
-    }
-
-    /// Red when: an open apply also blocks the registration of another version of its blueprint, or that registration touches the apply.
-    @Test
-    void registerOnlyPublish_besideAnOpenApplyOfAnotherVersion_isAccepted() {
+    void deployingPublish_overAnOpenApplyOfTheSameVersion_isRefused() {
         assertThat(applyOf(SHOP).isPresent()).as("control: the apply is open").isTrue();
         var before = recordsOf(SHOP);
+        var published = publishArtifact(SHOP, false);
 
-        publishArtifact(SHOP_V2, true).onFailure(cause -> Assertions.fail(cause.message()));
+        assertRefusedAndUnchanged(published, SHOP, before);
+        published.onFailure(cause -> assertThat(cause).isInstanceOf(ApplicationDeploymentOpen.class));
+    }
 
-        assertThat(recordsOf(SHOP)).as("records of the open apply").isEqualTo(before);
-        assertThat(applyOf(SHOP_V2)).isEqualTo(Option.none());
+    /// Red when: a version is registered beside the open apply of another version of its application, or the refused registration touches a record.
+    @Test
+    void registerOnlyPublish_besideAnOpenApplyOfAnotherVersion_isRefused() {
+        assertThat(applyOf(SHOP).isPresent()).as("control: the apply is open").isTrue();
+        var before = recordsOf(SHOP);
+        var published = publishArtifact(SHOP_V2, true);
+
+        assertRefusedAndUnchanged(published, SHOP, before);
+        published.onFailure(cause -> assertThat(cause).isInstanceOf(ApplicationDeploymentOpen.class));
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP_V2)))).as("row of the refused version").isEqualTo(Option.none());
     }
 
     /// The apply opens after the register-only publish read the committed state and before it writes. Red when: both commit.

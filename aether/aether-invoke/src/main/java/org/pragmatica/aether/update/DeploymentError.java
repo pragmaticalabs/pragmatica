@@ -263,18 +263,25 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 409 — a register-only publish over the open apply of the same version, opened at `openedAt`: it would take away the record that the
-    /// running deployment succeeds or is rolled back by. Nothing was stored; the apply ends by itself, and its end lifts the refusal.
-    record BlueprintRegistrationInApply(BlueprintId blueprint, long openedAt) implements DeploymentError {
-        public static BlueprintRegistrationInApply blueprintRegistrationInApply(BlueprintId blueprint, long openedAt) {
-            return new BlueprintRegistrationInApply(blueprint, openedAt);
+    /// 409 — a publish of `blueprint`, register-only or deploying, while the deployment of `open`, a version of the same application, is open:
+    /// attempt `attemptId`, since `openedAt`. It would take away the record that this deployment succeeds or is rolled back by. Nothing was
+    /// stored; the end of the open deployment, by itself or by the abort the message names, lifts the refusal.
+    record ApplicationDeploymentOpen(BlueprintId blueprint, BlueprintId open, String attemptId, long openedAt) implements DeploymentError {
+        public static ApplicationDeploymentOpen applicationDeploymentOpen(BlueprintId blueprint,
+                                                                          BlueprintId open,
+                                                                          String attemptId,
+                                                                          long openedAt) {
+            return new ApplicationDeploymentOpen(blueprint, open, attemptId, openedAt);
         }
 
         @Override
         public String message() {
             return "Blueprint '" + blueprint.asString()
-                 + "' was not registered: its apply is open (opened at " + Instant.ofEpochMilli(openedAt)
-                 + "). Register the blueprint again once this apply has ended.";
+                 + "' was not published: the deployment of blueprint " + open.asString()
+                 + " is open (attempt " + attemptId
+                 + ", opened at " + Instant.ofEpochMilli(openedAt)
+                 + "). Publish again once it has ended, or end it with: aether blueprints abort " + open.asString()
+                 + " --attempt " + attemptId;
         }
 
         @Override
