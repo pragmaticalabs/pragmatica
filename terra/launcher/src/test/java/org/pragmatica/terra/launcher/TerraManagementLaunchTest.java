@@ -4,7 +4,6 @@
 package org.pragmatica.terra.launcher;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -26,6 +25,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.portbind.HeldPort;
 import org.pragmatica.terra.http.TerraHttpServer;
 import org.pragmatica.terra.management.ManagementConfig;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -214,7 +214,7 @@ class TerraManagementLaunchTest {
     @Test
     void launch_resourceAttributesInUnderscoreForm_reachTheCollector() throws Exception {
         var received = new CompletableFuture<String>();
-        var collector = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var collector = HeldPort.httpServer();
 
         collector.createContext("/v1/metrics", exchange -> receive(exchange, received));
         collector.start();
