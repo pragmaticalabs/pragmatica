@@ -16,6 +16,7 @@
 
 package org.pragmatica.consensus.net.quic;
 
+import java.util.stream.Stream;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetCodecs;
@@ -63,6 +64,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// and the waits are ceilings far above TTL + reconcile tick (8 s + 5 s), so a loaded box only delays the pass.
 @Timeout(120)
 class QuicClusterNetworkBlackHoleTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("aaa-blackhole", "zzz-blackhole")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT_TIMEOUT = TimeSpan.timeSpan(5).seconds();
     private static final TimeSpan PING_INTERVAL = TimeSpan.timeSpan(1).seconds();
     private static final TimeSpan HELLO_TIMEOUT = TimeSpan.timeSpan(5).seconds();
@@ -170,7 +177,7 @@ class QuicClusterNetworkBlackHoleTest {
             @Override public TimeSpan helloTimeout() {return helloTimeout;}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}
