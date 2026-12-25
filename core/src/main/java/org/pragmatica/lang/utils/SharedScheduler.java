@@ -37,20 +37,50 @@ public final class SharedScheduler {
     ///
     /// @return instance of [ScheduledFuture] that can be used to cancel scheduled task
     public static ScheduledFuture<?> schedule(Runnable runnable, TimeSpan interval) {
-        return SCHEDULER.schedule(runnable, interval);
+        var control = Time.control();
+
+        if (control == null) {
+            return SCHEDULER.schedule(runnable, interval);
+        }
+
+        return control.arm(VirtualThreadScheduler.guarded(runnable),
+                           interval.nanos(),
+                           0,
+                           SCHEDULER.runner(),
+                           body -> SCHEDULER.schedule(body, interval));
     }
 
     /// Schedule periodic invocation
     ///
     /// @return instance of [ScheduledFuture] that can be used to cancel scheduled task
     public static ScheduledFuture<?> scheduleAtFixedRate(Runnable runnable, TimeSpan interval) {
-        return SCHEDULER.scheduleAtFixedRate(runnable, interval);
+        var control = Time.control();
+
+        if (control == null) {
+            return SCHEDULER.scheduleAtFixedRate(runnable, interval);
+        }
+
+        return control.arm(VirtualThreadScheduler.guarded(runnable),
+                           interval.nanos(),
+                           interval.nanos(),
+                           SCHEDULER.runner(),
+                           body -> SCHEDULER.scheduleAtFixedRate(body, interval));
     }
 
     /// Schedule periodic invocation with custom initial delay
     ///
     /// @return instance of [ScheduledFuture] that can be used to cancel scheduled task
     public static ScheduledFuture<?> scheduleAtFixedRate(Runnable runnable, TimeSpan initialDelay, TimeSpan interval) {
-        return SCHEDULER.scheduleAtFixedRate(runnable, initialDelay, interval);
+        var control = Time.control();
+
+        if (control == null) {
+            return SCHEDULER.scheduleAtFixedRate(runnable, initialDelay, interval);
+        }
+
+        return control.arm(VirtualThreadScheduler.guarded(runnable),
+                           initialDelay.nanos(),
+                           interval.nanos(),
+                           SCHEDULER.runner(),
+                           body -> SCHEDULER.scheduleAtFixedRate(body, initialDelay, interval));
     }
 }

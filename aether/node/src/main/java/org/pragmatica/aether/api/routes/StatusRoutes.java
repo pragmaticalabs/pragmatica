@@ -49,8 +49,10 @@ import org.pragmatica.aether.http.handler.security.SecurityContext;
 import org.pragmatica.aether.http.handler.security.SecurityContextHolder;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.deployment.generation.BootstrapModule;
+import org.pragmatica.aether.node.ClusterIncarnation;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.StorageFactory;
+import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -575,6 +577,11 @@ public final class StatusRoutes implements RouteSource {
     /// fences"), so a node answering ready before it applied the record took traffic whose DHT writes (stream publishes,
     /// checkpoint saves) failed. The node is ready for traffic only once the record is applied; a node without a DHT has
     /// nothing to fence.
+    ///
+    /// #4585: a record minted provisionally (before the incarnation commit) does not count once the incarnation is
+    /// committed or due (the restore decision is terminal, so the leader mints it): its rewrite is coming, and a put stamped
+    /// before the rewrite applies and checked after it is refused. With neither (no restore decision yet, or a restore still
+    /// in progress) the provisional record counts and the node is ready.
     private static ComponentHealth buildOwnerEpochHealth(ManageableNode node) {
         return ownerEpochHealth(node.dhtNode().isPresent(),
                                 () -> appliedOwnerEpoch(node));
@@ -584,7 +591,13 @@ public final class StatusRoutes implements RouteSource {
         return node.kvStore()
                    .getTyped(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID),
                              DhtPartitionOwnershipValue.class)
-                   .map(DhtPartitionOwnershipValue::ownerEpoch);
+                   .map(DhtPartitionOwnershipValue::ownerEpoch)
+                   .filter(epoch -> !awaitsRewrite(epoch, node));
+    }
+
+    private static boolean awaitsRewrite(Epoch epoch, ManageableNode node) {
+        return epoch.mintable()
+                    .isFailure() && (ClusterIncarnation.current(node.kvStore()) != ClusterIncarnation.NONE || RestoreGate.isOpen(node.kvStore()));
     }
 
     /// `appliedEpoch` is the owner epoch applied here, empty until the ownership record is; read only when the node runs a DHT.
@@ -597,7 +610,7 @@ public final class StatusRoutes implements RouteSource {
                                    : "DOWN",
                                    applied
                                    ? "DHT owner epoch applied, or no DHT on this node"
-                                   : "Awaiting the committed DHT ownership record: puts stamped with epoch ZERO are refused by replicas that applied it");
+                                   : "Awaiting the committed DHT ownership record of this cluster incarnation: puts stamped with an older owner epoch are refused by replicas that applied it");
     }
 
     private static boolean isNotZero(Epoch epoch) {

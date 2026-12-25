@@ -44,6 +44,7 @@ class ClusterHttpClientTest {
         try {
             ClusterHttpClient.setContextEndpoint("http://first.invalid:1");
             ClusterHttpClient.setApiKeyOverride("first-key");
+            ClusterHttpClient.setRequestTimeout(Duration.ofSeconds(7));
 
             assertThrows(IllegalStateException.class,
                          () -> ClusterHttpClient.restoringConnectionState(ClusterHttpClientTest::moveElsewhereAndThrow));
@@ -53,6 +54,7 @@ class ClusterHttpClientTest {
             assertTrue(ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get());
             assertEquals("first-key", ClusterHttpClient.API_KEY_OVERRIDE.get());
             assertEquals(explicit, ClusterHttpClient.EXPLICIT_API_KEY.get());
+            assertEquals(Duration.ofSeconds(7), ClusterHttpClient.REQUEST_TIMEOUT.get());
         } finally {
             ClusterHttpClient.HTTP_OPS_REF.set(transport);
             ClusterHttpClient.ENDPOINT_OVERRIDE.set(endpoint);
@@ -76,6 +78,7 @@ class ClusterHttpClientTest {
     }
 
     private static void moveElsewhereAndThrow() {
+        ClusterHttpClient.setRequestTimeout(Duration.ofSeconds(99));
         ClusterHttpClient.HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations());
         ClusterHttpClient.setEndpointOverride("http://second.invalid:2");
         ClusterHttpClient.setExplicitApiKey("typed-key");
