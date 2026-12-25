@@ -284,7 +284,7 @@ public sealed interface NodeLayer {
                                        + "transition_retry_delay",
                                         "max_lifecycle_retries"),
                                 removed("timeouts.cluster",
-                                        "the protection window of a new connection is three times the hello timeout ([timeouts.cluster] hello)",
+                                        "the protection window of a new connection is 15 s and no key changes it in this release",
                                         "channel_protection"),
                                 removed("timeouts.rolling_update",
                                         NO_READER,

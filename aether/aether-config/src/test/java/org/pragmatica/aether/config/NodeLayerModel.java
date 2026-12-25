@@ -203,7 +203,7 @@ final class NodeLayerModel {
         timeouts.invocation|retry_base_delay|REMOVED|NONE|no node component reads it
         # #4685: no reader; the notes say what applies instead (NodeFsmTimings.FAILED_CYCLES, QuicClusterNetwork.disconnect).
         timeouts.deployment|max_lifecycle_retries|REMOVED|NONE|the node records a failed slice in at most 6 write cycles, spaced by [timeouts.deployment] transition_retry_delay
-        timeouts.cluster|channel_protection|REMOVED|NONE|the protection window of a new connection is three times the hello timeout ([timeouts.cluster] hello)
+        timeouts.cluster|channel_protection|REMOVED|NONE|the protection window of a new connection is 15 s and no key changes it in this release
         timeouts.rolling_update|{kv_operation,terminal_retention,cleanup_grace_period}|REMOVED|NONE|no node component reads it
         timeouts.consensus|{sync_retry_interval,cleanup_interval,proposal_timeout,phase_stall_check,git_persistence}|REMOVED|NONE|no node component reads it
         timeouts.observability|{sampler_recalculation,trace_store_capacity,alert_history_size}|REMOVED|NONE|no node component reads it

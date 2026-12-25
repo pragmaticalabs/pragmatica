@@ -200,7 +200,7 @@ A file that sets any of these keys is refused at load, with an error naming the 
 
 | Key | What applies instead |
 |-----|----------------------|
-| `[timeouts.cluster] channel_protection` | The protection window of a new connection is three times the hello timeout (`[timeouts.cluster] hello`). `hello` itself [takes effect with the next change](#keys-that-take-effect-with-the-next-change): until then the window is 15 s and no key changes it. |
+| `[timeouts.cluster] channel_protection` | The protection window of a new connection is 15 s and no key changes it in this release. |
 | `[timeouts.deployment] max_lifecycle_retries` | The node records a failed slice in at most 6 write cycles, spaced by `[timeouts.deployment] transition_retry_delay`. |
 | `[dht.replication] cooldown_delay`, `cooldown_delay_ms`, `cooldown_rate` | The node has no replication cooldown. The period of DHT repair is `[timeouts.dht] anti_entropy_interval`. |
 
@@ -366,7 +366,7 @@ app_timeout = "3s"
 [timeouts.swim]
 period = "500ms"
 probe_timeout = "250ms"
-suspect_timeout = "2s"
+suspect_timeout = "7s"
 
 [timeouts.cluster]
 hello = "3s"
@@ -455,6 +455,7 @@ Certain timeouts have ordering constraints. Violating these constraints may caus
 | `invocation.timeout` > `forwarding.app_timeout` | Forwarding is one step within invocation |
 | `swim.suspect_timeout` > 2 x `swim.period` | Node needs at least two probe rounds before being declared dead |
 | `swim.period` > `swim.probe_timeout` | Probe must complete within a single round |
+| `swim.suspect_timeout` > `streaming.owner_lease` + the new owner's lease wait (`owner_lease * (1 + clock_drift_bound) / (1 - clock_drift_bound) + 50ms`) | Refused at load otherwise. With the `[streaming]` defaults `suspect_timeout` must exceed about 6.72s, so the lease wait stays inside the time a crash already takes to detect |
 | `deployment.activation_chain` >= `deployment.activating` | Chain covers one or more activations |
 | `election.base_delay` > `election.retry_delay` | Initial election should take longer than retries |
 | `cluster.ping_interval` < `core_absence`, `community_absence` | Refused at load otherwise (see [Minimum Values](#minimum-values)) |

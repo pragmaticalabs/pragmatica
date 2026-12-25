@@ -22,13 +22,15 @@ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 /// #4685: a config that names a removed timing key, or carries a timeout the runtime cannot honour, is refused at load
 /// with a message naming the key and what applies instead.
 class TimingKeysLoadRefusalTest {
-    /// Red when: `channel_protection` loads again (nothing reads it), or the refusal does not say that `hello` sets the window.
+    /// Red when: `channel_protection` loads again (nothing reads it), or the refusal does not state the fixed window, or it
+    /// points at `hello`, which no node reads in this release.
     @Test
-    void channelProtection_isRefused_namingHello() {
+    void channelProtection_isRefused_namingTheFixedWindow() {
         assertThat(load("timeouts.cluster", "channel_protection = \"15s\"")).contains("[timeouts.cluster]")
                                                                                .contains("channel_protection")
                                                                                .contains("removed in rc6")
-                                                                               .contains("three times the hello timeout");
+                                                                               .contains("is 15 s and no key changes it in this release")
+                                                                               .doesNotContain("hello");
     }
 
     /// Red when: `max_lifecycle_retries` loads again (nothing reads it), or the refusal does not say what bounds the retries.
