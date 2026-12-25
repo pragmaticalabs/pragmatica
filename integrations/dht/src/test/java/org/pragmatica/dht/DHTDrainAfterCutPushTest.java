@@ -221,12 +221,12 @@ class DHTDrainAfterCutPushTest {
     }
 
     @Test
-    void read_nonLeaderDrained_gainingNodeSilentInTheNewcomersRound_isTheAcknowledgedWrite() {
+    void read_nonLeaderDrained_gainingNodeSilentInTheNewcomersRound_isNeverTheStaleValue() {
         silentInTheNewcomersRound(Drainer.NOT_LEADER);
     }
 
     @Test
-    void read_leaderDrained_gainingNodeSilentInTheNewcomersRound_isTheAcknowledgedWrite() {
+    void read_leaderDrained_gainingNodeSilentInTheNewcomersRound_isNeverTheStaleValue() {
         silentInTheNewcomersRound(Drainer.LEADER);
     }
 
@@ -279,7 +279,9 @@ class DHTDrainAfterCutPushTest {
         softly.assertAll();
     }
 
-    /// The push is whole, then `last` and the newcomer cannot hear each other: the newcomer's round has the stale replica only.
+    /// The push is whole, then `last` and the newcomer cannot hear each other. One serving source is not enough for the newcomer's round
+    /// to decide without the silent one, so reads may refuse for as long as the silence lasts; they never answer what `stale` holds.
+    /// Once the two hear each other the rounds decide and every read answers the acknowledged write.
     private static void silentInTheNewcomersRound(Drainer drainer) {
         var softly = new SoftAssertions();
 
@@ -291,6 +293,20 @@ class DHTDrainAfterCutPushTest {
             scenario.secondDrains(drainer);
             scenario.isolate(scenario.last, scenario.newcomer);
             scenario.secondLeaves(RemovalHeardFirstBy.NEWCOMER);
+            scenario.catchUpTicks();
+            softly.assertThat(scenario.newcomerReadiness())
+                  .as("%s: the newcomer's round without the silent node", missed)
+                  .isEqualTo(Readiness.CATCHING_UP);
+            var silent = scenario.answers();
+
+            log.info("{}: answers while the gaining node is silent {}", missed, silent);
+            softly.assertThat(silent.values())
+                  .as("%s, the gaining node silent: %s", missed, silent)
+                  .isSubsetOf(missed.acknowledged,
+                              presence(missed.acknowledged),
+                              REFUSED);
+            scenario.heal(scenario.last, scenario.newcomer);
+            scenario.heal(scenario.newcomer, scenario.last);
             readsAnswerTheAcknowledgedWrite(scenario, missed, softly);
         }
 
@@ -558,18 +574,22 @@ class DHTDrainAfterCutPushTest {
                   .forEach(message -> deliver(from, to, message));
         }
 
-        /// Catch-up ticks, each later than the round timeout after the previous one, until both nodes that gained the key serve it.
+        /// Catch-up ticks until both nodes that gained the key serve it.
         void roundsDecide() {
             release(stale, last);
+            catchUpTicks();
+            assertThat(List.of(readiness(newcomer),
+                               readiness(last))).as("instrument: every round has decided")
+                      .containsOnly(Readiness.SERVING);
+        }
+
+        /// Four ticks, each later than the round timeout after the previous one.
+        void catchUpTicks() {
             for (var tick = 0; tick < 4; tick++) {
                 roundClock.addAndGet(DHTAntiEntropy.CATCH_UP_ROUND_TIMEOUT.nanos() + 1);
                 members.get(newcomer).antiEntropy().catchUpNow();
                 members.get(last).antiEntropy().catchUpNow();
             }
-
-            assertThat(List.of(readiness(newcomer),
-                               readiness(last))).as("instrument: every round has decided")
-                      .containsOnly(Readiness.SERVING);
         }
 
         private DeparturePushReport push(NodeId leaving, long windowNanos) {
