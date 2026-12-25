@@ -121,7 +121,7 @@ class EscapedLiteralEndTest {
 
     @Test
     void lambdaComplexity_textBlockDelimiterInALineComment_countsTheStatements() {
-        assertThat(rulesFor(member("void run(List<String> xs) { xs.forEach(x -> { // \"\"\"\n log(x); record(x); }); log(\"\"\"\n  hi\n  \"\"\"); }"))).contains("JBCT-LAM-01");
+        assertThat(rulesFor(member("void run(List<String> xs) { xs.forEach(x -> { // \"\"\"\n log(x); record(x); log(\"\"\"\n  hi\n  \"\"\"); }); }"))).contains("JBCT-LAM-01");
     }
 
     @Test
