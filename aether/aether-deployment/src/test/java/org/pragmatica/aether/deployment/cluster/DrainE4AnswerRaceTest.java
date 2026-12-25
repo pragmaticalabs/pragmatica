@@ -46,12 +46,20 @@ class DrainE4AnswerRaceTest {
         world.ctm().deactivate();
     }
 
+    /// Looks at once and then every millisecond: the default first look and interval of 100 ms would be nearly all of the time of a round.
+    private void awaitNoMarker() {
+        await().pollDelay(Duration.ZERO)
+               .pollInterval(Duration.ofMillis(1))
+               .atMost(EXPIRY)
+               .until(() -> world.ctm().e4Issues().isEmpty());
+    }
+
     @Test
     void row16h_concurrentTicksOnOneHead_neverTwoReadsInFlight() throws Exception {
         world.answerHeld();
 
         for (var i = 0; i < RACE_REPETITIONS; i++) {
-            await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+            awaitNoMarker();
             raceTicks(CONCURRENT_TICKS);
             world.completeAllHeld(InstanceStatus.RUNNING, false);
         }
@@ -83,7 +91,7 @@ class DrainE4AnswerRaceTest {
         world.answerHeld();
 
         for (var i = 0; i < RACE_REPETITIONS; i++) {
-            await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+            awaitNoMarker();
             world.heldTick();
             raceCompletionAgainstATick(world.heldReads() - 1);
             world.completeAllHeld(InstanceStatus.RUNNING, false);
