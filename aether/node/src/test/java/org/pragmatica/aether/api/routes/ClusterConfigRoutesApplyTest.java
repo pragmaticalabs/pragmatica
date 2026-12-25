@@ -161,23 +161,27 @@ class ClusterConfigRoutesApplyTest {
         @Test
         void handlePreviewConfig_nothingStored_storesNothing() {
             var store = new TestKVStore();
-            var answer = previewSucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+            var result = preview(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+
+            assertThat(store.get(ClusterConfigKey.CURRENT).isPresent()).as("a preview stores nothing").isFalse();
+            var answer = described(result);
 
             assertThat(answer.outcome()).isEqualTo(ApplyOutcome.WOULD_STORE);
             assertThat(answer.fromVersion()).isZero();
             assertThat(answer.toVersion()).isEqualTo(1);
-            assertThat(store.get(ClusterConfigKey.CURRENT).isPresent()).isFalse();
         }
 
         @Test
         void handlePreviewConfig_selfWrittenSeed_leavesTheSeed() {
             var seed = bootstrapSeed();
             var store = storeWith(seed);
-            var answer = previewSucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 1, Option.none()));
+            var result = preview(store, new ApplyConfigRequest(OPERATOR_TOML, 1, Option.none()));
+
+            assertThat(committedConfig(store)).as("a preview stores nothing").isEqualTo(seed);
+            var answer = described(result);
 
             assertThat(answer.outcome()).isEqualTo(ApplyOutcome.WOULD_STORE);
             assertThat(answer.toVersion()).isEqualTo(2);
-            assertThat(committedConfig(store)).isEqualTo(seed);
         }
 
         @Test
@@ -188,8 +192,7 @@ class ClusterConfigRoutesApplyTest {
             var answer = preview(store, new ApplyConfigRequest(SCALED_TOML, 7, Option.some(ApplyRoute.LEADER)));
 
             assertThat(committedConfig(store)).isEqualTo(committed);
-            answer.onFailure(cause -> fail(cause.message()));
-            var plan = answer.map(DryRunResponse.class::cast).unwrap();
+            var plan = described(answer);
 
             assertThat(plan.outcome()).isEqualTo(ApplyOutcome.WOULD_STORE);
             assertThat(plan.fromVersion()).isEqualTo(7);
@@ -202,7 +205,7 @@ class ClusterConfigRoutesApplyTest {
         void handlePreviewConfig_noDifference_answersUnchanged() {
             var committed = committedOperatorConfig(7);
             var store = storeWith(committed);
-            var answer = previewSucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 7, Option.none()));
+            var answer = described(preview(store, new ApplyConfigRequest(OPERATOR_TOML, 7, Option.none())));
 
             assertThat(answer.outcome()).isEqualTo(ApplyOutcome.UNCHANGED);
             assertThat(answer.toVersion()).isEqualTo(7);
@@ -264,10 +267,10 @@ class ClusterConfigRoutesApplyTest {
                                       .await();
         }
 
-        private static DryRunResponse previewSucceeds(TestKVStore store, ApplyConfigRequest request) {
-            return preview(store, request).onFailure(cause -> fail(cause.message()))
-                          .map(DryRunResponse.class::cast)
-                          .unwrap();
+        private static DryRunResponse described(Result<Object> result) {
+            return result.onFailure(cause -> fail(cause.message()))
+                         .map(DryRunResponse.class::cast)
+                         .unwrap();
         }
     }
 
