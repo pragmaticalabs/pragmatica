@@ -266,6 +266,8 @@ A node can stop answering while its connections stay open (a hung process, a par
 
 For the other survivors, with the default `suspect_timeout`, a node reads Dead about `split_timeout` after that observer first suspects it. A shorter `suspect_timeout` can make it much earlier (about 5.5 s measured at 3 s).
 
+A shorter `suspect_timeout` makes the cluster replace a node's work sooner, but the silent node itself stops no sooner than its `split_timeout` (default 15 s), so both can work for longer at the same time (scheduled tasks can overlap).
+
 Conditions: 3 and 5 core nodes in one process over loopback, default SWIM and `split_timeout` settings on the observers, `ping_interval` 1 s. The silent node's health probes and application traffic were dropped while its connections and timers kept running. The silent node's own `split_timeout` was raised so that it did not drain itself during the measurement. Other hardware, load or settings give other values.
 
 ### Leader Election
@@ -345,7 +347,8 @@ max_retries = 2
 [timeouts.swim]
 period = "500ms"
 probe_timeout = "250ms"
-suspect_timeout = "2s"
+# Default. No shorter value is measured, and a shorter one widens the overlap described under "Time to Dead".
+suspect_timeout = "10s"
 
 [timeouts.cluster]
 hello = "3s"
