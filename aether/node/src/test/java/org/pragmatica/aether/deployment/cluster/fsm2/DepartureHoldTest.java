@@ -265,6 +265,21 @@ class DepartureHoldTest {
                                                     .isPresent()).isTrue());
     }
 
+    // Red when: a removal that takes over the inferred departure still in flight records its cause and takes no hold.
+    @Test
+    void removalOverAnInferredDeparture_takesTheHold() {
+        var w = world();
+        var ctx = new Ctx(w.h.settings, w.h.wallMs, w.h.monoNs);
+        var m = DepartureFlow.infer(w.h.model(), ctx, dead);
+
+        assertThat(Holds.holds(m, ctx, dead, ORDERS)).as("control: the inferred departure holds nothing").isFalse();
+        assertThat(Holds.holds(DepartureFlow.onDeparture(m, ctx, dead, DepartureCause.WORKER_LEAVE),
+                               ctx,
+                               dead,
+                               ORDERS)).as("the worker is declared dead")
+                  .isTrue();
+    }
+
     /// Both kinds of hold at once: `w` has instances on workers that will die, and `pending` are cores with an instance each that are recorded as
     /// departed, listed again and did not answer yet (#4509). Every node may host the slice; core-1 and the surviving worker are free.
     private MbWorld besidePendingCores(MbWorld w, int instances, NodeId... pending) {
