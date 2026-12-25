@@ -59,6 +59,32 @@ class DynamicConfigManagerScopeLayersTest {
         }
     }
 
+    /// The one rule for secret values is `RuntimeSecretKeys`; a word in the name of a key does not hide its value.
+    @Test
+    void listings_hideTheValuesOfRuntimeSecretKeysOnly() {
+        manager.onConfigPut(put(ConfigKey.forKey("cloud.credentials.region_id"), "planted-value"));
+        manager.onConfigPut(put(ConfigKey.forKey("cache.key_prefix"), "orders"));
+
+        for (var json : List.of(manager.allConfigAsJson(), manager.overridesAsJson())) {
+            assertThat(json).contains("\"cloud.credentials.region_id\":\"<redacted>\"")
+                            .contains("\"cache.key_prefix\":\"orders\"")
+                            .doesNotContain("planted-value");
+        }
+    }
+
+    /// Two keys may print the same text; each stored key keeps its own entry in the listing.
+    @Test
+    void listings_maskTheSecretSegment_andKeepOneEntryPerKey() {
+        manager.onConfigPut(put(ConfigKey.forKey("app-http.api-keys.planted-1.name"), "first"));
+        manager.onConfigPut(put(ConfigKey.forKey("app-http.api-keys.planted-2.name"), "second"));
+
+        for (var json : List.of(manager.allConfigAsJson(), manager.overridesAsJson())) {
+            assertThat(json).containsSubsequence("\"app-http.api-keys.<redacted>.name\":\"<redacted>\"",
+                                                 "\"app-http.api-keys.<redacted>.name\":\"<redacted>\"")
+                            .doesNotContain("planted");
+        }
+    }
+
     @Test
     void removingTheNodeOverride_keepsTheClusterWideValue() {
         manager.onConfigPut(put(ConfigKey.forKey(KEY), "cluster"));
