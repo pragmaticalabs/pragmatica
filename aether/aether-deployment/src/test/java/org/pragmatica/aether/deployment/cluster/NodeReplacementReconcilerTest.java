@@ -64,6 +64,11 @@ class NodeReplacementReconcilerTest {
         EffectResult provisionResult = new EffectResult.Done();
         Promise<EffectResult> provisionPending;
         boolean commitNeverAnswers;
+        boolean commitRefused;
+        int commitAttempts;
+        /// Flips the drain block on every observation, this many times: a planner that never comes to rest.
+        int drainBlockFlips;
+        boolean leadershipLostByCommitting;
         Promise<EffectResult> drainPending;
         boolean provisionedSoNewJoins = true;
         Result<String> resolution = Result.success("docker");
@@ -82,6 +87,13 @@ class NodeReplacementReconcilerTest {
 
         @Override
         public Promise<Boolean> commit(NodeId original, NodeReplacementValue expected, NodeReplacementValue next) {
+            commitAttempts++;
+            leader = leader && !leadershipLostByCommitting;
+
+            if (commitRefused) {
+                return Promise.success(false);
+            }
+
             if (commitNeverAnswers) {
                 return Promise.promise();
             }
@@ -99,6 +111,11 @@ class NodeReplacementReconcilerTest {
 
         @Override
         public Observation observe(NodeId original, NodeReplacementValue record) {
+            if (drainBlockFlips > 0) {
+                drainBlockFlips--;
+                drainBlocked = drainBlocked.isEmpty() ? "floor" : "";
+            }
+
             return new Observation(clock.get(),
                                    oldAlive,
                                    newKnown,
@@ -892,6 +909,88 @@ class NodeReplacementReconcilerTest {
         }
 
         assertThat(model.records.get(OLD).phase()).as("the second tick ran and committed").isEqualTo(NodeReplacementPhase.JOINING);
+    }
+
+    /// #2221: a committed phase edge is planned from at once; one reconcile walks every edge that is already due.
+    @Test
+    void phaseEdgesThatAreAlreadyDue_areAllCommittedByOneReconcile() {
+        var model = caughtUpAndSwapped();
+
+        driver(model).reconcile().await();
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING,
+                                                 NodeReplacementPhase.CANARY,
+                                                 NodeReplacementPhase.DRAINING_OLD);
+        assertThat(model.effects).containsExactly("DRAIN_OLD");
+    }
+
+    @Test
+    void aPlannerThatNeverRests_isStoppedAtTheBound_andGoesOnAtTheNextTick() {
+        var model = new Model();
+        var driver = driver(model);
+
+        model.records.put(OLD, new NodeReplacementValue(NEW, "core", NodeReplacementPhase.DRAINING_OLD, model.clock.get() + 10_000, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        model.newKnown = true;
+        model.newAlive = true;
+        model.drainBlockFlips = 40;
+        driver.reconcile().await();
+
+        assertThat(model.phases).hasSize(8);
+
+        driver.reconcile().await();
+
+        assertThat(model.phases).hasSize(16);
+    }
+
+    @Test
+    void leadershipLostWithTheCommit_endsTheRun() {
+        var model = caughtUpAndSwapped();
+
+        model.leadershipLostByCommitting = true;
+        driver(model).reconcile().await();
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING);
+    }
+
+    @Test
+    void refusedCommit_isNotFollowedByAnotherRound() {
+        var model = caughtUpAndSwapped();
+
+        model.commitRefused = true;
+        driver(model).reconcile().await();
+
+        assertThat(model.commitAttempts).isEqualTo(1);
+    }
+
+    /// The immediate round runs inside the same guard as the first: a tick arriving while its effect is pending does nothing.
+    @Test
+    void effectStartedByAnImmediateRound_isNotReopenedByTheNextTick() {
+        var model = caughtUpAndSwapped();
+        var driver = driver(model);
+
+        model.oldInstanceGone = false;
+        model.drainPending = Promise.promise();
+        var first = driver.reconcile();
+
+        driver.reconcile().await();
+
+        assertThat(model.effects).containsExactly("DRAIN_OLD");
+
+        model.drainPending.succeed(new EffectResult.Done());
+        first.await();
+    }
+
+    private static Model caughtUpAndSwapped() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.JOINING);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newCaughtUp = true;
+        model.newVoter = true;
+        model.oldVoter = false;
+
+        return model;
     }
 
     private static void sleepBriefly() {
