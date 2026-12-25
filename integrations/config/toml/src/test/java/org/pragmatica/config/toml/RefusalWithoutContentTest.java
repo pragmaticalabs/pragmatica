@@ -83,7 +83,9 @@ class RefusalWithoutContentTest {
         document.getParsed("jwt", "mode", "one of: a, b", _ -> Option.<String> none());
         document.getInt("jwt", "names");
 
-        assertThat(document.requireNoTypeMismatches().fold(cause -> cause.message() + cause, _ -> "accepted"))
+        String refusal = document.requireNoTypeMismatches().fold(cause -> cause.message() + cause, _ -> "accepted");
+
+        assertThat(refusal)
             .contains("app-http.api_keys: expected array of strings, got a string")
             .contains("jwt.secret: expected integer, got a string")
             .contains("jwt.mode: expected one of: a, b, got a string")
