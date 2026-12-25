@@ -192,6 +192,36 @@ class DHTRepairPlaneTest {
             assertThat(joiner.node().repairDeficitPartitions()).as("the divergence is repaired").isZero();
         }
 
+        /// Many small entries are where the fixed per-entry estimate ([KeyStamp#ENTRY_OVERHEAD_BYTES]) is most of a
+        /// page's size: every page as the wire codec encodes it stays within the entry budget, leaving the envelope
+        /// reserve unused. Red when the estimate is smaller than what an entry costs on the wire.
+        @Test
+        void manySmallEntries_migrate_withEveryEncodedPageWithinTheEstimate() {
+            var cluster = new RepairCluster(PAIR, "holder", "joiner");
+            var holder = cluster.member("holder");
+            var joiner = cluster.member("joiner");
+            var keys = keysInOnePartition(holder.node().ring(), 6_000, "s");
+
+            holder.node().repair().usePageBudget(SMALL_BUDGET);
+            joiner.node().repair().usePageBudget(SMALL_BUDGET);
+
+            for (int i = 0; i < keys.size(); i++) {
+                store(holder, entry(keys.get(i), value(1, i), 1_000L + i));
+            }
+
+            joiner.antiEntropy().synchronizeNow();
+
+            var pages = cluster.sentOfType(DHTMessage.MigrationPageResponse.class);
+            var largest = cluster.repairMessageBytes.stream().mapToInt(Integer::intValue).max().orElse(0);
+
+            System.out.printf("A6-SMALL pages=%d largestEncodedBytes=%d entryBudget=%d%n",
+                              pages.size(), largest, SMALL_BUDGET.entryBytes());
+            assertThat(pages.size()).as("the entries fill more than one page").isGreaterThanOrEqualTo(2);
+            assertThat(pages.stream().mapToInt(page -> page.entries().size()).sum()).isEqualTo(6_000);
+            assertThat((long) largest).as("every page, as encoded, is within what its entries were estimated at")
+                                      .isLessThanOrEqualTo(SMALL_BUDGET.entryBytes());
+        }
+
         /// A page lost in flight leaves the pull's cursor behind; the next round resumes there instead of at the
         /// first key, and completes the partition.
         @Test
