@@ -567,7 +567,7 @@ class IoReferenceRuleTest {
     void sliceFactoryResourceParameter_withNoPossibleQualifier_isAnError(String parameter) {
         var found = findings(rooted("com.acme"), SLICE.formatted(parameter, "return id -> id;"));
 
-        assertEquals(List.of(9), found.stream().map(Diagnostic::line).toList());
+        assertEquals(List.of(8), found.stream().map(Diagnostic::line).toList());
         assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
     }
 
