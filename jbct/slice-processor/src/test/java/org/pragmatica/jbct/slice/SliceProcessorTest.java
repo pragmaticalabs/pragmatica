@@ -583,15 +583,7 @@ class SliceProcessorTest {
 
         assertThat(diagnostics).doesNotContain("would be dropped");
         assertThat(diagnostics).contains("Generated routes: UploadService");
-    }
-
-    /// The one resource no parameter declares: a routed slice's factory provisions `[json]`, and the manifest names it.
-    @Test
-    void routedSlice_provisionsAndListsTheImplicitJsonSection(@TempDir Path classes) throws IOException {
-        compileWithRoutes(classes,
-                          "upload = { route = \"PUT /files\", consumes = \"application/octet-stream\" }",
-                          "Promise<String> upload(byte[] body);");
-
+        // The one resource no parameter declares: a routed slice's factory provisions `[json]`, the manifest names it.
         assertThat(Files.readString(classes.resolve(Path.of("upload", "UploadServiceFactory.java"))))
             .contains("provide(JsonCodecSettings.class, \"json\")");
         assertThat(Files.readString(classes.resolve(Path.of("META-INF", "slice", "UploadService.manifest"))))
