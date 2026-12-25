@@ -170,6 +170,20 @@ the class output still holds the code, and the route security, of the old conten
 slice. After an upgrade, run `mvn clean package` once. If the message stays, the project still uses the earlier processor:
 `slice-processor` and `jbct-maven-plugin` must have the same version.
 
+**With `-pl` or `-rf`** the check also covers the modules you left out, when the project depends on them. If the message names such a
+module, build it too: `mvn clean package -pl <module> -am` with every named module, or the whole project.
+
+**What the check does not see:**
+- A build started inside a module directory does not know the other modules. It takes their jars from the local repository
+  unchecked, so start builds in the root directory of the project.
+- A module that you left out and whose `target` directory is missing, or newer than its installed jar, is not detected: the check reads
+  `target/classes`, not the jar.
+- The same file in two resource directories: the copy in `target/classes` has to match one of them, not a particular one.
+- A resource directory with `<filtering>`: the copy differs from the file by design, so only the copy is compared. This also holds for
+  the unfiltered files of a directory that is declared twice, once with filtering.
+- A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it. Let
+  the plugin write to a directory that is declared as a `<resource>` instead.
+
 ### "Circular dependency detected"
 
 **Error:**
