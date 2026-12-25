@@ -268,7 +268,7 @@ class V2174bPinsTest {
         h.activate();
         h.clearLog();
         h.deliver(new ClusterInput.KvPut(new SliceTargetKey(ORDERS.base()),
-                                         SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1)));
+                                         SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER)));
         assertThat(h.steps).as("precondition: the input was handled").isNotEmpty();
         assertThat(h.steps.stream().mapToLong(V2174bPinsTest::scanMetrics).sum()).as("no scan metric effect at all").isZero();
     }
@@ -391,7 +391,7 @@ class V2174bPinsTest {
 
         for (var i = 1; i <= 5; i++) {
             w.h.seed(new SliceTargetKey(ORDERS.base()),
-                     SliceTargetValue.sliceTargetValue(ORDERS.version(), i, 1));
+                     SliceTargetValue.sliceTargetValue(ORDERS.version(), i, 1, TARGET_OWNER));
             w.h.drain();
         }
 
@@ -477,7 +477,7 @@ class V2174bPinsTest {
 
         assertThat(afterTick).as("precondition: the tick did not announce again").isEqualTo(1);
         for (var i = 1; i <= 5; i++) {
-            w.h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), i, 1));
+            w.h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), i, 1, TARGET_OWNER));
             w.h.drain();
         }
 

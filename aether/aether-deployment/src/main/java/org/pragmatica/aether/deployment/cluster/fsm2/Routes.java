@@ -361,7 +361,7 @@ public sealed interface Routes {
     /// The SliceTarget row's owning blueprint of `base`: the one reading of that relation, shared by the gate and by [#claimant].
     private static Option<BlueprintId> targetOwner(Function<AetherKey, Option<AetherValue>> read, ArtifactBase base) {
         return typed(read.apply(new AetherKey.SliceTargetKey(base)),
-                     SliceTargetValue.class).flatMap(SliceTargetValue::owningBlueprint);
+                     SliceTargetValue.class).map(SliceTargetValue::owningBlueprint);
     }
 
     /// The one function that names the blueprint speaking for a declared row key (#3836): the SliceTarget owner of the key's base when it is

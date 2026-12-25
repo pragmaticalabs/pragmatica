@@ -60,6 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// condition under test holds.
 @Timeout(value = 60, unit = SECONDS)
 class RollbackManagerAutoRollbackSafetyTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final ArtifactBase BASE = Artifact.artifact("org.test:my-slice:2.0.0").unwrap().base();
     private static final Version V1 = Version.version("1.0.0").unwrap();
@@ -81,7 +82,7 @@ class RollbackManagerAutoRollbackSafetyTest {
     void setUp() {
         clusterNode = new CapturingClusterNode(SELF);
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
-        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V2, 3));
+        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V2, 3, TARGET_OWNER));
         RollbackManagerOverridePreservationTest.seedCommittedLeader(kvStore, SELF);
     }
 
@@ -258,7 +259,7 @@ class RollbackManagerAutoRollbackSafetyTest {
         seed(PreviousVersionKey.previousVersionKey(BASE), record(V1, V2, now(), 0, 0, List.of()));
         var racing = new CapturingClusterNode(SELF,
                                               kvStore,
-                                              () -> seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3)));
+                                              () -> seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3, TARGET_OWNER)));
 
         RollbackManager.rollbackManager(SELF, () -> CONFIG, racing, kvStore, new AlwaysLeaderManager(SELF), reported::add, OperatorWarningSink.logOnly())
                        .onAllInstancesFailed(failure(V2));
@@ -277,7 +278,7 @@ class RollbackManagerAutoRollbackSafetyTest {
         var direct = new CapturingClusterNode(SELF, kvStore, () -> {});
         var manager = RollbackManager.rollbackManager(SELF, () -> CONFIG, direct, kvStore, new AlwaysLeaderManager(SELF), reported::add, OperatorWarningSink.logOnly());
 
-        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3));
+        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3, TARGET_OWNER));
         manager.onAllInstancesFailed(failure(V2));
 
         assertThat(direct.appliedCommands).as("nothing is submitted against a target that already names V3").isEmpty();

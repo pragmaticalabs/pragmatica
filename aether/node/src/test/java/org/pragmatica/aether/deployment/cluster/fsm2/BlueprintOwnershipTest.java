@@ -89,7 +89,7 @@ class BlueprintOwnershipTest {
     }
 
     private static void assertOwner(FsmHarness h, String id) {
-        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).as("control: the owner the committed target records")
+        assertThat(target(h).map(SliceTargetValue::owningBlueprint)).as("control: the owner the committed target records")
                   .isEqualTo(Option.some(blueprintId(id)));
     }
 
@@ -504,7 +504,7 @@ class BlueprintOwnershipTest {
         assertThat(h.store.get(BILLING_TARGET)
                           .filter(SliceTargetValue.class::isInstance)
                           .map(SliceTargetValue.class::cast)
-                          .flatMap(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(THIRD)));
+                          .map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(THIRD)));
         assertOwner(h, V1);
     }
 
@@ -564,7 +564,7 @@ class BlueprintOwnershipTest {
         assertThat(((DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(V2))).unwrap()).status()).as("control: the apply of 2.0.0 completed")
                   .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
-        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).as("the owner is the version whose apply completed")
+        assertThat(target(h).map(SliceTargetValue::owningBlueprint)).as("the owner is the version whose apply completed")
                   .isEqualTo(Option.some(blueprintId(V2)));
     }
 
@@ -611,28 +611,8 @@ class BlueprintOwnershipTest {
                   .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         h.holdKinds = Set.of();
         ticks(h, 20);
-        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)
+        assertThat(target(h).map(SliceTargetValue::owningBlueprint)
                          .filter(owner -> !h.model().blueprints.containsKey(owner))).as("no target names a deleted version")
                   .isEqualTo(Option.none());
-    }
-
-    // Red when: a target that names no owner counts as the target of a deleted owner, so a running application loses its slice.
-    @ParameterizedTest(name = "deleted {0}, still declared by {1}")
-    @CsvSource({V1 + "," + V2, V2 + "," + V1})
-    void targetWithoutAnOwner_stillDeclaredByABlueprint_staysWhenAnotherVersionIsDeleted(String deleted, String declaring) {
-        var h = running();
-        var ownerless = SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, Option.none());
-
-        register(h, V2, ORDERS);
-        h.seed(TARGET, ownerless);
-        h.drain();
-        delete(h, deleted);
-        changeLeader(h);
-        ticks(h, 10);
-        assertThat(h.model().blueprints.containsKey(blueprintId(declaring))).as("control: a stored blueprint declares the slice")
-                  .isTrue();
-        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
-        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).isEqualTo(Option.none());
-        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).isEmpty();
     }
 }

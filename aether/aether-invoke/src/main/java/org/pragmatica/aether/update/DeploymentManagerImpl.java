@@ -613,8 +613,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                   Version version,
                                                   SliceTargetValue read) {
         return BlueprintId.blueprintId(deployment.blueprintId())
-                          .flatMap(blueprint -> SliceOwnershipCheck.ensureMayWrite(kvStore,
-                                                                                   key.artifactBase(),
+                          .flatMap(blueprint -> SliceOwnershipCheck.ensureMayWrite(key.artifactBase(),
                                                                                    read,
                                                                                    blueprint))
                           .flatMap(target -> SliceTargetFence.targetWrite(kvStore,
@@ -628,9 +627,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return BlueprintId.blueprintId(deployment.blueprintId()).flatMap(blueprint -> SliceTargetFence.createWrite(kvStore,
                                                                                                                    key,
                                                                                                                    blueprint,
-                                                                                                                   SliceTargetValue.ownedTarget(version,
-                                                                                                                                                deployment.newInstances(),
-                                                                                                                                                blueprint)));
+                                                                                                                   SliceTargetValue.sliceTargetValue(version,
+                                                                                                                                                     deployment.newInstances(),
+                                                                                                                                                     blueprint)));
     }
 
     private Result<Deployment> commitPromote(TrackedDeployment before) {
@@ -814,26 +813,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                 SliceTargetValue read) {
         return movedOn(key.artifactBase(), finalized, read)
                ? Causes.cause("a publish during the rollout moved it to " + read.currentVersion().withQualifier()).result()
-               : read.owningBlueprint()
-                     .fold(() -> restoringOwnerless(key, finalized, oldVersion, read),
-                           _ -> updateTargetWrite(key, finalized, oldVersion, read));
-    }
-
-    /// The restore of a target that names no owner. The operator is told either way: the version a slice runs changes, or stays, on a target
-    /// that no blueprint is recorded for.
-    private Result<TargetWrite> restoringOwnerless(SliceTargetKey key,
-                                                   Deployment finalized,
-                                                   Version oldVersion,
-                                                   SliceTargetValue read) {
-        return updateTargetWrite(key, finalized, oldVersion, read).onSuccess(_ -> log.warn("Deployment {} rollback sets the target of {} back to {}; the target names no owner",
-                                                                                           finalized.deploymentId(),
-                                                                                           key.artifactBase(),
-                                                                                           oldVersion.withQualifier()))
-                                .onFailure(cause -> log.warn("Deployment {} rollback leaves the target of {} at {}; the target names no owner: {}",
-                                                             finalized.deploymentId(),
-                                                             key.artifactBase(),
-                                                             read.currentVersion().withQualifier(),
-                                                             cause.message()));
+               : updateTargetWrite(key, finalized, oldVersion, read);
     }
 
     /// The removal of the base's version routing over the value read; nothing when none is committed.

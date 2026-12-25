@@ -75,7 +75,7 @@ public sealed interface BlueprintPublish {
         var reads = CommittedReads.committedReads(store);
         var targets = rewrittenTargets(store, reads, blueprint.id());
 
-        return SliceOwnershipCheck.ensureMayOwnSlices(store, reads::target, blueprint)
+        return SliceOwnershipCheck.ensureMayOwnSlices(reads::target, blueprint)
                                   .flatMap(_ -> ensureNotInRollout(store,
                                                                    blueprint.id()))
                                   .flatMap(_ -> rows.apply(reads))

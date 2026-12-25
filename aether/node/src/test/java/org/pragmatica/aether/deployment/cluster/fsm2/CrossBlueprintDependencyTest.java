@@ -396,7 +396,7 @@ class CrossBlueprintDependencyTest {
 
         assertThat(targets).as("control: its targets are in flight").hasSize(1);
         h.seedQuietly(new SliceTargetKey(ORDERS.base()),
-                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 2, Option.some(blueprintId(SHOP))));
+                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 2, blueprintId(SHOP)));
         h.seedQuietly(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p2"));
         var refused = h.applyHeld(targets.getFirst().correlationId());
 
@@ -416,7 +416,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void refusedBlueprint_theTargetThatNamesIt_isNotRemovedAsAnOrphan() {
         h.seed(new SliceTargetKey(BILLING.base()),
-               SliceTargetValue.sliceTargetValue(BILLING.version(), 3, 2, Option.some(blueprintId(PAYMENTS))));
+               SliceTargetValue.sliceTargetValue(BILLING.version(), 3, 2, blueprintId(PAYMENTS)));
         h.drain();
         assertThat(goals(BILLING)).as("control: the goals of the target are committed").isNotEmpty();
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
@@ -524,13 +524,13 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).as("instances of the running version").isNotEmpty();
     }
 
-    private void legacyRecords(Option<BlueprintId> ordersOwner) throws IOException {
+    private void legacyRecords() throws IOException {
         var stock = artifact("org.example:stock:1.0.0");
 
         emptyCluster();
         changeLeader(() -> {
-            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, ordersOwner));
-            h.seed(new SliceTargetKey(stock.base()), SliceTargetValue.sliceTargetValue(stock.version(), 3, Option.some(blueprintId(SHOP))));
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
+            h.seed(new SliceTargetKey(stock.base()), SliceTargetValue.sliceTargetValue(stock.version(), 3, blueprintId(SHOP)));
             h.seed(new AppBlueprintKey(blueprintId(SHOP)),
                    blueprint(SHOP, false, "attempt-s", slice(stock, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of())));
             h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
@@ -541,21 +541,15 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probe5_control_legacyTargetWithOwner_ownerIsNotRefused() throws IOException {
-        legacyRecords(Option.some(blueprintId(SHOP)));
+    void probe5_control_ownerIsNotRefused() throws IOException {
+        legacyRecords();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
     }
 
     @Test
-    void probe6_legacyTargetWithoutOwner_ownerIsNotRefused() throws IOException {
-        legacyRecords(Option.none());
-        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
-    }
-
-    @Test
-    void probe7_legacyTargetWithoutOwner_removalOfTheFailedBlueprintKeepsTheSlice() throws IOException {
-        legacyRecords(Option.none());
+    void probe7_removalOfTheFailedBlueprintKeepsTheSlice() throws IOException {
+        legacyRecords();
         h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
         h.advanceBySeconds(30);
         assertThat(targetOf(ORDERS)).as("the shop's slice target").isEqualTo(Option.some(ORDERS.version()));
@@ -573,7 +567,7 @@ class CrossBlueprintDependencyTest {
 
         if (shopTarget) {
             h.seed(new SliceTargetKey(ORDERS.base()),
-                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.some(blueprintId(SHOP))));
+                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
         }
 
         if (paymentsApply) {
@@ -682,81 +676,29 @@ class CrossBlueprintDependencyTest {
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
     }
 
-    /// The open apply of the shop declares ORDERS, whose target names no owner and another version, and STOCK, which has no target.
-    /// Red when: a new leader leaves a target without an owner as it is although the shop is the first published blueprint that declares its
-    /// slice, or sends the batch again at every bound once the target names the shop.
-    @Test
-    void newLeader_givesATargetWithoutAnOwner_toItsFirstDeclarer_andDeploysTheOtherSlices() throws IOException {
-        var ownerless = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, Option.none());
-
-        emptyCluster();
-        changeLeader(() -> {
-            h.seed(new SliceTargetKey(ORDERS.base()), ownerless);
-            storeOpen(shopWithStock(), h.wallMs);
-        });
-
-        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
-        assertThat(ownerOf(ORDERS)).as("the target that named no owner").isEqualTo(Option.some(blueprintId(SHOP)));
-        assertThat(targetOf(ORDERS)).as("its version").isEqualTo(Option.some(ORDERS.version()));
-        assertThat(ownerOf(STOCK)).as("the slice without a target").isEqualTo(Option.some(blueprintId(SHOP)));
-
-        var claimed = target(ORDERS);
-
-        h.clearLog();
-        h.advanceBySeconds(300);
-        assertThat(h.submits(ClusterModel.SubmitKind.TARGETS)).as("target batches once every slice it declares has a target").isEmpty();
-        assertThat(target(ORDERS)).as("the claimed target, later").isEqualTo(claimed);
-    }
-
-    /// Nobody may change or remove such a target, so the operator is told of each one when a leader takes over.
-    /// Red when: a new leader is silent about a target without an owner, warns of one that has an owner, or repeats the warning.
-    @Test
-    void newLeader_warnsOnceOfEachTargetWithoutAnOwner() throws IOException {
-        emptyCluster();
-        changeLeader(() -> {
-            h.seed(new SliceTargetKey(STOCK.base()), SliceTargetValue.sliceTargetValue(STOCK.version(), 3, Option.none()));
-            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.none()));
-            h.seed(new SliceTargetKey(BILLING.base()), SliceTargetValue.sliceTargetValue(BILLING.version(), 3, Option.some(blueprintId(SHOP))));
-        });
-        h.advanceBySeconds(300);
-
-        assertThat(h.warns("slice-target-ownerless")).extracting(ClusterEffect.Warn::subject)
-                                                     .containsExactly(ORDERS.base().asString(), STOCK.base().asString());
-        assertThat(h.warns("slice-target-ownerless")).extracting(ClusterEffect.Warn::message)
-                                                     .allSatisfy(message -> assertThat(message).contains("held by the first application")
-                                                                                               .doesNotContain("recreate the cluster"));
-    }
-
     private static AppBlueprintValue shopWithStock() {
         return blueprint(SHOP, false, "attempt-s", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of()));
     }
 
-    /// The shop is the first published blueprint that declares the slice, so it holds the target that names no owner.
-    /// Red when: a target put that was lost is dropped because a target without an owner committed meanwhile.
+    /// Red when: a target put that was lost is dropped although the target that committed meanwhile names the same blueprint.
     @Test
-    void lostTargetPut_isSentAgain_overATargetWithoutAnOwner_thatItsBlueprintHolds() throws IOException {
-        losePut(shop("attempt-s", Set.of()), Option.none(), Option.none());
+    void lostTargetPut_isSentAgain_overAnotherTargetOfItsBlueprint() throws IOException {
+        losePut(shop("attempt-s", Set.of()), Option.none(), blueprintId(SHOP));
 
         assertThat(ownerOf(ORDERS)).as("the owner of the target").isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(targetOf(ORDERS)).as("the version of the target").isEqualTo(Option.some(ORDERS.version()));
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("the put is still watched").isFalse();
     }
 
-    /// Red when: a target put that was lost is sent again over a target without an owner that an application published earlier holds.
-    @Test
-    void lostTargetPut_isNotSentAgain_overATargetWithoutAnOwner_thatAnotherBlueprintDeclaredFirst() throws IOException {
-        assertPutIsDropped(losePut(publishedAt(shop("attempt-s", Set.of()), 2L), Option.some(payments("attempt-p")), Option.none()));
-    }
-
     /// Red when: a target put that was lost is sent again over the target of another blueprint that committed meanwhile.
     @Test
     void lostTargetPut_isNotSentAgain_overTheTargetOfAnotherBlueprint() throws IOException {
-        assertPutIsDropped(losePut(shop("attempt-s", Set.of()), Option.some(payments("attempt-p")), Option.some(blueprintId(PAYMENTS))));
+        assertPutIsDropped(losePut(shop("attempt-s", Set.of()), Option.some(payments("attempt-p")), blueprintId(PAYMENTS)));
     }
 
     /// The shop has no open apply, so nothing but the awaited-target watch sends its put again. The other blueprint is published: the target of
     /// an owner that is not published is removed as an orphan.
-    private SliceTargetValue losePut(AppBlueprintValue shop, Option<AppBlueprintValue> other, Option<BlueprintId> owner) throws IOException {
+    private SliceTargetValue losePut(AppBlueprintValue shop, Option<AppBlueprintValue> other, BlueprintId owner) throws IOException {
         var committed = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, owner);
 
         emptyCluster();
@@ -811,7 +753,7 @@ class CrossBlueprintDependencyTest {
 
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 2, Option.some(blueprintId(PAYMENTS))));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 2, blueprintId(PAYMENTS)));
         h.drain();
         h.holdKinds = Set.of();
         var refused = h.applyHeld(removal.correlationId());
@@ -1152,7 +1094,7 @@ class CrossBlueprintDependencyTest {
         beforeTheNextWrite = () -> {
             h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 2, 1, Set.of())));
             h.seed(new SliceTargetKey(BILLING.base()),
-                   SliceTargetValue.sliceTargetValue(BILLING.version(), 2, 1, Option.some(blueprintId(PAYMENTS))));
+                   SliceTargetValue.sliceTargetValue(BILLING.version(), 2, 1, blueprintId(PAYMENTS)));
         };
         var started = start(manager, SHOP_V2);
 
@@ -1172,7 +1114,7 @@ class CrossBlueprintDependencyTest {
 
         emptyCluster();
         changeLeader(() -> {
-            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.some(blueprintId(next))));
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(next)));
             h.seed(new AppBlueprintKey(blueprintId(next)), blueprint(next, false, "attempt-n", slice(ORDERS, 3, 2, Set.of())));
             h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
@@ -1336,44 +1278,15 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// STOCK is not in the rollout. Red when: its failure takes back a record the rollout uses, or when 3.0.0 is never rolled back once that
-    /// rollout ended.
+    /// 3.0.0 is published for the first time between the read and the write of the start of 2.0.0. A publish writes every target its application
+    /// owns again, also that of a slice it does not declare, so the start finds the target of ORDERS changed. Red when: both commit.
     @ParameterizedTest(name = "3.0.0 declares {0}")
     @ValueSource(strings = {"stock", "stock and the orders of the rollout", "stock and other orders"})
-    void rolloutActive_besideAPublishAcceptedWithItsStart_theFailureOfAnotherSlice_rollsThePublishBackWithoutTheRollout(String declared) throws IOException {
-        var rollout = startBesideThePublishOfTheThirdShop(declared);
-        var before = recordsOfTheRollout(rollout);
-
-        LcSupport.node(h, goalHolderOf(STOCK), 11).fails(STOCK, true);
-        h.drain();
-        h.advanceBySeconds(60);
-
-        assertThat(recordsOfTheRollout(rollout)).as("target, blueprint and record of the rollout").isEqualTo(before);
-
-        finish(rollout);
-        h.advanceBySeconds(60);
-        assertThat(outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).as("after the rollout")
-                                                                          .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
-    }
-
-    /// No node reports STOCK, so the apply of 3.0.0 reaches its deadline. Red when: that takes back a record the rollout uses.
-    @ParameterizedTest(name = "3.0.0 declares {0}")
-    @ValueSource(strings = {"stock", "stock and the orders of the rollout", "stock and other orders"})
-    void rolloutActive_besideAPublishAcceptedWithItsStart_theApplyDeadlineOfThePublish_keepsTheRollout(String declared) throws IOException {
-        var rollout = startBesideThePublishOfTheThirdShop(declared);
-        var before = recordsOfTheRollout(rollout);
-
-        h.advanceBySeconds(16 * 60);
-
-        assertThat(h.warns("apply-deadline-exceeded")).as("control: the deadline passed").isNotEmpty();
-        assertThat(recordsOfTheRollout(rollout)).as("target, blueprint and record of the rollout").isEqualTo(before);
-    }
-
-    /// The target of ORDERS names no owner, so a publish does not write it again, and the start of 2.0.0 cannot know the first publish of 3.0.0,
-    /// which commits between its read and its write: neither refuses the other. The wait lets a refused target batch be sent again.
-    private Deployment startBesideThePublishOfTheThirdShop(String declared) throws IOException {
+    void rolloutStart_whileTheFirstPublishOfAnotherVersionCommits_isRefused(String declared) throws IOException {
         emptyCluster();
-        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.none()));
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
+        h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
         h.drain();
         nodesFollowTheirGoals();
         publishArtifact(SHOP_V2, true).onFailure(cause -> Assertions.fail(cause.message()));
@@ -1386,21 +1299,10 @@ class CrossBlueprintDependencyTest {
         };
 
         beforeTheNextWrite = () -> service.publish(next).await().onFailure(cause -> Assertions.fail(cause.message()));
-        var rollout = startWithoutDraining(manager, SHOP_V2).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
+        var started = startWithoutDraining(manager, SHOP_V2);
 
-        assertThat(rolloutActive(rollout)).as("control: the start was accepted").isTrue();
         assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
-        h.drain();
-        h.advanceBySeconds(300);
-        assertThat(targetOf(STOCK)).as("control: the publish deploys STOCK").isEqualTo(Option.some(STOCK.version()));
-
-        return rollout;
-    }
-
-    private List<Option<AetherValue>> recordsOfTheRollout(Deployment rollout) {
-        return List.of(h.store.get(new SliceTargetKey(ORDERS.base())),
-                       h.store.get(new AppBlueprintKey(blueprintId(SHOP_V2))),
-                       h.store.get(new DeploymentKey(rollout.deploymentId())));
+        assertRefusedForTheApplyOf(SHOP_V3, started);
     }
 
     /// STOCK has no target, so the open apply of the shop is due for its batch again. Red when: that batch puts the replaced version of ORDERS
@@ -1754,7 +1656,7 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(STOCK)).as("control: the slice has no target before").isEqualTo(Option.none());
 
         beforeTheNextWrite = () -> h.seed(new SliceTargetKey(STOCK.base()),
-                                          SliceTargetValue.sliceTargetValue(STOCK.version(), 2, 1, Option.some(blueprintId(PAYMENTS))));
+                                          SliceTargetValue.sliceTargetValue(STOCK.version(), 2, 1, blueprintId(PAYMENTS)));
         var before = recordsOf(SHOP);
         var published = publishText(SHOP, STOCK);
 
@@ -2289,7 +2191,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private Option<BlueprintId> ownerOf(Artifact artifact) {
-        return target(artifact).flatMap(SliceTargetValue::owningBlueprint);
+        return target(artifact).map(SliceTargetValue::owningBlueprint);
     }
 
     private List<SliceGoal> goals(Artifact artifact) {

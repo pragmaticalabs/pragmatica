@@ -105,7 +105,7 @@ class DeployUnreadableRecordRouteTest {
         put(SliceTargetKey.sliceTargetKey(slice("1.0.0").base()),
             SliceTargetValue.sliceTargetValue(RUNNING,
                                               3,
-                                              Option.some(BlueprintId.blueprintId(FIRST).unwrap())));
+                                              BlueprintId.blueprintId(FIRST).unwrap()));
         publish(FIRST, "2.0.0");
         publish(OTHER, "3.0.0");
     }

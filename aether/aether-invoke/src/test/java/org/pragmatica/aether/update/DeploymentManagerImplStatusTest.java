@@ -174,7 +174,7 @@ class DeploymentManagerImplStatusTest {
                    List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                      AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                            new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(QUALIFIED_SLICE.base()),
-                                                                     SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3, Option.some(blueprint.id())))));
+                                                                     SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3, blueprint.id()))));
             SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
             realManager = DeploymentManager.deploymentManager(committingNode(store), store, timeSpan(15).minutes());
             realManager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));

@@ -80,6 +80,7 @@ import static org.pragmatica.aether.slice.kvstore.BackupFixtures.FIXTURES;
 /// accepts only its own canonical rendering, and reports every malformed line precisely instead of
 /// throwing.
 class BackupEntryCodecTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
     private static final BackupEntryCodec CODEC = BackupEntryCodec.backupEntryCodec(BackupFixtures.codec());
     private static final long REVISION = 42L;
@@ -449,7 +450,7 @@ class BackupEntryCodecTest {
                                                                 .unwrap());
             var value = SliceTargetValue.sliceTargetValue(Version.version("1.0.0")
                                                                  .unwrap(),
-                                                          1);
+                                                          1, TARGET_OWNER);
 
             assertThat(CODEC.encode(REVISION, Map.of(key, value))
                             .isSuccess()).isTrue();

@@ -240,11 +240,11 @@ class ControlLoopTargetOrderingTest {
     }
 
     private static SliceTargetValue targetOf(Artifact slice, int instances) {
-        return SliceTargetValue.sliceTargetValue(slice.version(), instances, 1, Option.some(OWNER), Option.some(8), Option.none(), Option.none());
+        return SliceTargetValue.sliceTargetValue(slice.version(), instances, 1, OWNER, Option.some(8), Option.none(), Option.none());
     }
 
     private static SliceTargetValue targetWithMax(int instances, int max) {
-        return SliceTargetValue.sliceTargetValue(V1.version(), instances, 1, Option.some(OWNER), Option.some(max), Option.none(), Option.none());
+        return SliceTargetValue.sliceTargetValue(V1.version(), instances, 1, OWNER, Option.some(max), Option.none(), Option.none());
     }
 
     private static AppBlueprintValue blueprintOf(Artifact slice) {

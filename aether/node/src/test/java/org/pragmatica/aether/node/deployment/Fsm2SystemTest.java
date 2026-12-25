@@ -33,6 +33,7 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.LeaderDeactivation;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceMethod;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -65,6 +66,7 @@ import static org.awaitility.Awaitility.await;
 /// N-2), core membership (W-23), the worker's node half (F3), the stop (B13) and the seams (W-14, W-33 wired), and the stamp read inside the
 /// dispatch across a real snapshot (PR C obligation 1).
 class Fsm2SystemTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final Artifact PAYMENTS = Artifact.artifact("org.example:payments:1.0.0").unwrap();
     private static final int ROUNDS = 300;
@@ -457,7 +459,7 @@ class Fsm2SystemTest {
         }
 
         private static void target(Fsm2Harness worker, int instances) {
-            worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, instances));
+            worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, instances, TARGET_OWNER));
         }
 
         /// The worker's record: the node routes, B2, B4, B5 and the stop drain are FSM2 targets; no cluster route, no leader toggle, no
@@ -501,7 +503,7 @@ class Fsm2SystemTest {
         void aWorker_entersOnThePassiveClientSwitch_andStepsOnlyItsOwnGoal() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
                 worker.commitLeader();
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
                 worker.wiring.passiveClientSwitch().run();
                 worker.awaitThat(() -> activeNode(worker));
                 worker.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.PEER, ORDERS), desired());
@@ -551,7 +553,7 @@ class Fsm2SystemTest {
                 worker.commitLeader();
                 enterWorker(worker);
                 worker.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
 
                 worker.awaitThat(() -> worker.count("TargetPut", "applied", "node") == 1.0);
                 assertThat(worker.registry.find("aether_deployment_fsm_step_seconds").tags("fsm", "cluster").timers()).as("no cluster step").isEmpty();
@@ -564,7 +566,7 @@ class Fsm2SystemTest {
         @Test
         void aReplayedInstall_isSteppedAsFacts_onAWorker() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
                 enterWorker(worker);
                 var installed = new HashMap<AetherKey, AetherValue>(worker.store.snapshot());
 
@@ -584,8 +586,8 @@ class Fsm2SystemTest {
         @Test
         void anInstallBelowTheEntryRevision_isSteppedAsTheAuthoritativeDiff_onAWorker() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 2));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 2, TARGET_OWNER));
                 enterWorker(worker);
                 var installed = new HashMap<AetherKey, AetherValue>(worker.store.snapshot());
 
@@ -674,7 +676,7 @@ class Fsm2SystemTest {
                 worker.awaitThat(() -> worker.count("DesiredPut", "applied", "node") == 1.0);
                 var targets = worker.count("TargetPut", "applied", "node");
 
-                worker.putWithoutSlot(AetherKey.SliceTargetKey.sliceTargetKey(PAYMENTS.base()), AetherValue.SliceTargetValue.sliceTargetValue(PAYMENTS.version(), 1, 1));
+                worker.putWithoutSlot(AetherKey.SliceTargetKey.sliceTargetKey(PAYMENTS.base()), AetherValue.SliceTargetValue.sliceTargetValue(PAYMENTS.version(), 1, 1, TARGET_OWNER));
 
                 worker.awaitThat(() -> worker.count("TargetPut", "dropped_revision", "node") == 1.0);
                 assertThat(worker.count("TargetPut", "applied", "node")).isEqualTo(targets);
@@ -1355,7 +1357,7 @@ class Fsm2SystemTest {
                 enterQuorum(harness);
 
                 harness.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()),
-                            AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                            AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
                 harness.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.SELF, ORDERS),
                                   new AetherValue.SliceDesiredValue(AetherValue.SliceGoal.ACTIVE,
                                                                                                         new AetherValue.Generation(3L, 1L),

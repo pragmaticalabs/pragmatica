@@ -22,6 +22,7 @@ import org.pragmatica.aether.controller.ControllerConfig;
 import org.pragmatica.aether.controller.ScalingConfig;
 import org.pragmatica.aether.controller.ScalingEvent;
 import org.pragmatica.aether.controller.ScalingMetric;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -53,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// A ratchet is invisible in any single observation — the scaled-up write looks correct on its own,
 /// and so does every evaluation after it. It appears only across the sequence.
 class ControlLoopScaleDownFloorTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final Artifact SLICE = Artifact.artifact("org.example:scaled-slice:1.0.0").unwrap();
     private static final int WINDOW = 3;
@@ -192,7 +194,7 @@ class ControlLoopScaleDownFloorTest {
     /// Registers the slice the way a deploy does — a `SliceTargetValue` arriving at the production
     /// feeder, which is the only route by which the autoscaler learns a slice exists at all.
     private void deploy(int instances, int minInstances) {
-        observe(SliceTargetValue.sliceTargetValue(SLICE.version(), instances, minInstances));
+        observe(SliceTargetValue.sliceTargetValue(SLICE.version(), instances, minInstances, TARGET_OWNER));
     }
 
     /// Delivers a `SliceTargetValue` through `ControlLoop.onSliceTargetPut`, the notification every

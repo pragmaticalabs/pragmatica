@@ -16,6 +16,7 @@ import org.pragmatica.aether.controller.DecisionTreeController;
 import org.pragmatica.aether.controller.ScalingConfig;
 import org.pragmatica.aether.controller.ScalingMetric;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.worker.metrics.CommunityMetricsSnapshot;
@@ -33,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// Missing producers must not enter the scaling baseline as zero load.
 class ControlLoopCoverageRecoveryTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
     private static final NodeId OTHER = NodeId.nodeId("worker-2").unwrap();
@@ -52,7 +54,7 @@ class ControlLoopCoverageRecoveryTest {
         var ctx = buildContext(cluster, clock, controller);
         var otherPlacement = new AetherKey.SliceNodeKey(HOT, OTHER);
 
-        ctx.putBlueprint(HOT, AetherValue.SliceTargetValue.sliceTargetValue(HOT.version(), 2, 1));
+        ctx.putBlueprint(HOT, AetherValue.SliceTargetValue.sliceTargetValue(HOT.version(), 2, 1, TARGET_OWNER));
         ctx.recordSliceState(new AetherKey.SliceNodeKey(HOT, WORKER), SliceState.ACTIVE);
         ctx.recordSliceState(otherPlacement, SliceState.ACTIVE);
         for (int i = 1; i <= WINDOW; i++) {
@@ -85,7 +87,7 @@ class ControlLoopCoverageRecoveryTest {
         var clock = new java.util.concurrent.atomic.AtomicLong(1_000_000);
         var ctx = buildContext(cluster, clock);
 
-        ctx.putBlueprint(HOT, AetherValue.SliceTargetValue.sliceTargetValue(HOT.version(), 3, 1));
+        ctx.putBlueprint(HOT, AetherValue.SliceTargetValue.sliceTargetValue(HOT.version(), 3, 1, TARGET_OWNER));
         ctx.setTopology(List.of(SELF, WORKER, OTHER, NodeId.nodeId("n4").unwrap(), NodeId.nodeId("n5").unwrap()));
         ctx.recordSliceState(new AetherKey.SliceNodeKey(HOT, WORKER), SliceState.ACTIVE);
         ctx.recordSliceState(new AetherKey.SliceNodeKey(HOT, OTHER), SliceState.ACTIVE);

@@ -63,7 +63,7 @@ final class CanaryRollouts {
         seed(store, AppBlueprintKey.appBlueprintKey(OWNER), ownerBlueprint(V2));
         seed(store,
              SliceTargetKey.sliceTargetKey(BASE),
-             SliceTargetValue.sliceTargetValue(V1, 3, Option.some(OWNER)));
+             SliceTargetValue.sliceTargetValue(V1, 3, OWNER));
 
         return store;
     }

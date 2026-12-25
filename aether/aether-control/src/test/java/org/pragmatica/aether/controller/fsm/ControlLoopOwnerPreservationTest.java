@@ -79,7 +79,7 @@ class ControlLoopOwnerPreservationTest {
     /// `SliceTargetValue` carrying an owner, exactly as a blueprint deploy writes it. The feeder is
     /// the only writer of the context's blueprint map, so this is the sole route by which the
     /// autoscaler can learn an owner at all.
-    private void registerOwnedSliceViaRealFeeder(Option<BlueprintId> owner) {
+    private void registerOwnedSliceViaRealFeeder(BlueprintId owner) {
         var key = SliceTargetKey.sliceTargetKey(SLICE.base());
         var deployed = SliceTargetValue.sliceTargetValue(SLICE.version(),
                                                          2,
@@ -106,7 +106,7 @@ class ControlLoopOwnerPreservationTest {
     class ProducerPreservesOwner {
         @Test
         void applyScaling_ownedSlice_carriesOwnerOntoTheScaledValue() {
-            registerOwnedSliceViaRealFeeder(Option.some(OWNER));
+            registerOwnedSliceViaRealFeeder(OWNER);
 
             ctx.runEvaluationCycle();
 
@@ -115,30 +115,18 @@ class ControlLoopOwnerPreservationTest {
             assertThat(scaled.targetInstances()).as("the cycle must actually have scaled, or the owner assertion is vacuous")
                                                 .isEqualTo(4);
             assertThat(scaled.owningBlueprint()).as("#698: the autoscaler must not erase the slice's owner")
-                                                .isEqualTo(Option.some(OWNER));
+                                                .isEqualTo(OWNER);
         }
 
         /// The other fields `applyScaling` carries forward, pinned alongside the owner so a future
         /// rebuild of this value cannot drop one of them the way it dropped the owner.
         @Test
         void applyScaling_ownedSlice_carriesOperatorOverridesOntoTheScaledValue() {
-            registerOwnedSliceViaRealFeeder(Option.some(OWNER));
+            registerOwnedSliceViaRealFeeder(OWNER);
 
             ctx.runEvaluationCycle();
 
             assertThat(emittedTarget().maxInstances()).isEqualTo(Option.some(8));
-        }
-
-        /// Opposite polarity: a genuinely unowned slice must still come out unowned. Without this
-        /// the owner assertion above would also pass against an implementation that fabricated an
-        /// owner from somewhere, and `none()` must keep meaning "no owning blueprint".
-        @Test
-        void applyScaling_unownedSlice_leavesOwnerAbsent() {
-            registerOwnedSliceViaRealFeeder(Option.none());
-
-            ctx.runEvaluationCycle();
-
-            assertThat(emittedTarget().owningBlueprint()).isEqualTo(Option.none());
         }
     }
 

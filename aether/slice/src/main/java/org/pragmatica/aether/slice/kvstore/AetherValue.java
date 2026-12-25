@@ -245,7 +245,7 @@ public sealed interface AetherValue {
     record SliceTargetValue(Version currentVersion,
                             int targetInstances,
                             int minInstances,
-                            Option<BlueprintId> owningBlueprint,
+                            BlueprintId owningBlueprint,
                             String placement,
                             long updatedAt,
                             Option<Integer> maxInstances,
@@ -278,7 +278,7 @@ public sealed interface AetherValue {
         public SliceTargetValue(Version currentVersion,
                                 int targetInstances,
                                 int minInstances,
-                                Option<BlueprintId> owningBlueprint,
+                                BlueprintId owningBlueprint,
                                 String placement,
                                 long updatedAt) {
             this(currentVersion,
@@ -305,13 +305,8 @@ public sealed interface AetherValue {
         /// `ClusterDeploymentState.handleAppBlueprintChange` was a second (#983) and now rebuilds through
         /// [#withBlueprintDeclaration].
         ///
-        /// Production code outside the blueprint's own apply creates a target through [#ownedTarget]: a target that names no owner can be
-        /// changed and removed by no blueprint, and the overloads that accept a missing owner cannot tell.
-        public static SliceTargetValue ownedTarget(Version version, int instances, BlueprintId owner) {
-            return sliceTargetValue(version, instances, Option.some(owner));
-        }
-
-        public static SliceTargetValue sliceTargetValue(Version version, int instances, Option<BlueprintId> owner) {
+        /// Every overload takes the owner: a target without one could be changed and removed by no blueprint.
+        public static SliceTargetValue sliceTargetValue(Version version, int instances, BlueprintId owner) {
             return new SliceTargetValue(version,
                                         instances,
                                         defaultMinInstances(instances),
@@ -323,54 +318,15 @@ public sealed interface AetherValue {
                                         none());
         }
 
-        public static SliceTargetValue sliceTargetValue(Version version, int instances) {
-            return new SliceTargetValue(version,
-                                        instances,
-                                        defaultMinInstances(instances),
-                                        none(),
-                                        DEFAULT_PLACEMENT,
-                                        System.currentTimeMillis(),
-                                        none(),
-                                        none(),
-                                        none());
-        }
-
-        public static SliceTargetValue sliceTargetValue(Version version, int instances, int minInstances) {
-            return new SliceTargetValue(version,
-                                        instances,
-                                        minInstances,
-                                        none(),
-                                        DEFAULT_PLACEMENT,
-                                        System.currentTimeMillis(),
-                                        none(),
-                                        none(),
-                                        none());
-        }
-
         public static SliceTargetValue sliceTargetValue(Version version,
                                                         int instances,
                                                         int minInstances,
-                                                        Option<BlueprintId> owner) {
+                                                        BlueprintId owner) {
             return new SliceTargetValue(version,
                                         instances,
                                         minInstances,
                                         owner,
                                         DEFAULT_PLACEMENT,
-                                        System.currentTimeMillis(),
-                                        none(),
-                                        none(),
-                                        none());
-        }
-
-        public static SliceTargetValue sliceTargetValue(Version version,
-                                                        int instances,
-                                                        int minInstances,
-                                                        String placement) {
-            return new SliceTargetValue(version,
-                                        instances,
-                                        minInstances,
-                                        none(),
-                                        placement,
                                         System.currentTimeMillis(),
                                         none(),
                                         none(),
@@ -382,7 +338,7 @@ public sealed interface AetherValue {
         public static SliceTargetValue sliceTargetValue(Version version,
                                                         int instances,
                                                         int minInstances,
-                                                        Option<BlueprintId> owner,
+                                                        BlueprintId owner,
                                                         Option<Integer> maxInstances,
                                                         Option<Double> scaleUpThreshold,
                                                         Option<Double> scaleDownThreshold) {
@@ -450,7 +406,7 @@ public sealed interface AetherValue {
         /// no committed value and so does not come through here.
         public SliceTargetValue withBlueprintDeclaration(Version version,
                                                          int minimumInstances,
-                                                         Option<BlueprintId> owner,
+                                                         BlueprintId owner,
                                                          Option<Integer> maxInstancesOverride,
                                                          Option<Double> scaleUpOverride,
                                                          Option<Double> scaleDownOverride) {
@@ -496,7 +452,7 @@ public sealed interface AetherValue {
             return new SliceTargetValue(currentVersion,
                                         targetInstances,
                                         minInstances,
-                                        Option.some(owner),
+                                        owner,
                                         placement,
                                         System.currentTimeMillis(),
                                         maxInstances,

@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 
@@ -109,7 +110,7 @@ public sealed interface Orphans {
     /// again since the scan.
     private static List<KVCommand.ReadWitness<AetherKey>> ownerAbsent(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
-                        .flatMap(target -> target.owningBlueprint())
+                        .map(SliceTargetValue::owningBlueprint)
                         .map(owner -> Blueprints.ownerWitness(m, owner))
                         .stream()
                         .toList();
@@ -124,11 +125,10 @@ public sealed interface Orphans {
 
     /// The target names an owner that the mirror does not hold, and nothing else holds the base: no published blueprint claims it (as a
     /// different-id restore re-owning the kept slices does, G2 6.5), no put of it is in flight, and no rolling update names it. A version that
-    /// is only published does not hold it, whatever it declares: publishing alone runs nothing. A target with no owner at all was set by an
-    /// operator and is not an orphan.
+    /// is only published does not hold it, whatever it declares: publishing alone runs nothing.
     private static boolean isOrphanTarget(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
-                        .flatMap(target -> target.owningBlueprint())
+                        .map(SliceTargetValue::owningBlueprint)
                         .map(owner -> !m.blueprints.containsKey(owner))
                         .or(false)
                && Blueprints.claimant(m, base).isEmpty()

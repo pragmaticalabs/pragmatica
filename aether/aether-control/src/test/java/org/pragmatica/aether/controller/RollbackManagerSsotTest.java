@@ -13,6 +13,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RollbackConfig;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -42,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Verifies RollbackManager queries `LeaderManager.isLeader()` directly — leader transitions are
 /// reflected on the next operation without any explicit dispatch into the manager.
 class RollbackManagerSsotTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
 
     private RollbackConfig config;
@@ -102,7 +104,7 @@ class RollbackManagerSsotTest {
     private void simulateSliceTargetChange(Artifact artifact) {
         var key = SliceTargetKey.sliceTargetKey(artifact.base());
         var replaced = kvStore.getTyped(key, SliceTargetValue.class);
-        var value = SliceTargetValue.sliceTargetValue(artifact.version(), 1);
+        var value = SliceTargetValue.sliceTargetValue(artifact.version(), 1, TARGET_OWNER);
         var put = new KVCommand.Put<SliceTargetKey, SliceTargetValue>(key, value);
 
         kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Put<AetherKey, AetherValue>(key, value))));

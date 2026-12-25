@@ -52,6 +52,7 @@ import org.pragmatica.aether.node.NodeReplacementWiring.DrainOutcome;
 import org.pragmatica.aether.node.assembly.RouteJudgingPort;
 import org.pragmatica.aether.node.assembly.ScriptedFencedDrain;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -93,6 +94,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// with the default row (a failed submit); nothing is reported initiated, and the audit says "not queued". TB8r: a refused
 /// replacement drain is `DrainOutcome.pending(cause)` and never `admitted`.
 class NodeLifecycleRoutesFencedDrainTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Version V1 = Version.version("1.0.0").unwrap();
     private static final String SLICE_A = "org.example:a:1.0.0";
     private static final String AUDIT_LOGGER = "org.pragmatica.aether.audit";
@@ -692,7 +694,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         var artifact = ArtifactBase.artifactBase("org.example:" + name).unwrap().withVersion(V1);
 
         apply(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
-                                  SliceTargetValue.sliceTargetValue(V1, instances, minAvailable, Option.none())));
+                                  SliceTargetValue.sliceTargetValue(V1, instances, minAvailable, TARGET_OWNER)));
 
         return artifact;
     }

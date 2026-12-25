@@ -43,7 +43,7 @@ public final class RolloutFixture {
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                                                  AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(running.base()),
-                                                                                                 SliceTargetValue.sliceTargetValue(running.version(), 1, Option.some(blueprint.id())))));
+                                                                                                 SliceTargetValue.sliceTargetValue(running.version(), 1, blueprint.id()))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
         var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store, timeSpan(15).minutes());
 

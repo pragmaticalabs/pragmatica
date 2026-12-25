@@ -316,7 +316,7 @@ class BlueprintApplyRecordTest {
 
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior))));
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()),
-                                                                    SliceTargetValue.ownedTarget(Artifact.artifact("org.example:app-slice:0.9.0").unwrap().version(), 2, PRIOR_ID)))));
+                                                                    SliceTargetValue.sliceTargetValue(Artifact.artifact("org.example:app-slice:0.9.0").unwrap().version(), 2, PRIOR_ID)))));
 
         BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await().onFailure(cause -> assertThat(cause.message()).isNull());
 

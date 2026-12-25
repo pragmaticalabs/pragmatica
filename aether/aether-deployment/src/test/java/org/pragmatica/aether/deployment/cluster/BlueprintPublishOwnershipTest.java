@@ -220,82 +220,47 @@ class BlueprintPublishOwnershipTest {
         }
     }
 
-    /// A committed target that names no blueprint is held by the first application, in publish order, whose published blueprint declares the
-    /// slice, so a publish of another application is refused before anything is stored.
+    /// The application that the committed target names holds the slice, so a publish of another application is refused before anything is stored.
     @Nested
-    class SliceTargetWithoutOwner {
-        /// Red when: a publish takes over a slice that another application declared first.
+    class SliceTargetOwnedByAnApplication {
+        /// Red when: a publish takes over a slice that another application owns.
         @Test
-        void publishDsl_isRefusedAndStoresNothing_whenAnotherApplicationDeclaredTheSliceFirst() {
-            seedSliceTarget(Option.none());
-            seedBlueprint(OTHER_OWNER, false, 1L);
+        void publishDsl_isRefusedAndStoresNothing_whenAnotherApplicationOwnsTheSlice() {
+            seedSliceTarget(OTHER_OWNER);
+            seedBlueprint(OTHER_OWNER);
 
             assertRefusedAndNothingStored(publishDsl(OWNER_COORDS));
         }
 
-        /// Red when: the publish of a packaged blueprint takes over a slice that another application declared first.
+        /// Red when: the publish of a packaged blueprint takes over a slice that another application owns.
         @Test
-        void publishFromArtifact_isRefusedAndStoresNothing_whenAnotherApplicationDeclaredTheSliceFirst() {
-            seedSliceTarget(Option.none());
-            seedBlueprint(OTHER_OWNER, false, 1L);
+        void publishFromArtifact_isRefusedAndStoresNothing_whenAnotherApplicationOwnsTheSlice() {
+            seedSliceTarget(OTHER_OWNER);
+            seedBlueprint(OTHER_OWNER);
 
             assertRefusedAndNothingStored(publish(OWNER_COORDS, withoutMigrations(OWNER_COORDS)));
         }
 
-        /// Red when: the later application holds the slice, or the first one may not publish its own next version.
-        @Test
-        void publishDsl_isAccepted_forTheNextVersionOfTheApplicationThatDeclaredTheSliceFirst() {
-            seedSliceTarget(Option.none());
-            seedBlueprint(OWNER, false, 1L);
-            seedBlueprint(OTHER_OWNER, false, 2L);
-
-            publishDsl(OWNER_UPGRADE_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
-        }
-
-        /// Red when: a version published again no longer counts with the record it replaced while its apply is open. The replaced record of
-        /// the other application declared the slice before the blueprint of this one was published.
-        @Test
-        void publishDsl_isRefused_whenTheReplacedRecordOfAnOpenApplyDeclaredTheSliceFirst() {
-            seedSliceTarget(Option.none());
-            seedBlueprint(OWNER, false, 2L);
-            seedBlueprint(OTHER_OWNER, false, 3L);
-            store.processCommand(new KVCommand.Put<>(new AetherKey.DeploymentApplyKey(OTHER_OWNER),
-                                                     new AetherValue.DeploymentApplyValue("attempt",
-                                                                                          Option.some(declaring(OTHER_OWNER, false, 1L)),
-                                                                                          1L)));
-
-            assertRefusedAndNothingStored(publishDsl(OWNER_COORDS));
-        }
-
-        /// Red when: a blueprint that was only registered, so deploys nothing, holds the slice.
-        @Test
-        void publishDsl_isAccepted_whenNoPublishedBlueprintDeclaresTheSlice() {
-            seedSliceTarget(Option.none());
-            seedBlueprint(OTHER_OWNER, true, 1L);
-
-            publishDsl(OWNER_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
-        }
-
         @Test
         void publishDsl_isAccepted_whenTheTargetNamesAnotherVersionOfTheBlueprint() {
-            seedSliceTarget(Option.some(OWNER));
+            seedSliceTarget(OWNER);
 
             publishDsl(OWNER_UPGRADE_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
         }
 
-        private void seedSliceTarget(Option<BlueprintId> owner) {
+        private void seedSliceTarget(BlueprintId owner) {
             store.processCommand(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(SLICE.base()),
                                                      SliceTargetValue.sliceTargetValue(SLICE.version(), 3, owner)));
         }
 
-        private void seedBlueprint(BlueprintId id, boolean registerOnly, long publishedAt) {
-            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id), declaring(id, registerOnly, publishedAt)));
+        private void seedBlueprint(BlueprintId id) {
+            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id), declaring(id)));
         }
 
-        private static AppBlueprintValue declaring(BlueprintId id, boolean registerOnly, long publishedAt) {
+        private static AppBlueprintValue declaring(BlueprintId id) {
             var slices = List.of(ResolvedSlice.resolvedSlice(SLICE, 3, false).unwrap());
 
-            return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, slices), registerOnly, publishedAt);
+            return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, slices), 1L);
         }
 
         private void assertRefusedAndNothingStored(Result<PublishedBlueprint> published) {
@@ -1568,7 +1533,7 @@ class BlueprintPublishOwnershipTest {
 
         private void seedOwnedSliceTarget(Artifact slice) {
             store.processCommand(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(slice.base()),
-                                                     SliceTargetValue.sliceTargetValue(slice.version(), 1, Option.some(STREAM_APP))));
+                                                     SliceTargetValue.sliceTargetValue(slice.version(), 1, STREAM_APP)));
         }
 
         private Repository streamAppRepository() {

@@ -207,6 +207,10 @@ final class FsmHarness {
     /// `LeaderTransaction` for a `LeaderAuthorized` one. Notifications are delivered to the FSM like any other.
     @SuppressWarnings({"unchecked", "rawtypes"})
     void seed(AetherKey key, AetherValue value) {
+        if (value instanceof AetherValue.SliceTargetValue target && target.owningBlueprint().equals(Fixtures.TARGET_OWNER)) {
+            registerTargetOwner();
+        }
+
         if (key instanceof AetherKey.DirectiveReceiptKey) {
             plantEffect(new KVCommand.Put<AetherKey, AetherValue>(key, value));
         } else if (value instanceof LeaderAuthorized) {
@@ -253,6 +257,16 @@ final class FsmHarness {
         var revision = raw.committedRevision();
 
         raw.applyEffects(new ReplicaEntry(IncarnationTag.NONE, revision, revision, "plant", List.of(effect)));
+    }
+
+    /// The target of an owner that is not published is removed as an orphan.
+    void registerTargetOwner() {
+        var key = new AetherKey.AppBlueprintKey(Fixtures.TARGET_OWNER);
+
+        if (store.get(key).isEmpty()) {
+            applyCommand(new KVCommand.Put<AetherKey, AetherValue>(key,
+                                                                   Fixtures.blueprint(Fixtures.TARGET_OWNER.asString(), true, "owner")));
+        }
     }
 
     /// Seed without telling the FSM (state that already existed before it was activated).

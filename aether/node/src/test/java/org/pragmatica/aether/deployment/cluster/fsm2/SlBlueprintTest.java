@@ -152,7 +152,7 @@ class SlBlueprintTest {
             h.activate();
             publish(h, blueprint(APP, false, ATTEMPT, declared), Option.none());
 
-            var scaled = new SliceTargetValue(ORDERS.version(), count, 2, Option.some(blueprintId(APP)), "WORKERS_PREFERRED",
+            var scaled = new SliceTargetValue(ORDERS.version(), count, 2, blueprintId(APP), "WORKERS_PREFERRED",
                                               h.wallMs, Option.some(4), Option.none(), Option.none());
 
             h.seed(new SliceTargetKey(ORDERS.base()), scaled);

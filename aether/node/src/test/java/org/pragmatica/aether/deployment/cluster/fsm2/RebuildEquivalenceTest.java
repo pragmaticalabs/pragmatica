@@ -1454,7 +1454,7 @@ class RebuildEquivalenceTest {
 
         overtake(h, old, takeover, ORDERS);
         assertOvertakenApplyEnded(h);
-        assertTarget(h, ORDERS_V2, 1, Option.some(app("2.0.0")));
+        assertTarget(h, ORDERS_V2, 1, app("2.0.0"));
     }
 
     /// 0.9.0 is deleted with its outcome after 1.0.0 replaced it, and 2.0.0 overtakes 1.0.0.
@@ -1483,7 +1483,7 @@ class RebuildEquivalenceTest {
 
         passDeadline(h, SLICES);
         assertOvertakenApplyEnded(h);
-        assertTarget(h, ORDERS_V2, 1, Option.some(app("2.0.0")));
+        assertTarget(h, ORDERS_V2, 1, app("2.0.0"));
     }
 
     /// The rollback commits and the leader is lost before it writes anything else: the targets of the restored version, with the count the
@@ -1498,10 +1498,10 @@ class RebuildEquivalenceTest {
         play(h, SETTLED);
         publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS, BILLING);
         playWhileOrdersV1DoesNotStart(h);
-        assertTarget(h, ORDERS, 2, Option.some(app("1.0.0")));
+        assertTarget(h, ORDERS, 2, app("1.0.0"));
         rollBackAndLoseTheLeader(h);
-        assertTarget(h, ORDERS_OLD, 2, Option.some(app("0.9.0")));
-        assertTarget(h, BILLING, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 2, app("0.9.0"));
+        assertTarget(h, BILLING, 1, app("0.9.0"));
     }
 
     /// The same, where 1.0.0 was published again under its own id: the first content comes back.
@@ -1513,9 +1513,9 @@ class RebuildEquivalenceTest {
         play(h, SETTLED);
         publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
         playWhileOrdersV1DoesNotStart(h);
-        assertTarget(h, ORDERS, 1, Option.some(app("1.0.0")));
+        assertTarget(h, ORDERS, 1, app("1.0.0"));
         rollBackAndLoseTheLeader(h);
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("1.0.0")));
+        assertTarget(h, ORDERS_OLD, 1, app("1.0.0"));
     }
 
     /// 2.0.0 overtook 1.0.0 and is deleted while the rollback that left its slice alone is in flight: that rollback is refused, and the next one
@@ -1547,7 +1547,7 @@ class RebuildEquivalenceTest {
         h.applyHeld(rollback);
         h.drain();
         rollBackAndLoseTheLeader(h);
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
     }
 
     /// A scale moves the target while the first rollback is in flight and again while the second is: each is refused and decided again at once from
@@ -1566,7 +1566,7 @@ class RebuildEquivalenceTest {
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
         assertThat(outcomeOf(h, "1.0.0").failingSlices()).isEqualTo(List.of(ORDERS.asString()));
-        assertTarget(h, ORDERS_OLD, 3, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 3, app("0.9.0"));
     }
 
     /// BILLING, which 0.9.0 declares and 1.0.0 does not, was free when the rollback was drafted. Another blueprint takes it before the rollback
@@ -1577,12 +1577,12 @@ class RebuildEquivalenceTest {
     void rollback_anotherBlueprintTookTheFreeSlice_leavesItAndReports(boolean slowClock) {
         var h = rolledBackAfterTheFreeSliceWasTaken(slowClock);
 
-        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertTarget(h, BILLING, 1, OTHER);
         assertThat(h.warns("rollback-slice-taken")).hasSize(1)
                   .allSatisfy(warn -> assertThat(warn.subject()).isEqualTo(BILLING.base().asString()))
                   .allSatisfy(warn -> assertThat(warn.message()).contains(OTHER.asString()));
         play(h, LONG_ENOUGH);
-        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertTarget(h, BILLING, 1, OTHER);
     }
 
     /// The same, for the rest of the restored version: it runs, and the leader knows it.
@@ -1592,11 +1592,11 @@ class RebuildEquivalenceTest {
         var h = rolledBackAfterTheFreeSliceWasTaken(slowClock);
 
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
         assertThat(h.model().blueprints.containsKey(app("0.9.0"))).as("the leader knows the restored version").isTrue();
         assertThat(h.warns("blueprint-rejected")).isEmpty();
         play(h, LONG_ENOUGH);
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
     }
 
     /// The other blueprint is deleted while the rollback that left it the slice is in flight: that rollback is refused, and the next one puts the
@@ -1614,7 +1614,7 @@ class RebuildEquivalenceTest {
         settleRefused(h, refusedHeld(h, rollback));
         changeLeader(h, Order.SORTED);
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertTarget(h, BILLING, 1, Option.some(app("0.9.0")));
+        assertTarget(h, BILLING, 1, app("0.9.0"));
     }
 
     /// 1.0.0 is published again while the rollback of its failed attempt is in flight: the refused rollback does not turn on the new attempt.
@@ -1632,7 +1632,7 @@ class RebuildEquivalenceTest {
         assertThat(h.held.values()).as("no rollback of the new attempt").isEmpty();
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
         assertThat(outcomeOf(h, "1.0.0").attemptId()).isEqualTo("a2");
-        assertTarget(h, ORDERS_V3, 1, Option.some(app("1.0.0")));
+        assertTarget(h, ORDERS_V3, 1, app("1.0.0"));
     }
 
     /// #4395: 0.9.0 is published again while the rollback of 1.0.0 to its old value is in flight: the row keeps the newer publish.
@@ -1645,7 +1645,7 @@ class RebuildEquivalenceTest {
         assertThat(h.store.get(new AppBlueprintKey(app("1.0.0"))).isPresent()).as("1.0.0 is published").isFalse();
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
                   .isFalse();
-        assertTarget(h, ORDERS_V3, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_V3, 1, app("0.9.0"));
         assertThat(versionOf(h, BILLING)).as("a slice only the older publish of 0.9.0 declared")
                   .isEqualTo(Option.none());
     }
@@ -1681,7 +1681,7 @@ class RebuildEquivalenceTest {
         play(h, SETTLED, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId())).isEqualTo(Option.some("a0"));
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
     }
 
     /// #4395: the second publish of 0.9.0 was itself rolled back before 1.0.0 is: its row is the old publish under another attempt, so the
@@ -1703,7 +1703,7 @@ class RebuildEquivalenceTest {
         h.drain();
         passDeadline(h, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
     }
 
     /// The leader is lost after its rollback was refused and before it decides again: the new leader rolls back for the mark of the failure, long
@@ -1718,46 +1718,30 @@ class RebuildEquivalenceTest {
         play(h, 2, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
-        assertTarget(h, ORDERS_OLD, 2, Option.some(app("0.9.0")));
+        assertTarget(h, ORDERS_OLD, 2, app("0.9.0"));
     }
 
-    /// C-4395-OWNER am6: a target without an owner that runs the failed version gets the version back and no owner; the operator is told.
+    /// The restored version declares the slice, so it owns the target that the rollback creates in place of a removed one.
     @Test
-    void rollback_ownerlessTargetRunsTheFailedVersion_setsTheVersionBackAndWarns() {
-        var h = failingOverOwnerless(ORDERS.version());
+    void rollback_targetRemovedMeanwhile_isCreatedOwnedByTheRestoredVersion() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
 
-        assertTarget(h, ORDERS_OLD, 1, Option.none());
-        assertThat(h.warns("rollback-ownerless-target")).anyMatch(warn -> warn.message()
-                                                                              .contains("org.example:orders back from version 1.0.0 to 0.9.0"));
-    }
-
-    /// C-4395-OWNER am6: a target without an owner that runs a version the rolled-back blueprint does not declare stays as it is.
-    @Test
-    void rollback_ownerlessTargetRunsAnotherVersion_leavesIt() {
-        var h = failingOverOwnerless(ORDERS_V3.version());
-
-        assertTarget(h, ORDERS_V3, 1, Option.none());
-        assertThat(h.warns("rollback-ownerless-target")).isEmpty();
-    }
-
-    /// A target without an owner that was removed is an absent target like any other: the restored version declares the slice, so it owns the new one.
-    @Test
-    void rollback_ownerlessTargetRemoved_isCreatedOwnedByTheRestoredVersion() {
-        var h = overOwnerless(ORDERS.version());
-
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
         h.seedRemove(new SliceTargetKey(ORDERS.base()));
         passDeadline(h, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
-        assertThat(h.warns("rollback-ownerless-target")).isEmpty();
+        assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
     }
 
-    /// C-4395-OWNER am8: OTHER declares BILLING and its target has no owner. 1.0.0 declares BILLING too and fails: the target stays. `held`: no put
+    /// OTHER owns the target of BILLING. 1.0.0 declares BILLING too and fails: the target stays. `held`: no put
     /// of 1.0.0 commits before its deadline. The leader changes, because only a new leader indexes a refused blueprint and ends its apply.
     @ParameterizedTest
     @CsvSource({"true,true", "true,false", "false,true", "false,false"})
-    void failedApply_ownerlessTargetAnotherBlueprintDeclares_keepsTheTarget(boolean withPrevious, boolean held) {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void failedApply_targetOfAnotherBlueprint_keepsTheTarget(boolean withPrevious, boolean held) {
+        var h = otherRunsBilling();
         var previous = withPrevious
                        ? Option.some(publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD))
                        : Option.<AppBlueprintValue>none();
@@ -1774,17 +1758,17 @@ class RebuildEquivalenceTest {
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 has ended")
                   .isFalse();
         assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: OTHER is published").isTrue();
-        assertThat(versionOf(h, BILLING)).as("the target OTHER declares").isEqualTo(Option.some(BILLING.version()));
+        assertThat(versionOf(h, BILLING)).as("the target OTHER owns").isEqualTo(Option.some(BILLING.version()));
     }
 
-    /// C-4395-OWNER am8: the refusal names the slice and the blueprint that declares it.
+    /// The refusal names the slice and the blueprint that owns it.
     @Test
-    void publish_ownerlessTargetAnotherBlueprintDeclares_isRefused() {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void publish_sliceOfAnotherBlueprint_isRefused() {
+        var h = otherRunsBilling();
         var published = publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
 
         play(h, 1, othersThanOrdersV1());
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
         assertThat(h.warns("blueprint-rejected")).singleElement()
                   .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
                                                                          OTHER.asString()));
@@ -1793,79 +1777,58 @@ class RebuildEquivalenceTest {
     }
 
     @Test
-    void publish_ownerlessTargetNobodyElseDeclares_takesIt() {
-        var h = otherIsGoneFromAnOwnerlessTarget();
-
-        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
-        play(h, 1, othersThanOrdersV1());
-        assertThat(h.warns("blueprint-rejected")).isEmpty();
-        assertTarget(h, BILLING, 1, Option.some(app("1.0.0")));
-    }
-
-    @Test
-    void publish_ownerlessTargetOnlyARegistrationDeclares_takesIt() {
-        var h = otherIsGoneFromAnOwnerlessTarget();
-
-        publish(h, publishedNow(h, blueprint(OTHER_NEXT.asString(), true, "o2", slice(BILLING, 1, 1, Set.of()))));
-        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
-        play(h, 1, othersThanOrdersV1());
-        assertThat(h.warns("blueprint-rejected")).isEmpty();
-        assertTarget(h, BILLING, 1, Option.some(app("1.0.0")));
-    }
-
-    @Test
-    void publish_nextVersionOfTheApplicationThatDeclaresTheOwnerlessTarget_takesIt() {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void publish_nextVersionOfTheOwningApplication_takesTheTarget() {
+        var h = otherRunsBilling();
 
         publishOtherNext(h);
         assertThat(h.warns("blueprint-rejected")).isEmpty();
-        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+        assertTarget(h, BILLING_NEXT, 1, OTHER_NEXT);
     }
 
-    /// A new leader indexes the refused 1.0.0 like any other blueprint. OTHER declared BILLING first, so 1.0.0 holds nothing against it.
+    /// A new leader indexes the refused 1.0.0 like any other blueprint. OTHER owns BILLING, so 1.0.0 holds nothing against it.
     @Test
     void publish_nextVersionAfterALeaderChange_isNotRefusedForTheRefusedBlueprint() {
-        var h = otherRunsOnAnOwnerlessTarget();
+        var h = otherRunsBilling();
 
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
         changeLeader(h, Order.SORTED);
         h.clearLog();
         publishOtherNext(h);
         assertThat(h.warns("blueprint-rejected")).isEmpty();
-        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+        assertTarget(h, BILLING_NEXT, 1, OTHER_NEXT);
     }
 
-    /// C-4395-OWNER am9: the place of OTHER is that of its first version, so its next version is held by nobody, also when a new leader judges it.
+    /// The target names OTHER, so the next version of the same application takes it, also when a new leader judges it.
     @Test
-    void publish_nextVersionOfTheFirstDeclarerJudgedByANewLeader_takesTheOwnerlessTarget() {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void publish_nextVersionOfTheOwnerJudgedByANewLeader_takesTheTarget() {
+        var h = otherRunsBilling();
 
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
         holding(h, SubmitKind.TARGETS, held -> publishOther(held, OTHER_NEXT, "o2", Option.none(), BILLING_NEXT));
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
         changeLeader(h, Order.SORTED);
         play(h, 1, othersThanOrdersV1());
-        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+        assertTarget(h, BILLING_NEXT, 1, OTHER_NEXT);
     }
 
-    /// C-4395-OWNER am9: the same version published again replaces its record; what it replaced is in its open apply, and that keeps the place.
+    /// The same version published again replaces its record, and the target still names it.
     @Test
-    void publish_firstDeclarerPublishesItsVersionAgainJudgedByANewLeader_takesTheOwnerlessTarget() {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void publish_ownerPublishesItsVersionAgainJudgedByANewLeader_takesTheTarget() {
+        var h = otherRunsBilling();
         var first = h.store.get(new AppBlueprintKey(OTHER)).map(AppBlueprintValue.class::cast);
 
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
         holding(h, SubmitKind.TARGETS, held -> publishOther(held, OTHER, "o2", first, BILLING_NEXT));
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
         changeLeader(h, Order.SORTED);
         play(h, 1, othersThanOrdersV1());
-        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER));
+        assertTarget(h, BILLING_NEXT, 1, OTHER);
     }
 
-    /// C-4395-OWNER am9: 1.0.0 was refused for OTHER, and so is the version after it.
+    /// 1.0.0 was refused for OTHER, and so is the version after it.
     @Test
-    void publish_nextVersionOfTheSecondDeclarer_isRefusedByName() {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void publish_nextVersionOfARefusedApplication_isRefusedByName() {
+        var h = otherRunsBilling();
 
         publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
         changeLeader(h, Order.SORTED);
@@ -1873,49 +1836,13 @@ class RebuildEquivalenceTest {
         publishNext(h, "1.1.0", "a2", Option.none(), BILLING_NEXT);
         play(h, 1, othersThanOrdersV1());
         assertRefusedForOther(h);
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
     }
 
-    /// C-4395-OWNER am9: the last version of OTHER does not declare BILLING, so OTHER holds it no longer, although its first version is still stored.
+    /// The target of BILLING still names OTHER, so 1.0.0 stays refused when a new leader judges it again.
     @Test
-    void publish_nextVersionOfTheSecondDeclarerAfterTheFirstDroppedTheSlice_takesTheOwnerlessTarget() {
-        var h = otherRunsOnAnOwnerlessTarget();
-
-        publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
-        publishOther(h, OTHER_NEXT, "o2", Option.none(), ORDERS_V2);
-        assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: the first version of OTHER is stored").isTrue();
-        assertTarget(h, BILLING, 1, Option.none());
-        h.clearLog();
-        publishNext(h, "1.1.0", "a2", Option.none(), BILLING_NEXT);
-        play(h, 1, othersThanOrdersV1());
-        assertThat(h.warns("blueprint-rejected")).isEmpty();
-        assertTarget(h, BILLING_NEXT, 1, Option.some(app("1.1.0")));
-    }
-
-    /// C-4395-OWNER am9: 0.9.0 declared BILLING and 1.0.0 dropped it, so 2.0.0 declares it newly and does not get the place of 0.9.0 back.
-    @Test
-    void publish_applicationDeclaresTheOwnerlessTargetAgainAfterDroppingIt_isRefused() {
-        var h = world();
-
-        publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
-        play(h, SETTLED);
-        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS_V2);
-        play(h, SETTLED);
-        disown(h, BILLING);
-        publishOther(h, OTHER, "o1", Option.none(), BILLING);
-        assertTarget(h, BILLING, 1, Option.some(OTHER));
-        disown(h, BILLING);
-        h.clearLog();
-        publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V3, BILLING_NEXT);
-        play(h, 1, othersThanOrdersV1());
-        assertRefusedForOther(h);
-        assertTarget(h, BILLING, 1, Option.none());
-    }
-
-    /// C-4395-OWNER am9: OTHER dropped BILLING after 1.0.0 was published, so 1.0.0 stays refused when a new leader judges it again.
-    @Test
-    void redrive_refusedBlueprintAfterTheFirstDeclarerDroppedTheSlice_staysRefused() {
-        var h = otherRunsOnAnOwnerlessTarget();
+    void redrive_refusedBlueprintAfterTheOwnerPublishedAVersionWithoutTheSlice_staysRefused() {
+        var h = otherRunsBilling();
 
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
         publishOther(h, OTHER_NEXT, "o2", Option.none(), UNSHARED);
@@ -1923,26 +1850,26 @@ class RebuildEquivalenceTest {
         assertRefusedApplyFailed(h);
         assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0").isEqualTo(Option.none());
         play(h, SETTLED, List.of(ORDERS, BILLING, UNSHARED));
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
     }
 
-    /// C-4395-OWNER am9: 1.0.0 declares BILLING newly while OTHER holds it. The clock of its node is behind the clock that stamped OTHER.
+    /// 1.0.0 declares BILLING newly while OTHER holds it. The clock of its node is behind the clock that stamped OTHER.
     @Test
     void publish_newlyDeclaringApplicationWithASlowClock_isRefusedByName() {
-        var h = otherRunsOnAnOwnerlessTarget();
+        var h = otherRunsBilling();
         var newcomer = blueprint("org.example:app:1.0.0", false, "a1", slice(BILLING_NEXT, 1, 1, Set.of()));
 
         publish(h, AppBlueprintValue.appBlueprintValue(newcomer.blueprint(), false, newcomer.attemptId(), newcomer.declaredRoutes(), 1L));
         play(h, 1, othersThanOrdersV1());
         assertRefusedForOther(h);
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
     }
 
     /// The clock that stamped OTHER is an hour ahead of the node that publishes 1.0.0. The service refuses by the rule of the engine and stores
     /// nothing, so a new leader finds no record it could judge otherwise.
     @Test
     void publish_refusedByAnOwnerStampedAheadOfTheClock_staysRefusedByANewLeader(@TempDir Path dir) throws IOException {
-        var h = otherRunsOnAnOwnerlessTarget(world(), System.currentTimeMillis() + ONE_HOUR_MS);
+        var h = otherRunsBilling(world(), System.currentTimeMillis() + ONE_HOUR_MS);
 
         publishThroughTheService(h, sliceJar(dir)).onSuccess(_ -> Assertions.fail("the service admitted a slice that OTHER holds"))
                                 .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnershipConflict(app("1.0.0"),
@@ -1952,7 +1879,7 @@ class RebuildEquivalenceTest {
         changeLeader(h, Order.SORTED);
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0")))).as("no apply is open").isEqualTo(Option.none());
         play(h, SETTLED, List.of(BILLING, BILLING_NEXT));
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
     }
 
     private static Result<PublishedBlueprint> publishThroughTheService(FsmHarness h, Path jar) {
@@ -2100,7 +2027,7 @@ class RebuildEquivalenceTest {
                                                       other.declaredRoutes(),
                                                       1L)
                 : publishedNow(h, other));
-        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertTarget(h, BILLING, 1, OTHER);
         assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback expected no target of BILLING")
                   .isInstanceOf(Settlement.Refused.class);
         settleRefused(h, rollback);
@@ -2174,64 +2101,20 @@ class RebuildEquivalenceTest {
         h.settleHeld(rollback, h.refused(rollback));
     }
 
-    private static FsmHarness failingOverOwnerless(Version running) {
-        var h = overOwnerless(running);
-
-        rollBackHoldingTargets(h);
-        play(h, LONG_ENOUGH, othersThanOrdersV1());
-
-        return h;
-    }
-
-    /// 1.0.0 is open over 0.9.0 and its target has lost its owner; it runs `running`.
-    private static FsmHarness overOwnerless(Version running) {
-        var h = world();
-        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
-
-        play(h, SETTLED);
-        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
-        playWhileOrdersV1DoesNotStart(h);
-        var target = targetOf(h, ORDERS);
-
-        h.seed(new SliceTargetKey(ORDERS.base()),
-               new SliceTargetValue(running,
-                                    target.targetInstances(),
-                                    target.minInstances(),
-                                    Option.none(),
-                                    target.placement(),
-                                    target.updatedAt(),
-                                    target.maxInstances(),
-                                    target.scaleUpThreshold(),
-                                    target.scaleDownThreshold()));
-
-        return h;
-    }
-
-    /// OTHER runs BILLING and its apply has ended; the target has lost its owner.
-    private static FsmHarness otherRunsOnAnOwnerlessTarget() {
+    /// OTHER runs BILLING, owns its target, and its apply has ended.
+    private static FsmHarness otherRunsBilling() {
         var h = world();
 
-        return otherRunsOnAnOwnerlessTarget(h, ++h.wallMs);
+        return otherRunsBilling(h, ++h.wallMs);
     }
 
-    private static FsmHarness otherRunsOnAnOwnerlessTarget(FsmHarness h, long publishedAt) {
+    private static FsmHarness otherRunsBilling(FsmHarness h, long publishedAt) {
         var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
 
         publish(h, AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), publishedAt));
         play(h, SETTLED);
         assertThat(h.store.get(new DeploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
-        disown(h, BILLING);
-        assertTarget(h, BILLING, 1, Option.none());
-
-        return h;
-    }
-
-    private static FsmHarness otherIsGoneFromAnOwnerlessTarget() {
-        var h = otherRunsOnAnOwnerlessTarget();
-
-        h.seedRemove(new AppBlueprintKey(OTHER));
-        h.drain();
-        assertTarget(h, BILLING, 1, Option.none());
+        assertTarget(h, BILLING, 1, OTHER);
 
         return h;
     }
@@ -2247,22 +2130,6 @@ class RebuildEquivalenceTest {
                                      Artifact artifact) {
         publish(h, publishedNow(h, blueprint(id.asString(), false, attempt, slice(artifact, 1, 1, Set.of()))), previous);
         play(h, 1, othersThanOrdersV1());
-    }
-
-    private static void disown(FsmHarness h, Artifact artifact) {
-        var target = targetOf(h, artifact);
-
-        h.seed(new SliceTargetKey(artifact.base()),
-               new SliceTargetValue(target.currentVersion(),
-                                    target.targetInstances(),
-                                    target.minInstances(),
-                                    Option.none(),
-                                    target.placement(),
-                                    target.updatedAt(),
-                                    target.maxInstances(),
-                                    target.scaleUpThreshold(),
-                                    target.scaleDownThreshold()));
-        h.drain();
     }
 
     /// The deadline of 1.0.0 passes and no target batch commits after the rollback; then a new leader takes over.
@@ -2291,7 +2158,7 @@ class RebuildEquivalenceTest {
                      .toList();
     }
 
-    private static void assertTarget(FsmHarness h, Artifact artifact, int instances, Option<BlueprintId> owner) {
+    private static void assertTarget(FsmHarness h, Artifact artifact, int instances, BlueprintId owner) {
         assertThat(versionOf(h, artifact)).as("the version of %s",
                                               artifact.base())
                   .isEqualTo(Option.some(artifact.version()));

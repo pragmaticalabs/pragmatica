@@ -760,7 +760,7 @@ class DeploymentRecordFenceTest {
 
     /// A rollout changes only a target that names a version of its blueprint.
     private void commitTarget(ArtifactBase base, Version version, String owner) {
-        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3, Option.some(BlueprintId.blueprintId(owner).unwrap())));
+        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3, BlueprintId.blueprintId(owner).unwrap()));
     }
 
     private void resizeTarget(int instances) {

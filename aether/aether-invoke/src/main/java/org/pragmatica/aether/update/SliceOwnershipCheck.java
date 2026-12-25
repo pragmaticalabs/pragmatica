@@ -29,48 +29,34 @@ import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflic
 /// The answer holds for the targets and the blueprints it was given. A caller that writes afterwards must have the commit check the same targets;
 /// a blueprint stored in between is judged by the engine.
 public sealed interface SliceOwnershipCheck {
-    /// As [#ensureMayOwnSlices(KVStore, Fn1, ExpandedBlueprint)], over the targets committed now.
+    /// As [#ensureMayOwnSlices(Fn1, ExpandedBlueprint)], over the targets committed now.
     static Result<ExpandedBlueprint> ensureMayOwnSlices(KVStore<AetherKey, AetherValue> store,
                                                         ExpandedBlueprint blueprint) {
-        return ensureMayOwnSlices(store,
-                                  base -> SliceTargetFence.committedTarget(store, SliceTargetKey.sliceTargetKey(base)),
+        return ensureMayOwnSlices(base -> SliceTargetFence.committedTarget(store, SliceTargetKey.sliceTargetKey(base)),
                                   blueprint);
     }
 
-    /// The blueprint itself when no other application holds a slice it declares ([SliceOwnership#holder]), otherwise
+    /// The blueprint itself when no other application holds a slice it declares, otherwise
     /// [DeploymentError.SliceOwnershipConflict].
-    static Result<ExpandedBlueprint> ensureMayOwnSlices(KVStore<AetherKey, AetherValue> store,
-                                                        Fn1<Option<SliceTargetValue>, ArtifactBase> targetOf,
+    static Result<ExpandedBlueprint> ensureMayOwnSlices(Fn1<Option<SliceTargetValue>, ArtifactBase> targetOf,
                                                         ExpandedBlueprint blueprint) {
-        var foreign = SliceOwnership.foreignOwners(blueprint, base -> holder(store, targetOf, base));
+        var foreign = SliceOwnership.foreignOwners(blueprint,
+                                                   base -> targetOf.apply(base)
+                                                                   .map(SliceTargetValue::owningBlueprint));
 
         return foreign.isEmpty()
                ? Result.success(blueprint)
                : sliceOwnershipConflict(blueprint.id(), foreign).result();
     }
 
-    /// The committed `target` of `base` itself when no other application than the one of `acting` holds it ([SliceOwnership#holder]), otherwise
+    /// The committed `target` of `base` itself when no other application than the one of `acting` holds it, otherwise
     /// [DeploymentError.SliceOwnershipConflict].
-    static Result<SliceTargetValue> ensureMayWrite(KVStore<AetherKey, AetherValue> store,
-                                                   ArtifactBase base,
-                                                   SliceTargetValue target,
-                                                   BlueprintId acting) {
+    static Result<SliceTargetValue> ensureMayWrite(ArtifactBase base, SliceTargetValue target, BlueprintId acting) {
         return SliceOwnership.foreignOwner(acting,
-                                           holder(store,
-                                                  _ -> Option.some(target),
-                                                  base))
+                                           Option.some(target.owningBlueprint()))
                              .map(holder -> sliceOwnershipConflict(acting,
                                                                    Map.of(base, holder)).<SliceTargetValue> result())
                              .or(() -> Result.success(target));
-    }
-
-    private static Option<BlueprintId> holder(KVStore<AetherKey, AetherValue> store,
-                                              Fn1<Option<SliceTargetValue>, ArtifactBase> targetOf,
-                                              ArtifactBase base) {
-        return targetOf.apply(base)
-                       .flatMap(target -> SliceOwnership.holder(target,
-                                                                base,
-                                                                () -> SliceOwnership.storedRecords(store)));
     }
 
     record unused() implements SliceOwnershipCheck {}

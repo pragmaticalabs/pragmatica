@@ -129,8 +129,8 @@ public sealed interface SliceTargetFence {
         return committedTarget(store, key).toResult(new SliceTargetFenceError.TargetAbsent(key.artifactBase()));
     }
 
-    /// The write of `replacement` over `read`. The mutation expects `read` exactly. When `replacement` names an owner, the owner's blueprint
-    /// must be committed now, and the write carries a witness on it at that value; an owner that is not committed fails with
+    /// The write of `replacement` over `read`. The mutation expects `read` exactly. The blueprint `replacement` names as its owner must be
+    /// committed now, and the write carries a witness on it at that value; an owner that is not committed fails with
     /// [SliceTargetFenceError.OrphanTarget].
     static Result<TargetWrite> targetWrite(KVStore<AetherKey, AetherValue> store,
                                            SliceTargetKey key,
@@ -140,7 +140,7 @@ public sealed interface SliceTargetFence {
                                                             read.map(AetherValue.class::cast),
                                                             Option.some(replacement));
 
-        return ownerGuards(store, key, replacement.owningBlueprint()).map(guards -> new TargetWrite(mutation, guards));
+        return ownerGuard(store, key, replacement.owningBlueprint()).map(guards -> new TargetWrite(mutation, guards));
     }
 
     /// The creation of `created` where no target is committed. The mutation expects the target absent, and the write carries a witness on
@@ -159,13 +159,6 @@ public sealed interface SliceTargetFence {
                     .map(committed -> new TargetWrite(mutation,
                                                       List.of(new ReadWitness<AetherKey>(blueprintKey,
                                                                                          Option.some(committed)))));
-    }
-
-    private static Result<List<ReadWitness<AetherKey>>> ownerGuards(KVStore<AetherKey, AetherValue> store,
-                                                                    SliceTargetKey key,
-                                                                    Option<BlueprintId> owner) {
-        return owner.fold(() -> Result.success(List.of()),
-                          id -> ownerGuard(store, key, id));
     }
 
     private static Result<List<ReadWitness<AetherKey>>> ownerGuard(KVStore<AetherKey, AetherValue> store,

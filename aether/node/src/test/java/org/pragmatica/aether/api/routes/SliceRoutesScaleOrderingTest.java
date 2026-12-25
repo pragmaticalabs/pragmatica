@@ -211,7 +211,7 @@ class SliceRoutesScaleOrderingTest {
     }
 
     private static SliceTargetValue ownedTarget(Artifact slice, int instances, int minimum) {
-        return SliceTargetValue.sliceTargetValue(slice.version(), instances, minimum, Option.some(BLUEPRINT_ID), Option.none(), Option.none(), Option.none());
+        return SliceTargetValue.sliceTargetValue(slice.version(), instances, minimum, BLUEPRINT_ID, Option.none(), Option.none(), Option.none());
     }
 
     private static AppBlueprintValue blueprintOf(Artifact slice) {

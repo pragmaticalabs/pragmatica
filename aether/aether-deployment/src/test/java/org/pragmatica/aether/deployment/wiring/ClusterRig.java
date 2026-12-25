@@ -28,6 +28,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.Settings;
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -51,6 +52,7 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// `KvSnapshotter`, `FsmMailbox`/`FsmTimers`/`ClusterFsmInterpreter` and the real `KVStore` applier (committing at increasing slots), with a manual
 /// clock. The KV routes below do what `Fsm2Routes` will do (PR C): stamp each notification with `(revision, replay)` and deliver it.
 final class ClusterRig implements AutoCloseable {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     static final NodeId CORE_2 = NodeId.nodeId("core-2").unwrap();
     static final NodeId CORE_3 = NodeId.nodeId("core-3").unwrap();
     static final long START_WALL = 1_760_000_000_000L;
@@ -303,7 +305,7 @@ final class ClusterRig implements AutoCloseable {
 
     /// A target of `instances` for `artifact`: the leader places goals for it.
     ClusterRig target(Artifact artifact, int instances) {
-        applier.put(new SliceTargetKey(artifact.base()), SliceTargetValue.sliceTargetValue(artifact.version(), instances, 1));
+        applier.put(new SliceTargetKey(artifact.base()), SliceTargetValue.sliceTargetValue(artifact.version(), instances, 1, TARGET_OWNER));
 
         return this;
     }

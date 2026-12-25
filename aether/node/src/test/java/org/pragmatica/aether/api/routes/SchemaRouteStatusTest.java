@@ -383,14 +383,14 @@ class SchemaRouteStatusTest {
                                                                                                                     + cause.message()));
         }
 
-        /// Rule under test: a serving row whose artifact has no owner is not counted (unowned means not provably this
+        /// Rule under test: a serving row whose artifact has no target is not counted (no target names no owner, so it is not provably this
         /// blueprint's), so the migration proceeds. This is the current default; flipping it must be a deliberate change.
         @Test
-        void migrateRoute_succeeds_whenServingSliceHasNoOwner() {
+        void migrateRoute_succeeds_whenServingSliceHasNoTarget() {
             seed(SchemaStatus.COMPLETED);
-            seedSliceInState(ACTIVE_SLICE, Option.<BlueprintId>none(), SliceObservedState.ACTIVE);
+            seedObservedRow(ArtifactBase.artifactBase(ACTIVE_SLICE).unwrap(), SliceObservedState.ACTIVE);
 
-            handle(ManagementRoute.SCHEMA_MIGRATE, Option.none(), Option.none()).onFailure(cause -> Assertions.fail("A serving slice with no owner must not block re-migration: "
+            handle(ManagementRoute.SCHEMA_MIGRATE, Option.none(), Option.none()).onFailure(cause -> Assertions.fail("A serving slice with no target must not block re-migration: "
                                                                                                                     + cause.message()));
         }
 
@@ -919,16 +919,15 @@ class SchemaRouteStatusTest {
     /// The row is the one the FSM2 node commits (`SliceObservedKey(self, artifact)` -> `SliceObservedValue`), with an unknown
     /// boot token (0), which the shared read takes as current.
     private void seedSliceInState(String artifactBaseString, BlueprintId owner, SliceObservedState state) {
-        seedSliceInState(artifactBaseString, Option.some(owner), state);
-    }
-
-    private void seedSliceInState(String artifactBaseString, Option<BlueprintId> owner, SliceObservedState state) {
         var artifactBase = ArtifactBase.artifactBase(artifactBaseString).unwrap();
-        var artifact = Artifact.artifact(artifactBase, SLICE_VERSION);
 
         store.put(SliceTargetKey.sliceTargetKey(artifactBase),
                   SliceTargetValue.sliceTargetValue(SLICE_VERSION, 1, owner));
-        store.put(SliceObservedKey.sliceObservedKey(NODE, artifact), observedRow(state));
+        seedObservedRow(artifactBase, state);
+    }
+
+    private void seedObservedRow(ArtifactBase artifactBase, SliceObservedState state) {
+        store.put(SliceObservedKey.sliceObservedKey(NODE, Artifact.artifact(artifactBase, SLICE_VERSION)), observedRow(state));
     }
 
     private static SliceObservedValue observedRow(SliceObservedState state) {

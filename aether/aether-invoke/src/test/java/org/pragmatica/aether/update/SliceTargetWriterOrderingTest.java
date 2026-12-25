@@ -241,7 +241,7 @@ class SliceTargetWriterOrderingTest {
                                                              AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
                                                                                                                                      List.of(first,
                                                                                                                                              second)), 1L)));
-            commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3, Option.some(OWNER))));
+            commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3, OWNER)));
             manager = DeploymentManager.deploymentManager(node, store, timeSpan(15).minutes());
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
