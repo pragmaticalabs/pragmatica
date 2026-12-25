@@ -54,6 +54,7 @@ public sealed interface Blueprints {
     String PLACEMENT_DEFAULT = "CORE_ONLY";
     String AWAITING_TARGET = "slice-start-awaiting-target";
     String TAKEN_ROLLBACK = "rollback-slice-taken";
+    String DROPPED_TARGET = "rollout-dropped-target";
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
     /// The warning code of a refused blueprint and the cause its deployment is closed with.
     String REJECTED = "blueprint-rejected";
@@ -837,13 +838,30 @@ public sealed interface Blueprints {
         var base = key.artifactBase();
 
         Indexer.indexRouting(m, key, value);
-        m.pendingTargetPuts.get(base)
-                           .onPresent(pending -> forgetPending(m,
-                                                               ctx,
-                                                               base.withVersion(pending.currentVersion()),
-                                                               "a rollout took the slice over"));
+        m.pendingTargetPuts.get(base).onPresent(pending -> dropPending(m, ctx, base, pending, value));
 
         return Reconcile.request(m, ctx);
+    }
+
+    /// The operator is told, because the dropped version was published and does not run. Once: the put is gone, and no re-drive repeats it while
+    /// the slice has a routing.
+    private static ClusterModel dropPending(ClusterModel m,
+                                            Ctx ctx,
+                                            ArtifactBase base,
+                                            SliceTargetValue pending,
+                                            VersionRoutingValue rollout) {
+        var dropped = base.withVersion(pending.currentVersion());
+
+        ctx.warn(DROPPED_TARGET,
+                 base.asString(),
+                 "The rolling update from " + base.withVersion(rollout.oldVersion())
+                                                  .asString()
+                + " to " + base.withVersion(rollout.newVersion())
+                               .asString()
+                + " drops " + dropped.asString()
+                + ": its publish had not taken the slice when the rolling update started");
+
+        return forgetPending(m, ctx, dropped, "a rollout took the slice over");
     }
 
     /// The rolling update is complete: every version of the base that is not the target's is deallocated (NT-12).

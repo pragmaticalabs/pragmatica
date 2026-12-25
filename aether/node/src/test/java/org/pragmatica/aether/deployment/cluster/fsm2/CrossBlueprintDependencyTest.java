@@ -1234,24 +1234,38 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// A publish moves the slice on while the rollout is active: its target put was lost, its best-effort apply ended at the deadline, a rollout
-    /// started, and only then the put is sent again and lands. The target is read before the engine sees the rollback. Red when: the rollback
-    /// writes the version from before the rollout into the target the newer blueprint owns.
+    /// The target put of 3.0.0 was lost and its best-effort apply ended, so the put is still pending when the rollout of 2.0.0 starts. Red when:
+    /// the start forgets the put without telling the operator the slice, the dropped version and the rolling update, or tells it twice.
+    @Test
+    void rolloutStarted_overAPendingTargetPut_warnsOnceThatTheVersionIsDropped() throws IOException {
+        var started = startOfTheNextShopOverTheLostPutOfV3();
+
+        assertThat(h.warns("rollout-dropped-target")).as("at the start").hasSize(1);
+
+        var warning = h.warns("rollout-dropped-target").getFirst();
+
+        assertThat(warning.subject()).isEqualTo(ORDERS.base().asString());
+        assertThat(warning.message()).contains("from " + ORDERS.asString() + " to " + ORDERS_V2.asString(), "drops " + ORDERS_V3.asString());
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(180);
+        assertThat(targetOf(ORDERS)).as("the dropped put is not sent again").isEqualTo(Option.some(ORDERS_V2.version()));
+        finish(started);
+        assertThat(rolloutActive(started)).as("control: the rollout is complete").isFalse();
+        assertThat(h.warns("rollout-dropped-target")).as("after the completion").hasSize(1);
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// The committed target names the version of a newer blueprint while the rollout is active. The target is read before the engine sees the
+    /// rollback. Red when: the rollback writes the version from before the rollout into the target the newer blueprint owns.
     @Test
     void rolloutRolledBack_afterAPublishMovedTheSliceOn_theSliceStaysWithTheNewerVersion() throws IOException {
-        emptyCluster(LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1, CORE_2, CORE_3).activate());
-        publish(SHOP, ORDERS);
-        nodesFollowTheirGoals();
-        h.loseKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
-        publish(SHOP_V3, ORDERS_V3);
-        h.advanceBySeconds(16 * 60);
-        assertThat(applyOf(SHOP_V3)).as("control: the apply of the publish ended").isEqualTo(Option.none());
-        var started = startOfTheNextShop();
+        var started = startOfTheNextShopOverTheLostPutOfV3();
 
         nodesFollowTheirGoals();
         assertThat(targetOf(ORDERS)).as("control: the rollout moved the slice").isEqualTo(Option.some(ORDERS_V2.version()));
         h.loseKinds = Set.of();
-        h.advanceBySeconds(180);
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS_V3.version(), 3, blueprintId(SHOP_V3)));
+        h.drain();
         assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
         assertThat(targetOf(ORDERS)).as("control: the publish moved the slice").isEqualTo(Option.some(ORDERS_V3.version()));
         manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
@@ -1262,6 +1276,19 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V3.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V3)));
         assertThat(running(ORDERS)).as("instances of the version from before the rollout").isEmpty();
+    }
+
+    /// 3.0.0 is published, its target put is lost and its apply ends at the deadline; then the rollout from 1.0.0 to 2.0.0 starts.
+    private Deployment startOfTheNextShopOverTheLostPutOfV3() throws IOException {
+        emptyCluster(LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1, CORE_2, CORE_3).activate());
+        publish(SHOP, ORDERS);
+        nodesFollowTheirGoals();
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        publish(SHOP_V3, ORDERS_V3);
+        h.advanceBySeconds(16 * 60);
+        assertThat(applyOf(SHOP_V3)).as("control: the apply of the publish ended").isEqualTo(Option.none());
+
+        return startOfTheNextShop();
     }
 
     /// Red when: deleting the version a rollback took back removes the version it went back to.
@@ -1649,8 +1676,8 @@ class CrossBlueprintDependencyTest {
         assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
     }
 
-    /// As above with the earlier publish stamp on 3.0.0, but the rollout of 2.1.0 completes before 3.0.0, whose slice no node loads, reaches its deadline. Red when: the completed
-    /// version does not own both slices afterwards, or its row still says only registered.
+    /// As above with the earlier publish stamp on 3.0.0, but the rollout of 2.1.0 completes before 3.0.0, whose slice no node loads, reaches its
+    /// deadline. Red when: the completed version does not own both slices afterwards, or its row still says only registered.
     @Test
     void publishInFlight_whileARolloutOfAnotherVersionStarts_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices() throws IOException {
         var started = startOfShopWithStockBesideThePublishOfV3(false);

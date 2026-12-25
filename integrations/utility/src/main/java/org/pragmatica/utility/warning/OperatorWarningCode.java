@@ -1410,6 +1410,10 @@ public enum OperatorWarningCode {
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// The start of a rolling update dropped the version of an earlier publish that had not taken the slice yet (#4395), because the rolling
+    /// update decides which version the slice runs. A past event with no recovery, raised once by the leader. Subject is the slice; the message
+    /// names the dropped version and both versions of the rolling update.
+    ROLLOUT_DROPPED_TARGET("rollout-dropped-target", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",
