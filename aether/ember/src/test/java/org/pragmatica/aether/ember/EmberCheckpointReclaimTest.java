@@ -334,8 +334,24 @@ class EmberCheckpointReclaimTest {
         });
     }
 
+    /// Writes `key` into `node`'s engine alone. The engine refuses a write stamped below the current owner epoch, so the probe takes the
+    /// stamp of a block `node` has just written the ordinary way.
     private static void plantOn(AetherNode node, byte[] key) {
-        node.dhtNode().onPresent(dht -> dht.storage().putVersioned(key, key, 1L).await());
+        var written = streams(node).put(bytes("t4496 epoch carrier for " + node.self().id())).await(SAVE_BOUND);
+        var stamp = written.option()
+                           .flatMap(id -> entry(node, dhtKey(id)))
+                           .or(() -> {
+                               throw new AssertionError("no engine entry to take the owner epoch from on " + node.self().id());
+                           });
+
+        node.dhtNode().onPresent(dht -> dht.storage()
+                                           .putVersioned(key,
+                                                         key,
+                                                         1L,
+                                                         stamp.epochIncarnation(),
+                                                         stamp.epochTerm(),
+                                                         stamp.epochCounter())
+                                           .await());
         assertThat(holdsLive(node, key)).as("control: the probe is on %s", node.self().id()).isTrue();
     }
 
