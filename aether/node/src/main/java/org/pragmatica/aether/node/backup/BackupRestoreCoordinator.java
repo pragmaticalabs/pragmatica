@@ -750,6 +750,9 @@ public final class BackupRestoreCoordinator {
     ///   checkpoints below it (the value is monotonic-fenced) and, once the new log passed it, seed the fold
     ///   from the OLD state and skip the new records. It stays in the backup document; [#entityCheckpointsNotRestored]
     ///   names what was withheld.
+    /// - [Streams.EntityCheckpointValue] → withheld. It carries its owner epoch, but a restore cannot judge it: whether it belongs to the
+    ///   log the fresh cluster runs is known only once the first epoch start of the present term is committed, which is after the restore
+    ///   (`StoredPosition#judge` answers "not judged" until then). It is named with the ones above.
     /// - [Streams.ConsumerGroupValue] at generation G → G+1 with every assignment removed (#4246). The assignments name
     ///   the old cluster's consumers, which a fresh cluster cannot vouch for (no member record covers a worker consumer),
     ///   and G is the token a client of the old cluster still holds: installed above G, the applier's token-equality arm
@@ -770,7 +773,7 @@ public final class BackupRestoreCoordinator {
             case DeploymentOutcomeValue outcome when outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS -> Option.none();
             case SchemaVersionValue schema when schema.status() == SchemaStatus.MIGRATING -> Option.some(Map.entry(entry.getKey(),
                                                                                                                    schema.withStatus(SchemaStatus.PENDING)));
-            case EntityFoldCheckpointValue _ -> Option.none();
+            case EntityFoldCheckpointValue _, Streams.EntityCheckpointValue _ -> Option.none();
             case Streams.ConsumerGroupValue group -> Option.some(Map.entry(entry.getKey(), installed(group)));
             case Streams.CursorValue cursor when entry.getKey() instanceof AetherKey.Streams.CursorKey key -> underInstalledGroup(key,
                                                                                                                                   cursor,
@@ -813,10 +816,14 @@ public final class BackupRestoreCoordinator {
         return document.entries()
                        .keySet()
                        .stream()
-                       .filter(EntityCheckpointKey.class::isInstance)
+                       .filter(BackupRestoreCoordinator::isEntityCheckpoint)
                        .map(AetherKey::asString)
                        .sorted()
                        .toList();
+    }
+
+    private static boolean isEntityCheckpoint(AetherKey key) {
+        return key instanceof EntityCheckpointKey || key instanceof AetherKey.Streams.EntityCheckpointKey;
     }
 
     /// The cursors a restore of `document` withholds because the document holds no group for them (see [#normalised]), by key.
