@@ -29,7 +29,6 @@ aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membersh
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
-aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java|SLEEP|1f4805059d22
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java|SLEEP|2fb4b9aea2fe
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java|SLEEP|c8bc6f0af5bf

@@ -367,7 +367,7 @@ class MembershipFsmTest {
             manager.onDrainRequested(A);
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.countedMembers()).as("not counted while the order stands").doesNotContain(A);
-            await().atMost(2, TimeUnit.SECONDS)
+            await().atMost(10, TimeUnit.SECONDS)
                  .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
             assertThat(removedEdges(deltas)).isEmpty();
         }
@@ -418,7 +418,7 @@ class MembershipFsmTest {
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
             assertThat(manager.countedMembers()).doesNotContain(A);
-            await().atMost(2, TimeUnit.SECONDS)
+            await().atMost(10, TimeUnit.SECONDS)
                  .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
             assertThat(removedEdges(deltas)).isEmpty();
             assertThat(recovered).containsExactly(A);
@@ -436,7 +436,7 @@ class MembershipFsmTest {
             manager.onDrainRequested(A);
             manager.onSwimHealthy(A, 1L);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
-            await().atMost(2, TimeUnit.SECONDS)
+            await().atMost(10, TimeUnit.SECONDS)
                  .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
             assertThat(deltas).extracting(MembershipDeltaEdge::kind)
                               .containsExactly(MembershipDeltaEdge.Kind.JOINED);
@@ -450,7 +450,7 @@ class MembershipFsmTest {
 
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
-            await().atMost(2, TimeUnit.SECONDS)
+            await().atMost(10, TimeUnit.SECONDS)
                  .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
             manager.onDrainAcknowledged(A);
             manager.onSwimSuspect(A, 1L);
@@ -470,7 +470,7 @@ class MembershipFsmTest {
             manager.onMembershipDelta(deltas::add);
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
-            await().atMost(2, TimeUnit.SECONDS)
+            await().atMost(10, TimeUnit.SECONDS)
                  .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
             manager.onDrainAcknowledged(A);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
