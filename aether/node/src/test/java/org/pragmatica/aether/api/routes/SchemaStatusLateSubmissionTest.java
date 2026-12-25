@@ -31,8 +31,11 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -74,6 +77,7 @@ class SchemaStatusLateSubmissionTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        seedLeader();
         when(manager.policy()).thenReturn(SchemaPolicy.schemaPolicy());
         when(manager.migrate(anyString(), anyList(), any(), anyString(), any()))
             .thenReturn(Promise.success(SchemaResult.schemaResult(1, 3, 1L)));
@@ -196,6 +200,12 @@ class SchemaStatusLateSubmissionTest {
         verify(manager, count == 0 ? never() : times(count)).migrate(anyString(), anyList(), any(), anyString(), any());
     }
 
+    /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void seedLeader() {
+        late.commit((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(LateSubmissions.SELF, 1))));
+    }
+
     private void seed(SchemaStatus status) {
         late.commit(List.of(put(record(status, COORDS))));
     }
@@ -228,15 +238,25 @@ class SchemaStatusLateSubmissionTest {
 
     /// Only `lateStatus` can be overtaken; the migration lock and every other status are committed at once.
     private Promise<List<Object>> submit(List<KVCommand<AetherKey>> commands) {
-        if (commands.getFirst() instanceof KVCommand.Put<?, ?> put && put.value() instanceof SchemaVersionValue value) {
-            submitted.add(value.status());
+        return writtenStatus(commands.getFirst()).onPresent(submitted::add)
+                            .filter(status -> status == lateStatus)
+                            .fold(() -> Promise.success(late.commit(commands)),
+                                  _ -> late.apply(commands));
+    }
 
-            return value.status() == lateStatus
-                   ? late.apply(commands)
-                   : Promise.success(late.commit(commands));
+    /// The status a schema record write carries; none for every other command.
+    private static Option<SchemaStatus> writtenStatus(KVCommand<AetherKey> command) {
+        if (!(command instanceof KVCommand.LeaderTransaction<?, ?> transaction)) {
+            return Option.none();
         }
 
-        return Promise.success(late.commit(commands));
+        return Option.from(transaction.mutations()
+                                      .stream()
+                                      .flatMap(mutation -> mutation.replacement().stream())
+                                      .filter(SchemaVersionValue.class::isInstance)
+                                      .map(value -> SchemaVersionValue.class.cast(value)
+                                                                            .status())
+                                      .findFirst());
     }
 
     private static ArtifactStore artifacts() throws IOException {
