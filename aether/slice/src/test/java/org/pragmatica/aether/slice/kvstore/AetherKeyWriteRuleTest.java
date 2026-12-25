@@ -36,9 +36,7 @@ import static org.mockito.Mockito.when;
 /// value fence refuse the second value, so this shows THAT a fenced key is not overwritten, not which of several fences
 /// refused it.
 class AetherKeyWriteRuleTest {
-    private static final Set<Fence> REFUSES_FIRST_PLAIN_PUT = Set.of(Fence.LEADER_ONLY,
-                                                                     Fence.FENCED_WRITE_ONLY,
-                                                                     Fence.BOUND_HOLDER);
+    private static final Set<Fence> REFUSES_FIRST_PLAIN_PUT = Set.of(Fence.LEADER_ONLY, Fence.BOUND_HOLDER);
 
     @Test
     void writeRule_givesAReason_exactlyWhenNothingFences() {
@@ -115,6 +113,12 @@ class AetherKeyWriteRuleTest {
                           AetherKey key,
                           Class<? extends AetherValue> valueType,
                           Set<Fence> fences) {
+        // Not put here: the store drops every plain put of such a key, and the build fails a test run that sends one
+        // outside the store's own tests (#3885), which are where that refusal is shown.
+        if (fences.contains(Fence.FENCED_WRITE_ONLY)) {
+            return;
+        }
+
         var store = store();
         var merged = mock(valueType);
         var first = value(valueType, true, merged);
