@@ -359,7 +359,9 @@ final class DrainE4World {
         var before = reads.size();
         var step = ctm.e4Recheck();
 
-        await().atMost(SETTLE)
+        await().pollDelay(Duration.ZERO)
+               .pollInterval(Duration.ofMillis(1))
+               .atMost(SETTLE)
                .until(() -> step.isResolved() || reads.size() > before);
     }
 

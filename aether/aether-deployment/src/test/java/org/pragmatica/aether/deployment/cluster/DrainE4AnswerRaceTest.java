@@ -28,7 +28,7 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.T0;
 class DrainE4AnswerRaceTest {
     /// The bound on a wait for a tick or a marker removal that does not depend on E4's own timeout.
     private static final Duration EXPIRY = Duration.ofSeconds(60);
-    private static final int RACE_REPETITIONS = 200;
+    private static final int RACE_REPETITIONS = 1000;
     private static final int CONCURRENT_TICKS = 4;
 
     private DrainE4World world;
