@@ -132,14 +132,13 @@ public final class StorageFactory {
     /// node out of a cluster that is already short (#1052's docker repro). The one outcome that
     /// warrants stopping is a definite refusal, and that is a [Cause.Terminal] cause, not a count.
     static final BackoffStrategy DHT_MARKER_RETRY_BACKOFF = BackoffStrategy.exponential()
-                                                                                   .initialDelay(timeSpan(1).seconds())
-                                                                                   .maxDelay(timeSpan(5).seconds())
-                                                                                   .factor(2.0)
-                                                                                   .withJitter();
+                                                                           .initialDelay(timeSpan(1).seconds())
+                                                                           .maxDelay(timeSpan(5).seconds())
+                                                                           .factor(2.0)
+                                                                           .withJitter();
 
     /// #4664: a waiting check logs its first failed attempt and then every this many at WARN.
     private static final int MARKER_ATTEMPTS_PER_WARN = 12;
-
     /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyKvMarker]'s
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
