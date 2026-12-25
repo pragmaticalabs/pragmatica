@@ -76,9 +76,9 @@ class TimingKeysLoadRefusalTest {
     @ParameterizedTest
     @ValueSource(strings = {"20s", "21s"})
     void pingIntervalNotBelowCommunityAbsence_isRefused(String ping) {
+        // Matched as one sentence: the older core_absence and stop-bound refusals hold both halves in two separate messages.
         assertThat(load("timeouts.cluster", "ping_interval = \"" + ping + "\"\ncommunity_absence = \"20s\""))
-            .contains("timeouts.cluster.ping_interval (")
-            .contains("must be strictly less than timeouts.cluster.community_absence");
+            .containsPattern("timeouts\\.cluster\\.ping_interval \\([^)]*\\) must be strictly less than timeouts\\.cluster\\.community_absence");
     }
 
     /// Red when: a value documented as "disables" is refused.
