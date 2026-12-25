@@ -49,6 +49,24 @@ public record DependencyModel(String parameterName,
              Option.none());
     }
 
+    /// A resource the generated factory provisions that is not a slice factory parameter: a step factory parameter
+    /// or a method interceptor. Only the slice manifest reads it, so it carries no more than the manifest needs.
+    public static DependencyModel provisionedResource(String name,
+                                                      TypeMirror declaredType,
+                                                      ResourceQualifierModel qualifier) {
+        return new DependencyModel(name,
+                                   declaredType,
+                                   declaredType.toString(),
+                                   qualifier.resourceTypeSimpleName(),
+                                   "",
+                                   Option.none(),
+                                   Option.none(),
+                                   Option.some(qualifier),
+                                   false,
+                                   false,
+                                   Option.none());
+    }
+
     private static final String SLICE_ANNOTATION = "org.pragmatica.aether.slice.annotation.Slice";
     private static final String PUBLISHER_TYPE = "org.pragmatica.aether.slice.Publisher";
     private static final String STREAM_PUBLISHER_TYPE = "org.pragmatica.aether.slice.StreamPublisher";

@@ -119,6 +119,7 @@ final class ResourceProvisioningGenerator {
             for (var param : method.getParameters()) {
                 ResourceQualifierModel.fromParameter(param, processingEnv).onPresent(qualifier -> result.add(new PlainInterfaceFactoryParam(dep.parameterName()
                                                                                                                                            + "_" + param.getSimpleName(),
+                                                                                                                                            param.asType(),
                                                                                                                                             qualifier)));
             }
 

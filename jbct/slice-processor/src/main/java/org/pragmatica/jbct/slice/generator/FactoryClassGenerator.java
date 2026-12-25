@@ -15,7 +15,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.jbct.slice.BuildInfo;
 import org.pragmatica.jbct.slice.generator.source.Code;
@@ -88,6 +90,30 @@ public class FactoryClassGenerator {
 
     public Result<Unit> generate(SliceModel model) {
         return generate(model, Map.of());
+    }
+
+    /// Every resource the generated factory provisions for `model`: slice factory parameters, plain-interface step
+    /// factory parameters and method interceptors, found by the same analyses the factory is generated from. One entry
+    /// per provision, so a section used twice appears twice.
+    public List<DependencyModel> provisionedResources(SliceModel model) {
+        var direct = model.dependencies().stream().filter(DependencyModel::isResource);
+        var steps = model.dependencies()
+                         .stream()
+                         .filter(DependencyModel::isPlainInterface)
+                         .flatMap(dep -> resources.analyzePlainInterfaceResourceParams(dep)
+                                                  .stream())
+                         .map(param -> DependencyModel.provisionedResource(param.varName(),
+                                                                           param.declaredType(),
+                                                                           param.qualifier()));
+        var interceptors = collectUniqueInterceptors(model).stream()
+                                                    .map(entry -> DependencyModel.provisionedResource(entry.varName(),
+                                                                                                      entry.qualifier()
+                                                                                                           .resourceType(),
+                                                                                                      entry.qualifier()));
+
+        return Stream.of(direct, steps, interceptors)
+                     .flatMap(Function.identity())
+                     .toList();
     }
 
     /// Generate the slice factory, wrapping any publisher whose `@ResourceQualifier(config = ...)`

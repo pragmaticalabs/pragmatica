@@ -3,11 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice;
 
-import com.google.testing.compile.Compilation;
-import com.google.testing.compile.CompilationSubject;
-import com.google.testing.compile.JavaFileObjects;
-import org.junit.jupiter.api.Test;
-
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
 import java.io.IOException;
@@ -16,8 +11,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 
+import com.google.testing.compile.Compilation;
+import com.google.testing.compile.CompilationSubject;
+import com.google.testing.compile.JavaFileObjects;
+import org.junit.jupiter.api.Test;
+
 import static com.google.testing.compile.Compiler.javac;
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// Every resource the generated slice factory provisions is named in the slice manifest (#2527): the config-section
 /// checks of blueprint generation and of deploy read only the manifest, so a resource missing from it is not refused.
@@ -25,13 +26,16 @@ class ManifestProvisionedResourceTest {
     private static final JavaFileObject DB = source("sample.Db", "public interface Db {}");
     private static final JavaFileObject SQL = qualifier("Sql", "Db.class", "database");
     private static final JavaFileObject LEDGER_SQL = qualifier("LedgerSql", "Db.class", "database.ledger");
+
     private static final JavaFileObject STORE = step("Store", "@Sql Db db");
 
     @Test
     void manifest_listsResource_declaredOnlyOnStepFactory() throws IOException {
         var manifest = manifest(slice("Promise<String> place(String orderId);",
                                       "static Orders orders(Store store) { return store::find; }"),
-                                DB, SQL, STORE);
+                                DB,
+                                SQL,
+                                STORE);
 
         assertThat(manifest.getProperty("resources.count")).isEqualTo("1");
         assertThat(manifest.getProperty("resource.0.type")).isEqualTo("Db");
@@ -42,7 +46,12 @@ class ManifestProvisionedResourceTest {
     void manifest_listsResourceOnce_perTypeAndSection() throws IOException {
         var manifest = manifest(slice("Promise<String> place(String orderId);",
                                       "static Orders orders(@Sql Db db, Store store, Audit audit, Ledger ledger) { return store::find; }"),
-                                DB, SQL, LEDGER_SQL, STORE, step("Audit", "@Sql Db db"), step("Ledger", "@LedgerSql Db db"));
+                                DB,
+                                SQL,
+                                LEDGER_SQL,
+                                STORE,
+                                step("Audit", "@Sql Db db"),
+                                step("Ledger", "@LedgerSql Db db"));
 
         assertThat(manifest.getProperty("resources.count")).isEqualTo("2");
         assertThat(manifest.getProperty("resource.0.config")).isEqualTo("database");
@@ -59,7 +68,7 @@ class ManifestProvisionedResourceTest {
                                 qualifier("Ticks", "org.pragmatica.aether.slice.StreamAccess.class", "ticks"),
                                 step("Store",
                                      "@Events org.pragmatica.aether.slice.Publisher<Placed> events, "
-                                     + "@Ticks org.pragmatica.aether.slice.StreamAccess<Ticked> ticks"));
+                                    + "@Ticks org.pragmatica.aether.slice.StreamAccess<Ticked> ticks"));
 
         assertThat(manifest.getProperty("resources.count")).isEqualTo("0");
         assertThat(manifest.getProperty("publish.topics.count")).isEqualTo("1");
@@ -90,19 +99,23 @@ class ManifestProvisionedResourceTest {
 
     private static Properties manifest(JavaFileObject slice, JavaFileObject... extra) throws IOException {
         var sources = new ArrayList<>(List.of(extra));
+
         sources.add(slice);
         Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
-        CompilationSubject.assertThat(compilation).succeeded();
 
-        var file = compilation.generatedFile(StandardLocation.CLASS_OUTPUT, "", "META-INF/slice/Orders.manifest")
-                              .orElseThrow();
+        CompilationSubject.assertThat(compilation).succeeded();
+        var file = compilation.generatedFile(StandardLocation.CLASS_OUTPUT, "", "META-INF/slice/Orders.manifest");
         var properties = new Properties();
-        properties.load(new StringReader(file.getCharContent(false).toString()));
+
+        assertThat(file).isPresent();
+        properties.load(new StringReader(file.get().getCharContent(false).toString()));
+
         return properties;
     }
 
     private static JavaFileObject slice(String methods, String factory) {
-        return source("sample.Orders", """
+        return source("sample.Orders",
+                      """
             import java.lang.annotation.*;
             import org.pragmatica.aether.slice.annotation.*;
             import org.pragmatica.lang.Promise;
@@ -114,17 +127,22 @@ class ManifestProvisionedResourceTest {
     }
 
     private static JavaFileObject step(String name, String parameters) {
-        return source("sample." + name, """
+        return source("sample." + name,
+                      """
             import org.pragmatica.lang.Promise;
             public interface %s {
                 Promise<String> find(String id);
                 static %s %s(%s) { return Promise::success; }
             }
-            """.formatted(name, name, Character.toLowerCase(name.charAt(0)) + name.substring(1), parameters));
+            """.formatted(name,
+                          name,
+                          Character.toLowerCase(name.charAt(0)) + name.substring(1),
+                          parameters));
     }
 
     private static JavaFileObject qualifier(String name, String type, String section) {
-        return source("sample." + name, """
+        return source("sample." + name,
+                      """
             import java.lang.annotation.*;
             import org.pragmatica.aether.slice.annotation.ResourceQualifier;
             @ResourceQualifier(type = %s, config = "%s")
