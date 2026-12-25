@@ -815,9 +815,10 @@ public sealed interface DepartureFlow {
     /// a departed one to C17b (which keeps W3' and G-4), and each removal expects the row's committed value, so a row rewritten meanwhile stays.
     /// In flight a removal is not sent again; a refused or lost one is derived again by the next pass (`Outbox.rederive`).
     ///
-    /// The observed slice rows are swept by the same code (#3374): a worker that still ran could write one after C17b removed its record. For
-    /// them the node also has no record of any state, is not held, is not joined and is not a core, counted or not: a core that is merely
-    /// away keeps its rows.
+    /// The observed slice rows are swept by the same code (#3374): a worker that still ran could write one after C17b removed its record. A
+    /// live worker keeps them by its committed WORKER directive (`isPlacementNode`), not by the want of a record. The further conditions for
+    /// them leave work to others or leave it undone: a recorded node is left to its departure (C17b), a held or joined node is left alone,
+    /// and so is a core, counted or not: a core that is merely away keeps its rows.
     static ClusterModel sweepStaleRows(ClusterModel m, Ctx ctx) {
         return m.seams.coreView()
                       .isEmpty()
