@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -133,14 +135,36 @@ public final class ApiKeyRoutes implements RouteSource {
                                                                request.operatorHint()));
 
         log.info("Creating API key entry: keyId={}, status=ACTIVE", request.keyId());
+        var node = nodeSupplier.get();
 
-        return isAccepted(nodeSupplier.get(), write).flatMap(accepted -> createAnswer(accepted, request.keyId()));
+        return isAccepted(node, write).flatMap(accepted -> accepted
+                                                           ? created(request.keyId())
+                                                           : resentAnswer(node, keyValue));
     }
 
-    private static Promise<Object> createAnswer(boolean accepted, String keyId) {
-        return accepted
-               ? Promise.success(new CreateKeyResponse(keyId, "ACTIVE"))
-               : new KeyAlreadyExistsError(keyId).promise();
+    private static Promise<Object> created(String keyId) {
+        return Promise.success(new CreateKeyResponse(keyId, "ACTIVE"));
+    }
+
+    /// The answer to a create the store refused. A caller that lost the answer to its create sends it again (#4582):
+    /// when the record held is active with the same hash and role, that create has happened, and the answer is its
+    /// success; nothing is written. Any other record under the id is a conflict.
+    private static Promise<Object> resentAnswer(ManageableNode node, ApiKeyValue requested) {
+        return node.kvStore()
+                   .getTyped(ApiKeyKey.apiKeyKey(requested.keyId()),
+                             ApiKeyValue.class)
+                   .filter(held -> isSameLiveCredential(held, requested))
+                   .map(held -> created(held.keyId()))
+                   .or(() -> new KeyAlreadyExistsError(requested.keyId()).promise());
+    }
+
+    /// The hashes are compared in constant time, as [org.pragmatica.aether.http.security.KvStoreApiKeyValidator] does.
+    private static boolean isSameLiveCredential(ApiKeyValue held, ApiKeyValue requested) {
+        return held.isActive()
+               && held.authorizationRole()
+                      .equals(requested.authorizationRole())
+               && MessageDigest.isEqual(held.keyHash().getBytes(StandardCharsets.UTF_8),
+                                        requested.keyHash().getBytes(StandardCharsets.UTF_8));
     }
 
     /// The record and its audit entry, stored together or not at all: the store refuses a record that would give a key
@@ -252,8 +276,9 @@ public final class ApiKeyRoutes implements RouteSource {
         var gracePeriod = request.immediate()
                           ? 0
                           : request.gracePeriodMs();
+        var revoked = value.withRevoked(gracePeriod);
         var write = keyWrite(key,
-                             value.withRevoked(gracePeriod),
+                             revoked,
                              keyId + "-" + System.currentTimeMillis(),
                              ApiKeyAuditValue.apiKeyAuditValue(keyId,
                                                                ApiKeyAuditValue.ACTION_REVOKED,
@@ -264,7 +289,7 @@ public final class ApiKeyRoutes implements RouteSource {
         return isAccepted(node, write).flatMap(accepted -> accepted
                                                            ? Promise.success(new RevokeKeyResponse(keyId,
                                                                                                    "REVOKED",
-                                                                                                   gracePeriod))
+                                                                                                   revoked.gracePeriodMs()))
                                                            : heldState(node, key, keyId));
     }
 
