@@ -39,21 +39,22 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
 /// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
-/// and the push would go on to the next node (#3256). Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
+/// and the push would go on to the next node (#3256). A push goes to every replica left (#4457), so only a drain of more nodes than
+/// there are replicas can lose a key: the control and its exact-set counterpart drain one more. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureConcurrentJoinTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
 
-    /// Runs in about 50 s (480 topologies). A run past the deadline means a departure push never resolved
+    /// 480 topologies, each with three drains. A run past the deadline means a departure push never resolved
     /// (a page or probe is awaited for ever), not a slow machine.
     @Test
     @Timeout(300)
     void concurrentJoinAndDrain_receiverKnowsJoinersThePusherDoesNot() {
-        int lostWithJoins = 0, controlTotal = 0;
+        int lostWithJoins = 0, lostWideExact = 0, controlTotal = 0;
         for (int joins = 0; joins <= 3; joins++) {
             var rnd = new Random(1820);
-            int trials = 0, lost = 0, control = 0;
+            int trials = 0, lost = 0, wideExact = 0, control = 0;
             for (int t = 0; t < 120; t++) {
                 int n = 5 + rnd.nextInt(5);
                 var names = new ArrayList<String>();
@@ -67,13 +68,19 @@ class DHTDepartureConcurrentJoinTest {
                 for (int j = 0; j < joins; j++) joiners.add("join-" + Integer.toString(rnd.nextInt(1 << 20), 36));
                 trials++;
                 lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine);
-                control += losses(names, joiners, drainers, Set.of(), () -> neverClosed(memoryStorageEngine()));
+
+                var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
+
+                wideExact += losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine);
+                control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()));
             }
-            System.out.printf("joins=%d trials=%d lost=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, control);
+            System.out.printf("joins=%d trials=%d lost=%d wideExact=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, wideExact, control);
             lostWithJoins += lost;
+            lostWideExact += wideExact;
             controlTotal += control;
         }
         assertThat(controlTotal).as("positive control: the harness can see a loss").isPositive();
+        assertThat(lostWideExact).as("the control's drain with the exact set loses nothing").isZero();
         assertThat(lostWithJoins).as("joiners known to receivers but not to the pusher lose no key").isZero();
     }
 
