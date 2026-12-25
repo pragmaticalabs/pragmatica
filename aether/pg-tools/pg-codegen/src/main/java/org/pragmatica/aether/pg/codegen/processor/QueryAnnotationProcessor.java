@@ -1476,6 +1476,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// supported column type nor one with a column representation, then rewrites each represented column to read
     /// its column-side value and decode it (a value object's `lift` or a document's codec, guarded by a typed
     /// `RowDecode` cause; an `Option` through the nullable read).
+    ///
     /// What the row mapper reads, one entry per component of the result record; empty, with the errors reported, when
     /// a composite component cannot be read.
     private Option<List<FactoryGenerator.RowRead>> boundMapperColumns(ExecutableElement execElement,

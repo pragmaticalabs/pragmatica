@@ -343,8 +343,8 @@ Promise<Offer> offer(long id);
 - **Array parts.** A part may be a `byte[]` or an array of a reference column type such as `String[]`. Any other
   primitive array (`int[]`, `long[]`) is a compile error, also for a value object that is only ever written.
 - **Names.** A component `price` with a part `amount` is the placeholder `:priceAmount` and the column `price_amount`, for
-  a record component, a `@Query` parameter and a CRUD `insert` parameter alike. `:price` itself is a compile error. A
-  query whose result is the value object itself returns unprefixed columns (`amount`, `currency`).
+  a record component, a `@Query` parameter and a CRUD `insert` or `save` parameter alike. `:price` itself is a compile
+  error. A query whose result is the value object itself returns unprefixed columns (`amount`, `currency`).
 - **Writing.** An empty `Option<Money>` binds `NULL` to every column. A value object whose parts are all `Option`
   cannot be wrapped in `Option`, because empty could not be told from present with every part empty.
 - **Reading.** The value is built only by `lift`, from all its parts. A plain `Money` needs a value in every column whose

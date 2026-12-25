@@ -207,6 +207,15 @@ class CompositeValueMappingBindTest {
         }
 
         @Test
+        void saveRecord_insertsAndUpdatesOneColumnPerPart() throws Exception {
+            var generated = generated(rowRecord("Offer", "long id, Money price, Option<Money> discount"),
+                                      "@Table(Offer.class) Promise<Unit> save(Offer offer);");
+
+            assertThat(generated).contains("(id, price_amount, price_currency, discount_amount, discount_currency) VALUES ($1, $2, $3, $4, $5)");
+            assertThat(generated).contains("DO UPDATE SET price_amount = $2, price_currency = $3, discount_amount = $4, discount_currency = $5");
+        }
+
+        @Test
         void insertParametersGivingOneColumn_areRefused() throws Exception {
             refused(rowRecord("Offer", "long id"),
                     "@Table(Offer.class) Promise<Unit> insert(long id, Money price, String priceCurrency);",
