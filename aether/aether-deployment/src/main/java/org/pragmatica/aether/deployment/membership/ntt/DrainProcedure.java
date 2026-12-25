@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.lang.Contract;
@@ -45,7 +46,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// ```text
 ///   INACTIVE  ── initiate(reason) ─────▶  DRAINING  ── performExit() ──▶  EXITED
 ///                                             │
-///                                             └── re-trigger → no-op (single-shot)
+///                                             └── re-trigger → no-op (single-shot), except that the first
+///                                                 CORE_ABSENCE may bring the end of the drain forward (#3374)
 /// ```
 ///
 /// **Invariants.**
@@ -66,6 +68,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 public final class DrainProcedure {
     private static final Logger log = LoggerFactory.getLogger(DrainProcedure.class);
     private static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
+    /// One instance, because [#coreAbsenceEndNanos] is compared and set by reference.
+    private static final Option<Long> NO_CORE_ABSENCE = Option.none();
     /// The default hold answer: today's quiesced exit, until a source is bound.
     private static final Supplier<HoldAnswer> NOT_HELD = () -> HoldAnswer.NOT_HELD;
 
@@ -120,6 +124,8 @@ public final class DrainProcedure {
     /// event subject.
     private volatile long drainStartNanos;
     private volatile long drainStartMillis;
+    /// When the core-absence grace ends (monotonic), set by the first [DrainReason#CORE_ABSENCE] of this drain and never changed after.
+    private final AtomicReference<Option<Long>> coreAbsenceEndNanos = new AtomicReference<>(NO_CORE_ABSENCE);
 
     /// How the departure push ended; empty until it settles (and for ever if the grace fork halts first).
     private final AtomicReference<Option<DepartureOutcome>> departureOutcome = new AtomicReference<>(Option.none());
@@ -302,23 +308,62 @@ public final class DrainProcedure {
     /// decided to halt itself). The reason decides whether data moves ([#pushFor]): only a
     /// `COMMANDED` drain pushes departure data; every other reason is a local halt that stops
     /// serving and exits with the node's copies intact.
+    ///
+    /// One re-entry counts (#3374, C-3374-WAIT): whichever reason started the drain, the first `CORE_ABSENCE` ends it within
+    /// [ClusterTimeouts#CORE_ABSENCE_DRAIN_GRACE], because the core may already be re-placing this worker's slices.
     @Contract
     public void initiate(DrainReason reason) {
-        if (!state.compareAndSet(DrainState.INACTIVE, DrainState.DRAINING)) {
-            return;
+        if (state.compareAndSet(DrainState.INACTIVE, DrainState.DRAINING)) {
+            startDrain(reason);
         }
 
+        if (reason == DrainReason.CORE_ABSENCE) {
+            endWithinCoreAbsenceGrace();
+        }
+    }
+
+    private void startDrain(DrainReason reason) {
         drainStartNanos = System.nanoTime();
         drainStartMillis = System.currentTimeMillis();
         initiatedReason.set(reason);
         episodePush.set(pushFor(reason));
-        log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, grace={}ms",
+        log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, configured grace={}ms",
                  reason,
                  drainTimeout.millis());
         emitDrainInitiatedSafely(reason);
         tracker.setAcceptingNewWork(false);
         tracker.onAllDrained(this::onTrackerDrained);
         SharedScheduler.schedule(this::onGraceExpired, drainTimeout);
+    }
+
+    /// Adds a second grace timer and leaves the first one running, so the drain ends at the earlier of the two and is never lengthened,
+    /// also when this races the start of the drain. The later timer finds the drain `EXITED` and does nothing. A departure push already
+    /// running is cut at the new end: its own window was longer, and the exit does not wait for it.
+    private void endWithinCoreAbsenceGrace() {
+        var grace = ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE;
+
+        if (state.get() != DrainState.DRAINING || !coreAbsenceEndNanos.compareAndSet(NO_CORE_ABSENCE,
+                                                                                     Option.some(System.nanoTime() + grace.nanos()))) {
+            return;
+        }
+
+        log.warn("DrainProcedure: core absent — the drain ends in {}ms at the latest", grace.millis());
+        SharedScheduler.schedule(this::onGraceExpired, grace);
+    }
+
+    /// The latest moment this drain can end: the configured grace, or the core-absence grace if that ends earlier.
+    private long drainEndNanos() {
+        var configuredEnd = drainStartNanos + drainTimeout.nanos();
+
+        return coreAbsenceEndNanos.get()
+                                  .map(end -> earlier(end, configuredEnd))
+                                  .or(configuredEnd);
+    }
+
+    private static long earlier(long first, long second) {
+        return first - second < 0
+               ? first
+               : second;
     }
 
     /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain, where the committed authority
@@ -343,7 +388,7 @@ public final class DrainProcedure {
     }
 
     private Promise<DepartureOutcome> runDeparturePushSafely() {
-        var window = DrainWindow.drainWindow(drainStartNanos + drainTimeout.nanos() - HALT_SLACK.nanos(),
+        var window = DrainWindow.drainWindow(drainEndNanos() - HALT_SLACK.nanos(),
                                              drainStartMillis,
                                              () -> state.get() == DrainState.EXITED);
 

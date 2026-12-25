@@ -159,6 +159,12 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                   TimeSpan coreAbsence,
                                   TimeSpan communityAbsence,
                                   TimeSpan offlineBufferCap) {
+        /// How long a node that fenced itself on core absence waits for its requests in flight before it exits (#3374). Shorter than
+        /// the default drain grace because the core may already be re-placing its slices; a request that runs longer is killed.
+        /// A guess, not a measured value: the drain times logged by `FullCutWorkerStopTest` settle it. The one definition: the latest
+        /// stop of a worker fenced this way is `coreAbsence` + `pingInterval` + one detector tick + this.
+        public static final TimeSpan CORE_ABSENCE_DRAIN_GRACE = timeSpan(5).seconds();
+
         public static ClusterTimeouts clusterTimeouts() {
             return new ClusterTimeouts(timeSpan(5).seconds(),
                                        timeSpan(5).seconds(),
