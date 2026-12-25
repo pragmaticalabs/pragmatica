@@ -66,15 +66,19 @@ class ManifestProvisionedResourceTest {
                                 source("sample.Ticked", "public record Ticked(String id) {}"),
                                 qualifier("Events", "org.pragmatica.aether.slice.Publisher.class", "events"),
                                 qualifier("Ticks", "org.pragmatica.aether.slice.StreamAccess.class", "ticks"),
+                                qualifier("Feed", "org.pragmatica.aether.slice.StreamPublisher.class", "feed"),
                                 step("Store",
                                      "@Events org.pragmatica.aether.slice.Publisher<Placed> events, "
-                                    + "@Ticks org.pragmatica.aether.slice.StreamAccess<Ticked> ticks"));
+                                    + "@Ticks org.pragmatica.aether.slice.StreamAccess<Ticked> ticks, "
+                                    + "@Feed org.pragmatica.aether.slice.StreamPublisher<Ticked> feed"));
 
         assertThat(manifest.getProperty("resources.count")).isEqualTo("0");
         assertThat(manifest.getProperty("publish.topics.count")).isEqualTo("1");
         assertThat(manifest.getProperty("publish.topic.0.config")).isEqualTo("events");
         assertThat(manifest.getProperty("publish.topic.0.messageType")).isEqualTo("sample.Placed");
         assertThat(manifest.getProperty("publish.message.classes")).isEqualTo("sample.Placed");
+        assertThat(manifest.getProperty("stream.publishers.count")).isEqualTo("1");
+        assertThat(manifest.getProperty("stream.publisher.0.config")).isEqualTo("feed");
         assertThat(manifest.getProperty("stream.access.count")).isEqualTo("1");
         assertThat(manifest.getProperty("stream.access.0.config")).isEqualTo("ticks");
         assertThat(manifest.getProperty("stream.access.0.eventType")).isEqualTo("sample.Ticked");
