@@ -3,3 +3,4 @@
 - Publishers and stream resources declared on step factories now appear in the manifest's `publish.topic` and `stream.*` entries.
 - **A method-interceptor config section (`@ResourceQualifier` on a method) is now listed too**, so a missing one is refused the same way. Before, the slice was accepted and the section was missing at activation.
 - A step factory's publisher or stream resource is now generated as a slice factory's is: a typed `Topic` constant is provisioned and listed under its topic name, `@PartitionKey` routing is applied, and the message type gets a codec. An unknown constant, a payload type mismatch or an unusable `@PartitionKey` there now fails compilation. `[mechanism: one provisioning path for both]`
+- A step factory's resource parameter must now be declared as the qualifier's resource type, as on a slice factory: one declared as a supertype of it compiled before and now fails on the missing `<Type>Factory`.
