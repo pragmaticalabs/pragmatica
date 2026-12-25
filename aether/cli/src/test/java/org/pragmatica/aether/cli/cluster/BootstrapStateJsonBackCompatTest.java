@@ -6,6 +6,8 @@ package org.pragmatica.aether.cli.cluster;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -209,6 +211,19 @@ class BootstrapStateJsonBackCompatTest {
                                                + state.createdResources()))
                       .onFailure(cause -> assertTrue(cause.message().contains("FutureThing"),
                                                      () -> "the refusal must name the type, was: " + cause.message()));
+    }
+
+    /// Floating-IP and remote-config entries had a cleanup that only printed; the types are gone (#297).
+    /// A ledger that still names one is refused like any unknown type, so it is never dropped in silence.
+    @Test
+    void fromJson_removedResourceType_failsNamingTheType() {
+        for (var type : List.of("FloatingIpAssignment", "SshDeployedConfig")) {
+            BootstrapState.fromJson(ledgerWith("{\"type\": \"" + type + "\"}"))
+                          .onSuccess(state -> fail("A removed ledger entry type must not be dropped silently: "
+                                                   + state.createdResources()))
+                          .onFailure(cause -> assertTrue(cause.message().contains(type),
+                                                         () -> "the refusal must name the type, was: " + cause.message()));
+        }
     }
 
     @Test

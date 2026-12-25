@@ -31,6 +31,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -66,6 +67,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 ///   already be with the peer, which may adopt it.
 @Timeout(120)
 class QuicDialAttemptTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("da-a", "da-b", "dh-a", "dh-b", "dl-1", "dl-2", "dl-3", "dl-4", "dl-5")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT = TimeSpan.timeSpan(30).seconds();
     private static final TimeSpan PING_INTERVAL = TimeSpan.timeSpan(30).seconds();
     /// Short Hello timeout for the long-outage case: connectTimeout = 3 × this, so an attempt times out in ~1 s.
@@ -476,7 +483,7 @@ class QuicDialAttemptTest {
             @Override public TimeSpan helloTimeout() {return helloTimeout;}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}
