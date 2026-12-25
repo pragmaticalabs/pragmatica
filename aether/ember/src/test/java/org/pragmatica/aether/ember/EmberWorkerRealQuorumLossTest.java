@@ -7,24 +7,26 @@ package org.pragmatica.aether.ember;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceSnapshot;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.io.TimeSpan;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-/// #2543, the other side of the consequence test: when the core quorum is REALLY lost, a worker must still stop serving. The worker's
-/// quorum-loss detector is not the tier that sees this (with no leader its member states do not move), so the test accepts either of the
-/// two ways a worker leaves service: it is gone from the cluster (a self-drain), or its core-absence fence fired. What it pins is that
-/// SOMETHING does, within a bound, both on the genesis electorate and on an electorate the worker learned through #2543 after two
-/// replacements.
+import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #2543, the other side of the consequence test: when the core quorum is REALLY lost, a worker must still stop serving. A worker
+/// leaves service in one of two ways, and the test accepts either: it is gone from the cluster (a self-drain), or its core-absence
+/// fence fired. What it pins is that SOMETHING does, within a bound. Two cluster runs: an electorate the worker learned through #2543
+/// after two replacements, with the leader spared, and the genesis electorate with the leader among the lost, where no leader update
+/// can reach the worker. The threshold decision itself is pinned directly in `QuorumLossDetectorTest`.
 @PortBudget
 class EmberWorkerRealQuorumLossTest {
     private static final int CORES = 5;
@@ -61,16 +63,6 @@ class EmberWorkerRealQuorumLossTest {
         }
     }
 
-    @Test
-    @Timeout(900)
-    void workerLeavesService_whenThreeOfFiveGenesisCoresAreLost() {
-        var originals = startWithWorker("wrq");
-        var leader = awaitLeader();
-
-        assertThat(snapshotArmed()).as("arming: the worker's detector has seen a quorum").isTrue();
-        loseQuorum(originals, leader.self());
-    }
-
     /// The leader is among the lost: no member state moves after the loss, so whatever drains the worker here is not the leader's update.
     @Test
     @Timeout(900)
@@ -95,7 +87,8 @@ class EmberWorkerRealQuorumLossTest {
         replaceAndAwaitWorker(replaceable.get(1));
         var current = installed(awaitLeader()).members();
 
-        assertThat(installed(worker()).epoch()).as("precondition: the worker holds a post-genesis electorate").isPositive();
+        assertThat(installed(worker()).epoch()).as("precondition: the worker holds a post-genesis electorate")
+                  .isPositive();
         loseQuorum(current, awaitLeader().self());
     }
 
@@ -106,7 +99,8 @@ class EmberWorkerRealQuorumLossTest {
 
     private void leaveServiceAfterLosing(List<NodeId> victims) {
         assertThat(victims).hasSize(3);
-        victims.forEach(id -> cluster.blackhole(id.id()).await(START_BOUND));
+        victims.forEach(id -> cluster.blackhole(id.id())
+                                     .await(START_BOUND));
         var start = System.currentTimeMillis();
         var deadline = start + LEAVES_SERVICE_BOUND_MS;
         var how = "";
@@ -116,9 +110,13 @@ class EmberWorkerRealQuorumLossTest {
             sleep(500);
         }
 
-        System.out.println("REALQL victims=" + victims + " left-service-by=" + (how.isEmpty() ? "NOTHING" : how)
-                           + " after-ms=" + (System.currentTimeMillis() - start));
-        assertThat(how).as("within %d ms of losing the core quorum the worker leaves service", LEAVES_SERVICE_BOUND_MS).isNotEmpty();
+        System.out.println("REALQL victims=" + victims
+                          + " left-service-by=" + (how.isEmpty()
+                                                   ? "NOTHING"
+                                                   : how)
+                          + " after-ms=" + (System.currentTimeMillis() - start));
+        assertThat(how).as("within %d ms of losing the core quorum the worker leaves service", LEAVES_SERVICE_BOUND_MS)
+                  .isNotEmpty();
     }
 
     private String leftServiceBy() {
@@ -133,23 +131,32 @@ class EmberWorkerRealQuorumLossTest {
         quorumLoss.filter(snapshot -> snapshot.belowThreshold())
                   .onPresent(snapshot -> System.out.println("REALQL worker quorum-loss below threshold: " + snapshot));
 
-        return node.unwrap().coreAbsenceSnapshot().map(CoreAbsenceSnapshot::fenced).or(false)
+        return node.unwrap()
+                   .coreAbsenceSnapshot()
+                   .map(CoreAbsenceSnapshot::fenced)
+                   .or(false)
                ? "core-absence fence"
                : "";
     }
 
     private boolean snapshotArmed() {
-        return worker().quorumLossSnapshot().unwrap().armed();
+        return worker().quorumLossSnapshot()
+                     .unwrap()
+                     .armed();
     }
 
     private List<NodeId> startWithWorker(String prefix) {
         cluster = EmberTestPorts.startedCluster(new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
-                                                                          EmberTestPorts.POOL_LAST,
-                                                                          EmberTestPorts.POOL_STEP,
-                                                                          SLOTS,
-                                                                          MGMT_OFFSET,
-                                                                          APP_OFFSET),
-                                                basePort -> emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_OFFSET, prefix),
+                                                                         EmberTestPorts.POOL_LAST,
+                                                                         EmberTestPorts.POOL_STEP,
+                                                                         SLOTS,
+                                                                         MGMT_OFFSET,
+                                                                         APP_OFFSET),
+                                                basePort -> emberCluster(CORES,
+                                                                         basePort,
+                                                                         basePort + MGMT_OFFSET,
+                                                                         basePort + APP_OFFSET,
+                                                                         prefix),
                                                 START_BOUND);
         awaitLeader();
         var originals = cluster.allNodes().stream().map(AetherNode::self).toList();
@@ -157,26 +164,43 @@ class EmberWorkerRealQuorumLossTest {
 
         assertThat(added.isSuccess()).as("the worker process starts").isTrue();
         workerId = added.unwrap();
-        awaitCondition("the worker becomes ready", 120_000L, () -> cluster.getNode(workerId.id()).filter(AetherNode::isReady).isPresent());
+        awaitCondition("the worker becomes ready",
+                       120_000L,
+                       () -> cluster.getNode(workerId.id())
+                                    .filter(AetherNode::isReady)
+                                    .isPresent());
 
         return originals;
     }
 
     private AetherNode worker() {
-        return cluster.getNode(workerId.id()).unwrap();
+        return cluster.getNode(workerId.id())
+                      .unwrap();
     }
 
     private void replaceAndAwaitWorker(NodeId victim) {
-        awaitLeader().nodeReplacementService().begin(victim, "").await(START_BOUND).onFailure(cause -> {
-            throw new AssertionError(cause.message());
-        });
-        awaitCondition("the replacement of " + victim.id() + " reaches DONE on the leader, whose record the next begin checks", DONE_BOUND_MS, () -> replacementDone(victim));
-        awaitCondition("the leader's electorate excludes " + victim.id(), 120_000L, () -> !installed(awaitLeader()).contains(victim));
-        awaitCondition("the worker holds the leader's electorate", ROSTER_BOUND_MS, () -> installed(worker()).equals(installed(awaitLeader())));
+        awaitLeader().nodeReplacementService()
+                   .begin(victim, "")
+                   .await(START_BOUND)
+                   .onFailure(cause -> {
+                       throw new AssertionError(cause.message());
+                   });
+        awaitCondition("the replacement of " + victim.id()
+                      + " reaches DONE on the leader, whose record the next begin checks",
+                       DONE_BOUND_MS,
+                       () -> replacementDone(victim));
+        awaitCondition("the leader's electorate excludes " + victim.id(),
+                       120_000L,
+                       () -> !installed(awaitLeader()).contains(victim));
+        awaitCondition("the worker holds the leader's electorate",
+                       ROSTER_BOUND_MS,
+                       () -> installed(worker()).equals(installed(awaitLeader())));
     }
 
     private static org.pragmatica.consensus.rabia.VoterConfiguration installed(AetherNode node) {
-        return EmberNodeReplacementTest.runtime(node).voterConfiguration().unwrap();
+        return EmberNodeReplacementTest.runtime(node)
+                                       .voterConfiguration()
+                                       .unwrap();
     }
 
     private boolean replacementDone(NodeId victim) {
@@ -186,11 +210,17 @@ class EmberWorkerRealQuorumLossTest {
     private AetherNode awaitLeader() {
         var found = new AetherNode[1];
 
-        awaitCondition("a leader is elected", 120_000L, () -> {
-            found[0] = cluster.allNodes().stream().filter(AetherNode::isLeader).findFirst().orElse(null);
+        awaitCondition("a leader is elected",
+                       120_000L,
+                       () -> {
+                           found[0] = cluster.allNodes()
+                                             .stream()
+                                             .filter(AetherNode::isLeader)
+                                             .findFirst()
+                                             .orElse(null);
 
-            return found[0] != null;
-        });
+                           return found[0] != null;
+                       });
 
         return found[0];
     }
@@ -202,7 +232,6 @@ class EmberWorkerRealQuorumLossTest {
             if (System.currentTimeMillis() > deadline) {
                 throw new AssertionError("timed out waiting: " + what);
             }
-
             // Poll interval of the bounded await: the loop exits on the condition, not on elapsed time.
             sleep(250);
         }
