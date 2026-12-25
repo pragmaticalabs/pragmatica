@@ -585,6 +585,19 @@ class SliceProcessorTest {
         assertThat(diagnostics).contains("Generated routes: UploadService");
     }
 
+    /// The one resource no parameter declares: a routed slice's factory provisions `[json]`, and the manifest names it.
+    @Test
+    void routedSlice_provisionsAndListsTheImplicitJsonSection(@TempDir Path classes) throws IOException {
+        compileWithRoutes(classes,
+                          "upload = { route = \"PUT /files\", consumes = \"application/octet-stream\" }",
+                          "Promise<String> upload(byte[] body);");
+
+        assertThat(Files.readString(classes.resolve(Path.of("upload", "UploadServiceFactory.java"))))
+            .contains("provide(JsonCodecSettings.class, \"json\")");
+        assertThat(Files.readString(classes.resolve(Path.of("META-INF", "slice", "UploadService.manifest"))))
+            .contains("json.settings.section=json");
+    }
+
     /// F2: the same silent drop existed for every body that cannot carry parameters, not only `byte[]`.
     @Test
     void textRouteWithPathParam_isRefusedAtCompileTime(@TempDir Path classes) throws IOException {
