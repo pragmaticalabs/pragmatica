@@ -33,7 +33,6 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -102,7 +101,6 @@ class EmberFailureDepartureTest {
         cluster.onPresent(EmberFailureDepartureTest::stopHealed);
     }
 
-    @Disabled("#4689 (rc6): the pair reconnects while the test claims a cut link; back on with the fix")
     @Test
     @Timeout(480)
     void oneCutLink_departsNobody() {
