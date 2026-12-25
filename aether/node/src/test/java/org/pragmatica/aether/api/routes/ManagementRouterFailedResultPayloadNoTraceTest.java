@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
@@ -31,7 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ManagementRouterFailedResultPayloadNoTraceTest {
     private static final String SENTINEL = "SENTINEL-3794-management-payload";
 
-    private static final Route<Result<String>> PROBE = Route.<Result<String>>get("/probe/failed-result")
+    private static final Route<Result<String>> PROBE = ManagementRoutes.<Result<String>>route(ManagementRoute.CLUSTER_MEMBERSHIP_GET)
                                                             .toImmediate(_ -> Result.success(Causes.fromThrowable(new IllegalStateException(SENTINEL))
                                                                                                    .<String> result()))
                                                             .asJson();
@@ -53,7 +54,7 @@ class ManagementRouterFailedResultPayloadNoTraceTest {
     private record Request() implements HttpRequest {
         @Override public String requestId() {return "req-mgmt-payload";}
         @Override public HttpMethod method() {return HttpMethod.GET;}
-        @Override public String path() {return "/probe/failed-result";}
+        @Override public String path() {return ManagementRoute.CLUSTER_MEMBERSHIP_GET.prefix();}
         @Override public Headers headers() {return Headers.headers(Map.of());}
         @Override public Headers trailers() {return Headers.empty();}
         @Override public QueryParams queryParams() {return QueryParams.empty();}
