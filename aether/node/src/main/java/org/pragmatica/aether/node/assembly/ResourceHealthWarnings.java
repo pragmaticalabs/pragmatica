@@ -15,6 +15,7 @@ import org.pragmatica.aether.resource.ResourceHolder;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
@@ -31,6 +32,7 @@ import org.slf4j.LoggerFactory;
 /// time, and a recovery must not be raised after a warning it did not count; raising only queues, so the lock is held briefly.
 public final class ResourceHealthWarnings implements ResourceHealthListener {
     private static final Logger LOG = LoggerFactory.getLogger(ResourceHealthWarnings.class);
+    private static final Cause NO_CAUSE = Causes.cause("no cause");
 
     private final NodeId self;
     private final OperatorWarningSink sink;
@@ -67,7 +69,7 @@ public final class ResourceHealthWarnings implements ResourceHealthListener {
                                       status.section(),
                                       ResourceHealthMonitor.FAILURES_TO_UNHEALTHY,
                                       slices(status),
-                                      status.cause().map(Cause::message).or("no cause"));
+                                      status.cause().or(NO_CAUSE));
     }
 
     private Unit closed(ResourceHealthStatus status, String how) {

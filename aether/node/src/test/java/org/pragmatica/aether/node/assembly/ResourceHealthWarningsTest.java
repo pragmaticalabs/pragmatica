@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +69,17 @@ class ResourceHealthWarningsTest {
         assertNoMore();
     }
 
+    /// The event is served by `GET /api/events`; an exception's text can name hosts and users, so it stays in the node's log.
+    @Test
+    void changed_failureCarriesAnExceptionText_eventCarriesTheClientText() throws InterruptedException {
+        var cause = Causes.fromThrowable(new IOException("db-internal-7 refused user admin"));
+
+        open = List.of(resource("a", "orders"));
+        failAll(ResourceHealth.Unhealthy.unhealthy(cause), "a");
+        assertThat(next().message()).contains("sql", "database.main", "orders", cause.clientMessage())
+                  .doesNotContain("db-internal-7");
+    }
+
     @Test
     void changed_releasedWhileUnhealthy_closesTheWarning() throws InterruptedException {
         open = List.of(resource("a", "orders"));
@@ -98,7 +110,11 @@ class ResourceHealthWarningsTest {
     }
 
     private void failAll(String... ids) {
-        List.of(ids).forEach(id -> answers.put(id, DEAD));
+        failAll(DEAD, ids);
+    }
+
+    private void failAll(ResourceHealth failure, String... ids) {
+        List.of(ids).forEach(id -> answers.put(id, failure));
         IntStream.range(0, ResourceHealthMonitor.FAILURES_TO_UNHEALTHY).forEach(_ -> monitor.tick());
     }
 
