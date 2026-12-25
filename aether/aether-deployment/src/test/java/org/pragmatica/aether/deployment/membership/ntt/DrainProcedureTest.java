@@ -689,6 +689,30 @@ class DrainProcedureTest {
                                                                  after + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos());
         }
 
+        /// The push reads the same clock as the drain that made its window. A window anchored on another clock would already have
+        /// ended, or end an hour late, for a push that starts after the controlled clock has moved away from the JVM's.
+        @Test
+        @Timeout(10)
+        void window_madeAfterTheClockAdvanced_hasTheGraceLessSlackLeftForThePush() {
+            var seen = new AtomicReference<DrainWindow>();
+            Promise<DepartureOutcome> push = Promise.promise();
+            var procedure = DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                          () -> {},
+                                                          reason -> {},
+                                                          window -> pendingWith(seen, window, push),
+                                                          () -> {},
+                                                          GRACE);
+
+            time.advance(timeSpan(1).hours());
+            procedure.initiate(TEST_REASON);
+            time.until(() -> seen.get() != null, timeSpan(2).seconds());
+            var left = seen.get().legsDeadlineNanos() - Time.nanos();
+
+            assertThat(left).isBetween(timeSpan(2).seconds().nanos(),
+                                       GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos());
+            push.succeed(DepartureOutcome.COMPLETED);
+        }
+
         @Test
         @Timeout(10)
         void window_lateQuiesce_deadlineStaysAnchoredAtTheDrainStart() {
