@@ -11,7 +11,11 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementApiResponses;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.update.CanaryStage;
 import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.aether.update.StrategyConfig;
+import org.pragmatica.aether.update.StrategyConfig.CanaryConfig;
+import org.pragmatica.aether.update.StrategyConfig.RollingConfig;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
@@ -87,6 +91,15 @@ class ManagementStrictBodyTest {
         });
     }
 
+    /// A quoted number or boolean is what the sender wrote, so it is applied rather than replaced by the default.
+    @Test
+    void deployStart_quotedNumberAndBoolean_areAppliedAsWritten() {
+        var canary = (CanaryConfig) strategyConfigFor(CANARY + "\"canary\":{\"stages\":[{\"trafficPercent\":\"50\"}]}}");
+
+        assertThat(canary.stages()).extracting(CanaryStage::trafficPercent).containsExactly(50);
+        Stream.of("\"true\"", "1").forEach(ManagementStrictBodyTest::assertManualApprovalRequired);
+    }
+
     /// The literals are the bodies as `aether/cli` builds them.
     @Test
     void cliBodies_areAllAccepted() {
@@ -131,6 +144,24 @@ class ManagementStrictBodyTest {
         assertAccepted(StreamApiRoutes.CreateRequest.class, "{\"partitions\":4}");
         assertAccepted(StreamApiRoutes.CreateRequest.class, "{}");
         assertAccepted(StreamApiRoutes.GroupCreateRequest.class, "{\"groupId\":\"g\",\"initialPosition\":\"EARLIEST\"}");
+    }
+
+    private static void assertManualApprovalRequired(String value) {
+        var body = "{" + BLUEPRINT + ",\"strategy\":\"rolling\",\"rolling\":{\"requireManualApproval\":" + value + "}}";
+
+        assertThat(strategyConfigFor(body)).as(value).isEqualTo(new RollingConfig(true));
+    }
+
+    /// The strategy config the route hands to the manager for `body`.
+    private static StrategyConfig strategyConfigFor(String body) {
+        var manager = manager();
+
+        post(deployRoutes(manager), DEPLOY_PATH, body);
+        var invocations = mockingDetails(manager).getInvocations();
+
+        assertThat(invocations).as(body).hasSize(1);
+
+        return invocations.iterator().next().getArgument(3);
     }
 
     private static <T> void assertAccepted(Class<T> type, String body) {
