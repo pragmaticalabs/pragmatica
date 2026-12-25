@@ -53,7 +53,7 @@ parent_pom() {  # <dependencies> <compiler argument>
   </properties>
   <dependencies>$1</dependencies>
   <build><plugins><plugin>
-    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version>
+    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.15.0</version>
     <configuration>
       <proc>full</proc>
       <annotationProcessorPaths><path>
@@ -142,10 +142,15 @@ accepted() {  # <target> <case> <maven arguments...>
 }
 
 refused() {  # <target> <case> <expected finding>
+    local goal="jbct-maven-plugin:$VERSION:package-slices (default) on project stock:"
+    if [ "$1" = terra ]; then goal="terra-maven-plugin:$VERSION:assemble (default) on project shop:"; fi
     if "${MVN[@]}" -o -f "$WORK/$1/pom.xml" package > "$WORK/$1.log" 2>&1; then
         fail "$1" "$2: packaged; shop has the $(policy "$1" shop) policy, stock the $(policy "$1" stock) policy"
     fi
-    if ! grep -F "$3" "$WORK/$1.log" | grep -qF 'mvn clean package'; then fail "$1" "$2: failed without naming '$3'"; fi
+    # The goal counts too: a later goal can refuse the same file and hide that an earlier one packaged it.
+    if ! grep -F "$goal" "$WORK/$1.log" | grep -F "$3" | grep -qF 'mvn clean package'; then
+        fail "$1" "$2: not refused by '$goal' naming '$3'"
+    fi
     echo "ok   $1: $2"
 }
 
@@ -163,7 +168,7 @@ expect_policy() {  # <target> <module> <policy>
 cases() {  # <target>, after its first build
     local target="$1" dir="$WORK/$1" edited other file path
     # The edits go to a module Maven does not compile again. In the Aether project it compiles shop in every build: the jar of
-    # stock is new each time, because jbct:collect-slice-deps writes the time into it.
+    # stock is new each time, because jbct:collect-slice-deps writes its file again.
     if [ "$target" = terra ]; then edited=shop other=stock; else edited=stock other=shop; fi
     file="$(routes_file "$dir" "$edited")"
     path="$edited: org/example/$edited"
