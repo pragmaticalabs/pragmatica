@@ -401,6 +401,7 @@ class DepartureTest {
         assertThat(stateEpochToken(w, worker)).as("the departure ends the admitted process, not the refused one")
                   .isEqualTo(Option.some("DEPARTED:1:" + TOKEN_2));
         retirementOver(w.h).retire(worker, IncarnationPair.incarnationPair(1L, process(TOKEN_2))).await();
+        w.h.loseKinds = Set.of();
         w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
         assertThat(w.recordOf(worker)).as("the retirement decided on (1, X) ends with the record removed, by C17b (#3374)")
                   .isEqualTo(Option.none());
