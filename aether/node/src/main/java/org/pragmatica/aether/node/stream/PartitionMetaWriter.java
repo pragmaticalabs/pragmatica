@@ -82,13 +82,18 @@ public final class PartitionMetaWriter {
 
     private final AtomicReference<Map<PartitionMetaKey, Reason>> blocked = new AtomicReference<>(Map.of());
 
+    /// True while the current leadership has warned that its writes do not go through and no pass has settled since.
+    private final AtomicBoolean stalled = new AtomicBoolean(false);
+
     private enum Outcome {
         /// Every partition has what it needs.
         SETTLED,
         /// Rows changed since the read the pass was planned from: read again at once.
         CHANGED,
-        /// A partition is blocked, or something is left to write, and nothing changed.
-        STUCK
+        /// Nothing to write, and a partition is blocked.
+        BLOCKED,
+        /// A write was submitted and the committed rows did not change.
+        REFUSED
     }
 
     private PartitionMetaWriter(NodeId self,
@@ -159,6 +164,7 @@ public final class PartitionMetaWriter {
     private void activate() {
         if (leader.compareAndSet(false, true)) {
             blocked.set(Map.of());
+            stalled.set(false);
             nextBackoff.set(INITIAL_BACKOFF);
         }
 
@@ -196,9 +202,10 @@ public final class PartitionMetaWriter {
     @Contract
     private void onOutcome(Outcome outcome) {
         switch (outcome) {
-            case SETTLED -> resetRetry();
+            case SETTLED -> settle();
             case CHANGED -> repeatAtOnce();
-            case STUCK -> scheduleRetry();
+            case BLOCKED -> scheduleRetry();
+            case REFUSED -> retryUnwritten();
         }
     }
 
@@ -207,7 +214,28 @@ public final class PartitionMetaWriter {
     @Contract
     private void onFailedPass(Cause cause) {
         LOG.debug("Stream partition metadata: {}; will retry", cause.message());
+        retryUnwritten();
+    }
+
+    @Contract
+    private void settle() {
+        resetRetry();
+        stalled.set(false);
+    }
+
+    /// The retry of a pass whose write did not go through.
+    @Contract
+    private void retryUnwritten() {
+        reportStall(nextBackoff.get());
         scheduleRetry();
+    }
+
+    /// Once per stall: the backoff reaches its maximum only after about half a minute of passes that did not settle.
+    @Contract
+    private void reportStall(TimeSpan delay) {
+        if (isActive() && delay.nanos() >= MAX_BACKOFF.nanos() && stalled.compareAndSet(false, true)) {
+            LOG.warn("Stream partition metadata is not written after repeated attempts; the leader keeps retrying at its longest interval");
+        }
     }
 
     @Contract
@@ -236,7 +264,7 @@ public final class PartitionMetaWriter {
         return plan.blocked()
                    .isEmpty()
                ? Outcome.SETTLED
-               : Outcome.STUCK;
+               : Outcome.BLOCKED;
     }
 
     private Map<AetherKey, AetherValue> rows() {
@@ -272,13 +300,19 @@ public final class PartitionMetaWriter {
     /// A refused transaction still completes, so what counts is whether the committed rows moved.
     private Outcome outcomeSince(Map<AetherKey, AetherValue> rows) {
         return rows().equals(rows)
-               ? Outcome.STUCK
+               ? Outcome.REFUSED
                : Outcome.CHANGED;
     }
 
     @Contract
     private void reportBlocked(Map<PartitionMetaKey, Reason> found) {
-        if (!blocked.getAndSet(found).equals(found)) {
+        if (blocked.getAndSet(found).equals(found)) {
+            return;
+        }
+
+        if (found.isEmpty()) {
+            LOG.info("Every stream partition has the metadata step it needs, or needs none");
+        } else {
             LOG.warn("Stream partitions without a metadata step they may need, by reason: {}", countByReason(found));
         }
     }

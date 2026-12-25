@@ -13,6 +13,7 @@ import java.util.concurrent.Delayed;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 
@@ -47,8 +48,10 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -73,6 +76,10 @@ class PartitionMetaWriterTest {
     private static final StorageId C = storage(3);
     private static final ClusterIncarnationValue GENESIS = ClusterIncarnationValue.genesis("lineage", "incarnation-1");
     private static final ClusterIncarnationValue SECOND = ClusterIncarnationValue.clusterIncarnationValue("lineage", 2L, "incarnation-2");
+
+    private static final String STALL_WARNING = "Stream partition metadata is not written after repeated attempts; the leader keeps retrying at its longest interval";
+    /// The retries after which the next delay is [PartitionMetaWriter#MAX_BACKOFF]: the delay doubles from 500 ms up to 30 s.
+    private static final int RETRIES_TO_MAX_BACKOFF = 6;
 
     private final List<KVCommand<AetherKey>> submitted = new ArrayList<>();
     private final List<Runnable> scheduled = new ArrayList<>();
@@ -348,6 +355,66 @@ class PartitionMetaWriterTest {
         }));
 
         assertThat(after.getFirst()).as("right after the refused bump").isEqualTo(Option.none());
+    }
+
+    @Test
+    void refusedStep_isWarnedOfOncePerStall_fromTheLongestBackoffOn() {
+        var refusing = new AtomicBoolean(true);
+
+        commitDefinition(1);
+        try (var log = LogCapture.capture(PartitionMetaWriter.class, Level.WARN, false)) {
+            var writer = writer(commands -> refusing.get()
+                                            ? Promise.success(List.of())
+                                            : applyToStore(commands));
+
+            lead(writer);
+            retry(RETRIES_TO_MAX_BACKOFF - 1);
+            assertThat(log.messages()).as("the backoff is still growing").isEmpty();
+            retry(3);
+            assertThat(log.messages()).containsExactly(STALL_WARNING);
+
+            refusing.set(false);
+            retry(1);
+            refusing.set(true);
+            verdicts.put(A, NOT_ELIGIBLE);
+            writer.onInputChange();
+            retry(RETRIES_TO_MAX_BACKOFF);
+            assertThat(log.messages()).as("a settled pass ends the stall, the next one is told again")
+                                      .containsExactly(STALL_WARNING, STALL_WARNING);
+        }
+    }
+
+    @Test
+    void failedPass_isWarnedOfOnce() {
+        commitDefinition(1);
+        commitLeader(OTHER);
+        try (var log = LogCapture.capture(PartitionMetaWriter.class, Level.WARN, false)) {
+            lead(writer());
+            retry(RETRIES_TO_MAX_BACKOFF + 3);
+
+            assertThat(log.messages()).containsExactly(STALL_WARNING);
+        }
+    }
+
+    @Test
+    void blockedPartition_isNotReportedAsAStalledWrite() {
+        verdicts.put(C, UNKNOWN);
+        commitDefinition(1);
+        try (var log = LogCapture.capture(PartitionMetaWriter.class, Level.INFO, false)) {
+            lead(writer());
+            retry(RETRIES_TO_MAX_BACKOFF + 3);
+            assertThat(log.messages(Level.WARN)).as("the blocked set only").hasSize(1).noneMatch(STALL_WARNING::equals);
+
+            verdicts.put(C, ELIGIBLE);
+            retry(1);
+            assertThat(log.messages(Level.WARN)).as("clearing the last blocked partition is no warning").hasSize(1);
+            assertThat(log.messages(Level.INFO)).hasSize(1);
+        }
+    }
+
+    /// Fires the newest retry timer, `times` times over.
+    private void retry(int times) {
+        IntStream.range(0, times).forEach(_ -> scheduled.getLast().run());
     }
 
     private PartitionMetaWriter writerOverAWrittenPartition() {
