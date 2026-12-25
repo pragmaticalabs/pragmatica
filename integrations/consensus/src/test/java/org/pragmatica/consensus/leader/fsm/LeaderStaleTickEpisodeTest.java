@@ -130,6 +130,23 @@ class LeaderStaleTickEpisodeTest {
         awaitState(LeaderElectionState.Electing.class);
     }
 
+    /// The maximum wait is measured on the same clock as the grace timers: with a sync that never ends, only the time
+    /// spent since entry can end the wait.
+    @Test
+    void rearmedGraceTick_syncNeverEnds_electsOnceTheMaximumWaitHasPassed() {
+        start(timings(ms(300), LONG, LONG, LONG, LONG, LONG));
+        kvSyncPending.set(true);
+        enterAwaitingKvSync();
+        var maxWait = ctx.kvSyncMaxWait().millis();
+
+        time.advance(ms(maxWait - 300));
+        assertThat(harness.state()).as("inside the maximum wait a pending sync still defers the election")
+                  .isInstanceOf(LeaderElectionState.AwaitingKvSync.class);
+        time.advance(ms(600));
+        assertThat(harness.state()).as("past the maximum wait a pending sync no longer defers it")
+                  .isInstanceOf(LeaderElectionState.Electing.class);
+    }
+
     @Test
     void rearmedGraceTick_ofAnExitedEpisode_leavesTheReenteredEpisodeItsFullGrace() throws InterruptedException {
         start(timings(ms(500), LONG, LONG, LONG, LONG, LONG));
