@@ -238,6 +238,18 @@ class PartialConfigTest {
                   .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.JBCT-SEAL-02: expected a registered rule ID (this one is retired); use JBCT-CAUSE-01"));
     }
 
+    /// #2527: JBCT-MIX-01 and JBCT-ARCH-02 are replaced by the JBCT-IO rules; configuration that still names them
+    /// loads, and the key reaches no setting.
+    @Test
+    void partialConfig_acceptsSupersededRuleKeys_withoutApplyingThem() {
+        layer("""
+              [lint.rules]
+              JBCT-MIX-01 = "off"
+              JBCT-ARCH-02 = "error"
+              """).onFailure(cause -> org.junit.jupiter.api.Assertions.fail("must load: " + cause.message()))
+                  .onSuccess(layer -> assertThat(layer.lint().rules()).isEmpty());
+    }
+
     /// F11 (#3738): a registry ID is matched exactly; the same ID in another case is no registry ID and is refused.
     @Test
     void partialConfig_refusesARuleKeyInTheWrongCase_namingTheKeyOnly() {

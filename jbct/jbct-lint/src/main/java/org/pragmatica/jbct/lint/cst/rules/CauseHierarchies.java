@@ -217,28 +217,6 @@ final class CauseHierarchies {
         return count;
     }
 
-    /// Content of a leading string literal (`"…"` or text block), or empty when `raw` does not
-    /// start with one — the guard that separates call sites from declaration sites.
-    static String leadingStringLiteral(String raw) {
-        if (raw.startsWith("\"\"\"")) {
-            var end = raw.indexOf("\"\"\"", 3);
-
-            return end > 0
-                   ? raw.substring(3, end)
-                   : "";
-        }
-
-        if (raw.startsWith("\"")) {
-            var end = raw.indexOf('"', 1);
-
-            return end > 0
-                   ? raw.substring(1, end)
-                   : "";
-        }
-
-        return "";
-    }
-
     static int lineAt(String source, int offset) {
         var line = 1;
 

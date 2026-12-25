@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import org.apache.logging.log4j.Level;
@@ -338,7 +339,7 @@ class BackupRestoreCoordinatorTest {
             // the same drive as runToCompletion, which completes the unfenced decision well inside this bound
             coordinator.activate();
             for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             assertThat(submitted).as("no restore transaction under another node's leader record").isEmpty();
@@ -357,7 +358,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             coordinator.deactivate();
-            settleUntilRetryScheduled();
+            settleUntilRetryScheduled(() -> false);
 
             assertThat(submitted).as("no restore transaction after this node stopped leading").isEmpty();
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.UNKNOWN);
@@ -980,7 +981,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(RestoreGate.decision(kvStore)).isEqualTo(Option.none());
             assertThat(RestoreGate.isOpen(kvStore)).isFalse();
@@ -990,7 +991,7 @@ class BackupRestoreCoordinatorTest {
                                .detail()).contains("restore = \"fresh\"", remotePath.toString());
 
             bareRemote(remotePath);
-            fireRetries(1);
+            fireRetries(coordinator, 1);
 
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.FRESH);
             assertThat(warnings).extracting(BackupWarning::code)
@@ -1006,7 +1007,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
             assertThat(warnings).extracting(BackupWarning::code).as("CONTROL: blocked and still blocked").containsExactly(Code.BACKUP_RESTORE_BLOCKED);
 
             coordinator.onNodeStopping();
@@ -1023,7 +1024,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(1);
+            fireRetries(coordinator, 1);
             coordinator.onNodeStopping();
 
             assertThat(warnings).extracting(BackupWarning::code).doesNotContain(Code.BACKUP_RESTORE_BLOCKED, Code.BACKUP_RESTORE_UNBLOCKED);
@@ -1038,7 +1039,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(RestoreGate.decision(kvStore)).isEqualTo(Option.none());
             assertThat(warnings).extracting(BackupWarning::code)
@@ -1084,7 +1085,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(RestoreGate.decision(kvStore)).as("CONTROL: no marker").isEqualTo(Option.none());
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
@@ -1122,7 +1123,7 @@ class BackupRestoreCoordinatorTest {
 
             first.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(first, 2);
             assertThat(outcome()).as("CONTROL: the marker committed before the block").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
             first.deactivate();
             warnings.clear();
@@ -1131,7 +1132,7 @@ class BackupRestoreCoordinatorTest {
 
             restarted.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(restarted, 2);
 
             assertThat(outcome()).as("#3300 tripwire: restore = fresh did not leave the blocked restore").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
@@ -1154,16 +1155,16 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(outcome()).as("CONTROL: blocked over the marker while the source is gone").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
             assertThat(warnings.getFirst().detail()).contains(RESUME_EXIT);
 
             Files.move(aside, Path.of(remote));
-            fireRetries(1);
+            fireRetries(coordinator, 1);
             for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
@@ -1299,18 +1300,18 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(warnings).as("CONTROL: source down, one warning").hasSize(1);
             assertThat(warnings.getFirst().detail()).contains(Step.SOURCE_UNREACHABLE.label());
 
             Files.move(aside, Path.of(remote));
-            fireRetries(4);
+            fireRetries(coordinator, 4);
 
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED, Code.BACKUP_RESTORE_BLOCKED);
             assertThat(warnings.get(1).detail()).contains(Step.DOCUMENT_UNDECODABLE.label(), RESUME_EXIT);
 
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(warnings).as("the same step repeats: no new warning").hasSize(2);
         }
@@ -1330,7 +1331,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(outcome()).as("CONTROL: no marker").isEqualTo(BackupRestoreOutcome.UNKNOWN);
             assertThat(warnings).as("CONTROL: one warning, unmarked").hasSize(1);
@@ -1340,7 +1341,7 @@ class BackupRestoreCoordinatorTest {
 
             whileRestoring = () -> takeTheSourceDownAndChangeTheLeader(sourceTakenDown, remote, aside);
             Files.move(aside, Path.of(remote));
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(sourceTakenDown).as("CONTROL: the pass committed the marker and then lost the source").isTrue();
             assertThat(outcome()).as("CONTROL: the marker is committed").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
@@ -1348,7 +1349,7 @@ class BackupRestoreCoordinatorTest {
             assertThat(warnings.get(1).detail()).contains(Step.SOURCE_UNREACHABLE.label(), "is in progress", RESUME_EXIT)
                                                 .doesNotContain("No restore marker", FRESH_EXIT);
 
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(warnings).as("the same step under the same marker state repeats: no new warning").hasSize(2);
         }
@@ -1378,7 +1379,7 @@ class BackupRestoreCoordinatorTest {
             coordinator.activate();
             commitAuthority(BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.RESTORED, LINEAGE, 3, 40, ABSENT_COMMIT));
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(outcome()).as("CONTROL: the terminal decision stands").isEqualTo(BackupRestoreOutcome.RESTORED);
             assertThat(warnings).as("no warning, in particular none with an in-progress or no-marker advice").isEmpty();
@@ -1398,7 +1399,7 @@ class BackupRestoreCoordinatorTest {
             coordinator.activate();
             commitAuthority(BackupRestoreValue.backupRestoreValue(outcome, LINEAGE, 3, 40, ABSENT_COMMIT));
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(outcome()).as("CONTROL: the committed decision stands").isEqualTo(outcome);
             assertThat(warnings).extracting(BackupWarning::code).isEqualTo(announcedFor(outcome));
@@ -1429,7 +1430,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
             coordinator.deactivate();
             assertThat(warnings).extracting(BackupWarning::code)
                                 .as("CONTROL: blocked, then closed")
@@ -1438,7 +1439,7 @@ class BackupRestoreCoordinatorTest {
             retries.clear();
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(warnings).extracting(BackupWarning::code)
                                 .containsExactly(Code.BACKUP_RESTORE_BLOCKED, Code.BACKUP_RESTORE_UNBLOCKED, Code.BACKUP_RESTORE_BLOCKED);
@@ -1456,11 +1457,11 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
             Files.move(aside, Path.of(remote));
-            fireRetries(1);
+            fireRetries(coordinator, 1);
             for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             assertThat(warnings).extracting(BackupWarning::code)
@@ -1604,7 +1605,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
         }
 
         private KvBackupService shimmedService(Option<String> remote, Map<String, String> environment) {
@@ -1655,7 +1656,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
         }
 
         private String remoteWithADamagedHistory() {
@@ -1737,7 +1738,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             return coordinator;
         }
@@ -1945,7 +1946,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
         }
 
@@ -2113,7 +2114,7 @@ class BackupRestoreCoordinatorTest {
 
             assertBlockedBeforeTheRestoreStarted();
             seedRemote(remote, HEADER, Map.of(DEF_KEY, definition(4, StreamLifecycleState.TOMBSTONED)));
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(coordinator.isComplete()).isTrue();
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
@@ -2176,7 +2177,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             for (int i = 0; i < rounds && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             return coordinator;
@@ -2331,28 +2332,37 @@ class BackupRestoreCoordinatorTest {
     private void runToCompletion(BackupRestoreCoordinator coordinator) {
         coordinator.activate();
         for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-            fireRetries(1);
+            fireRetries(coordinator, 1);
         }
 
         assertThat(coordinator.isComplete()).as("the decision completed").isTrue();
     }
 
-    /// Settle the in-flight pass (until it has scheduled its retry, or a bound passes), then fire the retry.
-    private void fireRetries(int rounds) {
+    /// Settle the in-flight pass, then fire the retry, `rounds` times. A completed coordinator schedules no retry, so completion
+    /// ends a settle as a scheduled retry does.
+    private void fireRetries(BackupRestoreCoordinator coordinator, int rounds) {
         for (int i = 0; i < rounds; i++) {
-            settleUntilRetryScheduled();
-            var due = List.copyOf(retries);
-
-            retries.clear();
-            due.forEach(Runnable::run);
+            settleUntilRetryScheduled(coordinator::isComplete);
+            fireScheduledRetries();
         }
-        settleUntilRetryScheduled();
+        settleUntilRetryScheduled(coordinator::isComplete);
     }
 
-    private void settleUntilRetryScheduled() {
+    private void fireScheduledRetries() {
+        var due = List.copyOf(retries);
+
+        retries.clear();
+        due.forEach(Runnable::run);
+    }
+
+    /// `done` is read after a round, never before the first: what the pass still does as it completes gets that round.
+    private void settleUntilRetryScheduled(BooleanSupplier done) {
         for (int i = 0; i < 100 && retries.isEmpty(); i++) {
             worker.advance(0);
             pause();
+            if (done.getAsBoolean()) {
+                return;
+            }
         }
     }
 

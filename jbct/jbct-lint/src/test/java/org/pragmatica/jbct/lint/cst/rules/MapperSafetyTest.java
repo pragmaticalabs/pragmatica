@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -40,8 +42,11 @@ class MapperSafetyTest {
     private static final int HUGE = 12_000;
     private static final int SMALL_STACK = 1024 * 1024;
 
-    /// The regex the plain scan replaced (#4392), kept as the reference for what a literal is. Only short inputs are safe.
-    private static final Pattern LITERAL_REFERENCE = Pattern.compile("\"\"\"(?:[^\"\\\\]++|\\\\.|\"(?!\"\"))*\"\"\"|\"(?:[^\"\\\\\\n]++|\\\\.)*\"");
+    /// The regex the plain scan replaced (#4392), kept as the reference for what a literal is: a text block, a string or a
+    /// char literal. Only short inputs are safe.
+    private static final Pattern LITERAL_REFERENCE = Pattern.compile("\"\"\"(?:[^\"\\\\]++|\\\\(?s:.)|\"(?!\"\"))*\"\"\""
+                                                                    + "|\"(?:[^\"\\\\\\n]++|\\\\[^\\n])*\""
+                                                                    + "|'(?:[^'\\\\\\n]|\\\\[^\\n](?:[^'\\\\\\n]|\\\\[^\\n])*)'");
 
     private static final Pattern TOKEN_REFERENCE = Pattern.compile(LITERAL_REFERENCE.pattern()
                                                                   + "|" + MapperSafety.COMMENT.pattern(),
@@ -151,9 +156,23 @@ class MapperSafetyTest {
         assertTrue(masked.contains("#"), "a string argument must be masked as present-but-opaque");
     }
 
+    @Test
+    void masks_quoteInAComment_opensNoLiteral() {
+        var source = "f(/* \" */ first, \"x\"); // \"\"\"\nsecond(); t(\"\"\"\n  body\n  \"\"\");";
+
+        for (UnaryOperator<String> masker : List.<UnaryOperator<String>> of(MapperSafety::blankNonCode,
+                                                                            MapperSafety::maskForOps,
+                                                                            MapperSafety::collapseLiterals)) {
+            var masked = masker.apply(source);
+
+            assertTrue(masked.contains("first"), masked);
+            assertTrue(masked.contains("second();"), masked);
+        }
+    }
+
     /// The masks try the regex only where a quote or a slash stands (#4336); the plain `find()` loop below is what they replaced.
     @ParameterizedTest
-    @ValueSource(strings = {"", "no quote and no slash", "\"\"", "a(\"x\")/b/\"y\"", "\"unterminated\nnext(\"closed\")", "\"\"\"\n text \"inner\" \"\" \\\"\"\" more\n\"\"\"; \"after\"", "\"\"\"\n never closed \"x\"", "'\"' + \"s\" + '\"'", "\"back\\\\\" + \"slash\\\"d\"", "a / b / c // tail / \"quoted\"\nnext /* block\n * \"q\" // x\n */ end /", "/* never closed\n // line\n code", "/**/ /***/ / * not a comment */ //", "url(\"http://x/y\") /* \"half */ + \"half\"", "//\r\n/*\r\n*/\"\\\r\"", "\"a\\\n\" // \"b\\\n\"", "\"\"\"\n a \\\n b\n\"\"\" + \"c\\\r\" /* d */", "\"\"\"\n ends in a backslash \\", "\"\\"})
+    @ValueSource(strings = {"", "no quote and no slash", "\"\"", "a(\"x\")/b/\"y\"", "\"unterminated\nnext(\"closed\")", "\"\"\"\n text \"inner\" \"\" \\\"\"\" more\n\"\"\"; \"after\"", "\"\"\"\n never closed \"x\"", "'\"' + \"s\" + '\"'", "\"back\\\\\" + \"slash\\\"d\"", "a / b / c // tail / \"quoted\"\nnext /* block\n * \"q\" // x\n */ end /", "/* never closed\n // line\n code", "/**/ /***/ / * not a comment */ //", "url(\"http://x/y\") /* \"half */ + \"half\"", "//\r\n/*\r\n*/\"\\\r\"", "\"a\\\n\" // \"b\\\n\"", "\"\"\"\n a \\\n b\n\"\"\" + \"c\\\r\" /* d */", "\"\"\"\n ends in a backslash \\", "\"\\", "f('\"', \"a\", '\\'', '\\\\', '\\u0041', ';')", "'", "'\\", "''", "'a", "'\n'", "it's \"a\" isn't", "/* don't */ \"x\" // 'q'", "f(/* \" */ a, \"x\")", "// \"\"\"\nrun(); \"\"\"\n x\n \"\"\"", "/* '\"' */ \"// y\" z"})
     void masks_equalPlainRegexScan_forLiteralsAndCommentsInEveryForm(String source) {
         assertMasksEqualPlainScan(source);
     }
@@ -212,19 +231,24 @@ class MapperSafetyTest {
     private static void assertMasksEqualPlainScan(String source) {
         assertEquals(commentsByRegex(source), MapperSafety.commentsOnly(source));
         assertEquals(collapsedByRegex(source), MapperSafety.collapseLiterals(source));
-        var blanked = plainFill(source, LITERAL_REFERENCE, ' ');
-
-        assertEquals(blanked, MapperSafety.blankStrings(source));
-        assertEquals(plainFill(source, MapperSafety.COMMENT, ' '), MapperSafety.blankComments(source));
-        assertEquals(plainFill(blanked, MapperSafety.COMMENT, ' '), MapperSafety.blankNonCode(source));
-        assertEquals(plainFill(plainFill(source, LITERAL_REFERENCE, '#'), MapperSafety.COMMENT, ' '),
-                     MapperSafety.maskForOps(source));
+        assertEquals(plainFill(source, Optional.of(' '), Optional.empty()), MapperSafety.blankStrings(source));
+        assertEquals(plainFill(source, Optional.empty(), Optional.of(' ')), MapperSafety.blankComments(source));
+        assertEquals(plainFill(source, Optional.of(' '), Optional.of(' ')), MapperSafety.blankNonCode(source));
+        assertEquals(plainFill(source, Optional.of('#'), Optional.of(' ')), MapperSafety.maskForOps(source));
     }
 
-    private static String plainFill(String code, Pattern pattern, char fill) {
-        return pattern.matcher(code)
-                      .replaceAll(match -> blankedCharByChar(match.group(),
-                                                             fill));
+    /// Literals and comments are matched by ONE pattern, so whichever starts first owns what follows.
+    private static String plainFill(String code, Optional<Character> literalFill, Optional<Character> commentFill) {
+        return TOKEN_REFERENCE.matcher(code)
+                              .replaceAll(match -> Matcher.quoteReplacement(filled(match.group(),
+                                                                                   match.group().startsWith("/")
+                                                                                   ? commentFill
+                                                                                   : literalFill)));
+    }
+
+    private static String filled(String token, Optional<Character> fill) {
+        return fill.map(c -> blankedCharByChar(token, c))
+                   .orElse(token);
     }
 
     private static String commentsByRegex(String code) {
@@ -254,10 +278,18 @@ class MapperSafetyTest {
     }
 
     private static String collapsedByRegex(String code) {
-        return LITERAL_REFERENCE.matcher(code).replaceAll(match -> match.group()
-                                                                        .startsWith("\"\"\"")
-                                                                   ? "\"\"\"\"\"\""
-                                                                   : "\"\"");
+        return TOKEN_REFERENCE.matcher(code)
+                              .replaceAll(match -> Matcher.quoteReplacement(match.group().startsWith("/")
+                                                                            ? match.group()
+                                                                            : emptied(match.group())));
+    }
+
+    private static String emptied(String literal) {
+        return literal.startsWith("'")
+               ? "''"
+               : literal.startsWith("\"\"\"")
+                 ? "\"\"\"\"\"\""
+                 : "\"\"";
     }
 
     private static String partialOperation(String source) {

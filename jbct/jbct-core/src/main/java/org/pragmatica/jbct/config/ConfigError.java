@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.jbct.lint.tree.PackageTree;
 
 
 /// Failures of loading JBCT configuration (#1455): a layer that cannot be used is a refused load, not a
@@ -40,6 +41,22 @@ public sealed interface ConfigError extends Cause {
         }
     }
 
+    /// The way out a refused root is offered: `plain`, unless the common package of its main files has an `io` or `shared`
+    /// segment after its first. No root package can carry that segment, and the package above it makes every main file
+    /// I/O or shared code, so it is offered with that condition only.
+    private static String offer(String suggestion, Path toml, String plain) {
+        return PackageTree.aboveRole(suggestion)
+                          .map(above -> conditionalOffer(suggestion, above, toml))
+                          .or(plain);
+    }
+
+    private static String conditionalOffer(String suggestion, String above, Path toml) {
+        return "all main files are under \"" + suggestion
+             + "\": set basePackage = \"" + above
+             + "\" only if every one of them is I/O or shared code (where their I/O sits is then not judged), "
+             + "or rename that package segment; the key belongs in the [project] table of " + toml;
+    }
+
     /// A source root whose root-reading structure rules are enabled but whose configuration names no
     /// `[project] basePackage`. Raised by the structure rules' run (#2526), per source root.
     ///
@@ -52,8 +69,10 @@ public sealed interface ConfigError extends Cause {
                                            suggestion,
                                            toml,
                                            "structure rules need [project] basePackage for " + sourceRoot
-                                          + ": add basePackage = \"" + suggestion
-                                          + "\" to the [project] table of " + toml
+                                          + ": " + offer(suggestion,
+                                                         toml,
+                                                         "add basePackage = \"" + suggestion
+                                                        + "\" to the [project] table of " + toml)
                                           + ", or set [lint] mode = \"infrastructure\"");
         }
     }
@@ -76,8 +95,10 @@ public sealed interface ConfigError extends Cause {
                                           toml,
                                           "structure rules cannot judge " + sourceRoot
                                          + " against [project] basePackage \"" + basePackage
-                                         + "\": a root package has no io or shared segment after its first; set basePackage = \"" + suggestion
-                                         + "\" in the [project] table of " + toml
+                                         + "\": a root package has no io or shared segment after its first; " + offer(suggestion,
+                                                                                                                      toml,
+                                                                                                                      "set basePackage = \"" + suggestion
+                                                                                                                     + "\" in the [project] table of " + toml)
                                          + ", or set [lint] mode = \"infrastructure\"");
         }
     }
@@ -100,8 +121,10 @@ public sealed interface ConfigError extends Cause {
                                                toml,
                                                "structure rules cannot judge " + sourceRoot
                                               + ": no main file is under [project] basePackage \"" + basePackage
-                                              + "\"; set basePackage = \"" + suggestion
-                                              + "\" in the [project] table of " + toml
+                                              + "\"; " + offer(suggestion,
+                                                               toml,
+                                                               "set basePackage = \"" + suggestion
+                                                              + "\" in the [project] table of " + toml)
                                               + ", or set [lint] mode = \"infrastructure\"");
         }
     }
