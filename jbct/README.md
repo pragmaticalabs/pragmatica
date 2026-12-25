@@ -219,17 +219,21 @@ Every structure rule prints a coverage line per run, `JBCT-TREE-01: judged K of 
 
 I/O code is a file in an `io` package (an `io` segment below `basePackage`), or the signature and body of a static
 factory of a step interface nested in a use case, the rung before the step moves to `io/`. These rules run in
-`business` mode at WARNING, in main roots, on files under `basePackage`; test roots are not judged. A use case is a
+`business` mode at ERROR, in main roots (a directory declared as both main and test is a main root);
+test roots and packages excluded from the tree are not judged. A file outside `basePackage` has no `io` role, so only a
+step factory in it is I/O code. A use case is a
 type carrying an anchor, or one with the use-case shape.
 
 - `JBCT-IO-01`: a reference to an I/O type occurs only in I/O code. The list: `java.io`, `java.nio` (not
   `java.nio.charset`), `java.net`, `java.sql`, `javax.net`, Spring, `jakarta.persistence`/`ws`/`servlet`,
-  `javax.persistence`/`servlet`, Jackson, jOOQ, Hibernate, Reactor, Micrometer and `org.pragmatica.aether.resource`.
-  The reference is judged, not the import, in any position (type, annotation, call, constant, class literal, method
-  reference); comments, literals, member names and names the file declares itself are not references. An on-demand
-  import of a listed package is flagged, unless every top-level type suppresses the rule.
+  `javax.persistence`/`servlet`, Jackson, jOOQ, Hibernate, Reactor, Micrometer and `org.pragmatica.aether.resource`,
+  except `resource.aspect.Key`, the cache-key mark on a slice method parameter.
+  The use is judged, not the import, in any position (type, annotation, call, constant, class literal, method
+  reference): an unused import is not a finding; comments, literals, member names and names the file declares itself
+  are not references. An on-demand import of a listed package is flagged, unless every top-level type suppresses the
+  rule.
 - `JBCT-IO-02`: `lift(...)` occurs only in I/O code. It goes by name, so a domain method called `lift`
-  (`ban.lift(account)`) is flagged too, as it is by `JBCT-ARCH-02`.
+  (`ban.lift(account)`) is flagged too.
 - `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:
   another `lift` or a call on an injected dependency after a `flatMap`, `andThen` or `flatMapWith`, or a fork-join.
   One operation is a leaf, with its transforms and with the parsing of its own raw result
@@ -238,9 +242,10 @@ type carrying an anchor, or one with the use-case shape.
 - `JBCT-IO-04`: a use case or value object names an `io` type but never calls its factories: no static call,
   constructor or method reference on it.
 
-The four run at WARNING and rise to ERROR once the examples are clean. `JBCT-MIX-01` and `JBCT-ARCH-02` keep running
-until then, so one place may carry both an old and a new finding; `JBCT-IO-01` and `JBCT-IO-02` replace them at that
-step.
+`JBCT-IO-01` and `JBCT-IO-02` replace `JBCT-MIX-01` and `JBCT-ARCH-02`, which are retired. A `[lint.rules]` key or a
+suppression that still names one is accepted and has no effect. Not carried over: `java.util.concurrent`,
+`java.nio.charset`, types matched by simple name alone (`File`, `Path`, `Connection`, ...), unused imports, test roots
+and packages excluded from the tree.
 
 **Known limits.** The rules are syntax-only. `JBCT-IO-03` does not flag what syntax cannot tell: a step behind
 `this::helper`, an unqualified or static call, a call on the value flowing through the chain or on a local, a
@@ -253,7 +258,7 @@ static on-demand import, or a call with explicit type arguments.
 
 ### Architecture / layering rules
 
-The layering rules (`JBCT-ARCH-01` to `JBCT-ARCH-03`, `JBCT-MIX-01`) classify each file's package into a **layer**
+The layering rules (`JBCT-ARCH-01` and `JBCT-ARCH-03`) classify each file's package into a **layer**
 (`domain` / `application` / `adapter` / `bootstrap`) and a **zone** (`business` / `adapter-boundary`)
 from single-file facts — the file's own `package` declaration and its imports. Classification is
 **convention-first**: with no `[lint.layers]` config, a package is classified by the layer keyword

@@ -44,7 +44,7 @@ public class AddPersistenceCommand implements Callable<Integer> {
         System.out.println("Next steps:");
         System.out.println("  1. Edit src/main/resources/schema/V001__initial.sql with your tables");
         System.out.println("  2. Edit the persistence interface with your queries");
-        System.out.println("  3. Add @PgSql SamplePersistence parameter to your slice factory");
+        System.out.println("  3. Add a SamplePersistence parameter (no annotation) to your slice factory");
         System.out.println("  4. Enable database in aether.toml and run ./start-postgres.sh");
     }
 }

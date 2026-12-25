@@ -42,7 +42,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MojoSharedRunTest {
     private static final String USER_HOME = "user.home";
     private static final String MODE = "jbct.mode";
-    private static final String ARCH_02 = "JBCT-ARCH-02";
     private static final String IO_02 = "JBCT-IO-02";
     private static final String NAM_07 = "JBCT-NAM-07";
     private static final String RET_03 = "JBCT-RET-03";
@@ -74,7 +73,7 @@ class MojoSharedRunTest {
 
     // ---- the fixture, identical to CliSharedRunTest
 
-    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-ARCH-02@biz", "JBCT-IO-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
+    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-IO-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
 
     /// A business module `biz` and an infrastructure module `infra` below one repository root.
     private void bothModules() throws Exception {
@@ -223,7 +222,7 @@ class MojoSharedRunTest {
         bothModules();
         var text = text(run(wire(new CheckMojo(), repo, null, new Properties()), false));
 
-        assertThat(count(text, ARCH_02)).isEqualTo(1);
+        assertThat(count(text, "[" + IO_02 + "]")).isEqualTo(1);
         assertThat(count(text, RET_03)).isEqualTo(2);
         capture.assertLogged(logs);
         assertThat(text).contains("mode=business (from ").contains("mode=infrastructure (from ");
@@ -368,7 +367,7 @@ class MojoSharedRunTest {
             var outcome = run(goal, true);
 
             assertThat(outcome).as(goal.getClass().getSimpleName()).isPresent();
-            assertThat(outcome.get().getMessage()).contains(root(biz) + ": 1 error(s), 2 warning(s)")
+            assertThat(outcome.get().getMessage()).contains(root(biz) + ": 2 error(s), 0 warning(s)")
                                                    .contains(root(infra) + ": 1 error(s), 0 warning(s)");
         }
     }

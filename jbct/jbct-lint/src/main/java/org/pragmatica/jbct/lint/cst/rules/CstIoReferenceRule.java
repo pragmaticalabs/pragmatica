@@ -14,6 +14,7 @@ import org.pragmatica.jbct.lint.cst.SuppressionExtractor;
 import org.pragmatica.jbct.lint.cst.rules.NameHeads.NameHead;
 import org.pragmatica.jbct.lint.tree.PackageTree;
 import org.pragmatica.jbct.parser.Cursor;
+import org.pragmatica.jbct.parser.LineIndex;
 import org.pragmatica.jbct.parser.RuleKind;
 import org.pragmatica.lang.Option;
 
@@ -22,7 +23,7 @@ import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 
 
-/// JBCT-IO-01: I/O references only in I/O code (#2527). It covers what JBCT-MIX-01's domain-package import check covers, by place; MIX-01 stays until this rule is at ERROR.
+/// JBCT-IO-01: I/O references only in I/O code (#2527). It replaces JBCT-MIX-01, judging by place and use: an unused import is not a finding.
 ///
 /// I/O code ([IoCode]) is an `io` package of the tree and the static factories of the step interfaces nested in a use
 /// case. A reference to a package of the I/O catalog anywhere else in a judged file is flagged at the reference: the
@@ -31,7 +32,9 @@ import static org.pragmatica.lang.Option.some;
 /// The catalog is the JDK I/O packages (`java.io`, `java.nio` without `java.nio.charset`, `java.net`, `java.sql`,
 /// `javax.net`), the framework packages Spring, Jakarta/JavaX persistence/servlet/ws, Jackson, jOOQ, Hibernate, Reactor
 /// core and Micrometer, and `org.pragmatica.aether.resource`; a prefix matches on a package segment boundary, so
-/// `org.pragmatica.lang.io` and `java.util.concurrent` are not in it.
+/// `org.pragmatica.lang.io` and `java.util.concurrent` are not in it. `org.pragmatica.aether.resource.aspect.Key` is
+/// the one type of a catalog package that is no I/O: it marks the cache-key parameter of a slice method, which has no
+/// other place to be written.
 ///
 /// A reference is a use, not an import: an import of a catalog package is not itself one. It is (a) a name a single
 /// import of the catalog binds, a type or a static member, or (b) a fully-qualified name (`java.net.URI.create(...)`),
@@ -43,11 +46,15 @@ import static org.pragmatica.lang.Option.some;
 /// Not a reference: comments, literals, the package and import declarations, a member name after `.` or `::`, and a
 /// name the file declares itself ([ImportedNames]).
 ///
-/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).
+/// Allowed (C-2527-SLICE): a resource-qualified parameter of a slice's own factory, its annotation and type. The
+/// resource it names is only handed on to a step factory; any other use in that factory is flagged ([SliceResources]).
+///
+/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged.
 public class CstIoReferenceRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-01";
     private static final String ON_DEMAND = ".*";
     private static final String CHARSET = "java.nio.charset";
+    private static final String CACHE_KEY = "org.pragmatica.aether.resource.aspect.Key";
     private static final Pattern QUALIFIED_TYPE = Pattern.compile("^[a-z_$][\\w$]*(?:\\.[a-z_$][\\w$]*)*\\.[A-Z]");
 
     private static final List<String> CATALOG = List.of("java.io",
@@ -87,16 +94,47 @@ public class CstIoReferenceRule implements CstLintRule {
     }
 
     private static Stream<Diagnostic> diagnosticsOf(Cursor root, String source, IoCode code, LintContext ctx) {
-        return Stream.concat(wildcardDiagnostics(root, source, ctx), useDiagnostics(root, source, code, ctx));
+        var resources = SliceResources.sliceResources(root, source, ctx.resourceQualifiers());
+
+        return Stream.of(wildcardDiagnostics(root, source, ctx),
+                         useDiagnostics(root, source, code, resources, ctx),
+                         resourceUseDiagnostics(source, code, resources, ctx))
+                     .flatMap(found -> found);
     }
 
-    private static Stream<Diagnostic> useDiagnostics(Cursor root, String source, IoCode code, LintContext ctx) {
+    private static Stream<Diagnostic> useDiagnostics(Cursor root,
+                                                     String source,
+                                                     IoCode code,
+                                                     SliceResources resources,
+                                                     LintContext ctx) {
         var imported = ImportedNames.importedNames(root);
 
         return NameHeads.nameHeads(root, source)
                         .stream()
-                        .filter(head -> !code.covers(head.line()))
+                        .filter(head -> !code.covers(head.line()) && !resources.declares(head.offset()))
                         .flatMap(head -> useDiagnostic(head, imported, ctx));
+    }
+
+    private static Stream<Diagnostic> resourceUseDiagnostics(String source,
+                                                             IoCode code,
+                                                             SliceResources resources,
+                                                             LintContext ctx) {
+        var lines = new LineIndex(source);
+
+        return resources.misuses()
+                        .stream()
+                        .filter(misuse -> !code.covers(lines.lineAt(misuse.offset())))
+                        .map(misuse -> resourceDiagnostic(misuse, lines, ctx));
+    }
+
+    private static Diagnostic resourceDiagnostic(SliceResources.Misuse misuse, LineIndex lines, LintContext ctx) {
+        return Diagnostic.diagnostic(RULE_ID,
+                                     ctx.severityFor(RULE_ID),
+                                     ctx.fileName(),
+                                     lines.lineAt(misuse.offset()),
+                                     lines.columnAt(misuse.offset()),
+                                     "I/O in business code: resource parameter '" + misuse.name() + "' is used in the slice",
+                                     "Hand the resource to the static factory of a step interface and call the step instead.");
     }
 
     private static Stream<Diagnostic> useDiagnostic(NameHead head, ImportedNames imported, LintContext ctx) {
@@ -113,9 +151,14 @@ public class CstIoReferenceRule implements CstLintRule {
         var binding = imported.bindingFor(head.first(), head.called());
 
         return binding.isPresent()
-               ? binding.flatMap(bound -> ioPackage(bound.qualifiedName()))
+               ? binding.flatMap(bound -> usedIoPackage(bound.qualifiedName()))
                : some(head.dotted()).filter(CstIoReferenceRule::isQualified)
-                     .flatMap(CstIoReferenceRule::ioPackage);
+                     .flatMap(CstIoReferenceRule::usedIoPackage);
+    }
+
+    private static Option<String> usedIoPackage(String qualifiedName) {
+        return some(qualifiedName).filter(name -> !CACHE_KEY.equals(name))
+                   .flatMap(CstIoReferenceRule::ioPackage);
     }
 
     private static boolean isQualified(String dotted) {

@@ -1,6 +1,7 @@
 package org.pragmatica.jbct.lint.cst.rules;
 
 import java.util.List;
+import java.util.Set;
 
 import org.pragmatica.jbct.config.JbctMode;
 import org.pragmatica.jbct.lint.Diagnostic;
@@ -46,12 +47,12 @@ class IoReferenceRuleTest {
     }
 
     @Test
-    void flat_ioReferenceInBusinessPackage_isFlaggedAtTheUse_atWarning() {
+    void flat_ioReferenceInBusinessPackage_isFlaggedAtTheUse_atError() {
         var found = findings(rooted("com.acme"), in(URI_FIELD, "com.acme.orders"));
 
         assertEquals(1, found.size());
         assertEquals(4, found.getFirst().line());
-        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
+        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
         assertTrue(found.getFirst().message().contains("java.net"), found.getFirst().message());
     }
 
@@ -73,6 +74,20 @@ class IoReferenceRuleTest {
             class Orders {
             }
             """).isEmpty());
+    }
+
+    @Test
+    void cacheKeyAnnotation_isNoIoReference_itsPackageSiblingsAre() {
+        assertEquals(List.of(7), lines(rooted("com.acme"), """
+            package com.acme.accounts;
+            import org.pragmatica.aether.resource.aspect.Key;
+            import org.pragmatica.aether.resource.aspect.TransactionContext;
+            interface Accounts {
+                String balance(@Key String accountId);
+                String owner(@org.pragmatica.aether.resource.aspect.Key String accountId);
+                TransactionContext context();
+            }
+            """));
     }
 
     private static final String COMPOSING = """
@@ -307,9 +322,10 @@ class IoReferenceRuleTest {
         assertTrue(findings(rooted("org.acme.io.app"), in(URI_FIELD, "org.acme.io.app.orders")).isEmpty());
     }
 
+    /// A file outside basePackage has no role, so it is judged as business code, as the retired JBCT-MIX-01 did.
     @Test
-    void fileOutsideTheRootOrInAnExcludedPackage_isNotJudged() {
-        assertTrue(findings(rooted("com.acme"), in(URI_FIELD, "org.stray")).isEmpty());
+    void fileOutsideTheRoot_isJudged_andOneInAnExcludedPackageIsNot() {
+        assertEquals(List.of(4), lines(rooted("com.acme"), in(URI_FIELD, "org.stray")));
         assertTrue(findings(rooted("com.acme", "com.acme.legacy"), in(URI_FIELD, "com.acme.legacy")).isEmpty());
     }
 
@@ -335,5 +351,74 @@ class IoReferenceRuleTest {
     void infrastructureMode_isNotJudged() {
         assertTrue(findings(rooted("com.acme").withProject(JbctMode.INFRASTRUCTURE, Option.none()),
                             in(URI_FIELD, "com.acme.orders")).isEmpty());
+    }
+
+    private static final String SLICE = """
+        package com.acme.orders;
+        import org.pragmatica.aether.resource.db.Sql;
+        import org.pragmatica.aether.resource.db.SqlConnector;
+        import org.pragmatica.aether.slice.annotation.Slice;
+        @Slice
+        interface Orders {
+            String find(String id);
+            static Orders orders(%s) {
+                %s
+            }
+            interface Load {
+                static Load load(SqlConnector db) {
+                    return () -> db.query();
+                }
+            }
+        }
+        """;
+
+    private static List<Integer> slice(String parameter, String body) {
+        return lines(rooted("com.acme"), SLICE.formatted(parameter, body));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_annotated_handedToAStepFactory_isClean() {
+        assertEquals(List.of(), slice("@Sql SqlConnector db", "var load = Load.load(db); return id -> load.toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_sameTypeWithoutAResourceAnnotation_isFlagged() {
+        assertEquals(List.of(8), slice("SqlConnector db", "var load = Load.load(db); return id -> load.toString();"));
+        assertEquals(List.of(8), slice("@Deprecated SqlConnector db", "return id -> id;"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_calledInABusinessMethod_isFlagged() {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return id -> db.query(id);"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return db::query;"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_givenToAnythingButAFactory_isFlagged() {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return new orders(db);"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return Load.with(db);"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "var alias = db; return id -> id;"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_qualifierTheRunDeclares_isClean_otherwiseFlagged() {
+        var declared = rooted("com.acme").withResourceQualifiers(Set.of("com.acme.orders.OrdersDb"));
+        var source = SLICE.formatted("@OrdersDb SqlConnector db", "var load = Load.load(db); return id -> id;");
+
+        assertEquals(List.of(), lines(declared, source));
+        assertEquals(List.of(8), lines(rooted("com.acme"), source));
+    }
+
+    @Test
+    void useCaseFactoryResourceParameter_isNoSliceException() {
+        assertEquals(List.of(6), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.Sql;
+            import org.pragmatica.aether.resource.db.SqlConnector;
+            import org.pragmatica.lang.UseCase;
+            @UseCase interface Orders {
+                static Orders orders(@Sql SqlConnector db) { return null; }
+            }
+            """).stream().distinct().toList());
     }
 }

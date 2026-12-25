@@ -5,17 +5,20 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.jbct.config.JbctMode;
 import org.pragmatica.jbct.format.FormatterConfig;
 import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
+import org.pragmatica.jbct.lint.cst.rules.ResourceQualifiers;
 import org.pragmatica.jbct.lint.layer.LayerCoverage;
 import org.pragmatica.jbct.lint.cst.RootResolver.ResolvedRoot;
 import org.pragmatica.jbct.lint.cst.RootResolver.RootPlan;
@@ -130,8 +133,12 @@ public final class LintRun {
                                    List<RunRule> extraRules,
                                    List<StructureRules.Entry> structure,
                                    Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
+        var qualifiers = declaredQualifiers(plan.roots());
+
         return new LintRun(ordered(plan.roots()
                                        .stream()
+                                       .map(root -> root.withContext(root.context()
+                                                                         .withResourceQualifiers(qualifiers)))
                                        .map(root -> Group.group(root,
                                                                 Detail.detail(root, plan),
                                                                 extraRules))),
@@ -139,6 +146,22 @@ public final class LintRun {
                            formatters,
                            plan.uncollectedTestFiles(),
                            structure);
+    }
+
+    /// The resource qualifiers the business main sources of the run declare (C-2527-SLICE), from every file that names
+    /// the marker. A file that cannot be read or parsed declares none here (design-out): the run reads it again for its
+    /// own actions and reports the failure there. The pre-pass parses with its own parser, outside the run's seam.
+    private static Set<String> declaredQualifiers(List<ResolvedRoot> roots) {
+        var parser = new Java25Parser();
+
+        return roots.stream()
+                    .filter(root -> !root.testRoot() && root.mode() == JbctMode.BUSINESS)
+                    .flatMap(root -> TreeRoot.mainFiles(root).stream())
+                    .flatMap(file -> SourceFile.sourceFile(file).stream())
+                    .filter(file -> file.content().contains(ResourceQualifiers.MARKER))
+                    .flatMap(file -> parser.parse(file.content()).stream())
+                    .flatMap(ResourceQualifiers::declaredIn)
+                    .collect(Collectors.toUnmodifiableSet());
     }
 
     /// A run over a plan with the given parser and formatter: the seam through which a test makes the formatter refuse a file.

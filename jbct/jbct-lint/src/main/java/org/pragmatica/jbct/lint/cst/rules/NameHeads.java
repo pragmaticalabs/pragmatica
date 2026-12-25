@@ -20,9 +20,9 @@ sealed interface NameHeads permits NameHeads.unused {
 
     /// A name: its first identifier, the dotted name from there, its place, and whether an argument list follows the
     /// first identifier.
-    record NameHead(String first, String dotted, int line, int column, boolean called) {
-        static NameHead nameHead(String first, String dotted, int line, int column, boolean called) {
-            return new NameHead(first, dotted, line, column, called);
+    record NameHead(String first, String dotted, int offset, int line, int column, boolean called) {
+        static NameHead nameHead(String first, String dotted, int offset, int line, int column, boolean called) {
+            return new NameHead(first, dotted, offset, line, column, called);
         }
     }
 
@@ -39,6 +39,7 @@ sealed interface NameHeads permits NameHeads.unused {
                                                                                code.offset(index))))
                         .mapToObj(index -> NameHead.nameHead(code.text(index),
                                                              code.dotted(index),
+                                                             code.offset(index),
                                                              lines.lineAt(code.offset(index)),
                                                              lines.columnAt(code.offset(index)),
                                                              code.is(index + 1,

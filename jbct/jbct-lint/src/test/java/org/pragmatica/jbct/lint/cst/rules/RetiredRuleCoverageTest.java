@@ -178,4 +178,29 @@ class RetiredRuleCoverageTest {
             }
             """);
     }
+
+    /// A file outside `basePackage` has no `io` role, so it is judged as business code.
+    @Test
+    void mix01_fileOutsideBasePackage_isFlaggedByIo01() {
+        flaggedAt(REFERENCE, 4, """
+            package org.other.domain;
+            import java.io.File;
+            class Orders {
+                File file;
+            }
+            """);
+    }
+
+    @Test
+    void arch02_fileOutsideBasePackage_isFlaggedByIo02() {
+        flaggedAt(LIFT, 5, """
+            package org.other.domain;
+            import org.pragmatica.lang.Result;
+            class Orders {
+                Object parse(String raw) {
+                    return Result.lift(() -> Integer.parseInt(raw));
+                }
+            }
+            """);
+    }
 }

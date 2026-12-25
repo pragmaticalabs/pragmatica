@@ -132,6 +132,75 @@ class GeneratedSliceComplianceTest {
         }
     }
 
+    /// #2527: with the I/O rules at error, a resource annotation on a slice-factory parameter fails the build of a generated
+    /// project; the annotation belongs to a step factory. The generated `jbct.toml` is what judges here, so this also shows
+    /// that the gates above run the I/O rules at all.
+    @Test
+    void resourceAnnotationOnSliceFactory_generatedProject_isIoError_stepFactoryFormIsClean() throws Exception {
+        generateScaffold();
+
+        assertThat(errorRules(readerSlice("static Reader reader(@Sql SqlConnector db) {\n        return Promise::success;\n    }")))
+                  .contains("JBCT-IO-01");
+        assertThat(errorRules(readerSlice("""
+                                          interface LoadValue {
+                                                  Promise<String> load(String key);
+
+                                                  static LoadValue loadValue(@Sql SqlConnector db) {
+                                                      return Promise::success;
+                                                  }
+                                              }
+
+                                              static Reader reader(LoadValue loadValue) {
+                                                  return loadValue::load;
+                                              }""")))
+                  .isEmpty();
+    }
+
+    /// The form `jbct add-persistence` documents: the persistence interface carries `@PgSql` itself, so the slice factory takes
+    /// it unannotated. Annotating the parameter is the old form, and an error.
+    @Test
+    void addedPersistence_documentedInjection_isClean_annotatedParameterIsIoError() throws Exception {
+        generateScaffoldWithEveryAdd();
+
+        assertThat(errorRules(readerSlice("static Reader reader(SamplePersistence persistence) {\n        return Promise::success;\n    }")))
+                  .isEmpty();
+        assertThat(errorRules(readerSlice("static Reader reader(@PgSql SamplePersistence persistence) {\n        return Promise::success;\n    }")))
+                  .contains("JBCT-IO-01");
+    }
+
+    private Path readerSlice(String members) throws Exception {
+        var file = tempDir.resolve("hello/src/main/java/org/example/hello/reader/Reader.java");
+
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            package org.example.hello.reader;
+
+            import org.example.hello.io.SamplePersistence;
+            import org.pragmatica.aether.resource.db.PgSql;
+            import org.pragmatica.aether.resource.db.Sql;
+            import org.pragmatica.aether.resource.db.SqlConnector;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+            import org.pragmatica.lang.UseCase;
+
+
+            /// Reader slice.
+            @UseCase
+            @Slice
+            public interface Reader {
+                Promise<String> read(String key);
+
+                %s
+            }
+            """.formatted(members));
+
+        return file;
+    }
+
+    private List<String> errorRules(Path file) {
+        return lintDiagnostics(file, DiagnosticSeverity.ERROR).stream().map(Diagnostic::ruleId).toList();
+    }
+
     private static Path path(List<Path> files, String name) {
         return files.stream().filter(file -> file.getFileName().toString().equals(name)).findFirst().orElseThrow();
     }

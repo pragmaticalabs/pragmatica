@@ -275,11 +275,11 @@ public final class PersistenceAdder {
         /// Promise<UserRow> insert(CreateUserRequest request);
         /// ```
         ///
-        /// This file is I/O code: it lives in an `io` package. Reach it from a step nested in your use case.
-        /// Inject into your slice factory:
+        /// This file is I/O code: it lives in an `io` package. Take it as a parameter of your slice factory. The `@PgSql` below
+        /// qualifies it, so the parameter carries no annotation (a resource annotation there is a lint error, JBCT-IO-01):
         ///
         /// ```
-        /// static MySlice mySlice(@PgSql SamplePersistence persistence) { ... }
+        /// static MySlice mySlice(SamplePersistence persistence) { ... }
         /// ```
         @PgSql
         public interface SamplePersistence {}
