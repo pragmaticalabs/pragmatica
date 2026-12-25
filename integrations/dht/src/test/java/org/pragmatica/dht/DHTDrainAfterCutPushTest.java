@@ -69,6 +69,13 @@ class DHTDrainAfterCutPushTest {
         AFTER_THE_REMOVAL
     }
 
+    /// Which of the two nodes that hold no serving copy hears first that `second` was removed. `last` gains the key by that removal
+    /// and catches up from then on; until then it counts itself as serving.
+    enum RemovalHeardFirstBy {
+        NEWCOMER,
+        LAST
+    }
+
     @Test
     void push_nonLeaderDrains_missedOverwrite_reachesTheNodeCatchingUp() {
         pushReachesTheNewcomer(Drainer.NOT_LEADER, Missed.OVERWRITE);
@@ -100,33 +107,63 @@ class DHTDrainAfterCutPushTest {
     }
 
     @Test
-    void read_nonLeaderDrained_missedOverwrite_isTheAcknowledgedWrite() {
-        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.OVERWRITE);
+    void read_nonLeaderDrained_missedOverwrite_newcomerHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.NEWCOMER);
     }
 
     @Test
-    void read_nonLeaderDrained_missedFirstPut_isTheAcknowledgedWrite() {
-        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.FIRST_PUT);
+    void read_nonLeaderDrained_missedOverwrite_lastHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.LAST);
     }
 
     @Test
-    void read_nonLeaderDrained_missedRemove_isTheAcknowledgedWrite() {
-        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.REMOVE);
+    void read_nonLeaderDrained_missedFirstPut_newcomerHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.NEWCOMER);
     }
 
     @Test
-    void read_leaderDrained_missedOverwrite_isTheAcknowledgedWrite() {
-        readsAfterTheSecondDrain(Drainer.LEADER, Missed.OVERWRITE);
+    void read_nonLeaderDrained_missedFirstPut_lastHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.LAST);
     }
 
     @Test
-    void read_leaderDrained_missedFirstPut_isTheAcknowledgedWrite() {
-        readsAfterTheSecondDrain(Drainer.LEADER, Missed.FIRST_PUT);
+    void read_nonLeaderDrained_missedRemove_newcomerHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.REMOVE, RemovalHeardFirstBy.NEWCOMER);
     }
 
     @Test
-    void read_leaderDrained_missedRemove_isTheAcknowledgedWrite() {
-        readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE);
+    void read_nonLeaderDrained_missedRemove_lastHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.REMOVE, RemovalHeardFirstBy.LAST);
+    }
+
+    @Test
+    void read_leaderDrained_missedOverwrite_newcomerHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.NEWCOMER);
+    }
+
+    @Test
+    void read_leaderDrained_missedOverwrite_lastHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.LAST);
+    }
+
+    @Test
+    void read_leaderDrained_missedFirstPut_newcomerHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.NEWCOMER);
+    }
+
+    @Test
+    void read_leaderDrained_missedFirstPut_lastHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.LAST);
+    }
+
+    @Test
+    void read_leaderDrained_missedRemove_newcomerHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE, RemovalHeardFirstBy.NEWCOMER);
+    }
+
+    @Test
+    void read_leaderDrained_missedRemove_lastHearsFirst_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE, RemovalHeardFirstBy.LAST);
     }
 
     /// The entry itself is compared by version, so a tombstone that did not arrive is not taken for one that did.
@@ -153,7 +190,7 @@ class DHTDrainAfterCutPushTest {
 
     /// Before the rounds on the new replica set have decided, a read may refuse; it never answers what `stale` holds. After them it
     /// answers the acknowledged write.
-    private static void readsAfterTheSecondDrain(Drainer drainer, Missed missed) {
+    private static void readsAfterTheSecondDrain(Drainer drainer, Missed missed, RemovalHeardFirstBy heardFirst) {
         var softly = new SoftAssertions();
 
         for (var stalePull : StalePull.values()) {
@@ -166,11 +203,17 @@ class DHTDrainAfterCutPushTest {
                 scenario.stalePullArrives();
             }
 
-            scenario.secondLeaves();
+            scenario.secondLeaves(heardFirst);
             var before = scenario.answers();
             var readiness = scenario.newcomerReadiness();
 
-            log.info("{}, {}, stale pull {}: newcomer {} answers {}", drainer, missed, stalePull, readiness, before);
+            log.info("{}, {}, {} hears first, stale pull {}: newcomer {} answers {}",
+                     drainer,
+                     missed,
+                     heardFirst,
+                     stalePull,
+                     readiness,
+                     before);
             softly.assertThat(before.values())
                   .as("%s, stale pull %s, newcomer %s: %s", missed, stalePull, readiness, before)
                   .isSubsetOf(missed.acknowledged, presence(missed.acknowledged), REFUSED);
@@ -178,6 +221,12 @@ class DHTDrainAfterCutPushTest {
             scenario.roundsDecide();
             var after = scenario.answers();
 
+            log.info("{}, {}, {} hears first, stale pull {}, rounds decided: answers {}",
+                     drainer,
+                     missed,
+                     heardFirst,
+                     stalePull,
+                     after);
             softly.assertThat(after.values())
                   .as("%s, stale pull %s, every round decided: %s", missed, stalePull, after)
                   .isSubsetOf(missed.acknowledged, presence(missed.acknowledged));
@@ -314,9 +363,14 @@ class DHTDrainAfterCutPushTest {
             assertThat(push(second, timeSpan(5).seconds().nanos()).owed()).as("instrument: the second push owes nothing").isZero();
         }
 
-        void secondLeaves() {
+        void secondLeaves(RemovalHeardFirstBy heardFirst) {
             halt(second);
-            removedOn(second, newcomer, stale, last);
+            if (heardFirst == RemovalHeardFirstBy.NEWCOMER) {
+                removedOn(second, newcomer, stale, last);
+            } else {
+                removedOn(second, last, stale, newcomer);
+            }
+
             assertThat(members.get(last).node().ring().nodesFor(KEY, 3)).as("instrument: the replicas left")
                       .containsExactly(stale, newcomer, last);
         }
