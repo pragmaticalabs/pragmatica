@@ -39,6 +39,7 @@ import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.http.SecurityOverrideApplier;
 import org.pragmatica.aether.http.handler.HttpRouteDefinition;
@@ -97,7 +98,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import org.assertj.core.api.InstanceOfAssertFactories;
 
-import static org.pragmatica.aether.update.DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown;
+import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #542 — the deploy-time single-migrator gate.
@@ -219,24 +220,60 @@ class BlueprintPublishOwnershipTest {
         }
     }
 
-    /// A committed target that names no blueprint shows nobody as its owner, so a publish that declares the slice is refused before
-    /// anything is stored.
+    /// A committed target that names no blueprint is held by the first application, in publish order, whose published blueprint declares the
+    /// slice, so a publish of another application is refused before anything is stored.
     @Nested
     class SliceTargetWithoutOwner {
-        /// Red when: a publish takes over a slice whose target names no blueprint.
+        /// Red when: a publish takes over a slice that another application declared first.
         @Test
-        void publishDsl_isRefusedAndStoresNothing_whenTheTargetOfADeclaredSliceNamesNoBlueprint() {
+        void publishDsl_isRefusedAndStoresNothing_whenAnotherApplicationDeclaredTheSliceFirst() {
             seedSliceTarget(Option.none());
+            seedBlueprint(OTHER_OWNER, false, 1L);
 
             assertRefusedAndNothingStored(publishDsl(OWNER_COORDS));
         }
 
-        /// Red when: the publish of a packaged blueprint takes over a slice whose target names no blueprint.
+        /// Red when: the publish of a packaged blueprint takes over a slice that another application declared first.
         @Test
-        void publishFromArtifact_isRefusedAndStoresNothing_whenTheTargetOfADeclaredSliceNamesNoBlueprint() {
+        void publishFromArtifact_isRefusedAndStoresNothing_whenAnotherApplicationDeclaredTheSliceFirst() {
             seedSliceTarget(Option.none());
+            seedBlueprint(OTHER_OWNER, false, 1L);
 
             assertRefusedAndNothingStored(publish(OWNER_COORDS, withoutMigrations(OWNER_COORDS)));
+        }
+
+        /// Red when: the later application holds the slice, or the first one may not publish its own next version.
+        @Test
+        void publishDsl_isAccepted_forTheNextVersionOfTheApplicationThatDeclaredTheSliceFirst() {
+            seedSliceTarget(Option.none());
+            seedBlueprint(OWNER, false, 1L);
+            seedBlueprint(OTHER_OWNER, false, 2L);
+
+            publishDsl(OWNER_UPGRADE_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+        }
+
+        /// Red when: a version published again no longer counts with the record it replaced while its apply is open. The replaced record of
+        /// the other application declared the slice before the blueprint of this one was published.
+        @Test
+        void publishDsl_isRefused_whenTheReplacedRecordOfAnOpenApplyDeclaredTheSliceFirst() {
+            seedSliceTarget(Option.none());
+            seedBlueprint(OWNER, false, 2L);
+            seedBlueprint(OTHER_OWNER, false, 3L);
+            store.processCommand(new KVCommand.Put<>(new AetherKey.DeploymentApplyKey(OTHER_OWNER),
+                                                     new AetherValue.DeploymentApplyValue("attempt",
+                                                                                          Option.some(declaring(OTHER_OWNER, false, 1L)),
+                                                                                          1L)));
+
+            assertRefusedAndNothingStored(publishDsl(OWNER_COORDS));
+        }
+
+        /// Red when: a blueprint that was only registered, so deploys nothing, holds the slice.
+        @Test
+        void publishDsl_isAccepted_whenNoPublishedBlueprintDeclaresTheSlice() {
+            seedSliceTarget(Option.none());
+            seedBlueprint(OTHER_OWNER, true, 1L);
+
+            publishDsl(OWNER_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
         }
 
         @Test
@@ -251,9 +288,19 @@ class BlueprintPublishOwnershipTest {
                                                      SliceTargetValue.sliceTargetValue(SLICE.version(), 3, owner)));
         }
 
+        private void seedBlueprint(BlueprintId id, boolean registerOnly, long publishedAt) {
+            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id), declaring(id, registerOnly, publishedAt)));
+        }
+
+        private static AppBlueprintValue declaring(BlueprintId id, boolean registerOnly, long publishedAt) {
+            var slices = List.of(ResolvedSlice.resolvedSlice(SLICE, 3, false).unwrap());
+
+            return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, slices), registerOnly, publishedAt);
+        }
+
         private void assertRefusedAndNothingStored(Result<PublishedBlueprint> published) {
-            published.onSuccess(_ -> Assertions.fail("the publish took over a slice whose target names no blueprint"))
-                     .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnerUnknown(OWNER, SLICE.base())));
+            published.onSuccess(_ -> Assertions.fail("the publish took over a slice that another application holds"))
+                     .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnershipConflict(OWNER, Map.of(SLICE.base(), OTHER_OWNER))));
             assertThat(cluster.batches).as("nothing is stored").isEmpty();
         }
     }

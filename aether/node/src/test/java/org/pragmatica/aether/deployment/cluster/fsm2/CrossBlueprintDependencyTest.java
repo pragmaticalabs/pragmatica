@@ -721,8 +721,8 @@ class CrossBlueprintDependencyTest {
         assertThat(h.warns("slice-target-ownerless")).extracting(ClusterEffect.Warn::subject)
                                                      .containsExactly(ORDERS.base().asString(), STOCK.base().asString());
         assertThat(h.warns("slice-target-ownerless")).extracting(ClusterEffect.Warn::message)
-                                                     .allSatisfy(message -> assertThat(message).contains("recreate the cluster")
-                                                                                               .doesNotContainIgnoringCase("publish"));
+                                                     .allSatisfy(message -> assertThat(message).contains("held by the first application")
+                                                                                               .doesNotContain("recreate the cluster"));
     }
 
     private static AppBlueprintValue shopWithStock() {
