@@ -632,6 +632,13 @@ class BootstrapModuleTest {
             return answer;
         }
 
+        /// How many batches that carry a core-partition ownership write were submitted, whatever their answer.
+        long coreWrites() {
+            return batches.stream()
+                          .filter(BootstrapModuleTest::carriesCoreWrite)
+                          .count();
+        }
+
         /// The promise the most recent batch's `apply` handed back.
         Promise<Unit> lastApplied() {
             return applied.mapToUnit();

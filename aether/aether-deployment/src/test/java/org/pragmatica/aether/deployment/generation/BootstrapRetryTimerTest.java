@@ -19,6 +19,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -372,6 +373,38 @@ class BootstrapRetryTimerTest {
         }
     }
 
+    /// The clock stands still, so only the leadership edge can start the new run.
+    @Test
+    void firstFailureOfANewLeadership_withinAMinuteOfTheLastWarn_warnsAgain_andCountsFromOne() {
+        try (var logged = LogCapture.capture(BootstrapFailureLog.class, Level.INFO, false)) {
+            var module = module();
+
+            cluster.failCoreWrites(Integer.MAX_VALUE);
+            module.onLeaderGained();
+            fireAfter(Duration.ZERO);
+            module.onLeaderLost();
+            module.onLeaderGained();
+
+            assertThat(logged.messages(Level.WARN)).as("one WARN for each leadership").hasSize(2);
+            assertThat(logged.messages(Level.WARN).getLast()).contains("1 failed attempts");
+        }
+    }
+
+    @Test
+    void attemptsDuringARunOfFailures_areLoggedAtDebug_andTheFirstAtInfo() {
+        try (var logged = LogCapture.capture(BootstrapModuleRecord.class, Level.DEBUG, false)) {
+            var module = module();
+
+            cluster.failCoreWrites(Integer.MAX_VALUE);
+            module.onLeaderGained();
+            fireAfter(Duration.ZERO);
+            fireAfter(Duration.ZERO);
+
+            assertThat(attempts(logged, Level.INFO)).as("the first attempt").isEqualTo(1L);
+            assertThat(attempts(logged, Level.DEBUG)).as("the two attempts after a failure").isEqualTo(2L);
+        }
+    }
+
     @Test
     void successAfterFailures_isOneInfo_withTheFailureCount() {
         try (var logged = LogCapture.capture(BootstrapFailureLog.class, Level.INFO, false)) {
@@ -434,6 +467,95 @@ class BootstrapRetryTimerTest {
         module.onLeaderGained();
 
         assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 500L);
+    }
+
+    /// Three provisional mints are unanswered when the incarnation commits. They answer success after the rewrite failed, so the
+    /// provisional cap is reached while the rewrite is still open: the cap must not hold the rewrite back.
+    @Test
+    void provisionalMintsAnsweringAfterTheIncarnationCommit_doNotHoldTheFailedRewriteBack() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        var mints = List.of(heldWrite(module::onLeaderGained), heldWrite(module::retryIfNeeded), heldWrite(module::retryIfNeeded));
+
+        incarnation.set(INCARNATION);
+        cluster.failCoreWrites(1, new ConsensusError.ApplyTimeout(1L));
+        module.onIncarnationCommitted();
+        mints.forEach(mint -> mint.succeed(List.of()));
+        assertThat(committedCoreIncarnation()).as("the rewrite failed").isEqualTo(Option.none());
+
+        scheduler.fireNext();
+
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
+    }
+
+    /// An unanswered mint takes its place under the cap when it is submitted, and a failed one gives the place back.
+    @Test
+    void eventsWhileProvisionalMintsAreUnanswered_stayWithinTheCap_andAFailedMintGivesItsPlaceBack() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        var first = heldWrite(module::onLeaderGained);
+
+        for (var event = 0; event < 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; event++) {
+            heldWrite(module::retryIfNeeded);
+        }
+        assertThat(cluster.coreWrites()).as("unanswered mints").isEqualTo(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
+
+        first.fail(new ConsensusError.ApplyTimeout(1L));
+        scheduler.fireNext();
+        module.retryIfNeeded();
+
+        assertThat(cluster.coreWrites()).as("one more mint, in the place of the failed one").isEqualTo(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS + 1L);
+    }
+
+    /// The count was cleared after the failed mint was submitted, so its failure takes nothing from the mints counted since.
+    @Test
+    void provisionalMintFailingAfterTheIncarnationClear_leavesTheNewCountAlone() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        var earlier = heldWrite(module::onLeaderGained);
+
+        failsAfterTheClear(module, earlier, module::onIncarnationCommitted);
+    }
+
+    /// As above, with the count cleared by a new leadership.
+    @Test
+    void provisionalMintFailingInTheNextLeadership_leavesTheNewCountAlone() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        var earlier = heldWrite(module::onLeaderGained);
+
+        module.onLeaderLost();
+        failsAfterTheClear(module, earlier, module::onLeaderGained);
+    }
+
+    private void failsAfterTheClear(BootstrapModule module, Promise<List<Object>> earlier, Runnable clearAndMint) {
+        heldWrite(clearAndMint);
+        earlier.fail(new ConsensusError.ApplyTimeout(1L));
+        for (var event = 0; event < 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; event++) {
+            heldWrite(module::retryIfNeeded);
+        }
+
+        assertThat(cluster.coreWrites()).as("the earlier mint and a full cap after the clear").isEqualTo(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS + 1L);
+    }
+
+    /// Runs `step` with its core write left unanswered.
+    private Promise<List<Object>> heldWrite(Runnable step) {
+        var answer = cluster.holdCoreWrite();
+
+        step.run();
+
+        return answer;
+    }
+
+    private static long attempts(LogCapture logged, Level level) {
+        return logged.messages(level)
+                     .stream()
+                     .filter(message -> message.startsWith("Bootstrapping DhtPartitionOwnershipKey"))
+                     .count();
     }
 
     private void fireAfter(Duration elapsed) {
