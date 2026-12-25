@@ -1,0 +1,5 @@
+### Fixed (2026-12-25 — #4678: a departed worker that still reached one core kept its instances running beside their replacements)
+- **A core no longer pings or answers a worker whose departure it has applied**, so that worker's own fence stops its instances within the stop bound (17 s at the defaults), counted from its last contact with a core. Before, one core that still reached it kept the fence from firing. `[mechanism: DepartedWorkerGate over the committed departure record, read at the broadcast ping, the pong and the spokesman ping; pinned in-JVM by `DepartedWorkerFenceTest`]`
+- The admission probe is still sent and still answered, but the worker no longer counts it as contact with a core. A worker recorded as departed by mistake (`STALE`) therefore stops its instances first and can then be admitted again.
+- A worker that acknowledged a commanded drain is not silenced: it runs its drain to the end and exits by its own timer. Cores are never silenced.
+- Limit: a core cut off from the other cores does not receive the departure record and goes on contacting the worker until it halts on quorum loss.

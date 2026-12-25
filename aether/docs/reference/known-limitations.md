@@ -153,15 +153,17 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   - **A commanded drain that is cut off.** A worker that acknowledged a commanded drain is not held: its slots are refilled
     when it is declared Dead. If it lost the core before the drain ended, it can still run its slices beside the
     replacements, until its own stop bound at the latest: 17 s at the defaults, counted from the loss of the core.
+    If it still reaches a core, it runs until its drain ends, 30 s at the defaults.
   - **Single-node scheduled tasks.** A single-node task whose worker is declared dead may start elsewhere while the first
     run still goes on; tasks must be idempotent or fenced. See the [resource reference](../slice-developers/resource-reference.md).
   - **A new governor right after a worker is cut off.** A slot is free as soon as its worker leaves the ready view. After
     its last pong a worker stays there for `community_absence`, which is longer than the stop bound, but a new governor
     voids the report of the previous one at once. If the new governor never heard the worker, the slot is refilled before
     any departure, and two instances can run side by side for up to about 10 s at the defaults.
-  - **A dead worker that still reaches a core.** The stop bound counts from a worker's last contact with any core. A dead
-    worker that still reaches a core which has not declared it dead can keep its instances running beside the
-    replacements for longer than the bound (#4678).
+  - **A departed worker that reaches only a core cut off from the other cores.** A core stops contacting a departed worker
+    once it has applied the departure record (#4678). A core without a majority does not receive that record and goes on
+    contacting the worker, so its instances can run beside the replacements until that core halts on quorum loss or
+    applies the record, plus the stop bound.
   - **A new leader that has no Dead verdict.** A core that joined after the worker died is not told of that death: the
     view a core sends to a joiner leaves dead members out, and what the joiner may still pick up from ordinary gossip is
     not guaranteed. If the leader changes to such a core before the departure is recorded, and the worker's community has
