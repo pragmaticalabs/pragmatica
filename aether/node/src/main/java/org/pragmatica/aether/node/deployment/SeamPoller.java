@@ -28,6 +28,7 @@ import static org.pragmatica.lang.Option.some;
 /// | When | What |
 /// |---|---|
 /// | every `interval` (5 s) | one sample |
+/// | when a core answers whose join is open ([#coreAnswered]) | one sample, carried by the answer |
 /// | right after a membership input was enqueued ([#afterMembershipInput]) | one sample, so a sample that already lacks a node is appended **behind** that node's removal (review M1) |
 ///
 /// A sample is delivered as `SeamsRefreshed` only when it, or the active incarnation of the FSM ([Sink#activeIncarnation]), differs from the
@@ -95,6 +96,7 @@ public final class SeamPoller {
         boolean processKnown(NodeId node, long token);
         /// Whether the active FSM still waits for the answer of `node`: the join of that core is open.
         boolean awaitsAnswer(NodeId node);
+        /// The answer of `node` with the sample taken at it; false when the FSM no longer waits for it and took neither.
         boolean coreAnswered(NodeId node, long token, Seams seams);
         /// The incarnation of the FSM that is Active now, 0 while none is.
         long activeIncarnation();
@@ -179,22 +181,25 @@ public final class SeamPoller {
         poll();
     }
 
-    /// #4509: a core answered this node's ping. The answer joins the core at once, so a sample is taken and enqueued ahead of it: the views the join
-    /// is stepped under then include what the pong reported (its readiness is recorded before this call). Exception: a later sample that is
-    /// enqueued before the FSM took this one replaces it and stands behind the answer. Nothing is sampled for an answer the FSM does not wait for.
-    ///
-    /// The order is the opposite of [#afterMembershipInput]: a sample must not overtake a removal, and an answer must not overtake its sample.
+    /// #4509: a core answered this node's ping. The answer joins the core at once, so it carries a sample taken here: the views the join is stepped
+    /// under include what the pong reported (its readiness is recorded before this call). The sample is part of the answer and is not enqueued on its
+    /// own, because the coalescing would let a later sample take its place behind the answer. Nothing is sampled for an answer the FSM does not wait
+    /// for.
     @Contract
     public void coreAnswered(NodeId node, long token) {
         if (sink.awaitsAnswer(node)) {
-            sampleThenAnswer(node, token);
+            answerWithSample(node, token);
         }
     }
 
+    /// The sample of an answer the sink took is a delivery like any other, so the next poll compares with it. One it refused is not.
     @Contract
-    private synchronized void sampleThenAnswer(NodeId node, long token) {
-        poll();
-        sink.coreAnswered(node, token, sample());
+    private synchronized void answerWithSample(NodeId node, long token) {
+        var next = Delivery.delivery(sink.activeIncarnation(), sample());
+
+        if (sink.coreAnswered(node, token, next.seams())) {
+            delivered = some(next);
+        }
     }
 
     /// One sample and, if it or the active incarnation changed, its delivery.

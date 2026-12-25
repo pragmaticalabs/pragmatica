@@ -66,6 +66,8 @@ public sealed interface ClusterInput {
 
     /// CI-15d (#4509): core `node` answered this leader's ping with a pong carrying its own boot `token`. The evidence is the core's own answer to
     /// this leader; a transport link is not evidence. `incarnation` is the activation the answer was fed in, and a stale one is dropped (R-3.1.3).
+    /// `seams` is the sample taken at the answer. It is a field and not an input of its own, because a later sample replaces a queued one: the views the
+    /// core is joined under cannot be lost or overtaken.
     record CoreAnswered(NodeId node, long token, long incarnation, Seams seams) implements ClusterInput {}
 
     /// CI-10: a DRAINING pong report.

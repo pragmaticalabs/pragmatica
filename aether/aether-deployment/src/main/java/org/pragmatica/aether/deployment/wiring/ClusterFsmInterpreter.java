@@ -270,6 +270,7 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     /// CI-15d (#4509): core `node` answered this node's ping with its own boot `token`. While Active, every answer of a core whose join is still
     /// open ([Liveness#isPending]) is fed, and that predicate alone ends the feeding: a core that is removed and listed again is fed again. An
     /// answer that repeats while an earlier one is still queued is fed too; the handler ignores it once the core is joined ([Liveness#onAnswer]).
+    /// `seams` is the sample taken at the answer; the FSM applies it in the same step, ahead of the answer.
     public boolean coreAnswered(NodeId node, long token, Seams seams) {
         return state instanceof ClusterState.Active active
                && Liveness.isPending(active.model(), node)

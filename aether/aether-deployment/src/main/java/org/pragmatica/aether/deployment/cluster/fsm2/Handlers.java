@@ -65,7 +65,11 @@ public sealed interface Handlers {
                                                                                 join.admission(),
                                                                                 false),
                                                                    ctx);
-            case ClusterInput.CoreAnswered answer -> Liveness.onAnswer(m, ctx, answer.node(), answer.token());
+            // #4509: the sample the answer carries is applied first, so the core is joined under the views that were current when it answered.
+            case ClusterInput.CoreAnswered answer -> Liveness.onAnswer(Lifecycle.onSeams(m, ctx, answer.seams()),
+                                                                       ctx,
+                                                                       answer.node(),
+                                                                       answer.token());
             case ClusterInput.WorkerJoin join -> Joins.onWorkerJoin(m, ctx, join);
             case ClusterInput.NodeRemoved gone -> DepartureFlow.onDeparture(m,
                                                                             ctx,

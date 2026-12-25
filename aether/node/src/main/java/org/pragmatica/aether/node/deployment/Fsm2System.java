@@ -523,7 +523,7 @@ public final class Fsm2System {
     }
 
     /// CI-15d (#4509): a core answered this node's ping (a metrics pong) with its boot `token`. The cluster FSM takes it only while it is the
-    /// leader's and the core's join is still open ([ClusterFsmInterpreter#coreAnswered]), behind a fresh sample ([SeamPoller#coreAnswered]).
+    /// leader's and the core's join is still open ([ClusterFsmInterpreter#coreAnswered]), together with a fresh sample ([SeamPoller#coreAnswered]).
     @Contract
     public void onCoreAnswered(NodeId answered, long token) {
         seams.coreAnswered(answered, token);
