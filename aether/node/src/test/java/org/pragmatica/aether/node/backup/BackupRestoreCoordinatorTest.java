@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import org.apache.logging.log4j.Level;
@@ -337,7 +338,7 @@ class BackupRestoreCoordinatorTest {
             // the same drive as runToCompletion, which completes the unfenced decision well inside this bound
             coordinator.activate();
             for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetry(coordinator);
             }
 
             assertThat(submitted).as("no restore transaction under another node's leader record").isEmpty();
@@ -356,7 +357,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             coordinator.deactivate();
-            settleUntilRetryScheduled();
+            settleUntilRetryScheduled(() -> false);
 
             assertThat(submitted).as("no restore transaction after this node stopped leading").isEmpty();
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.UNKNOWN);
@@ -1162,7 +1163,7 @@ class BackupRestoreCoordinatorTest {
             Files.move(aside, Path.of(remote));
             fireRetries(1);
             for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetry(coordinator);
             }
 
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
@@ -1433,7 +1434,7 @@ class BackupRestoreCoordinatorTest {
             Files.move(aside, Path.of(remote));
             fireRetries(1);
             for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetry(coordinator);
             }
 
             assertThat(warnings).extracting(BackupWarning::code)
@@ -1918,7 +1919,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetry(coordinator);
             }
         }
 
@@ -2149,7 +2150,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             for (int i = 0; i < rounds && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetry(coordinator);
             }
 
             return coordinator;
@@ -2304,7 +2305,7 @@ class BackupRestoreCoordinatorTest {
     private void runToCompletion(BackupRestoreCoordinator coordinator) {
         coordinator.activate();
         for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-            fireRetries(1);
+            fireRetry(coordinator);
         }
 
         assertThat(coordinator.isComplete()).as("the decision completed").isTrue();
@@ -2313,19 +2314,34 @@ class BackupRestoreCoordinatorTest {
     /// Settle the in-flight pass (until it has scheduled its retry, or a bound passes), then fire the retry.
     private void fireRetries(int rounds) {
         for (int i = 0; i < rounds; i++) {
-            settleUntilRetryScheduled();
-            var due = List.copyOf(retries);
-
-            retries.clear();
-            due.forEach(Runnable::run);
+            settleUntilRetryScheduled(() -> false);
+            fireScheduledRetries();
         }
-        settleUntilRetryScheduled();
+        settleUntilRetryScheduled(() -> false);
     }
 
-    private void settleUntilRetryScheduled() {
+    /// One round of a drive towards the decision: a completed coordinator schedules no retry, so completion ends the settle too.
+    private void fireRetry(BackupRestoreCoordinator coordinator) {
+        settleUntilRetryScheduled(coordinator::isComplete);
+        fireScheduledRetries();
+        settleUntilRetryScheduled(coordinator::isComplete);
+    }
+
+    private void fireScheduledRetries() {
+        var due = List.copyOf(retries);
+
+        retries.clear();
+        due.forEach(Runnable::run);
+    }
+
+    /// `done` is read after a round, never before the first: what the pass still does as it completes gets that round.
+    private void settleUntilRetryScheduled(BooleanSupplier done) {
         for (int i = 0; i < 100 && retries.isEmpty(); i++) {
             worker.advance(0);
             pause();
+            if (done.getAsBoolean()) {
+                return;
+            }
         }
     }
 
