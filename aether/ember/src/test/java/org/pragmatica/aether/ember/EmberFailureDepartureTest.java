@@ -22,14 +22,17 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneUnplannedFailure;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
+import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.consensus.net.quic.QuicClusterNetwork;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -44,10 +47,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// holds that core failed. One cut link departs nobody, a killed core reaches `DEPARTED`, and so does a core that exits by a planned
 /// drain today, with the outcome of a failure. Every claim is read from the committed records, on every live node.
 ///
-/// **How the link is cut.** `AetherNode.partitionFrom` on both ends drops the traffic between the two. That alone makes neither end hold
-/// the other failed: SWIM reaches the peer through a third node and the QUIC keepalive passes the filter. So each end is also given the
-/// verdict a node reaches when both planes fail it (SWIM faulty and liveness gone), and nobody else is. The verdict is the injected part;
-/// what follows from it (the dropped connection, the reports, the tally) is the production path.
+/// **How the link is cut.** `AetherNode.partitionFrom` on both ends drops the traffic between the two, and each end refuses a connection with
+/// the other: it neither dials the peer nor admits its Hello ([CutEnd]). A connection that is already open stays open, so that alone makes
+/// neither end hold the other failed: SWIM reaches the peer through a third node. So each end is also given the verdict a node reaches when
+/// both planes fail it (SWIM faulty and liveness gone), and nobody else is. The verdict is the injected part; what follows from it (the
+/// dropped connection, the reports, the tally) is the production path.
+///
+/// **Why a new connection is refused.** The ends reach their verdicts at different moments. The later one finds the connection closed and
+/// dials again, and the end that already holds it dead admits it, because it is still a committed voter that SWIM sees alive. A cut link
+/// carries no Hello, so the pair must not be able to complete one.
 ///
 /// **Why the verdict cannot be refuted.** The accused core is alive and hears of the accusation through a third node, so it answers with a
 /// higher incarnation, and a dead member reopens on any incarnation above the one it died at. The injected verdict therefore carries
@@ -85,13 +93,14 @@ class EmberFailureDepartureTest {
     private static final long UNREFUTABLE = Long.MAX_VALUE;
 
     private Option<EmberCluster> cluster = none();
+    private List<CutEnd> cutEnds = List.of();
 
     @AfterEach
     void tearDown() {
+        cutEnds.forEach(CutEnd::heal);
         cluster.onPresent(EmberFailureDepartureTest::stopHealed);
     }
 
-    @Disabled("#4689 (rc6): the pair reconnects while the test claims a cut link; back on with the fix")
     @Test
     @Timeout(480)
     void oneCutLink_departsNobody() {
@@ -102,11 +111,12 @@ class EmberFailureDepartureTest {
         var right = followers.getLast();
         var cutStarted = System.nanoTime();
 
-        left.partitionFrom(Set.of(right.self()));
-        right.partitionFrom(Set.of(left.self()));
-        awaitTrue("both ends of the cut link hold each other dead and disconnected",
+        cutEnds = List.of(CutEnd.cutEnd(left), CutEnd.cutEnd(right));
+        cutEnds.getFirst().cutFrom(right.self());
+        cutEnds.getLast().cutFrom(left.self());
+        awaitTrue("both ends of the cut link hold each other dead and have no working connection",
                   CUT_DEADLINE,
-                  () -> holdsFailed(left, right.self()) & holdsFailed(right, left.self()));
+                  () -> holdsDeadAndUnconnected(left, right.self()) & holdsDeadAndUnconnected(right, left.self()));
         var cutMs = elapsedMs(cutStarted);
         var windowStarted = System.nanoTime();
         var changed = PollUntil.pollUntil(() -> sampleOf(running, left, right),
@@ -178,6 +188,44 @@ class EmberFailureDepartureTest {
         assertFailedAlone(survivors, victim);
     }
 
+    /// One end of the cut link, with the boot-token registry its transport admits peers through when the link is whole.
+    ///
+    /// While the link is cut the transport reads a registry that holds the peer retired, and a retired peer is neither dialed nor attached. The
+    /// node's own registry is untouched: SWIM and the committed records never hear of a retirement. The transport also drops what a third node
+    /// relays in the peer's name.
+    private record CutEnd(AetherNode node, BootTokens whole) {
+        static CutEnd cutEnd(AetherNode node) {
+            return new CutEnd(node, network(node).bootTokens());
+        }
+
+        Unit cutFrom(NodeId peer) {
+            node.partitionFrom(Set.of(peer));
+
+            return network(node).setBootTokens(holdingRetired(peer));
+        }
+
+        Unit heal() {
+            node.partitionFrom(Set.of());
+
+            return network(node).setBootTokens(whole);
+        }
+
+        /// Two processes under one NodeId retire it.
+        private static BootTokens holdingRetired(NodeId peer) {
+            var tokens = BootTokens.bootTokens(0L);
+
+            tokens.admit(peer, 1L);
+            tokens.admit(peer, 2L);
+            assertThat(tokens.isRetired(peer)).as("the registry of a cut end refuses %s", peer).isTrue();
+
+            return tokens;
+        }
+    }
+
+    private static QuicClusterNetwork network(AetherNode node) {
+        return (QuicClusterNetwork) StreamTripwireSupport.component(node, "clusterNode", RabiaNode.class).network();
+    }
+
     /// One look at the cluster: whether both ends still hold the link cut, and the committed records each node holds.
     private record Sample(boolean linkCut, Map<NodeId, Map<NodeId, NodeRecordValue>> records) {
         static Sample sample(boolean linkCut, Map<NodeId, Map<NodeId, NodeRecordValue>> records) {
@@ -192,7 +240,7 @@ class EmberFailureDepartureTest {
     }
 
     private static Sample sampleOf(EmberCluster running, AetherNode left, AetherNode right) {
-        return Sample.sample(isFailedAt(left, right.self()) && isFailedAt(right, left.self()),
+        return Sample.sample(isDeadAndUnconnectedAt(left, right.self()) && isDeadAndUnconnectedAt(right, left.self()),
                              running.allNodes()
                                     .stream()
                                     .collect(Collectors.toUnmodifiableMap(AetherNode::self,
@@ -201,18 +249,24 @@ class EmberFailureDepartureTest {
 
     /// Gives `observer` the two-plane verdict on `peer` until it holds it dead: before that, a SWIM sample relayed by a third node withdraws
     /// it. Once dead, the peer stays dead, because the verdict is [#UNREFUTABLE].
-    private static boolean holdsFailed(AetherNode observer, NodeId peer) {
+    private static boolean holdsDeadAndUnconnected(AetherNode observer, NodeId peer) {
         if (!isDeadAt(observer, peer)) {
             observer.membershipFsm().onSwimFaulty(peer, UNREFUTABLE);
             observer.membershipFsm().onLivenessGone(peer);
         }
 
-        return isFailedAt(observer, peer);
+        return isDeadAndUnconnectedAt(observer, peer);
     }
 
-    private static boolean isFailedAt(AetherNode observer, NodeId peer) {
-        return isDeadAt(observer, peer) && !observer.connectedPeerIds()
-                                                    .contains(peer);
+    private static boolean isDeadAndUnconnectedAt(AetherNode observer, NodeId peer) {
+        return isDeadAt(observer, peer) && !hasWorkingConnection(observer, peer);
+    }
+
+    /// A connection in the CONNECTED phase, the rule the reap of a dead member reads. `connectedPeerIds` also lists an EVICTED peer, whose
+    /// connection is already closed.
+    private static boolean hasWorkingConnection(AetherNode observer, NodeId peer) {
+        return network(observer).connectedPeers()
+                      .contains(peer);
     }
 
     private static boolean isDeadAt(AetherNode observer, NodeId peer) {
@@ -273,8 +327,7 @@ class EmberFailureDepartureTest {
                    .map(NodeId::id)
                    .equals(running.currentLeader())
                && held.size() == CORES
-               && node.connectedPeerIds()
-                      .size() == CORES - 1
+               && node.connectedNodeCount() == CORES - 1
                && held.values()
                       .stream()
                       .allMatch(value -> value.phase() == NodePhase.ACTIVE);
