@@ -180,6 +180,15 @@ class DeployWaitTest {
         assertTimeoutRefused("blueprints deploy", "-1");
     }
 
+    @Test
+    void blueprintsDeployTimeout_notPositiveWithoutWait_isRefusedBeforeAnythingIsSent() throws Exception {
+        statuses.add(DEPLOYED);
+
+        assertThat(execute("blueprints", "deploy", "--timeout", "0", COORDINATES)).isEqualTo(ExitCode.USAGE);
+        assertThat(errorText()).contains("--timeout must be a positive number of seconds");
+        assertThat(requests).isEmpty();
+    }
+
     private void assertTimeoutRefused(String command, String seconds) throws Exception {
         statuses.clear();
         statuses.add(DEPLOYED);
