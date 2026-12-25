@@ -2591,10 +2591,8 @@ aether cluster destroy --cluster=my-cluster --yes
 > **No bootstrap ledger (#4531).** What a cluster rented at its provider is recorded in the ledger of the machine that
 > bootstrapped it. Where there is none (a local or hand-registered cluster, or another machine), or it records nothing and names no Hetzner source, `destroy` looks for and
 > deletes nothing at the provider, says so, **keeps** the registry entry and exits `4` (`ExitCode.CLEANUP_FAILED`). Its
-> servers, if it rented any, carry the label `aether-cluster=<name>`: from a repository checkout, with `HCLOUD_TOKEN` set,
-> `tools/cloud-reaper.sh --cluster <name> --strict-cluster` lists them (Hetzner) and adding `--destroy` deletes them.
-> Without `--strict-cluster` the reaper also takes resources that carry `aether-node-id` and no cluster label, whichever
-> cluster they belong to. A cluster that answers is drained and shut down before this refusal; one that does not is
+> servers, if it rented any, carry the label `aether-cluster=<name>`: find them in the provider console.
+> A cluster that answers is drained and shut down before this refusal; one that does not is
 > refused earlier with exit code `1`. To remove the entry, run `destroy` with `--keep-resources`, adding
 > `--force-undrained` when the cluster does not answer. With `--force-undrained` and without `--keep-resources`, against
 > a cluster that does not confirm its name and has no ledger, nothing is deleted, the entry is kept and the exit code
@@ -2608,7 +2606,7 @@ The management API refuses a drain or a shutdown of the current leader or of the
 > non-zero (`ExitCode.CLEANUP_FAILED`) and deliberately **keeps** the registry entry — the
 > summary prints `Registry entry: KEPT` with the retry command — so the cluster stays
 > addressable while its VMs may still be billing. Just re-run the command. From a repo
-> checkout, `tools/cloud-reaper.sh --cluster <name> --strict-cluster` (dry-run; add `--destroy` to delete)
+> checkout, `tools/cloud-reaper.sh --cluster <name>` (dry-run; add `--destroy` to delete)
 > is the label-driven safety net that finds resources no local state knows about. It covers Hetzner
 > only: on other providers, remove leftovers by hand.
 >
