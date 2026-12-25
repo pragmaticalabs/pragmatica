@@ -2608,7 +2608,7 @@ The management API refuses a drain or a shutdown of the current leader or of the
 > non-zero (`ExitCode.CLEANUP_FAILED`) and deliberately **keeps** the registry entry — the
 > summary prints `Registry entry: KEPT` with the retry command — so the cluster stays
 > addressable while its VMs may still be billing. Just re-run the command. From a repo
-> checkout, `tools/cloud-reaper.sh --cluster <name>` (dry-run; add `--destroy` to delete)
+> checkout, `tools/cloud-reaper.sh --cluster <name> --strict-cluster` (dry-run; add `--destroy` to delete)
 > is the label-driven safety net that finds resources no local state knows about. It covers Hetzner
 > only: on other providers, remove leftovers by hand.
 >
