@@ -1675,7 +1675,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         }
 
         if (declaredRouteStillLoading(method, request.path())) {
-            log.info("503 declared route loading: {} {} [{}]", method, request.path(), requestId);
+            log.info("503 declared route loading: {} {} [{}]", method, printedKey(request.path()), requestId);
             response.header("Retry-After", String.valueOf(RETRY_AFTER_SECONDS));
             sendProblem(response,
                         HttpStatus.SERVICE_UNAVAILABLE,
@@ -2319,7 +2319,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         var routerOpt = local.flatMap(LocalResolution::router);
 
         if (routerOpt.isEmpty()) {
-            log.warn("No local router for forwarded request {} {} [{}]", method, path, request.requestId());
+            log.warn("No local router for forwarded request {} {} [{}]", method, printedKey(path), request.requestId());
             replySender.sendNotApplied(network, request, NotAppliedReason.ROUTE_NOT_FOUND);
 
             return;
