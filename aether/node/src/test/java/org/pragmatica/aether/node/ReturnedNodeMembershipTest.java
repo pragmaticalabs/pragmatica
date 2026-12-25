@@ -33,6 +33,10 @@ class ReturnedNodeMembershipTest {
     private static final int HELPER_PORT = 9303;
     private static final long INCARNATION = 100;
     private static final long SUSPECT_MS = 5_000;
+    private static final long SETTLE_MS = 3_000;
+    private static final long CUT_LIMIT_MS = 10_000;
+    /// Shorter than the residency of a dead SWIM entry (3 x SUSPECT_MS), so a reopening here does not come from the sweep.
+    private static final long WITHIN_RESIDENCY_MS = 12_000;
     private static final String MEMBER = "Member";
     private static final String DEAD = "Dead";
 
@@ -66,6 +70,56 @@ class ReturnedNodeMembershipTest {
         assertThat(recordOf(RETURNED)).as("precondition: the record is dead").isEqualTo(DEAD);
 
         ackThenNewerGossip(leader, probe);
+    }
+
+    /// The leader and the returned node declare each other dead during the cut; the helper only suspects both, so after
+    /// the heal it probes both and they probe it. All three links are up again, and the record must reopen while the
+    /// leader's SWIM entry is still resident, i.e. before the sweep.
+    @Test
+    void mutualDeathVerdict_reopensTheRecordBeforeTheSweep_whenTheHelperOnlySuspectedBoth() {
+        var leader = leader();
+        var returned = network.node(RETURNED, RETURNED_PORT, INCARNATION, SUSPECT_MS, Map.of(LEADER, LEADER_PORT, HELPER, HELPER_PORT));
+        var helper = network.node(HELPER, HELPER_PORT, INCARNATION, SUSPECT_MS, Map.of(LEADER, LEADER_PORT, RETURNED, RETURNED_PORT));
+
+        network.run(SETTLE_MS);
+        assertThat(List.of(stateOf(leader, RETURNED), stateOf(leader, HELPER), stateOf(returned, LEADER), stateOf(helper, LEADER), stateOf(helper, RETURNED)))
+                  .as("precondition: every node holds every other alive").containsOnly("ALIVE");
+        assertThat(recordOf(RETURNED)).as("precondition: the node starts as a member").isEqualTo(MEMBER);
+
+        cutAllLinks();
+        SwimManualNetwork.reportLinkLost(leader, RETURNED);
+        SwimManualNetwork.reportLinkLost(returned, LEADER);
+        runUntilMutualDeath(leader, returned);
+        assertThat(stateOf(leader, RETURNED)).as("precondition: the leader declared the node dead").isEqualTo("FAULTY");
+        assertThat(stateOf(returned, LEADER)).as("precondition: the node declared the leader dead").isEqualTo("FAULTY");
+        assertThat(recordOf(RETURNED)).as("precondition: the record is dead").isEqualTo(DEAD);
+        assertThat(List.of(stateOf(helper, LEADER), stateOf(helper, RETURNED))).as("precondition: the helper only suspects both")
+                  .containsOnly("SUSPECT");
+
+        network.healAll();
+        SwimManualNetwork.reportReconnected(leader, RETURNED, RETURNED_PORT);
+        SwimManualNetwork.reportReconnected(returned, LEADER, LEADER_PORT);
+        network.run(WITHIN_RESIDENCY_MS);
+        assertThat(List.of(stateOf(helper, LEADER), stateOf(helper, RETURNED), stateOf(leader, HELPER), stateOf(returned, HELPER)))
+                  .as("control: the links carry again, both nodes and the helper hold each other alive").containsOnly("ALIVE");
+        assertThat(stateOf(leader, RETURNED)).as("control: the leader's entry was not swept yet").isNotEqualTo("ABSENT");
+        assertThat(recordOf(RETURNED)).as("the node is connected and answers: its record must reopen").isNotEqualTo(DEAD);
+    }
+
+    private void cutAllLinks() {
+        network.cut(LEADER_PORT, RETURNED_PORT);
+        network.cut(LEADER_PORT, HELPER_PORT);
+        network.cut(RETURNED_PORT, HELPER_PORT);
+    }
+
+    private void runUntilMutualDeath(SwimProtocol leader, SwimProtocol returned) {
+        for (long passed = 0; passed < CUT_LIMIT_MS && !isMutualDeath(leader, returned); passed += SwimManualNetwork.PERIOD_MS) {
+            network.run(SwimManualNetwork.PERIOD_MS);
+        }
+    }
+
+    private static boolean isMutualDeath(SwimProtocol leader, SwimProtocol returned) {
+        return stateOf(leader, RETURNED).equals("FAULTY") && stateOf(returned, LEADER).equals("FAULTY");
     }
 
     private void ackThenNewerGossip(SwimProtocol leader, long probe) {
