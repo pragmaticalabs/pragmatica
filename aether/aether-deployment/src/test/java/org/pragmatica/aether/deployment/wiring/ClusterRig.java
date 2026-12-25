@@ -412,6 +412,8 @@ final class ClusterRig implements AutoCloseable {
 
     private ClusterRig awaitBarrier(long before) {
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ProcessKnown") > before);
+
+        return this;
     }
 
     long countOf(String input) {
