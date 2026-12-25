@@ -19,8 +19,7 @@ public interface StorageView {
         /// Positively known to be unfit. Only this verdict takes a partition from its owner.
         NOT_ELIGIBLE,
         /// Nothing is known at the moment, for example because no node answers for the storage. Never a reason to change anything. A storage
-        /// whose node is gone for good must not stay here: it must be reported as [#NOT_ELIGIBLE], or its partitions never get another owner.
-        /// The supplier of the view decides when.
+        /// whose node is gone for good must not stay here: it must be reported as [#NOT_ELIGIBLE].
         UNKNOWN
     }
 
