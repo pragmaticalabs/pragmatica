@@ -48,6 +48,7 @@ import org.pragmatica.aether.stream.SystemStreamFactories;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -1623,14 +1624,8 @@ class AppHttpServerIngestGateTest {
 
     /// The server may return a permit and its bytes after the client holds the answer (#4677): waits, within a bound, for
     /// the count to reach `expected`; one that is never returned fails with `description`.
-    void awaitReturned(LongSupplier count, long expected, String description) throws InterruptedException {
-        var deadline = System.nanoTime() + RETURN_BOUND.toNanos();
-
-        while (count.getAsLong() != expected && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-
-        assertThat(count.getAsLong()).as(description).isEqualTo(expected);
+    void awaitReturned(LongSupplier count, long expected, String description) {
+        PollUntil.pollUntil(count::getAsLong, current -> current == expected, RETURN_BOUND).assertMet(description);
     }
 
     @Test
