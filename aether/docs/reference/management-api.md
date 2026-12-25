@@ -3134,7 +3134,7 @@ Start a new deployment.
 | `blueprint` | string | Yes | Blueprint coordinates (group:artifact:version) |
 | `strategy` | string | Yes | `CANARY`, `BLUE_GREEN`, `ROLLING` |
 | `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the same floor as the blueprint's own `instances` (#1495) |
-| `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500), numbers; a value of another type is refused with `400`. Stored, not evaluated |
+| `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500), numbers (a quoted number is read as written); a value that is not a number, such as `"high"`, is refused with `400`. Stored, not evaluated |
 | `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL`. Stored, not acted on |
 | `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` (1 to 100, each higher than the one before it) and `observationMinutes` (0 or more); other values are refused with `400`. No percentage of traffic is split off, and no observation period is enforced |
 | `blueGreen` | object | No | `drainTimeoutMs` (default: 30000). Nothing acts on it |
