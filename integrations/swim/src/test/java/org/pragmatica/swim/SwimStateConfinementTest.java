@@ -407,8 +407,8 @@ class SwimStateConfinementTest {
         protocol.removeMemberForTest(NODE_C);
         protocol.joinAcknowledgedForTest();
         protocol.putDeathRecordForTest(NODE_C, 0L, TOKEN, 0L);
-        protocol.expireSuspectMembersForTest(System.currentTimeMillis() + 3_600_000L);
-        protocol.sweepAddressCandidatesForTest(System.currentTimeMillis() + 3_600_000L);
+        protocol.expireSuspectMembersForTest(3_600_000L);
+        protocol.sweepAddressCandidatesForTest(3_600_000L);
         protocol.probeRoundForTest();
         protocol.probeOnceForTest();
         protocol.latchSelfIsolationForTest(() -> true);
