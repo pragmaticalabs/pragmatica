@@ -6,7 +6,6 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -63,11 +62,11 @@ public sealed interface Deadlines {
     }
 
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
-        var open = openApplies(m);
+        var open = Blueprints.openApplies(m);
 
         settle(m, ctx);
         forget(m, open);
-        open.forEach(entry -> check(m, ctx, entry.getKey(), entry.getValue()));
+        open.forEach(apply -> check(m, ctx, apply.blueprintId(), apply));
 
         return m;
     }
@@ -79,28 +78,9 @@ public sealed interface Deadlines {
         return m;
     }
 
-    private static List<Map.Entry<BlueprintId, DeploymentApplyValue>> openApplies(ClusterModel m) {
-        return m.applies.entries()
-                        .stream()
-                        .filter(entry -> declaresSlices(m,
-                                                        entry.getKey()))
-                        .filter(entry -> Blueprints.isOpen(m,
-                                                           entry.getKey(),
-                                                           entry.getValue()))
-                        .sorted(Comparator.comparing(entry -> entry.getKey()
-                                                                   .asString()))
-                        .toList();
-    }
-
-    private static boolean declaresSlices(ClusterModel m, BlueprintId id) {
-        return m.blueprints.get(id)
-                           .map(value -> !value.registerOnly())
-                           .or(false);
-    }
-
     /// The clock of an apply that is no longer open (completed, rolled back, removed) is dropped, so a republish starts a new one.
-    private static ClusterModel forget(ClusterModel m, List<Map.Entry<BlueprintId, DeploymentApplyValue>> open) {
-        var ids = open.stream().map(Map.Entry::getKey).collect(Collectors.toSet());
+    private static ClusterModel forget(ClusterModel m, List<DeploymentApplyValue> open) {
+        var ids = open.stream().map(DeploymentApplyValue::blueprintId).collect(Collectors.toSet());
 
         m.applyClocks.keys()
                      .stream()

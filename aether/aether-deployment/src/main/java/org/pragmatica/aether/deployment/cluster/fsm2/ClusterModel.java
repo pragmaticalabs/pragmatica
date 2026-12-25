@@ -111,7 +111,8 @@ public final class ClusterModel {
     /// D.6 rows 15/16: the held nodes of each artifact (the pairs of `holdSignatures`); `schema-hold` is raised with the artifact as its
     /// subject, so `schema-hold-cleared` is raised only when the last held node of the artifact leaves the hold.
     PMap<Artifact, PSet<NodeId>> heldByArtifact = PMap.empty(scans);
-    PMap<BlueprintId, DeploymentApplyValue> applies = PMap.empty(scans);
+    /// The apply record of each application, open or ended; [#apply] answers for one version.
+    PMap<ArtifactBase, DeploymentApplyValue> applies = PMap.empty(scans);
     PMap<BlueprintId, DeploymentOutcomeValue> outcomes = PMap.empty(scans);
     PMap<Artifact, ArtifactJudgmentValue> judgments = PMap.empty(scans);
     // -- slice-side fact and derived indexes (CI-3) ----------------------------------------------------------------
@@ -456,8 +457,11 @@ public final class ClusterModel {
         return absentSince.get(node);
     }
 
+    /// The apply record of the application `id` is a version of, when that record names `id` itself.
     public Option<DeploymentApplyValue> apply(BlueprintId id) {
-        return applies.get(id);
+        return applies.get(id.base())
+                      .filter(apply -> apply.blueprintId()
+                                            .equals(id));
     }
 
     public boolean hasStray(SlicePair pair) {

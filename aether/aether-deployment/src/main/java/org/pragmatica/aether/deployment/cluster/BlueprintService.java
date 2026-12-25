@@ -650,11 +650,12 @@ class BlueprintServiceInstance implements BlueprintService {
     /// #4395: a register-only publish deploys nothing, so nothing would ever close an apply it opened, and over an open apply it would take away
     /// the record that the running deployment succeeds or is rolled back by.
     private static Result<Unit> ensureNoOpenApply(CommittedReads reads, BlueprintId id, boolean registerOnly) {
-        return OpenApply.openApply(reads, id)
+        return OpenApply.openApply(reads,
+                                   id.base())
                         .filter(_ -> registerOnly)
                         .fold(Result::unitResult,
                               open -> blueprintRegistrationInApply(id,
-                                                                   open.apply().openedAt()).result());
+                                                                   open.openedAt()).result());
     }
 
     private Option<Put<AetherKey, AetherValue>> applyRecord(ExpandedBlueprint expanded,
@@ -670,9 +671,10 @@ class BlueprintServiceInstance implements BlueprintService {
                                                               String attemptId,
                                                               Fn1<Option<AetherValue>, AetherKey> read) {
         return new Put<>(AetherKey.DeploymentApplyKey.deploymentApplyKey(expanded.id()),
-                         new AetherValue.DeploymentApplyValue(attemptId,
-                                                              previousBlueprint(expanded, read),
-                                                              System.currentTimeMillis()));
+                         AetherValue.DeploymentApplyValue.deploymentApplyValue(expanded.id(),
+                                                                               attemptId,
+                                                                               previousBlueprint(expanded, read),
+                                                                               System.currentTimeMillis()));
     }
 
     /// R-4.1.2: what a rollback restores: the same-id overwritten value; otherwise the blueprint of the committed target's prior version;

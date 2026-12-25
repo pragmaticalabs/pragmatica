@@ -66,12 +66,7 @@ public sealed interface Outcomes {
         return Idx.members(m.blueprintsByArtifact, artifact)
                   .toList()
                   .stream()
-                  .filter(id -> m.blueprints.get(id)
-                                            .map(value -> !value.registerOnly())
-                                            .or(false))
-                  .filter(id -> m.applies.get(id)
-                                         .map(apply -> Blueprints.isOpen(m, id, apply))
-                                         .or(false))
+                  .filter(id -> Blueprints.hasOpenApply(m, id))
                   .sorted(Comparator.comparing(BlueprintId::asString))
                   .toList();
     }
@@ -92,18 +87,7 @@ public sealed interface Outcomes {
 
     /// Step 9: every open apply is re-examined on every tick, so a SUCCEEDED that was lost is submitted again.
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
-        m.applies.entries()
-                 .stream()
-                 .sorted(Comparator.comparing(entry -> entry.getKey()
-                                                            .asString()))
-                 .filter(entry -> Blueprints.isOpen(m,
-                                                    entry.getKey(),
-                                                    entry.getValue()))
-                 .filter(entry -> attemptOf(m,
-                                            entry.getKey()).equals(entry.getValue().attemptId()))
-                 .forEach(entry -> succeedIfComplete(m,
-                                                     ctx,
-                                                     entry.getKey()));
+        Blueprints.openApplies(m).forEach(apply -> succeedIfComplete(m, ctx, apply.blueprintId()));
 
         return supersededMarks(Deadlines.sweep(rollbackMarked(m, ctx), ctx));
     }
@@ -120,19 +104,7 @@ public sealed interface Outcomes {
             return m;
         }
 
-        m.applies.entries()
-                 .stream()
-                 .sorted(Comparator.comparing(entry -> entry.getKey()
-                                                            .asString()))
-                 .filter(entry -> Blueprints.isOpen(m,
-                                                    entry.getKey(),
-                                                    entry.getValue()))
-                 .filter(entry -> attemptOf(m,
-                                            entry.getKey()).equals(entry.getValue().attemptId()))
-                 .forEach(entry -> rollbackJudged(m,
-                                                  ctx,
-                                                  entry.getKey(),
-                                                  entry.getValue().attemptId()));
+        Blueprints.openApplies(m).forEach(apply -> rollbackJudged(m, ctx, apply.blueprintId(), apply.attemptId()));
 
         return m;
     }
@@ -168,18 +140,7 @@ public sealed interface Outcomes {
     /// observed judgment value, so a newer mark committed meanwhile is never removed. In flight the removal is not sent again; a
     /// refused or lost one is derived again by the next tick (`Outbox.rederive`).
     private static ClusterModel supersededMarks(ClusterModel m) {
-        m.applies.entries()
-                 .stream()
-                 .sorted(Comparator.comparing(entry -> entry.getKey()
-                                                            .asString()))
-                 .filter(entry -> Blueprints.isOpen(m,
-                                                    entry.getKey(),
-                                                    entry.getValue()))
-                 .filter(entry -> attemptOf(m,
-                                            entry.getKey()).equals(entry.getValue().attemptId()))
-                 .forEach(entry -> removeSuperseded(m,
-                                                    entry.getKey(),
-                                                    entry.getValue().attemptId()));
+        Blueprints.openApplies(m).forEach(apply -> removeSuperseded(m, apply.blueprintId(), apply.attemptId()));
 
         return m;
     }
@@ -236,7 +197,7 @@ public sealed interface Outcomes {
     }
 
     private static ClusterModel succeedIfComplete(ClusterModel m, Ctx ctx, BlueprintId id) {
-        var apply = m.applies.get(id);
+        var apply = m.apply(id);
 
         if (apply.isEmpty() || Blueprints.isRefused(m, id) || !isDeployed(m, id) || succeededInFlight(m, id)) {
             return m;
@@ -252,7 +213,7 @@ public sealed interface Outcomes {
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
                                                Option.some((AetherValue) outcome)));
-        apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
+        apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(DeploymentApplyKey.deploymentApplyKey(id),
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
         resetRetries(m, id);
@@ -339,7 +300,7 @@ public sealed interface Outcomes {
         }
 
         var blueprint = m.blueprints.get(id);
-        var apply = m.applies.get(id);
+        var apply = m.apply(id);
 
         if (blueprint.isEmpty() || apply.isEmpty()) {
             return m;
@@ -364,7 +325,7 @@ public sealed interface Outcomes {
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
                                                Option.some((AetherValue) outcome)));
-        apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
+        apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(DeploymentApplyKey.deploymentApplyKey(id),
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
         var witnesses = newer.map(value -> List.of(Blueprints.ownerWitness(m,
@@ -570,7 +531,7 @@ public sealed interface Outcomes {
 
     /// Closes the open apply of `id` FAILED with `cause`, in one transaction with the apply record's removal.
     static ClusterModel fail(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
-        var apply = m.applies.get(id);
+        var apply = m.apply(id);
         var outcomeKey = new DeploymentOutcomeKey(id);
 
         if (apply.isEmpty() || inFlight(m, SubmitKind.OUTCOME, outcomeKey)) {
@@ -588,7 +549,7 @@ public sealed interface Outcomes {
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
                                                Option.some((AetherValue) outcome)));
-        apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
+        apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(DeploymentApplyKey.deploymentApplyKey(id),
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
         Outbox.direct(m, TxDraft.draft(SubmitKind.OUTCOME, outcomeKey, mutations));

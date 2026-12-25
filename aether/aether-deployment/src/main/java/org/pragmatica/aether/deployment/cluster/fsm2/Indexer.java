@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -116,7 +117,7 @@ public sealed interface Indexer {
                                           ? indexJudgment(m, ctx, k.artifact(), v)
                                           : m;
             case DeploymentApplyKey k -> value instanceof DeploymentApplyValue v
-                                         ? indexApply(m, k.blueprintId(), v)
+                                         ? indexApply(m, k.application(), v)
                                          : m;
             case DeploymentOutcomeKey k -> value instanceof DeploymentOutcomeValue v
                                            ? indexOutcome(m, k.blueprintId(), v)
@@ -173,7 +174,7 @@ public sealed interface Indexer {
             case AetherKey.QuorumHeartbeatKey _ -> removeHeartbeat(m);
             case AetherKey.AdmissionEpochKey _ -> removeHighWater(m);
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
-            case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
+            case DeploymentApplyKey k -> removeApply(m, k.application());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
             case SchemaVersionKey k -> removeSchema(m, k.datasourceName());
             case AetherKey.SchemaMigrationLockKey k -> removeLock(m, k.datasourceName());
@@ -692,15 +693,16 @@ public sealed interface Indexer {
         return m;
     }
 
-    static ClusterModel indexApply(ClusterModel m, BlueprintId id, DeploymentApplyValue value) {
-        m.applies = m.applies.put(id, value);
+    static ClusterModel indexApply(ClusterModel m, ArtifactBase application, DeploymentApplyValue value) {
+        m.applies = m.applies.put(application, value);
 
         return m;
     }
 
-    static ClusterModel removeApply(ClusterModel m, BlueprintId id) {
-        m.applies = m.applies.remove(id);
-        m.refusedPublishes = m.refusedPublishes.remove(id);
+    static ClusterModel removeApply(ClusterModel m, ArtifactBase application) {
+        m.applies.get(application)
+                 .onPresent(apply -> m.refusedPublishes = m.refusedPublishes.remove(apply.blueprintId()));
+        m.applies = m.applies.remove(application);
 
         return m;
     }

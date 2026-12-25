@@ -162,7 +162,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case SliceDesiredKey _ -> fenced(key, SliceDesiredValue.class);
             case SliceObservedKey _ -> fenced(key, SliceObservedValue.class);
             case DeploymentApplyKey _ -> lastWriterWins(key,
-                                                        "record of the newest apply of a blueprint",
+                                                        "record of the newest apply of an application",
                                                         DeploymentApplyValue.class);
             case ArtifactJudgmentKey _ -> fenced(key, ArtifactJudgmentValue.class);
             case DeclaredRouteKey _ -> fenced(key, DeclaredRouteValue.class);

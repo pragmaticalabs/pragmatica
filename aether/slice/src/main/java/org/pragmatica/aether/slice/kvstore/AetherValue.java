@@ -5493,10 +5493,20 @@ public sealed interface AetherValue {
         }
     }
 
-    /// The open apply of one blueprint, under [AetherKey.DeploymentApplyKey] (spec R-4.1.1): `attemptId` names the
-    /// attempt and `previous` is what a rollback restores, where `none` means delete. No marker: the blueprint
+    /// The open apply of one application, under [AetherKey.DeploymentApplyKey] (spec R-4.1.1): `blueprintId` is the version it deploys,
+    /// `attemptId` names the attempt and `previous` is what a rollback restores, where `none` means delete. No marker: the blueprint
     /// publish batch writes it, never the deployment state machine.
-    record DeploymentApplyValue(String attemptId, Option<AppBlueprintValue> previous, long openedAt) implements AetherValue {}
+    record DeploymentApplyValue(BlueprintId blueprintId,
+                                String attemptId,
+                                Option<AppBlueprintValue> previous,
+                                long openedAt) implements AetherValue {
+        public static DeploymentApplyValue deploymentApplyValue(BlueprintId blueprintId,
+                                                                String attemptId,
+                                                                Option<AppBlueprintValue> previous,
+                                                                long openedAt) {
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt);
+        }
+    }
 
     /// A node that did not answer a goal for the artifact (spec R-4.2.5): the goal's `generation` and `goal`, and
     /// the time `at` the retraction was decided.

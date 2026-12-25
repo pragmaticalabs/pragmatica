@@ -28,11 +28,12 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.CommittedReads;
 import org.pragmatica.aether.slice.kvstore.OpenApply;
-import org.pragmatica.aether.slice.kvstore.OpenApply.CommittedApply;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
@@ -491,17 +492,15 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     /// #4395: an apply writes the targets of its blueprint until it ends, and its rollback restores them, so it would undo the rollout.
     private Result<Unit> requireNoOpenApply(ExpandedBlueprint blueprint) {
-        return OpenApply.openApplyOf(kvStore,
-                                     blueprint.id().base())
+        return OpenApply.openApply(CommittedReads.committedReads(kvStore),
+                                   blueprint.id().base())
                         .map(open -> applyOpen(blueprint.id(),
                                                open).<Unit> result())
                         .or(Result.unitResult());
     }
 
-    private DeploymentError applyOpen(BlueprintId blueprint, CommittedApply open) {
-        return blueprintApplyOpen(blueprint,
-                                  open.blueprint(),
-                                  open.apply().openedAt());
+    private DeploymentError applyOpen(BlueprintId blueprint, DeploymentApplyValue open) {
+        return blueprintApplyOpen(blueprint, open.blueprintId(), open.openedAt());
     }
 
     private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {
@@ -539,7 +538,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// witness is what refuses the one built before the republish.
     ///
     /// #4395: they also witness every record that says whether an apply of the blueprint is open ([OpenApply#witnesses]), so a start and the
-    /// publish that opens an apply of a version committed at the read never both commit when the publish commits first.
+    /// publish that opens an apply of any version never both commit when the publish commits first.
     ///
     /// The routings come before the targets: the deployment engine unloads every other version of a base whose target changes while it knows
     /// no version routing for it, so with the target first the version being replaced would be unloaded as the rollout starts.

@@ -311,13 +311,16 @@ public sealed interface Blueprints {
 
         return targetHolder(m, base).map(owner -> !owner.base()
                                                         .equals(application))
-                           .or(() -> m.applies.keys()
+                           .or(() -> m.applies.values()
                                               .stream()
-                                              .filter(id -> !id.base()
-                                                               .equals(application))
-                                              .filter(id -> declares(m, id, base) && hasOpenApply(m, id))
-                                              .flatMap(id -> m.blueprints.get(id)
-                                                                         .stream())
+                                              .filter(apply -> !apply.blueprintId()
+                                                                     .base()
+                                                                     .equals(application))
+                                              .filter(apply -> declares(m,
+                                                                        apply.blueprintId(),
+                                                                        base) && isOpen(m, apply))
+                                              .flatMap(apply -> m.blueprints.get(apply.blueprintId())
+                                                                            .stream())
                                               .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other,
                                                                                                               value) < 0)
                                               .anyMatch(other -> !refused(m, other)));
@@ -741,10 +744,10 @@ public sealed interface Blueprints {
         // #3389 W4: the blueprint is gone from the model, so the diff removes every row it owns.
         Routes.reconcile(m, ctx, id);
         owned.forEach(slice -> removeSlice(m, ctx, slice, mutations));
-        m.applies.get(id)
-                 .onPresent(apply -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
-                                                                            Option.some((AetherValue) apply),
-                                                                            Option.none())));
+        m.apply(id)
+         .onPresent(apply -> mutations.add(new KVCommand.Mutation<>(DeploymentApplyKey.deploymentApplyKey(id),
+                                                                    Option.some((AetherValue) apply),
+                                                                    Option.none())));
         submitRemoval(m, id, mutations);
 
         return Lifecycle.schedule(m,
@@ -1034,8 +1037,24 @@ public sealed interface Blueprints {
     // -- step 2: the intake re-drive (R-4.1.4, NT-83) ----------------------------------------------------------------
     /// R-2.7: [OpenApply#isOpen] over the mirror. Between the notification of an apply record and that of its blueprint, one publish batch,
     /// the record is not open.
-    static boolean isOpen(ClusterModel m, BlueprintId id, DeploymentApplyValue apply) {
-        return OpenApply.isOpen(m.blueprints.get(id), apply, m.outcomes.get(id));
+    static boolean isOpen(ClusterModel m, DeploymentApplyValue apply) {
+        return OpenApply.isOpen(m.blueprints.get(apply.blueprintId()),
+                                apply,
+                                m.outcomes.get(apply.blueprintId()));
+    }
+
+    /// The open applies, at most one per application, in the order of the versions they deploy.
+    static List<DeploymentApplyValue> openApplies(ClusterModel m) {
+        return applies(m, apply -> isOpen(m, apply));
+    }
+
+    private static List<DeploymentApplyValue> applies(ClusterModel m, Predicate<DeploymentApplyValue> wanted) {
+        return m.applies.values()
+                        .stream()
+                        .filter(wanted)
+                        .sorted(Comparator.comparing(apply -> apply.blueprintId()
+                                                                   .asString()))
+                        .toList();
     }
 
     /// An open apply whose blueprint is committed but whose targets are not all committed gets C4's batch again, at most
@@ -1043,36 +1062,26 @@ public sealed interface Blueprints {
     static ClusterModel redrive(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget() * 1_000_000L;
 
-        m.applies.entries()
-                 .stream()
-                 .sorted(Comparator.comparing(entry -> entry.getKey()
-                                                            .asString()))
-                 .filter(entry -> isOpen(m,
-                                         entry.getKey(),
-                                         entry.getValue()) || isRefusedPublish(m,
-                                                                               entry.getKey(),
-                                                                               entry.getValue()))
-                 .forEach(entry -> redriveOne(m,
-                                              ctx,
-                                              entry.getKey(),
-                                              entry.getValue(),
-                                              bound));
+        applies(m, apply -> isOpen(m, apply) || isRefusedPublish(m, apply)).forEach(apply -> redriveOne(m,
+                                                                                                        ctx,
+                                                                                                        apply,
+                                                                                                        bound));
 
         return m;
     }
 
     /// The apply of a publish the engine refused while the mirror keeps the earlier value. The end is sent again until it lands: the committed
     /// removal of the apply record drops the entry ([Indexer#removeApply]).
-    private static boolean isRefusedPublish(ClusterModel m, BlueprintId id, DeploymentApplyValue apply) {
-        return ! isOpen(m, id, apply) && OpenApply.isOpen(m.refusedPublishes.get(id), apply, m.outcomes.get(id));
+    private static boolean isRefusedPublish(ClusterModel m, DeploymentApplyValue apply) {
+        var id = apply.blueprintId();
+
+        return ! isOpen(m, apply) && OpenApply.isOpen(m.refusedPublishes.get(id), apply, m.outcomes.get(id));
     }
 
-    private static ClusterModel redriveOne(ClusterModel m,
-                                           Ctx ctx,
-                                           BlueprintId id,
-                                           DeploymentApplyValue apply,
-                                           long boundNs) {
-        if (isRefusedPublish(m, id, apply)) {
+    private static ClusterModel redriveOne(ClusterModel m, Ctx ctx, DeploymentApplyValue apply, long boundNs) {
+        var id = apply.blueprintId();
+
+        if (isRefusedPublish(m, apply)) {
             return Outcomes.fail(m, ctx, id, foreignSlices(m, m.refusedPublishes.get(id)), REJECTED);
         }
 
@@ -1143,10 +1152,10 @@ public sealed interface Blueprints {
         return ownerPublished(m, pending) && hasOpenApply(m, pending.owningBlueprint());
     }
 
-    private static boolean hasOpenApply(ClusterModel m, BlueprintId id) {
-        return m.applies.get(id)
-                        .filter(apply -> isOpen(m, id, apply))
-                        .isPresent();
+    static boolean hasOpenApply(ClusterModel m, BlueprintId id) {
+        return m.apply(id)
+                .filter(apply -> isOpen(m, apply))
+                .isPresent();
     }
 
     private static ClusterModel redeclare(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
