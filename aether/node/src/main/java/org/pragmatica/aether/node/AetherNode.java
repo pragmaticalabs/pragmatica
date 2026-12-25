@@ -2569,13 +2569,15 @@ public interface AetherNode extends ManageableNode {
 
             /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
             /// ends (the sequence has no step after it but the KV store's close): the node is going down either way. Beside it end the snapshot
-            /// writes ([#snapshotsStopped]).
+            /// writes ([#snapshotsStopped]) and the changes to the block directories ([#directoryReleased]).
             private Promise<Unit> stopClusterNodeWithinBound() {
                 return NodeStopSequence.allSettled(Stream.concat(Stream.of(clusterNodeStopped()),
                                                                  storageSetups.entrySet()
                                                                               .stream()
-                                                                              .map(setup -> snapshotsStopped(setup.getKey(),
-                                                                                                             setup.getValue())))
+                                                                              .flatMap(setup -> Stream.of(snapshotsStopped(setup.getKey(),
+                                                                                                                           setup.getValue()),
+                                                                                                          directoryReleased(setup.getKey(),
+                                                                                                                            setup.getValue()))))
                                                          .toList());
             }
 
@@ -2587,6 +2589,16 @@ public interface AetherNode extends ManageableNode {
                 return NodeStopSequence.settledWithin("metadata snapshot of storage '" + name + "'",
                                                       CLUSTER_NODE_STOP_BOUND,
                                                       setup.snapshotManager().stopWriting());
+            }
+
+            /// #4748: `shutdownStorage` closed the block directory of this storage to writes and deletes; this waits until the running ones have
+            /// ended and the directory is given up. It runs beside the cluster node's stop for the reason [#snapshotsStopped] does. FER: past the
+            /// bound the storage is named in the report and the stop ends; as on the stream volume, the directory stays claimed until the last
+            /// writer ends.
+            private static Promise<Unit> directoryReleased(String name, StorageFactory.StorageSetup setup) {
+                return NodeStopSequence.settledWithin("block directory of storage '" + name + "'",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      setup.instance().released());
             }
 
             private Promise<Unit> clusterNodeStopped() {

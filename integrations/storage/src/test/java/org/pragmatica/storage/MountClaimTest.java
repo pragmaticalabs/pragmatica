@@ -396,11 +396,14 @@ class MountClaimTest {
             awaitLatch(deleting);
             tier.release();
             var whileRunning = MountClaim.claim(mount, "node-b");
+            var releasedEarly = tier.released().isResolved();
 
             end.countDown();
             joinThread(deleter);
             assertThat(failureOf(whileRunning)).as("the mount is held while the delete runs").isInstanceOf(MountClaim.Held.class);
             assertThat(failureOf(whileRunning).message()).contains("block delete");
+            assertThat(releasedEarly).as("released() waits for the delete").isFalse();
+            tier.released().await(WAIT).unwrap();
             assertThat(MountClaim.claim(mount, "node-b").isSuccess()).as("the end of the delete gave the mount up").isTrue();
         }
     }
