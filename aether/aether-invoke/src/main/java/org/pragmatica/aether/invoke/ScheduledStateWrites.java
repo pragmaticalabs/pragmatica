@@ -38,8 +38,10 @@ import org.slf4j.LoggerFactory;
 /// **Merging.** When a write settles, the changes waiting for that row are applied in order and go out as one write. The
 /// applier refuses a row bound to a claim that is no longer the committed one, and refuses it whole, so only neighbours with
 /// the same binding are merged: a refused fire never takes a skipped tick or a clean-up with it. Fires whose claims this
-/// scheduler took one directly after the other count as one binding and go out under the newest of them ([OwnRun]). A late
-/// answer is a compare-and-set of its own and is not merged.
+/// scheduler took one directly after the other count as one binding and go out under the newest of them ([OwnRun]); while a
+/// next claim is in flight they wait for its answer. Changes are applied in the order the fires settled, which is the order
+/// they ran, so an earlier fire never replaces the last result of a later one, only the counters add up. A late answer is a
+/// compare-and-set of its own and is not merged.
 ///
 /// **Lost writes.** A write that times out, is not accepted or is refused is not repeated: its runs and skips may be missing
 /// from the task's counters. The observer is told of every lost write, the log once per row until a write of it lands again.
@@ -184,7 +186,10 @@ final class ScheduledStateWrites {
         } else {
             switch (batch.getFirst()) {
                 case Entry.LateAnswer late -> late.attempt().get().onResult(result -> finished(key, result));
-                case Entry.Change first -> writeChanged(key, first.claims(), batch);
+                case Entry.Change first -> first.claims()
+                                                .map(claims::claimAnswered)
+                                                .or(Promise.unitPromise())
+                                                .onResultRun(() -> writeChanged(key, first.claims(), batch));
             }
         }
     }
@@ -194,7 +199,9 @@ final class ScheduledStateWrites {
         var base = committed.apply(key);
         var token = binding.map(OwnRun::newestToken);
 
-        changed(base, batch).filter(row -> !base.equals(Option.some(row)))
+        changed(base, stopped
+                      ? List.of()
+                      : batch).filter(row -> !base.equals(Option.some(row)))
                             .map(row -> row.boundTo(token))
                             .onPresent(row -> put(key, row, binding, token))
                             .onEmpty(() -> settled(key));

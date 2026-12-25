@@ -942,7 +942,8 @@ public interface ScheduledTaskManager {
 
         /// The fire's outcome is recorded only if its claim release lands: a release the applier refused means another leader
         /// overrode the claim while this run was going, and that leader's run is the recorded one. The returned promise settles
-        /// as the invocation did, after the release, so the in-process claim is not given up before the durable one.
+        /// as the invocation did, after the release, so the in-process claim is not given up before the durable one, and after
+        /// the outcome is queued, so the outcomes of one task are queued in the order its fires ran.
         private static Promise<Unit> settleThroughClaim(Context ctx,
                                                         ScheduledTask task,
                                                         ScheduledTaskClaims.Ticket ticket,
@@ -952,7 +953,7 @@ public interface ScheduledTaskManager {
             var settled = Promise.<Unit> promise();
 
             invocation.onResult(result -> ticket.release()
-                                                .onSuccess(landed -> recordWhenLanded(ctx,
+                                                .map(landed -> recordWhenLanded(ctx,
                                                                                       task,
                                                                                       result,
                                                                                       landed,
@@ -964,7 +965,7 @@ public interface ScheduledTaskManager {
             return settled;
         }
 
-        private static void recordWhenLanded(Context ctx,
+        private static Unit recordWhenLanded(Context ctx,
                                              ScheduledTask task,
                                              Result<Unit> result,
                                              boolean landed,
@@ -984,6 +985,8 @@ public interface ScheduledTaskManager {
                                                            nextFireAtSupplier.getAsLong(),
                                                            firedAt));
             }
+
+            return Unit.unit();
         }
 
         /// A fire that ended without a success. A timeout of a REMOTE fire ([SliceInvokerError.CompletionUnknown]) says
