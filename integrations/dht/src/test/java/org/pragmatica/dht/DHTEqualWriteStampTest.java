@@ -105,25 +105,56 @@ class DHTEqualWriteStampTest {
     /// Invariant: replicas holding different values under one version hold one value after anti-entropy and catch-up.
     @Test
     void repair_twoValuesUnderOneStamp_leavesEveryReplicaWithTheSameValue() {
-        var cluster = new RepairCluster(CONFIG, id -> HlcClock.hlcClock(id, () -> FROZEN_MILLIS, 500L), "a", "r", "n");
-        // R's messages to A are lost, so X reaches R and N, and W is left on A alone
+        var cluster = partitionedWrites(0L);
+
+        assertThat(stored(cluster, "a", KEY).version()).as("premise: the two stamps are equal")
+                  .isEqualTo(stored(cluster, "r", KEY).version());
+        assertThat(values(cluster)).as("premise: the replicas differ").containsExactly("W", "X", "X");
+        assertRepairConverges(cluster);
+    }
+
+    /// Control: the same partition and repair with A's clock 3 ms ahead.
+    @Test
+    void repair_stampsThreeMillisApart_leavesEveryReplicaWithTheSameValue() {
+        var cluster = partitionedWrites(3L);
+
+        assertThat(stored(cluster, "a", KEY).version()).as("premise: W is stamped after X")
+                  .isGreaterThan(stored(cluster, "r", KEY).version());
+        assertThat(values(cluster)).as("premise: the replicas differ").containsExactly("W", "X", "W");
+        assertRepairConverges(cluster);
+    }
+
+    /// R and A lose each other's messages: R puts X (on R and N), then A puts W (on A, and on N if it is newer). A second
+    /// key that A misses shows later that the repair rounds reach A.
+    private RepairCluster partitionedWrites(long aAheadMillis) {
+        var cluster = new RepairCluster(CONFIG,
+                                        id -> clock(id,
+                                                    id.id().equals("a")
+                                                    ? aAheadMillis
+                                                    : 0L),
+                                        "a",
+                                        "r",
+                                        "n");
+
         cluster.cut("r", "a");
+        cluster.cut("a", "r");
         var x = cluster.member("r").client().put(KEY, "X".getBytes(StandardCharsets.UTF_8));
 
         time.advance(timeSpan(PAST_EVIDENCE_WAIT_MS).millis());
         var w = cluster.member("a").client().put(KEY, "W".getBytes(StandardCharsets.UTF_8));
 
         time.advance(timeSpan(PAST_EVIDENCE_WAIT_MS).millis());
-        // a second key that A misses shows that the repair rounds below reach A
         var witness = cluster.member("r").client().put(WITNESS, "Y".getBytes(StandardCharsets.UTF_8));
 
         time.advance(timeSpan(PAST_EVIDENCE_WAIT_MS).millis());
         assertThat(List.of(x, w, witness)).as("premise: every write is acknowledged")
                   .allMatch(write -> write.await(timeSpan(2).seconds())
                                           .isSuccess());
-        assertThat(stored(cluster, "a", KEY).version()).as("premise: the two stamps are equal")
-                  .isEqualTo(stored(cluster, "r", KEY).version());
-        assertThat(values(cluster)).as("premise: the replicas differ").containsExactly("W", "X", "X");
+
+        return cluster;
+    }
+
+    private void assertRepairConverges(RepairCluster cluster) {
         cluster.cutLinks.clear();
         for (int round = 0; round < 3; round++) {
             cluster.members.values().forEach(DHTEqualWriteStampTest::repair);
@@ -136,6 +167,10 @@ class DHTEqualWriteStampTest {
         assertThat(values(cluster).stream().distinct()).as("values on a, r, n after repair: %s",
                                                            values(cluster))
                   .hasSize(1);
+    }
+
+    private static HlcClock clock(NodeId id, long aheadMillis) {
+        return HlcClock.hlcClock(id, () -> FROZEN_MILLIS + aheadMillis, 500L);
     }
 
     private static void repair(RepairCluster.Member member) {
@@ -166,9 +201,8 @@ class DHTEqualWriteStampTest {
     }
 
     private static void assertConverged(Outcome outcome) {
-        assertThat(outcome.replicas().values().stream().distinct()).as("replicas after both writes (acknowledged X=%s, second=%s): %s",
-                                                                       outcome.xAcked(),
-                                                                       outcome.otherAcked(),
+        assertThat(outcome.xAcked() && outcome.otherAcked()).as("premise: both writes are acknowledged").isTrue();
+        assertThat(outcome.replicas().values().stream().distinct()).as("replicas after both acknowledged writes: %s",
                                                                        outcome.replicas())
                   .hasSize(1);
     }
@@ -195,8 +229,9 @@ class DHTEqualWriteStampTest {
         }
     }
 
-    /// R puts X and A writes (W, or a remove) before either has heard of the other: each applies its own slot, then the
-    /// held requests arrive, N taking A's first.
+    /// R puts X and A writes (W, or a remove) before either has heard of the other: each applies its own slot. N takes A's
+    /// write and then R's, which decides both operations; only then do the writers get each other's request, because a
+    /// replica with an undecided write of its own on the key refuses another writer's.
     private Outcome concurrentWrites(long aAheadMillis, boolean remove) {
         var cluster = new Cluster(aAheadMillis);
 
@@ -207,10 +242,10 @@ class DHTEqualWriteStampTest {
                     : cluster.put(A, "W");
 
         time.advance(timeSpan(PAST_EVIDENCE_WAIT_MS).millis());
-        List.of(List.of(R, A),
-                List.of(A, R),
-                List.of(A, N),
-                List.of(R, N))
+        List.of(List.of(A, N),
+                List.of(R, N),
+                List.of(R, A),
+                List.of(A, R))
             .forEach(link -> deliverHeld(cluster,
                                          link.getFirst(),
                                          link.getLast()));
@@ -284,17 +319,18 @@ class DHTEqualWriteStampTest {
 
         Cluster(long aAheadMillis) {
             ALL.forEach(id -> add(id,
-                                  id.equals(A)
-                                  ? FROZEN_MILLIS + aAheadMillis
-                                  : FROZEN_MILLIS));
+                                  clock(id,
+                                        id.equals(A)
+                                        ? aAheadMillis
+                                        : 0L)));
         }
 
-        private void add(NodeId id, long millis) {
+        private void add(NodeId id, HlcClock clock) {
             var ring = ConsistentHashRing.<NodeId> consistentHashRing();
 
             ALL.forEach(ring::addNode);
             var gate = new Gate();
-            var node = dhtNode(id, memoryStorageEngine(gate), ring, CONFIG, HlcClock.hlcClock(id, () -> millis, 500L));
+            var node = dhtNode(id, memoryStorageEngine(gate), ring, CONFIG, clock);
             DHTNetwork network = AcceptingNetwork.accepting(this::send);
 
             gates.put(id, gate);
