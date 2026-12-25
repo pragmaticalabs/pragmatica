@@ -40,11 +40,12 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// (CF-5). Another application first publishes a slice of its own and gets its committed target. Then two values of the blueprint under
 /// test are committed in ONE batch: deploying one slice, then a republish that adds the other application's slice. The leader declares at
 /// the first and builds its witness from it; the store already holds the second when the put reaches the applier, so the put is refused.
-/// The leader rejects the republish (C2: another application holds that slice) and keeps mirroring the first value, so the blueprint still
-/// deploys the slice and the leader still wants its target. With no open apply to re-drive the put, only the awaited-target watch
-/// (`Blueprints.sweepAwaited`) is left to act, at its 120 s bound: it raises the warning and re-sends the put. The re-send carries the same
-/// stale witness and is refused too, so no target is ever committed here. (A republish that is `registerOnly` would not do: the leader
-/// drops the wait for a blueprint it no longer deploys, without a warning.)
+/// The leader rejects the republish (C2: another application holds that slice). Both values deploy the slice under test, so whichever one
+/// the leader's mirror holds it still wants that target. With no open apply to re-drive the put, only the awaited-target watch
+/// (`Blueprints.sweepAwaited`) is left to act, at its 120 s bound: it raises the warning and re-sends the put. What the re-send does is not
+/// asserted here. Two things the republish must be: still deploying (the leader drops the wait for a `registerOnly` one without a warning)
+/// and its own attempt, as a real publish is (an equal attempt id reads as a rollback's restore, which skips C2, and declares again at
+/// once; `Routes.classify`).
 ///
 /// Both commits wait until the leader's FSM has rebuilt and run a reconcile pass. A `Rebuild` reads the committed store as ONE snapshot
 /// (`ClusterFsmInterpreter.rebuild`), and a blueprint without an apply record that the snapshot already holds is indexed but never
@@ -103,7 +104,7 @@ class EmberLeaderAwaitedTargetFsm2Test {
         awaitCondition(() -> "the leader FSM never completed a reconcile pass (rebuilt and not suspended); leader " + leaderId,
                        PASS_BOUND_MS,
                        () -> leaderReconcilePasses(leader) >= 1.0);
-        commit(leader, List.of(publish(HOLDER, HELD_SLICE)));
+        commit(leader, List.of(publish(HOLDER, "holder", HELD_SLICE)));
         awaitCondition(() -> "control: the other application's target never committed, so its slice is not held; leader " + leaderId,
                        SUBMIT_BOUND_MS,
                        () -> leader.kvStore().get(SliceTargetKey.sliceTargetKey(HELD_SLICE.base())).isPresent());
@@ -111,7 +112,7 @@ class EmberLeaderAwaitedTargetFsm2Test {
         var submittedBefore = targetArm(leader, "submitted");
         var refusedBefore = refusedTargets(leader);
 
-        commit(leader, List.of(publish(OWNER, SLICE), publish(OWNER, SLICE, HELD_SLICE)));
+        commit(leader, List.of(publish(OWNER, "first", SLICE), publish(OWNER, "republish", SLICE, HELD_SLICE)));
 
         awaitCondition(() -> "control: the leader FSM never submitted a target put (kind=TARGETS, outcome=submitted) for the blueprint under test, so it never declared it; leader " + leaderId,
                        SUBMIT_BOUND_MS,
@@ -141,12 +142,12 @@ class EmberLeaderAwaitedTargetFsm2Test {
     }
 
     /// A deploying blueprint value of `owner`, without an apply record.
-    private static KVCommand<AetherKey> publish(BlueprintId owner, Artifact... artifacts) {
+    private static KVCommand<AetherKey> publish(BlueprintId owner, String attemptId, Artifact... artifacts) {
         var slices = Stream.of(artifacts).map(EmberLeaderAwaitedTargetFsm2Test::slice).toList();
         var expanded = ExpandedBlueprint.expandedBlueprint(owner, slices, Option.none());
 
         return new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(owner),
-                                                         AppBlueprintValue.appBlueprintValue(expanded, 1L));
+                                                         AppBlueprintValue.appBlueprintValue(expanded, false, attemptId, 1L));
     }
 
     private static ResolvedSlice slice(Artifact artifact) {
