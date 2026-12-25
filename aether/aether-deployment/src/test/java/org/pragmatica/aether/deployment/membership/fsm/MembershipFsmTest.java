@@ -334,6 +334,28 @@ class MembershipFsmTest {
             assertThat(removedEdges(deltas)).hasSize(1);
         }
 
+        /// #4648: SWIM peers can still relay a refutation of the drained process after it exited. The incarnation is newer than the one
+        /// it died at, but the drain was acknowledged, so the record stays DEAD.
+        @Test
+        void acknowledgedDrain_refutationRelayedAfterTheProcessExited_doesNotReopenTheDeadRecord() {
+            var manager = departureTimeoutManager(LONG_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            manager.onLivenessGone(A);
+            manager.onSwimFaulty(A, 1L);
+            awaitDead(manager, A);
+            assertThat(manager.deadLifeOf(A)).as("arming: the relayed incarnation is a newer one").isEqualTo(Option.some(1L));
+            manager.onSwimHealthy(A, 2L);
+
+            assertThat(manager.memberStates()).containsEntry(A, "Dead");
+            assertThat(manager.countedMembers()).doesNotContain(A);
+            assertThat(removedEdges(deltas)).hasSize(1);
+        }
+
         /// #4648: the way back of a drain that never reached its target is the withdrawal at expiry, not the refutation.
         @Test
         void unacknowledgedDrain_newerIncarnation_returnsToMemberOnlyAtTheTimeout() {
