@@ -179,8 +179,8 @@ module, build it too: `mvn clean package -pl <module> -am` with every named modu
 - A module that you left out and whose `target` directory is missing, or newer than its installed jar, is not detected: the check reads
   `target/classes`, not the jar.
 - The same file in two resource directories: the copy in `target/classes` has to match one of them, not a particular one.
-- A resource directory with `<filtering>`: the copy differs from the file by design, so only the copy is compared. This also holds for
-  the unfiltered files of a directory that is declared twice, once with filtering.
+- A directory that is declared twice, once with `<filtering>` and once without: only the copies are compared, because filtering changes
+  them by design. Maven copies a filtered file in every build, but an unfiltered one only when it is newer than its copy.
 - A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it. Let
   the plugin write to a directory that is declared as a `<resource>` instead.
 

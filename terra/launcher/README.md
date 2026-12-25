@@ -28,7 +28,7 @@ With `-pl` or `-rf` the check also covers the modules you left out; if it names 
 - the other modules, when the build starts inside a module directory: start builds in the root directory of the project;
 - a left-out module whose `target` directory is missing or newer than its installed jar, because the check reads `target/classes`, not the jar;
 - which of two resource directories a file comes from: the copy in `target/classes` has to match one of them;
-- an old copy of a file in a resource directory with `<filtering>`, also when the directory is declared a second time without it: only the copy is compared.
+- an old copy of an unfiltered file in a directory that is declared twice, once with `<filtering>`: there only the copies are compared.
 
 A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it.
 
