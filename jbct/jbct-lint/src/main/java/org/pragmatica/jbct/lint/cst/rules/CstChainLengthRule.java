@@ -65,12 +65,17 @@ public class CstChainLengthRule implements CstLintRule {
         for (int i = 0; i < stmtText.length(); i++) {
             char c = stmtText.charAt(i);
 
-            if (c == '"' && !inChar && (i == 0 || stmtText.charAt(i - 1) != '\\')) {
+            if ((inString || inChar) && c == '\\') {
+                i++;
+                continue;
+            }
+
+            if (c == '"' && !inChar) {
                 inString = !inString;
                 continue;
             }
 
-            if (c == '\'' && !inString && (i == 0 || stmtText.charAt(i - 1) != '\\')) {
+            if (c == '\'' && !inString) {
                 inChar = !inChar;
                 continue;
             }

@@ -221,19 +221,22 @@ final class CauseHierarchies {
     /// start with one — the guard that separates call sites from declaration sites.
     static String leadingStringLiteral(String raw) {
         if (raw.startsWith("\"\"\"")) {
-            var end = raw.indexOf("\"\"\"", 3);
-
-            return end > 0
-                   ? raw.substring(3, end)
-                   : "";
+            return literalContent(raw, "\"\"\"");
         }
 
-        if (raw.startsWith("\"")) {
-            var end = raw.indexOf('"', 1);
+        return raw.startsWith("\"")
+               ? literalContent(raw, "\"")
+               : "";
+    }
 
-            return end > 0
-                   ? raw.substring(1, end)
-                   : "";
+    /// Content up to the first closing `delimiter` that is not escaped, or empty when there is none.
+    private static String literalContent(String raw, String delimiter) {
+        for (var i = delimiter.length(); i < raw.length(); i++) {
+            if (raw.charAt(i) == '\\') {
+                i++;
+            } else if (raw.startsWith(delimiter, i)) {
+                return raw.substring(delimiter.length(), i);
+            }
         }
 
         return "";

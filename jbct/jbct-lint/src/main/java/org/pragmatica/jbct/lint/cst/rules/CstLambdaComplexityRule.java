@@ -76,7 +76,9 @@ public class CstLambdaComplexityRule implements CstLintRule {
             char c = blockBody.charAt(i);
 
             if (inString) {
-                if (c == stringChar && (i == 0 || blockBody.charAt(i - 1) != '\\')) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == stringChar) {
                     inString = false;
                 }
             } else if (c == '"' || c == '\'') {
