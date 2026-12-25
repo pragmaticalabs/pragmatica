@@ -854,10 +854,8 @@ public sealed interface Blueprints {
 
         ctx.warn(DROPPED_TARGET,
                  base.asString(),
-                 "The rolling update from " + base.withVersion(rollout.oldVersion())
-                                                  .asString()
-                + " to " + base.withVersion(rollout.newVersion())
-                               .asString()
+                 "The rolling update from " + base.withVersion(rollout.oldVersion()).asString()
+                + " to " + base.withVersion(rollout.newVersion()).asString()
                 + " drops " + dropped.asString()
                 + ": its publish had not taken the slice when the rolling update started");
 
