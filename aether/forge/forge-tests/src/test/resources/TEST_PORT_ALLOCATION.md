@@ -23,8 +23,6 @@ through a variable, is not seen.
 None of these is bound.
 
 - `ClusterSnapshotTest` (`MGMT_PORT` = 6100 and 6000-range values): data of a snapshot, no socket.
-- `EquivalencePorts` and `EquivalencePortsTest` (5000-5602): inputs of an injected port predicate; the class has no
-  other user.
 - `LifecycleAwaitTest` (27700-27741, 3003): node records and a failure message the test renders; no node is started.
 
 ## Fixed ranges in other modules
