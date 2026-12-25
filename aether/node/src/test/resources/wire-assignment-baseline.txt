@@ -297,6 +297,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryHolderKey (add
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryKey (address:org.pragmatica.aether.slice.resource.ResourceAddress)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$ConsumerGroupKey (uid:org.pragmatica.aether.slice.stream.StreamUid,group:org.pragmatica.aether.slice.stream.ConsumerGroupId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$CursorKey (uid:org.pragmatica.aether.slice.stream.StreamUid,group:org.pragmatica.aether.slice.stream.ConsumerGroupId,partition:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$DeclaredLossKey (uid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$EntityCheckpointKey (uid:org.pragmatica.aether.slice.stream.StreamUid,partition:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$LandingMarkKey (uid:org.pragmatica.aether.slice.stream.StreamUid,partition:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$PartitionMetaKey (uid:org.pragmatica.aether.slice.stream.StreamUid,partition:int)
@@ -412,6 +413,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistryValue (entry
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CheckpointBlockId (w0:long,w1:long,w2:long,w3:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$ConsumerGroupValue (generation:long,assignments:java.util.Map<java.lang.Integer, org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment>,kind:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupKind)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CursorValue (offset:long,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,rewindGen:long,updatedAtMs:long,groupGeneration:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$DeclaredLossValue (startOffset:long,givenUp:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$EntityCheckpointValue (throughOffset:long,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,blockId:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CheckpointBlockId,timestampMs:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget (node:org.pragmatica.aether.slice.kvstore.StorageId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment (consumer:org.pragmatica.consensus.NodeId)
@@ -888,6 +890,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryHolderKey 2191
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryKey 1134
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$ConsumerGroupKey 3196
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$CursorKey 3195
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$DeclaredLossKey 3224
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$EntityCheckpointKey 3197
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$LandingMarkKey 3216
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$PartitionMetaKey 3194
@@ -1028,6 +1031,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistryValue 1654
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CheckpointBlockId 3191
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$ConsumerGroupValue 3181
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CursorValue 3180
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$DeclaredLossValue 3225
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$EntityCheckpointValue 3182
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget 3186
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment 3187
