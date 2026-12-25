@@ -35,7 +35,7 @@ import org.pragmatica.lang.Unit;
 /// A writer that read a target, derived a new value from it and issued a plain `Put` could commit after the owning blueprint was deleted
 /// and its target removed (the put re-created the target, owned by a blueprint that no longer exists), or after a republish moved the
 /// target (the derived value reverted it). Each write is now ONE [LeaderTransaction], as `RollbackManager` writes the rollback: every target
-/// mutation expects exactly the value the writer read, and a target that names an owner carries a [ReadWitness] on that owner's
+/// mutation expects exactly the value the writer read, and every target carries a [ReadWitness] on its owner's
 /// `AppBlueprintKey` at the value committed when the write was built. The applier refuses the transaction if either moved, whatever the
 /// commit order.
 ///
@@ -48,7 +48,7 @@ public sealed interface SliceTargetFence {
     /// Rebuilds after the first refused submission: the first submission and 5 rebuilds, the budget of #2634's writers.
     int MAX_REBUILDS = 5;
 
-    /// One target's share of a transaction: the mutation that expects the value read, and the witness on its owner if it has one.
+    /// One target's share of a transaction: the mutation that expects the value read, and the witness on its owner.
     record TargetWrite(Mutation<AetherKey, AetherValue> mutation, List<ReadWitness<AetherKey>> guards) {
         public TargetWrite {
             guards = List.copyOf(guards);

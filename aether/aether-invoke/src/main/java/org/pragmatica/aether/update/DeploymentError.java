@@ -190,7 +190,7 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
             return "Blueprint '" + rejected.asString()
                  + "' rejected: it declares slices other blueprints own: " + owned()
                  + ". Deploy these slices from one blueprint, or take them from their owner: publish another version without the slice,"
-                 + " then delete the version named by its target, if it names one.";
+                 + " then delete the version named by its target.";
         }
 
         @Override
