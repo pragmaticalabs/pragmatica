@@ -47,6 +47,12 @@ class DHTDepartureConcurrentJoinTest {
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
     private static final int CONTROL_EVERY = 10;
+    /// A push which runs out of its window leaves keys undelivered for a reason this test is not about, so the drains
+    /// which must lose nothing get a window a loaded host does not exhaust. The control sends to departed nodes, never
+    /// gets their acks and waits its whole window out, so it keeps a short one. All resend as fast as in the short one:
+    /// a push here ends only after a resend round.
+    private static final TimeSpan DELIVERING_WINDOW = TimeSpan.timeSpan(5).seconds();
+    private static final TimeSpan CONTROL_WINDOW = TimeSpan.timeSpan(50).millis();
 
     /// 480 topologies. The limit is for a departure push that never resolves (a page or probe awaited for ever); a heavily
     /// loaded host can also reach it if the work per topology grows, so keep added drains to a sample.
@@ -69,13 +75,13 @@ class DHTDepartureConcurrentJoinTest {
                 var joiners = new ArrayList<String>();
                 for (int j = 0; j < joins; j++) joiners.add("join-" + Integer.toString(rnd.nextInt(1 << 20), 36));
                 trials++;
-                lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine);
+                lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW);
 
                 if (t % CONTROL_EVERY == 0) {
                     var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
 
-                    wideExact += losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine);
-                    control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()));
+                    wideExact += losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW);
+                    control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()), CONTROL_WINDOW);
                 }
             }
             System.out.printf("joins=%d trials=%d lost=%d wideExact=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, wideExact, control);
@@ -89,7 +95,7 @@ class DHTDepartureConcurrentJoinTest {
     }
 
     /// Joiners are known to every non-draining receiver and to themselves, but not to the drainers (pushers).
-    private static int losses(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Set<NodeId> coDeparting, Supplier<StorageEngine> storage) {
+    private static int losses(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Set<NodeId> coDeparting, Supplier<StorageEngine> storage, TimeSpan window) {
         var cluster = new Cluster(names, joinerNames, drainers, storage);
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
@@ -106,15 +112,22 @@ class DHTDepartureConcurrentJoinTest {
         }
         cluster.departing.addAll(drainers);
         var pushes = drainers.stream()
-                             .map(d -> DeparturePushes.push(cluster.members.get(d).rebalancer(),
-                                                         TimeSpan.timeSpan(50).millis(),
-                                                         coDeparting,
-                                                         DeparturePushObserver.noop()))
+                             .map(d -> push(cluster.members.get(d).rebalancer(), coDeparting, window))
                              .toList();
         cluster.queueing = false;
         cluster.flush(drainers);
         pushes.forEach(Promise::await);
         return (int) keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).count();
+    }
+
+    private static Promise<DeparturePushReport> push(DHTRebalancer rebalancer, Set<NodeId> coDeparting, TimeSpan window) {
+        var tuning = DeparturePushes.tuningFor(CONTROL_WINDOW);
+        var deadline = System.nanoTime() + window.nanos() + tuning.eventDeliveryWait().nanos();
+
+        return rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline),
+                                          tuning,
+                                          () -> coDeparting,
+                                          DeparturePushObserver.noop());
     }
 
     private record Member(NodeId id, DHTNode node, DHTRebalancer rebalancer, DHTAntiEntropy antiEntropy) {}
