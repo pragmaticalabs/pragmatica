@@ -332,7 +332,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0);
         settle();
         assertThat(terminated).as("instances terminated").containsExactly("i-1", "i-2");
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s; log: %s; listings %s terminated %s shown %s marks %s", events, log.messages(), listings.get(), terminated, shown.get(), marks).isEqualTo(1);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
     }
 
@@ -543,7 +543,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         clear.answer().fail(ANSWER_LOST);
         assertClearFailed(clear.outcome());
 
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s; log: %s; listings %s terminated %s shown %s marks %s", events, log.messages(), listings.get(), terminated, shown.get(), marks).isEqualTo(1);
     }
 
     /// A reap that fails for good while the delete is in flight is announced: the first warning is on its way out.
@@ -834,7 +834,7 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0 || warned(OPERATOR_ONLY));
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s; log: %s; listings %s terminated %s shown %s marks %s", events, log.messages(), listings.get(), terminated, shown.get(), marks).isEqualTo(1);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
         assertThat(marks).as("committed marks").isEmpty();
     }
@@ -1129,7 +1129,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         lost();
         awaitUntil(() -> terminated.contains(instanceId));
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s; log: %s; listings %s terminated %s shown %s marks %s", events, log.messages(), listings.get(), terminated, shown.get(), marks).isEqualTo(1);
     }
 
     /// Returns the number of reaps given up before this one, once this one has asked for its first terminate.
