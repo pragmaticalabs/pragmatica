@@ -208,7 +208,8 @@ class SwimLinkLostLivePeerTest {
                   .isEqualTo(MemberState.SUSPECT);
     }
 
-    /// A refuted suspicion is over: its window running out later condemns nobody.
+    /// A refuted suspicion is over: its window running out later condemns nobody. The span is twice the window
+    /// read while suspected, because the window grows with cluster size once the peer counts as alive again.
     @Test
     void refutedSuspicion_pastItsWindow_noDeathVerdict() {
         transport.autoHint.set(false);
@@ -216,11 +217,12 @@ class SwimLinkLostLivePeerTest {
         gossipAboutLeader(MemberState.SUSPECT, 0);
         assertThat(protocol.members().get(LEADER).state()).as("instrument: the leader is suspected")
                   .isEqualTo(MemberState.SUSPECT);
+        var window = protocol.effectiveSuspicionWindowForTest(LEADER).unwrap();
 
         gossipAboutLeader(MemberState.ALIVE, 1);
 
         time.never(() -> !firstHandFaulty.isEmpty() || protocol.members().get(LEADER).state() != MemberState.ALIVE,
-                   timeSpan(12).seconds());
+                   timeSpan(2 * window).millis());
     }
 
     private static TransportObservation.PeerUnreachable peerUnresponsiveHint() {
