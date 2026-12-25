@@ -61,8 +61,8 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 /// (another value, empty, absent from the ledger, one byte off), and its message names the way forward. The one
 /// non-refusal, a phase failure after side effects begin (R4), keeps its cleanup.
 ///
-/// Like `BootstrapExistingClusterGuardTest`, this runs against the real `~/.aether/clusters/<name>` (`AETHER_DIR`
-/// is fixed at class load) under a per-run random name.
+/// Like `BootstrapExistingClusterGuardTest`, this runs against the real `~/.aether/clusters/<name>` (`aetherDir()`
+/// follows `user.home`) under a per-run random name.
 class BootstrapResumeRefusalTest {
     private ClusterName name;
 
@@ -89,7 +89,7 @@ class BootstrapResumeRefusalTest {
         ClusterBootstrapOrchestrator.setCleanupHook(originalHook);
         ClusterBootstrapOrchestrator.setResumedPhaseChain(originalChain);
         Files.deleteIfExists(BootstrapStatePersistence.statePath(name));
-        Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(name.value()));
+        Files.deleteIfExists(BootstrapStatePersistence.aetherDir().resolve(name.value()));
     }
 
     /// R3 — the config-hash compare (`validateResumeState`). The ledger records a live VM and a `b1:` identity of another

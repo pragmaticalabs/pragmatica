@@ -10,6 +10,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.environment.SecretsProvider;
 import org.pragmatica.lang.Contract;
@@ -101,7 +102,7 @@ sealed interface ConfigReferenceResolver {
                                          ArrayList<ResolvedMatch> resolved,
                                          Option<SecretsProvider> secretsProvider) {
         var envVarName = resolveEnvVarName(type, name);
-        var envValue = option(System.getenv(envVarName));
+        var envValue = CliEnvironment.variable(envVarName);
 
         if (envValue.isPresent()) {
             envValue.onPresent(value -> resolved.add(new ResolvedMatch(fullRef, value)));

@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli.cluster;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -21,7 +22,10 @@ import static org.pragmatica.lang.Option.some;
 sealed interface BootstrapStatePersistence {
     record unused() implements BootstrapStatePersistence {}
 
-    Path AETHER_DIR = Path.of(System.getProperty("user.home"), ".aether", "clusters");
+    static Path aetherDir() {
+        return CliEnvironment.underHome(".aether", "clusters");
+    }
+
     String STATE_FILE_NAME = "bootstrap-state.json";
 
     /// #980 — this file CONTAINS THE CLUSTER SECRET (`BootstrapState.clusterSecret`), and under the
@@ -39,7 +43,7 @@ sealed interface BootstrapStatePersistence {
 
     private static Result<Path> ensureClusterDir(BootstrapState state) {
         return Result.lift(PersistenceError::new,
-                           () -> Files.createDirectories(AETHER_DIR.resolve(state.clusterName().value())));
+                           () -> Files.createDirectories(aetherDir().resolve(state.clusterName().value())));
     }
 
     /// Swallowing read: absent AND unreadable both come back as `none()`. No production code calls it any more
@@ -153,7 +157,8 @@ sealed interface BootstrapStatePersistence {
     }
 
     private static Path stateFilePath(ClusterName clusterName) {
-        return AETHER_DIR.resolve(clusterName.value()).resolve(STATE_FILE_NAME);
+        return aetherDir().resolve(clusterName.value())
+                        .resolve(STATE_FILE_NAME);
     }
 
     record PersistenceError(Throwable cause) implements Cause.HoldsThrowable {
