@@ -4,6 +4,7 @@
 package org.pragmatica.jbct.inputs;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -29,7 +30,7 @@ import org.apache.maven.project.MavenProject;
 /// The compared content is the copy in the class output, which is what the processor reads and what resource filtering
 /// produces. Maven never deletes that copy, so a file counts as present only while a resource directory still has it.
 /// Maven also keeps a copy that is newer than the project file, so the copy must have the contents of a project file of
-/// that path. A filtered file differs from its copy by design; there the copy alone is compared.
+/// that path. Filtering changes a file with a placeholder by design; there the copy alone is compared.
 public final class InputCheck {
     /// Written by `jbct:collect-slice-deps`, so no resource directory has it.
     private static final String SLICE_DEPS = "slice-deps.properties";
@@ -173,12 +174,15 @@ public final class InputCheck {
 
         private Result<String> current(String path) {
             var copy = InputRecord.state(classOutput.resolve(path));
-            var sources = sources(path);
 
-            if (path.equals(SLICE_DEPS) || isFiltered(path)) {
-                return copy;
-            }
+            return path.equals(SLICE_DEPS)
+                   ? copy
+                   : hasPlaceholder(path).flatMap(filtered -> filtered
+                                                              ? copy
+                                                              : compared(copy, sources(path)));
+        }
 
+        private static Result<String> compared(Result<String> copy, List<Path> sources) {
             return sources.isEmpty()
                    ? Result.success(InputRecord.ABSENT)
                    : Result.all(copy,
@@ -190,10 +194,12 @@ public final class InputCheck {
             return ! sources(path).isEmpty();
         }
 
-        private boolean isFiltered(String path) {
-            return resources.stream()
-                            .filter(Resource::isFiltering)
-                            .anyMatch(resource -> source(resource, path).isPresent());
+        private Result<Boolean> hasPlaceholder(String path) {
+            return Result.allOf(resources.stream()
+                                         .filter(Resource::isFiltering)
+                                         .flatMap(resource -> source(resource, path).stream())
+                                         .map(InputCheck::hasPlaceholder)
+                                         .toList()).map(found -> found.contains(true));
         }
 
         private List<Path> sources(String path) {
@@ -201,6 +207,13 @@ public final class InputCheck {
                             .flatMap(resource -> source(resource, path).stream())
                             .toList();
         }
+    }
+
+    // The default delimiters of maven-resources-plugin. Latin-1 decodes any bytes and keeps ASCII.
+    private static Result<Boolean> hasPlaceholder(Path file) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> Files.readString(file, StandardCharsets.ISO_8859_1))
+                     .map(content -> content.contains("${") || content.contains("@"));
     }
 
     // No copy at all is not an old copy: the resource may exclude the file.
