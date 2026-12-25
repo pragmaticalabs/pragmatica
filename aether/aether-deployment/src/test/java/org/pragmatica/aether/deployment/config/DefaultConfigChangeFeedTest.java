@@ -480,6 +480,50 @@ class DefaultConfigChangeFeedTest {
         assertThat(seen).containsExactly(new Pair("1", "-"));
     }
 
+    @Test
+    void readsThatKeepGivingUp_raiseOneEvent_thenRecovery() throws Exception {
+        var gaveUp = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var impatient = DefaultConfigChangeFeed.defaultConfigChangeFeed(revision::get,
+                                                                        countingGiveUps(gaveUp),
+                                                                        TimeSpan.timeSpan(2).seconds(),
+                                                                        TimeSpan.timeSpan(50).millis());
+        impatient.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+        assertThat(impatient.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen)).isSuccess()).isTrue();
+
+        overlay.put(KEY_A, "new");
+        try (var _ = heldOverlayWrite(overlay)) {
+            impatient.publish(KEY_A);
+            await().atMost(Duration.ofSeconds(5)).until(() -> !events.isEmpty());
+            var afterFirst = gaveUp.get();
+            await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= afterFirst + 2);
+        }
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> events.size() == 2);
+        assertThat(events).extracting(OperatorWarning::code)
+                          .containsExactly(OperatorWarningCode.CONFIG_WATCH_CALLBACK_FAILED,
+                                           OperatorWarningCode.CONFIG_WATCH_CALLBACK_RECOVERED);
+        assertThat(seen).containsExactly(new Pair("-", "-"), new Pair("new", "-"));
+    }
+
+    @Test
+    void releaseWhileReadsGiveUp_endsTheRetries() throws Exception {
+        var gaveUp = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var counting = feedCountingGiveUps(gaveUp);
+        assertThat(counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen)).isSuccess()).isTrue();
+
+        overlay.put(KEY_A, "new");
+        try (var _ = heldOverlayWrite(overlay)) {
+            counting.publish(KEY_A);
+            await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= 1);
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> counting.releaseAll(OWNER).await());
+        }
+
+        sleep(1_500);
+        assertThat(seen).containsExactly(new Pair("-", "-"));
+    }
+
     private DefaultConfigChangeFeed feedCountingGiveUps(AtomicInteger gaveUp) {
         var created = DefaultConfigChangeFeed.defaultConfigChangeFeed(revision::get,
                                                                       countingGiveUps(gaveUp),

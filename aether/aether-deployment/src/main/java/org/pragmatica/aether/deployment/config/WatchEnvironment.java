@@ -11,11 +11,16 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 
 
 /// What every subscription of one [DefaultConfigChangeFeed] shares: how a record is read from one consistent
-/// configuration state, how long a callback may run, and where operator events go.
-record WatchEnvironment(ConfigReadProtocol readProtocol, TimeSpan callbackTimeout, Supplier<OperatorWarningSink> sink) {
+/// configuration state, how long a callback may run, how long reads may keep giving up before an operator hears of it, and where operator
+/// events go.
+record WatchEnvironment(ConfigReadProtocol readProtocol,
+                        TimeSpan callbackTimeout,
+                        TimeSpan slowRead,
+                        Supplier<OperatorWarningSink> sink) {
     static WatchEnvironment watchEnvironment(ConfigReadProtocol readProtocol,
                                              TimeSpan callbackTimeout,
+                                             TimeSpan slowRead,
                                              Supplier<OperatorWarningSink> sink) {
-        return new WatchEnvironment(readProtocol, callbackTimeout, sink);
+        return new WatchEnvironment(readProtocol, callbackTimeout, slowRead, sink);
     }
 }

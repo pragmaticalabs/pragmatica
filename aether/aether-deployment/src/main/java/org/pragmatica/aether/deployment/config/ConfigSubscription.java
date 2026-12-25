@@ -6,8 +6,10 @@ package org.pragmatica.aether.deployment.config;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 
 import org.pragmatica.aether.slice.Watched;
+import org.pragmatica.config.DynamicConfigurationProvider;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn0;
@@ -17,6 +19,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarnings;
@@ -35,6 +38,12 @@ import static org.pragmatica.lang.Unit.unit;
 /// A trigger only records the highest sequence number and schedules the drain; it never binds and never calls
 /// user code (the applier thread that raises it holds the KV mutation lock).
 ///
+/// **C-CONFIG-REDELIVER.** A read the overlay gave up on ([DynamicConfigurationProvider#OVERLAY_KEPT_CHANGING]) delivers
+/// nothing and settles nothing: it is tried again, after pauses that grow up to one second, until a state has been read
+/// or the subscription is released. The writes that defeated the read need not cover this section, so no later trigger
+/// can be counted on. An operator event is raised only once the reads have been failing for [WatchEnvironment#slowRead].
+/// Registration waits the same way on the caller's thread.
+///
 /// Life: REGISTERING (the registration bind and callback run on the caller's thread; triggers are only
 /// recorded) -> ACTIVE -> RELEASED. `release()` returns only after no new delivery can start; a delivery already
 /// running is awaited through the Promise it returns.
@@ -42,6 +51,8 @@ final class ConfigSubscription<T> implements Watched.Subscription {
     private static final Logger log = LoggerFactory.getLogger(ConfigSubscription.class);
     private static final String BIND_PHASE = "bind";
     private static final String CALLBACK_PHASE = "callback";
+    private static final long FIRST_PAUSE_NANOS = 10_000_000L;
+    private static final long MAX_PAUSE_NANOS = 1_000_000_000L;
 
     private enum State {
         REGISTERING,
@@ -83,8 +94,20 @@ final class ConfigSubscription<T> implements Watched.Subscription {
     // ---------------------------------------------------------------- registration
     /// r3-r5: bind, run the registration delivery, then go ACTIVE and catch up on anything that arrived meanwhile.
     Result<ConfigSubscription<T>> register(long baseline) {
-        return bindNow().flatMap(value -> registrationDelivery(value, baseline))
-                      .map(_ -> activate());
+        return bindForRegistration(baseline).flatMap(value -> registrationDelivery(value, baseline))
+                                  .map(_ -> activate());
+    }
+
+    private Result<T> bindForRegistration(long baseline) {
+        var run = new GiveUpRun();
+        var bound = bindNow();
+
+        while (gaveUp(bound) && !isReleased()) {
+            pauseAfterGiveUp(run, baseline);
+            bound = bindNow();
+        }
+
+        return bound.onSuccess(_ -> recovered());
     }
 
     private Result<Unit> registrationDelivery(T value, long baseline) {
@@ -178,13 +201,66 @@ final class ConfigSubscription<T> implements Watched.Subscription {
 
     private Unit deliverPending() {
         var target = pending.get();
+        var run = new GiveUpRun();
 
         while (target > deliveredRev && beginDelivery()) {
-            deliverThenSettle(target);
+            if (deliverThenSettle(target)) {
+                run = new GiveUpRun();
+            } else {
+                // Outside the delivery: a release does not wait for the pause.
+                pauseAfterGiveUp(run, target);
+            }
+
             target = pending.get();
         }
 
         return unit();
+    }
+
+    private boolean isReleased() {
+        synchronized (gate) {
+            return state == State.RELEASED;
+        }
+    }
+
+    private static <T> boolean gaveUp(Result<T> bound) {
+        return bound.fold(DynamicConfigurationProvider.OVERLAY_KEPT_CHANGING::equals, _ -> false);
+    }
+
+    private Unit pauseAfterGiveUp(GiveUpRun run, long target) {
+        if (run.becameSlow(env.slowRead())) {
+            bindFailed(DynamicConfigurationProvider.OVERLAY_KEPT_CHANGING, target);
+        }
+
+        LockSupport.parkNanos(run.nextPause());
+
+        return unit();
+    }
+
+    /// One unbroken run of given-up reads. Confined to the thread that reads.
+    private static final class GiveUpRun {
+        private final long started = System.nanoTime();
+        private long pause = FIRST_PAUSE_NANOS;
+        private boolean reported;
+
+        /// True once, when the run has lasted `limit`.
+        boolean becameSlow(TimeSpan limit) {
+            if (reported || System.nanoTime() - started < limit.nanos()) {
+                return false;
+            }
+
+            reported = true;
+
+            return true;
+        }
+
+        long nextPause() {
+            var current = pause;
+
+            pause = Math.min(pause * 2, MAX_PAUSE_NANOS);
+
+            return current;
+        }
     }
 
     private boolean beginDelivery() {
@@ -208,21 +284,36 @@ final class ConfigSubscription<T> implements Watched.Subscription {
         return unit();
     }
 
-    /// Whatever the delivery does, the in-flight Promise is completed (a `release` waits on it) and the sequence is
-    /// marked delivered (the drain must not spin on a delivery that failed hard).
-    private Unit deliverThenSettle(long target) {
+    /// Whatever the delivery does, the in-flight Promise is completed (a `release` waits on it). The sequence is marked
+    /// delivered (the drain must not spin on a delivery that failed hard) unless the read gave up.
+    ///
+    /// @return false when the read gave up: the same sequence is still to be delivered
+    private boolean deliverThenSettle(long target) {
+        var settled = true;
+
         try {
-            return deliver(target);
+            settled = deliver(target);
+
+            return settled;
         } finally {
-            deliveredRev = target;
+            if (settled) {
+                deliveredRev = target;
+            }
+
             endDelivery();
         }
     }
 
-    private Unit deliver(long target) {
-        bindNow().onFailure(cause -> bindFailed(cause, target)).onSuccess(value -> deliverBound(value, target));
+    private boolean deliver(long target) {
+        var bound = bindNow();
 
-        return unit();
+        if (gaveUp(bound)) {
+            return false;
+        }
+
+        bound.onFailure(cause -> bindFailed(cause, target)).onSuccess(value -> deliverBound(value, target));
+
+        return true;
     }
 
     private Unit deliverBound(T value, long target) {
