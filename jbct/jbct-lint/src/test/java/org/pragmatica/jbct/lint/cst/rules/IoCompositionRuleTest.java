@@ -68,6 +68,23 @@ class IoCompositionRuleTest {
     }
 
     @Test
+    void jdkTypedParameterOfAStepFactory_isNotADependency() {
+        assertTrue(lines(stepFactory("String")).isEmpty());
+        assertEquals(List.of(3), lines(stepFactory("Enricher")));
+    }
+
+    private static String stepFactory(String second) {
+        return """
+            package com.acme.orders.io;
+            interface LoadOrder {
+                static LoadOrder loadOrder(OrderStore store, %s label) {
+                    return request -> store.find(request.id()).flatMap(order -> label.describe(order));
+                }
+            }
+            """.formatted(second);
+    }
+
+    @Test
     void projectTypeNamedLikeAJdkValue_isStillADependency() {
         assertEquals(List.of(4), lines("""
             package com.acme.orders.io;
