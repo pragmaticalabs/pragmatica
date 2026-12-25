@@ -4,7 +4,7 @@ Complete reference for configuring timeouts across all Aether subsystems.
 
 ## Overview
 
-Every operator-facing timeout in Aether is configurable via TOML using human-readable duration strings. All durations are standardized on `TimeSpan` internally. The centralized `TimeoutsConfig` record groups timeouts by subsystem, ensuring consistent defaults and a single place to tune cluster behavior.
+Operator-facing timeouts in Aether are set in TOML using human-readable duration strings. Some accepted keys do not take effect yet: see [Keys that take effect with the next change](#keys-that-take-effect-with-the-next-change). All durations are standardized on `TimeSpan` internally. The centralized `TimeoutsConfig` record groups timeouts by subsystem, ensuring consistent defaults and a single place to tune cluster behavior.
 
 Timeouts are loaded from the `[timeouts]` section of the node TOML configuration file. Any value not specified in TOML uses the compiled default.
 
@@ -28,6 +28,29 @@ Plain numbers without a suffix are treated as seconds: `30` is equivalent to `"3
 
 **Note:** The `w` (weeks) suffix is supported by `IntervalParser` in `ScheduledTaskManager` for scheduled task intervals, but is NOT supported by `TimeSpan`. Use `"7d"` instead of `"1w"` in timeout configuration.
 
+## Minimum Values
+
+Every `[timeouts]` duration must be at least 1 ms. A shorter value (`"0s"`, `"100us"`) counts as zero, and the config load
+refuses it with an error that names the key. Exceptions and stricter rules:
+
+- `deployment.apply_schema_pause_max` may be `0`: no pause.
+- `invocation.max_retries` and `forwarding.max_retries` are counts, not durations, so the minimum does not apply.
+- `cluster.offline_buffer_cap` must be at least `5s`, and `storage_maintenance.interval` at least `1s`.
+- `cluster.ping_interval` must be strictly less than both `cluster.core_absence` and `cluster.community_absence`: both windows
+  measure silence between pings, so a window no longer than the interval runs out in a healthy cluster.
+
+## Keys That Take Effect With the Next Change
+
+A node accepts and checks these keys, but does not use the configured value yet:
+
+| Key | What the node uses today |
+|-----|--------------------------|
+| `cluster.hello` | A compiled 15 s connection handshake timeout, and a connection protection window of 15 s (three times a compiled 5 s hello timeout). |
+| `cluster.reconciliation_interval` | A compiled 5 s. |
+| `cluster.ping_interval` | In part: the node's own ping and report schedules follow the key; the QUIC transport (keepalive, receipt floor, liveness TTL) stays at 1 s. |
+| `dht.operation` | A compiled 30 s. |
+| `election.base_delay`, `election.per_rank_delay`, `election.retry_delay` | The leader election uses compiled 2 s, 1 s and 500 ms. The keys are read only by the node's engine-mismatch exit timer. |
+
 ## Quick Reference Table
 
 All configurable timeouts in a single table, grouped by TOML section.
@@ -36,7 +59,7 @@ All configurable timeouts in a single table, grouped by TOML section.
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
-| `timeout` | `15s` | Maximum time for a single slice invocation |
+| `timeout` | `15s` | Bounds only the reply wait of an invocation that arrives over the network. It does not bound a same-node call and does not stop the running method |
 | `invoker_timeout` | `20s` | Outer timeout wrapping invocation + retry overhead |
 | `max_retries` | `3` | Most NotSent re-routes of one slice-to-slice call (see "Retry behavior" below). It never re-sends a call that may have run; `0` or less disables re-routing |
 
@@ -62,7 +85,6 @@ All configurable timeouts in a single table, grouped by TOML section.
 | `activation_chain` | `90s` | Maximum time for the full activation chain (all dependencies) |
 | `transition_retry_delay` | `2s` | Delay between lifecycle state transition retries |
 | `reconciliation_interval` | `30s` | Interval for deployment state reconciliation (CDM) |
-| `max_lifecycle_retries` | `60` | Maximum number of lifecycle transition retries |
 | `apply_deadline` | `15m` | FSM2 only (the LEGACY engine ignores this key). Longest an open blueprint apply may stay unresolved (not every declared slice ACTIVE), in unpaused time, measured from when the leader first saw it; slice progress does not reset the clock (#970). Past it the apply reaches a terminal: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, with the `apply-deadline-exceeded` warning. Must be positive. The clock restarts when the leader changes, so leader tenures shorter than the deadline can postpone it indefinitely (see #3120). Recovery: republish or delete the blueprint |
 | `apply_schema_pause_max` | `2h` | FSM2 only (ignored by LEGACY). Most time an open schema migration (PENDING or MIGRATING datasource of the blueprint) may pause the `apply_deadline` clock; a FAILED datasource does not pause it. `0` disables the pause. Must not be negative |
 
@@ -73,10 +95,9 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
-| `hello` | `5s` | Timeout for initial connection handshake between nodes |
-| `reconciliation_interval` | `5s` | Interval for cluster state reconciliation |
-| `ping_interval` | `1s` | Interval for cluster health check pings |
-| `channel_protection` | `15s` | Grace period before closing an idle cluster channel |
+| `hello` | `5s` | Timeout for initial connection handshake between nodes. Takes effect with the [next change](#keys-that-take-effect-with-the-next-change). |
+| `reconciliation_interval` | `5s` | Interval for cluster state reconciliation. Takes effect with the [next change](#keys-that-take-effect-with-the-next-change). |
+| `ping_interval` | `1s` | Interval for cluster health check pings. The QUIC transport [does not follow it yet](#keys-that-take-effect-with-the-next-change). |
 | `core_absence` | `10s` | #590 — silence after which a node concludes it has lost the core and **dissolves itself locally** (stops serving, drains). Measured from the last term-accepted `ClusterSyncPing`; a node that has never heard the core is cold-starting and never fences. Must clear the worst-case leader-election gap, since pings originate from the leader and an election is a legitimate silence. The drain that follows ends within 5 s (not configurable, #3374): a request that runs longer on the cut-off worker is killed |
 | `offline_buffer_cap` | `30s` (minimum `5s`, refused below) | #1996 — longest **any** frame may wait in a peer's offline buffer while the peer is unreachable; nothing is held for ever. A request with a caller deadline (invocation, HTTP/stream forward, stream replication, command forward) is dropped at the flush once that deadline has passed; every other frame (consensus, DHT, responses, fire-and-forget invocation) is bounded by this cap alone. A dropped frame raises the `offline-frames-expired` operator warning |
 | `community_absence` | `20s` | #590 — silence after which the **core** reads a member as absent. Measured from the last `ClusterSyncPong`. It does not time the re-placement of slices: that follows the Dead verdict, see below. Replaces the community's own self-reported member count, which freezes rather than expires under partition |
@@ -104,9 +125,9 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
-| `base_delay` | `2s` | Base delay before initiating leader election |
-| `per_rank_delay` | `1s` | Additional delay per node rank (stagger elections) |
-| `retry_delay` | `500ms` | Delay between election retry attempts |
+| `base_delay` | `2s` | Base delay before initiating leader election. Takes effect with the [next change](#keys-that-take-effect-with-the-next-change). |
+| `per_rank_delay` | `1s` | Additional delay per node rank (stagger elections). Takes effect with the [next change](#keys-that-take-effect-with-the-next-change). |
+| `retry_delay` | `500ms` | Delay between election retry attempts. Takes effect with the [next change](#keys-that-take-effect-with-the-next-change). |
 
 ### `[timeouts.swim]`
 
@@ -128,7 +149,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
-| `operation` | `30s` | Timeout for individual DHT get/put operations |
+| `operation` | `30s` | Timeout for individual DHT get/put operations. Takes effect with the [next change](#keys-that-take-effect-with-the-next-change). |
 | `anti_entropy_interval` | `30s` | Interval for anti-entropy digest exchange between replicas |
 
 ### `[timeouts.scaling]`
@@ -147,6 +168,9 @@ honours, and all three are wired: `auto_heal_startup_cooldown = "42s"` reaches `
 `auto_heal_provisioning_timeout = "42s"` reaches the provisioning-circuit backoff and
 `auto_heal_swim_hints_ttl = "42s"` reaches the SUSPECTED-hint decay (`MainAutoHealResolutionTest`). Their
 defaults are `AutoHealConfig`'s own constants, so an absent key and the runtime default cannot disagree.
+
+Forge only: the nodes Forge (Ember) builds run auto-heal on those compiled defaults, so the three `auto_heal_*` keys in a
+Forge `aether.toml` do not change it.
 
 ### `[timeouts.storage_maintenance]`
 
@@ -170,13 +194,15 @@ sets any of them, with an error naming the key and `removed in rc6`; delete the 
 | `[timeouts.repository]` | `http_timeout`, `locate_timeout` |
 | `[timeouts.scaling]` | `evaluation_interval`, `warmup_period`, `slice_cooldown`, `community_cooldown` |
 
-### Other Timeout-Related Configuration
+### Removed keys (#4685)
 
-These timeouts live outside `[timeouts]` for historical reasons but use the same duration format:
+A file that sets any of these keys is refused at load, with an error naming the key; delete the line to load the file.
 
-| Section | TOML Key | Default | Description |
-|---------|----------|---------|-------------|
-| `[dht.replication]` | `cooldown_delay` | `10s` | Delay after node startup before upgrading to target RF (also accepts legacy `cooldown_delay_ms` in milliseconds) |
+| Key | What applies instead |
+|-----|----------------------|
+| `[timeouts.cluster] channel_protection` | The protection window of a new connection is three times the hello timeout (`[timeouts.cluster] hello`). `hello` itself [takes effect with the next change](#keys-that-take-effect-with-the-next-change): until then the window is 15 s and no key changes it. |
+| `[timeouts.deployment] max_lifecycle_retries` | The node records a failed slice in at most 6 write cycles, spaced by `[timeouts.deployment] transition_retry_delay`. |
+| `[dht.replication] cooldown_delay`, `cooldown_delay_ms`, `cooldown_rate` | The node has no replication cooldown. The period of DHT repair is `[timeouts.dht] anti_entropy_interval`. |
 
 ## Request Path Timeouts
 
@@ -189,7 +215,7 @@ Client Request
 [timeouts.forwarding] app_timeout = 5s   <-- HTTP forwarding to target node (per-attempt)
   |
   v
-[timeouts.invocation] timeout = 15s      <-- Slice method execution
+[timeouts.invocation] timeout = 15s      <-- Reply wait for a call that arrived over the network
   |
   v
 [timeouts.invocation] invoker_timeout = 20s  <-- Outer wrapper (includes retry overhead)
@@ -269,17 +295,13 @@ Typical detection latency: 1-2 seconds (vs 15s-2min with TCP disconnect detectio
 
 ### Leader Election
 
-Election timing uses staggered delays to minimize contention:
+Election timing uses staggered delays to minimize contention. These are compiled values today; the `[timeouts.election]` keys [take effect with the next change](#keys-that-take-effect-with-the-next-change):
 
 ```
 Total delay = base_delay (2s) + (rank * per_rank_delay (1s))
 ```
 
 Node with rank 0 (lowest NodeId) starts election after 2 seconds. Rank 1 starts after 3 seconds. This ensures deterministic, contention-free elections. On retry, `retry_delay` (500ms) is used.
-
-### Channel Protection
-
-`channel_protection` (15s) prevents premature closure of cluster TCP channels. After a node departs, its channel remains open for this duration to allow in-flight messages to drain.
 
 ## Deployment Lifecycle
 
@@ -293,7 +315,7 @@ DOWNLOADING ──> LOADING (2m) ──> ACTIVATING (1m) ──> ACTIVE
 UNLOADED <── UNLOADING (2m) <── DEACTIVATING (30s) <────┘
 ```
 
-If any transition exceeds its timeout, the slice transitions to FAILED. The `max_lifecycle_retries` (60) with `transition_retry_delay` (2s) controls automatic recovery attempts.
+If any transition exceeds its timeout, the slice transitions to FAILED. `transition_retry_delay` (2s) spaces the writes that record a failed slice, at most 6 write cycles.
 
 ### Activation Chain
 
@@ -313,9 +335,8 @@ If any transition exceeds its timeout, the slice transitions to FAILED. The `max
 |---------|---------|
 | `dht.operation` (30s) | Timeout for individual DHT get/put operations |
 | `dht.anti_entropy_interval` (30s) | How often replicas exchange CRC32 digests to detect drift |
-| `dht.replication.cooldown_delay` (10s) | Startup delay before upgrading from RF=1 to target RF |
 
-Anti-entropy runs periodically: each node compares partition digests with its replica peers. Mismatches trigger targeted data migration. The `operation` timeout bounds individual get/put calls during both normal operation and repair.
+Anti-entropy runs periodically: each node compares partition digests with its replica peers. Mismatches trigger targeted data migration. The `operation` timeout (a compiled 30s until the key [takes effect](#keys-that-take-effect-with-the-next-change)) bounds individual get/put calls during both normal operation and repair.
 
 ## Observability
 
@@ -340,6 +361,7 @@ max_retries = 2
 [timeouts.forwarding]
 retry_delay = "100ms"
 max_retries = 2
+app_timeout = "3s"
 
 [timeouts.swim]
 period = "500ms"
@@ -350,13 +372,9 @@ suspect_timeout = "2s"
 hello = "3s"
 reconciliation_interval = "3s"
 ping_interval = "500ms"
-channel_protection = "10s"
 
 [timeouts.observability]
 event_loop_probe = "50ms"
-
-[timeouts.forwarding]
-app_timeout = "3s"
 ```
 
 ### High-Throughput Profile
@@ -408,12 +426,10 @@ deactivating = "2m"
 unloading = "5m"
 activation_chain = "5m"
 transition_retry_delay = "5s"
-max_lifecycle_retries = 120
 
 [timeouts.cluster]
 hello = "10s"
 reconciliation_interval = "10s"
-channel_protection = "30s"
 
 [timeouts.swim]
 period = "2s"
@@ -441,6 +457,7 @@ Certain timeouts have ordering constraints. Violating these constraints may caus
 | `swim.period` > `swim.probe_timeout` | Probe must complete within a single round |
 | `deployment.activation_chain` >= `deployment.activating` | Chain covers one or more activations |
 | `election.base_delay` > `election.retry_delay` | Initial election should take longer than retries |
+| `cluster.ping_interval` < `core_absence`, `community_absence` | Refused at load otherwise (see [Minimum Values](#minimum-values)) |
 
 ---
 
