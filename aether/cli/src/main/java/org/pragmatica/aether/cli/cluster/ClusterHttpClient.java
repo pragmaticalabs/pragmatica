@@ -236,6 +236,7 @@ public sealed interface ClusterHttpClient {
         try {
             return action.get();
         } finally {
+            DeferredHttpOperations.release(HTTP_OPS_REF.get());
             before.reinstate();
         }
     }

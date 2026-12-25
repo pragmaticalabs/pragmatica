@@ -2,6 +2,7 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.net.URI;
 import java.net.http.HttpRequest;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.aether.cli.DeferredHttpOperations;
@@ -38,5 +39,20 @@ class ClusterHttpClientDeferredTest {
         operations.sendString(request).await();
         operations.sendString(request).await();
         assertThat(built).hasValue(1);
+    }
+
+    @Test
+    void theEndOfARun_endsTheClientItBuilt() throws InterruptedException {
+        var client = ClusterHttpClient.fromPristineConnection(() -> {
+            var transport = (DeferredHttpOperations) ClusterHttpClient.HTTP_OPS_REF.get();
+
+            transport.sendString(HttpRequest.newBuilder(URI.create("http://127.0.0.1:1/")).build())
+                     .await();
+
+            return ((JdkHttpOperations) transport.delegate()
+                                                 .get()).client();
+        });
+
+        assertThat(client.awaitTermination(Duration.ofSeconds(5))).isTrue();
     }
 }

@@ -153,8 +153,11 @@ public class AetherCli implements Runnable {
         cli.sessionWithoutColor = withoutColor(parsed, args, false);
         cmd.setColorScheme(colorScheme(cli.sessionWithoutColor));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        return parsed.map(arguments -> cli.start(cmd, args, arguments))
-                     .or(() -> cmd.execute(args));
+        int code = parsed.map(arguments -> cli.start(cmd, args, arguments)).or(() -> cmd.execute(args));
+
+        DeferredHttpOperations.release(cli.httpOps);
+
+        return code;
     }
 
     /// #2745 — what one argument vector says, read by picocli's own option model, so every spelling it accepts
