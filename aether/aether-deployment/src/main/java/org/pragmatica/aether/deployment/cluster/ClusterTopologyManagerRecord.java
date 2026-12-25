@@ -7,9 +7,12 @@ package org.pragmatica.aether.deployment.cluster;
 import java.net.SocketAddress;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -140,6 +143,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     ConcurrentHashMap<NodeId, NodeRole> provisionedRoleIntents,
                                     ConcurrentHashMap<NodeId, RoleMismatch> roleMismatchLedger,
                                     ConcurrentHashMap<NodeId, AetherValue.NodePlacementValue> recordedPlacements,
+                                    WorkerJoinWatch workerJoins,
                                     AtomicReference<Option<CommunityPlacementReconciler>> communityPlacement,
                                     AtomicReference<Supplier<List<NodeId>>> genesisVoters,
                                     AtomicReference<Function<NodeId, Option<String>>> retirementRefusal,
@@ -377,6 +381,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new ConcurrentHashMap<>(),
                                                 new ConcurrentHashMap<>(),
                                                 new ConcurrentHashMap<>(),
+                                                WorkerJoinWatch.workerJoinWatch(),
                                                 new AtomicReference<>(Option.none()),
                                                 new AtomicReference<>(List::of),
                                                 new AtomicReference<>(_ -> Option.some(NO_RETIREMENT_CHECK)),
@@ -2207,29 +2212,161 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return surrenderWorkerSubject(entry);
         }
 
-        var delta = entry.count() - actual.size();
+        var capacity = workerCapacity(entry, actual);
+
+        capacity.newlyKept().forEach(this::raiseNeverJoined);
+        var delta = capacity.missing(entry.count());
+        var pending = delta != 0 || !capacity.expired().isEmpty();
         // Asked on every pass, delta zero included (#3358): a hold raised for a deficit or surplus that is gone closes here.
         var held = scalingHeld(workerSubject(entry.sourceName(), entry.role()),
                                ScalingAsker.WORKER_DELTA,
-                               delta != 0);
+                               pending);
 
-        if (delta == 0 || held) {
+        if (!pending || held) {
             return Promise.unitPromise();
         }
 
-        log.info("CTM: worker topology {}/{} — desired={}, actual={}, {} {}",
+        log.info("CTM: worker topology {}/{} — desired={}, capacity={} (listed={}), never joined={}, kept={}, {} {}",
                  entry.sourceName(),
                  entry.role(),
                  entry.count(),
+                 capacity.counted(),
                  actual.size(),
-                 delta > 0
+                 capacity.expired(),
+                 capacity.kept().keySet(),
+                 delta >= 0
                  ? "provisioning"
                  : "terminating",
                  Math.abs(delta));
 
+        return terminateNeverJoined(entry, capacity.expired(), epoch).flatMap(_ -> applyDelta(entry,
+                                                                                              capacity,
+                                                                                              delta,
+                                                                                              epoch));
+    }
+
+    private Promise<Unit> applyDelta(AetherValue.TopologyEntry entry, WorkerCapacity capacity, int delta, long epoch) {
+        if (delta == 0) {
+            return Promise.unitPromise();
+        }
+
         return delta > 0
                ? provisionWorkers(entry, delta, epoch)
-               : terminateSurplusWorkers(entry, actual, -delta, epoch);
+               : terminateSurplusWorkers(entry, capacity, -delta, epoch);
+    }
+
+    /// The capacity of one worker entry (#2360): membership and the capacity ledger decide, the listing only says which nodes exist.
+    private WorkerCapacity workerCapacity(AetherValue.TopologyEntry entry, List<InstanceInfo> actual) {
+        var source = workerSourceName(entry);
+
+        return workerJoins.observe(workerSubject(entry.sourceName(), entry.role()),
+                                   List.of(entry, sourceProfile(source)),
+                                   workerSighting(entry, source, actual),
+                                   nowMs(),
+                                   ceilingOf(source).millis());
+    }
+
+    private WorkerJoinWatch.Sighting workerSighting(AetherValue.TopologyEntry entry,
+                                                    SourceName source,
+                                                    List<InstanceInfo> actual) {
+        var listed = actual.stream()
+                           .flatMap(instance -> instance.nodeId()
+                                                        .stream())
+                           .flatMap(id -> NodeId.nodeId(id)
+                                                .option()
+                                                .stream())
+                           .collect(Collectors.toUnmodifiableSet());
+        var replacements = nodeReplacements.get();
+        var ownedElsewhere = new HashSet<>(replacements.surgeReplacements());
+
+        ownedElsewhere.addAll(replacements.retirementProtected());
+
+        return WorkerJoinWatch.Sighting.sighting(listed,
+                                                 workerReservations(entry, source),
+                                                 liveness.countedMembers().get(),
+                                                 liveness.trackedMembers().get(),
+                                                 this::hasActivationDirective,
+                                                 ownedElsewhere);
+    }
+
+    /// The unreleased reservations of the entry. One first met in a listing carries no role and may be a core's, so it is taken only for a node
+    /// this entry has met or whose advertised role is the entry's.
+    private Map<NodeId, AetherValue.CapacityReservationPhase> workerReservations(AetherValue.TopologyEntry entry,
+                                                                                 SourceName source) {
+        var subject = workerSubject(entry.sourceName(), entry.role());
+        var reserved = new HashMap<>(lifecycleManager.allocatedNodes(entry.role(), source));
+
+        lifecycleManager.allocatedNodes("", source)
+                        .entrySet()
+                        .stream()
+                        .filter(allocation -> workerJoins.met(subject,
+                                                              allocation.getKey()) || advertises(allocation.getKey(),
+                                                                                                 entry.role()))
+                        .forEach(allocation -> reserved.put(allocation.getKey(),
+                                                            allocation.getValue()));
+
+        return reserved;
+    }
+
+    private boolean advertises(NodeId node, String role) {
+        return liveness.advertisedRole()
+                       .apply(node)
+                       .filter(role::equalsIgnoreCase)
+                       .isPresent();
+    }
+
+    /// Only a node that joined is ever given a directive, and it outlives a leader change, so a joined worker is never taken for one that never did.
+    private boolean hasActivationDirective(NodeId node) {
+        return hierarchyWriter.get()
+                              .read()
+                              .apply(new AetherKey.ActivationDirectiveKey(node))
+                              .isPresent();
+    }
+
+    private Option<SourceProfile> sourceProfile(SourceName source) {
+        return committedToml().flatMap(ClusterTopologyManagerRecord::parseConfig)
+                            .flatMap(config -> Option.option(config.sources().get(source.value())));
+    }
+
+    @Contract
+    private void raiseNeverJoined(NodeId kept, NodeId original) {
+        OperatorWarnings.raise(log,
+                               warningSink.get(),
+                               OperatorWarningCode.WORKER_NEVER_JOINED,
+                               kept.id(),
+                               "Worker {} never joined, and neither did {}, which it replaced: {} is kept for inspection and its slot is not filled again. It opens when the worker joins, when you remove its instance or run aether cluster clear-unconfirmed {} --instance <id>, or when its source's configuration changes",
+                               kept.id(),
+                               original.id(),
+                               kept.id(),
+                               kept.id());
+    }
+
+    /// Ledger-based: a worker that never joined has no activation directive, so the retirement workflow refuses it. A failed termination ends the
+    /// pass before anything is created in its place; the next pass asks again.
+    private Promise<Unit> terminateNeverJoined(AetherValue.TopologyEntry entry,
+                                               Collection<NodeId> victims,
+                                               long epoch) {
+        var pass = Promise.unitPromise();
+
+        for (var victim : victims) {
+            pass = pass.flatMap(_ -> whileCurrent(epoch,
+                                                  WORKER_LISTING_CHAIN,
+                                                  entry,
+                                                  Promise::unitPromise,
+                                                  () -> terminateNeverJoined(entry, victim)));
+        }
+
+        return pass;
+    }
+
+    private Promise<Unit> terminateNeverJoined(AetherValue.TopologyEntry entry, NodeId victim) {
+        log.warn("CTM: worker {} of {}/{} never joined — terminating it", victim, entry.sourceName(), entry.role());
+
+        return lifecycleManager.terminateNode(victim,
+                                              workerSourceName(entry))
+                               .map(_ -> workerJoins.terminated(workerSubject(entry.sourceName(),
+                                                                              entry.role()),
+                                                                victim));
     }
 
     /// With explicit communities the `worker` role is placed by the community path, so this pass owns no change to its subject: it answers
@@ -2252,15 +2389,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             var minted = mintWorkerNodeId(entry, i);
 
             pass = pass.flatMap(_ -> tenure.holds(epoch)
-                                     ? provisionReplacement(minted,
-                                                            Option.none(),
-                                                            members,
-                                                            role,
-                                                            workerSourceName(entry)).mapToUnit()
+                                     ? provisionWorker(entry, minted, members, role)
                                      : Promise.unitPromise());
         }
 
         return pass;
+    }
+
+    private Promise<Unit> provisionWorker(AetherValue.TopologyEntry entry,
+                                          NodeId minted,
+                                          List<NodeId> members,
+                                          NodeRole role) {
+        workerJoins.creating(workerSubject(entry.sourceName(), entry.role()),
+                             minted);
+
+        return provisionReplacement(minted, Option.none(), members, role, workerSourceName(entry)).mapToUnit();
     }
 
     /// The `aether/slice` boundary conversion for the worker path. [AetherValue.TopologyEntry] keeps a
@@ -2284,24 +2427,28 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                             + "-" + ordinal).unwrap();
     }
 
-    /// An instance without a node-id label cannot be terminated through the node-id path and is
-    /// skipped — pre-#579 orphans are the cloud reaper's job, not the reconciler's.
+    /// Workers that never joined go first (#2360), through the ledger; only then are joined ones retired. An instance without a
+    /// node-id label cannot be terminated through the node-id path and is not counted — pre-#579 orphans are the cloud reaper's
+    /// job, not the reconciler's.
     private Promise<Unit> terminateSurplusWorkers(AetherValue.TopologyEntry entry,
-                                                  List<InstanceInfo> actual,
+                                                  WorkerCapacity capacity,
                                                   int surplus,
                                                   long epoch) {
-        var victims = surplusWorkerVictims(actual.stream().flatMap(instance -> instance.nodeId()
-                                                                                       .stream()).toList(),
-                                           surplus,
-                                           nodeReplacements.get());
+        var neverJoined = capacity.neverJoinedVictims(surplus, nodeReplacements.get());
+        var victims = capacity.joinedVictims(surplus, neverJoined, nodeReplacements.get());
+        var left = surplus - neverJoined.size() - victims.size();
 
-        if (victims.size() < surplus) {
-            log.debug("CTM: worker topology {}/{} — {} of the surplus is an in-flight node replacement, not terminated",
+        if (left > 0) {
+            log.debug("CTM: worker topology {}/{} — {} of the surplus is an unconfirmed create or an in-flight node replacement, not terminated",
                       entry.sourceName(),
                       entry.role(),
-                      surplus - victims.size());
+                      left);
         }
 
+        return terminateNeverJoined(entry, neverJoined, epoch).flatMap(_ -> retireWorkers(entry, victims, epoch));
+    }
+
+    private Promise<Unit> retireWorkers(AetherValue.TopologyEntry entry, List<String> victims, long epoch) {
         var pass = Promise.unitPromise();
 
         for (var victim : victims) {
@@ -4084,8 +4231,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
         // The attempt is read before the store; a node only the store knows opens its record, and the store is then read again.
         var tracked = marks.read(nodeId);
-
-        if (!tracked.warningOpen() && persistedMark(nodeId).isEmpty()) {
+        // A kept worker that never joined (#2360) has no mark: the clear is what opens the slot it holds.
+        if (!tracked.warningOpen() && persistedMark(nodeId).isEmpty() && !workerJoins.keeps(nodeId)) {
             return new UnconfirmedClearRefusal.NotMarked(nodeId).promise();
         }
 
@@ -4762,7 +4909,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                             CLEAR_CHAIN,
                             nodeId,
                             Promise::unitPromise,
-                            () -> forgotten(epoch, nodeId, carried, delete)).map(_ -> raiseCleared(nodeId, cleared));
+                            () -> forgotten(epoch, nodeId, carried, delete).map(_ -> workerJoins.cleared(nodeId))).map(_ -> raiseCleared(nodeId,
+                                                                                                                                         cleared));
     }
 
     /// The end of a clear drops the mark and ends the attempt; a chain that still has work asks again ([#reapAfterClear]). An attempt renewed meanwhile goes on,
@@ -5762,6 +5910,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         workerReconcileInFlight.set(false);
         workerReconcilePending.set(false);
         recordedPlacements.clear();
+        workerJoins.reset();
         resetProvisioningCircuit("activate (leader handoff)");
         formationAnchorMs.set(nowMs());
         // CTM v2: the internal slot-reconcile loop is OFF. The LeaderReconciler (spec §7) owns
