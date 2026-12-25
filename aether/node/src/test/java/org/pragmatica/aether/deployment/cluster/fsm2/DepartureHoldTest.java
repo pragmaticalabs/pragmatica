@@ -205,14 +205,17 @@ class DepartureHoldTest {
     @Test
     void staleWorkerRestartedAsANewProcess_isAdmittedOnceTheStopBoundHasPassed() {
         var w = recordedBeforeRebuild(DepartureCause.STALE);
-        var restarted = MbWorld.tokenOf(dead) + 1;
+        // Built here because the token registry keeps the first token it was told.
+        var restarted = new Admission(process(MbWorld.tokenOf(dead) + 1));
 
         pass(w, JUST_BEFORE_THE_BOUND_MS);
-        w.h.deliver(new ClusterInput.WorkerJoin(dead, w.admit(dead, restarted)));
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, restarted));
+        w.h.drain();
+        assertThat(w.h.warns("join-refused-process")).as("control: refused while the old process is on record").hasSize(1);
         pass(w, A_PASS_MS);
         assertThat(w.recordOf(dead).isPresent()).as("the id is free 17.5 s after the hold started").isFalse();
-        w.h.deliver(new ClusterInput.WorkerJoin(dead, w.admit(dead, restarted)));
-        w.h.drain();
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, restarted));
+        pass(w, A_PASS_MS, survivor, dead);
         assertThat(w.counts(dead)).as("the new process is admitted").isTrue();
         assertThat(w.stored(new ActivationDirectiveKey(dead)).map(value -> ((ActivationDirectiveValue) value).role())).as("and directed again")
                   .isEqualTo(Option.some(ActivationDirectiveValue.WORKER));

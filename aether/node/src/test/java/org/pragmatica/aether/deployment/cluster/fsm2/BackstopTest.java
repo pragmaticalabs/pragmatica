@@ -267,6 +267,8 @@ class BackstopTest {
         w.h.deliver(new ClusterInput.WorkerJoin(W1, w.admit(W1, tokenOf(W1))));
         w.h.drain();
         assertThat(w.recordOf(W1).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.ADMITTED));
+        w.announce(C, GOV, W1, M1, M2, M3, M4);
+        w.refreshSeams(s -> s.withLocalAlive(Option.some(Set.of(W1, M1, M2, M3, M4))));
         assertThat(isHeld(w)).as("the same process is back").isFalse();
         w.evolve(C, GOV, Set.of(W1, M1, M2, M3, M4), List.of(W1, M1, M2, M3, M4), PAST_THE_HOLD_MS);
         assertThat(w.h.submits(SubmitKind.CLEANUP)).isEmpty();
@@ -291,6 +293,8 @@ class BackstopTest {
         var since = w.since(W1).or(0L);
 
         w.evolveUntil(since + bounds().workerRemoval() + 1_000_000L + 31_000_000_000L, C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1);
+        // #4678: a STALE worker is held, and nothing retires its record before the hold is over.
+        w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, PAST_THE_HOLD_MS);
         assertThat(w.h.warns("departure-inferred")).hasSize(1);
         assertThat(w.h.warns("departure-inferred-confirmed")).as("not while the record stands").isEmpty();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
