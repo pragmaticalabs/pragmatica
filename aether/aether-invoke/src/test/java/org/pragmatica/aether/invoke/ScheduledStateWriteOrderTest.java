@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -410,6 +411,85 @@ class ScheduledStateWriteOrderTest {
         assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
     }
 
+    /// An inject that ran after a fire whose row still waits for the write in flight is the newer run: the waiting fire only
+    /// adds to the counters, whether the write in flight is lost or only its answer is slow.
+    @Test
+    void inject_whileAFireWaits_staysTheNewest_afterALostWrite_singleMode() {
+        injectWhileAFireWaits(ExecutionMode.SINGLE, Node::hold, Node::loseHeld);
+    }
+
+    @Test
+    void inject_whileAFireWaits_staysTheNewest_afterALostWrite_allNodesMode() {
+        injectWhileAFireWaits(ExecutionMode.ALL, Node::hold, Node::loseHeld);
+    }
+
+    @Test
+    void inject_whileAFireWaits_staysTheNewest_afterASlowAnswer_singleMode() {
+        injectWhileAFireWaits(ExecutionMode.SINGLE, Node::holdAnswers, Node::commitHeld);
+    }
+
+    @Test
+    void inject_whileAFireWaits_staysTheNewest_afterASlowAnswer_allNodesMode() {
+        injectWhileAFireWaits(ExecutionMode.ALL, Node::holdAnswers, Node::commitHeld);
+    }
+
+    private static void injectWhileAFireWaits(ExecutionMode mode, Consumer<Node> hold, Consumer<Node> settle) {
+        var node = new Node(mode);
+
+        hold.accept(node);
+        node.skip();
+        node.fire();
+        assertThat(node.ctx().stateWrites.waitingFor(node.stateKey)).as("premise: the fire waits").isEqualTo(1);
+        var injectedAt = node.injectFailing();
+        settle.accept(node);
+        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
+        assertInjectIsNewest(node, injectedAt);
+        assertThat(node.row().totalExecutions()).as("the fire is counted").isEqualTo(1);
+    }
+
+    /// Another node's inject holds the claim of a SINGLE-mode task and writes the shared row bound to it. The leader's waiting
+    /// fire was made under the claim before, so the applier refuses its row: no queue spans two nodes, the claim does.
+    @Test
+    void injectOnAnotherNode_whileTheLeadersFireWaits_staysTheNewest() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.hold();
+        node.skip();
+        node.fire();
+        node.claimByAnotherLeader();
+        var token = node.store.read(ScheduledTaskClaimKey.scheduledTaskClaimKey(TASK)).unwrap().token();
+        var injectedAt = Time.millis();
+
+        node.commit(node.stateKey,
+                    ScheduledTaskStateValue.failureState(Option.none(), 0L, injectedAt, "inject failed")
+                                           .boundTo(Option.some(token)));
+        node.releaseClaim();
+        node.loseHeld();
+        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
+        assertInjectIsNewest(node, injectedAt);
+        assertThat(node.lostWrites).as("the held skip and the refused fire").hasValue(2);
+    }
+
+    /// A bound write is applied, another writer replaces the row, then the answer comes: it landed, so it is not lost.
+    @Test
+    void landedWrite_replacedBeforeItsAnswer_isNotCountedLost() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.holdAnswers();
+        node.fire();
+        assertThat(node.row().totalExecutions()).as("premise: applied").isEqualTo(1);
+        node.commit(node.stateKey, ScheduledTaskStateValue.successState(Option.some(node.row()), 0L, Time.millis()));
+        node.commitHeld();
+        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
+        assertThat(node.lostWrites).hasValue(0);
+    }
+
+    private static void assertInjectIsNewest(Node node, long injectedAt) {
+        assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(node.row().newestFireAt()).as("the inject is the newest run").isEqualTo(injectedAt);
+        assertThat(node.row().consecutiveFailures()).isEqualTo(1);
+    }
+
     private static void awaitUntil(BooleanSupplier condition) {
         PollUntil.pollUntil(condition::getAsBoolean,
                             Boolean::booleanValue,
@@ -519,6 +599,21 @@ class ScheduledStateWriteOrderTest {
         /// The callee's late response to the fire that ended UNKNOWN as number `index`.
         void answerLate(int index) {
             stub.lateOutcomes.get(index).succeed(Unit.unit());
+        }
+
+        /// A manual run that failed, as the inject route records it. Returns when the run started.
+        long injectFailing() {
+            var claim = manager.claimForManualRun(task).await().unwrap().unwrap();
+            var before = Time.millis();
+
+            awaitUntil(() -> Time.millis() > before);
+            var firedAt = Time.millis();
+            var prior = applier.getTyped(stateKey, ScheduledTaskStateValue.class);
+
+            commit(stateKey, ScheduledTaskStateValue.failureState(prior, 0L, firedAt, "inject failed"));
+            claim.release().await();
+
+            return firedAt;
         }
 
         void skip() {
