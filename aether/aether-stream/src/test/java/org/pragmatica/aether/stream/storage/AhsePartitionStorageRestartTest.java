@@ -731,13 +731,13 @@ class AhsePartitionStorageRestartTest {
 
             assertThat(failureOf(storage.seal(0L, 0L).await())).as("repeated").isInstanceOf(PartitionStorageError.NothingToSeal.class);
             assertThat(failureOf(storage.seal(63L, 63L).await())).as("across").isInstanceOf(WalError.LogDamaged.class);
-            storage.sync(appendFresh(storage, 1)).await().unwrap();
+            storage.sync(appendAs(OLD, storage, 1)).await().unwrap();
             assertSealedBelowTheDamage(storage, 301L);
         }
 
         try (var storage = StreamsFixture.over(root).open()) {
             assertSealedBelowTheDamage(storage, 301L);
-            storage.sync(appendFresh(storage, 1)).await().unwrap();
+            storage.sync(appendAs(OLD, storage, 1)).await().unwrap();
             assertSealedBelowTheDamage(storage, 302L);
             assertThat(failureOf(storage.truncateFrom(64L).await())).as("cut").isInstanceOf(WalError.LogDamaged.class);
             assertThat(storage.reclaimBefore(1L).await().unwrap()).as("the last block stays").isZero();
