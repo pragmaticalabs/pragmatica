@@ -355,7 +355,7 @@ public sealed interface Outcomes {
                                                         successorVersion(committed),
                                                         attempt);
         var outcomeKey = new DeploymentOutcomeKey(id);
-        var previous = apply.flatMap(DeploymentApplyValue::previous);
+        var previous = apply.flatMap(DeploymentApplyValue::previous).map(recorded -> held(m, id, recorded));
         var newer = previous.flatMap(restored -> newerPublish(m, id, restored));
         var putBack = previous.filter(_ -> newer.isEmpty());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
@@ -377,6 +377,27 @@ public sealed interface Outcomes {
                       TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 
         return m;
+    }
+
+    /// #4534: the previous record an apply holds only points to a version. If a rollback put another record of that version back since, the
+    /// stored record stands and its content is deployed: the recorded copy is content that already failed.
+    private static AppBlueprintValue held(ClusterModel m, BlueprintId id, AppBlueprintValue recorded) {
+        var recordedId = recorded.blueprint().id();
+
+        return m.blueprints.get(recordedId)
+                           .filter(_ -> !recordedId.equals(id))
+                           .filter(stored -> putBackByARollback(m, stored))
+                           .filter(stored -> !stored.equals(underAttempt(recorded,
+                                                                         stored.attemptId())))
+                           .or(recorded);
+    }
+
+    /// The attempt of `stored` ended rolled back, so `stored` is what that rollback restored and no publish of its own.
+    private static boolean putBackByARollback(ClusterModel m, AppBlueprintValue stored) {
+        return m.outcomes.get(stored.blueprint().id())
+                         .filter(outcome -> outcome.describesAttempt(stored.attemptId()))
+                         .filter(outcome -> outcome.status() == DeploymentOutcomeStatus.ROLLED_BACK)
+                         .isPresent();
     }
 
     /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
