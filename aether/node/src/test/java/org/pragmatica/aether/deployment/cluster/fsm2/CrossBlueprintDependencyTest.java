@@ -1054,9 +1054,10 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
 
-    /// The next version of the shop declares the orders slice at the version the target names already, so its put changes the owner only. No node
-    /// runs the slice, so the apply stays open.
+    /// The shop runs. Its next version declares the orders slice at the version the target names already, so its put changes the owner only. The
+    /// put is held, so the apply stays open.
     private ClusterEffect.Submit heldPutOfTheNextOwner() {
+        nodesFollowTheirGoals();
         h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
         h.clearLog();
         publish(SHOP_V2, ORDERS);
@@ -1600,10 +1601,9 @@ class CrossBlueprintDependencyTest {
     }
 
     /// The write of 3.0.0 is in flight while 1.0.0 deploys, and commits between the read and the write of the start of 2.1.0, which adds STOCK.
-    /// 3.0.0 was read before its application owned a target, so the two share none. Red when: the deadline of 3.0.0 removes
-    /// the target of a slice that is in a rolling update.
+    /// Red when: the start is accepted beside the open deployment of 3.0.0, whose deadline would remove the target of a slice in a rollout.
     @Test
-    void publishInFlight_whileARolloutOfAnotherVersionStarts_itsDeadlineRemovesNoTargetOfTheRollout() throws IOException {
+    void publishInFlight_committedDuringTheStartOfARolloutOfAnotherVersion_theStartIsRefused() throws IOException {
         emptyCluster();
         var write = Promise.<Runnable>promise();
 
@@ -1617,18 +1617,14 @@ class CrossBlueprintDependencyTest {
         var manager = manager();
 
         beforeTheNextWrite = commit;
-        var started = startWithoutDraining(manager, SHOP_WITH_STOCK).onFailure(cause -> Assertions.fail("start: " + cause.message())).unwrap();
+        var started = startWithoutDraining(manager, SHOP_WITH_STOCK);
 
         published.await().onFailure(cause -> Assertions.fail("publish: " + cause.message()));
-        assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
-        h.drain();
-        h.advanceBySeconds(60);
-        assertThat(target(STOCK).isPresent()).as("control: STOCK has a target").isTrue();
-        h.advanceBySeconds(16 * 60);
+        var openedAt = applyOf(SHOP_V3).map(DeploymentApplyValue::openedAt).unwrap();
 
-        assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
-        assertThat(target(STOCK)).as("target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).isNotEqualTo(Option.none());
-        assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
+        started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
+               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_WITH_STOCK), blueprintId(SHOP_V3), openedAt)));
+        assertNoRolloutOfTheNextShop();
     }
 
     private void registerWithAnApplyRecord() {

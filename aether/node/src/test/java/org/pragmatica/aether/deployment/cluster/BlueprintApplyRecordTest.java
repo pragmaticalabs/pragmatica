@@ -158,6 +158,11 @@ class BlueprintApplyRecordTest {
         put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "late", 2L, outcomeVersion(), "an-earlier-attempt"));
     }
 
+    /// The committed attempt succeeds: a publish over an open deployment is refused.
+    private void endTheDeployment() {
+        put(OUTCOME, DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), committedAttempt()));
+    }
+
     private Option<DeploymentOutcomeValue> outcome() {
         return store.get(OUTCOME).map(v -> (DeploymentOutcomeValue) v);
     }
@@ -304,7 +309,8 @@ class BlueprintApplyRecordTest {
         service.publish(DSL).await();
         var first = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
 
-        service.publish(DSL).await();
+        endTheDeployment();
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
 
         assertThat(apply().map(DeploymentApplyValue::previous)).as("NT-86: a same-id previous is wrong").isEqualTo(Option.some(Option.some(first)));
     }
@@ -440,6 +446,7 @@ class BlueprintApplyRecordTest {
         var first = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
         var between = AppBlueprintValue.appBlueprintValue(first.blueprint(), false, "attempt-between", 1L);
 
+        endTheDeployment();
         node.before = index -> {
             if (index == 1) {
                 put(BLUEPRINT, between);
