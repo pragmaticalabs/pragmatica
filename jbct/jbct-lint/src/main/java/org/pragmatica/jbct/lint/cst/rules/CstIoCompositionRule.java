@@ -32,7 +32,7 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// dependency even when it only holds data. The other way round, a held codec or mapper is a
 /// dependency like any other, so a later step calling it counts.
 ///
-/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).
+/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged.
 public class CstIoCompositionRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-03";
 

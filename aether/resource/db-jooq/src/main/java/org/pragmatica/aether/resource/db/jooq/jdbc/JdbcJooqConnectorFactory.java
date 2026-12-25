@@ -3,7 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.db.jooq.jdbc;
 
+import java.sql.DriverManager;
+
 import org.pragmatica.aether.resource.ResourceFactory;
+import org.pragmatica.aether.resource.ResourceHealth;
+import org.pragmatica.aether.resource.db.ConnectionHealth;
 import org.pragmatica.aether.resource.db.jooq.JooqSharedPoolSupport;
 import org.pragmatica.aether.resource.db.jooq.JooqConnectorView;
 import org.pragmatica.lang.Unit;
@@ -64,6 +68,15 @@ public final class JdbcJooqConnectorFactory implements ResourceFactory<JooqConne
     @Override
     public Option<Promise<ServerProbe>> probe(JooqConnector pool) {
         return JooqSharedPoolSupport.probe(pool);
+    }
+
+    /// Asks the server over a connection of its own, with the settings the pool connects with.
+    @Override
+    public Promise<ResourceHealth> health(JooqConnector connector) {
+        return ConnectionHealth.health(() -> ConnectionHealth.jdbcProbe(getClass(),
+                                                                        connector.config(),
+                                                                        (url, properties) -> DriverManager.getConnection(url,
+                                                                                                                         properties)));
     }
 
     @SuppressWarnings("JBCT-EX-01")

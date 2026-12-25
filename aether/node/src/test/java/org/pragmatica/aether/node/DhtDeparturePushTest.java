@@ -37,6 +37,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.net.tcp.Server;
 
 import org.junit.jupiter.api.Test;
@@ -77,8 +78,8 @@ class DhtDeparturePushTest {
 
         // #2034: the push resends an unacked page until its window ends, so it is awaited and the targets are read as a set. The
         // default tuning keeps the last 2 s for event delivery, so 3 s leaves 1 s of sending.
-        var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
-                                             System.currentTimeMillis(),
+        var window = DrainWindow.drainWindow(Time.nanos() + TimeSpan.timeSpan(3).seconds().nanos(),
+                                             Time.millis(),
                                              () -> false);
         DhtDeparturePush.dhtDeparturePush(rebalancer, collector, SELF, () -> _ -> DeparturePushObserver.noop())
                         .apply(window)
@@ -119,8 +120,8 @@ class DhtDeparturePushTest {
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
         collector.onClusterSyncPing(drainPing(Set.of(SELF)));
 
-        var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
-                                             System.currentTimeMillis(),
+        var window = DrainWindow.drainWindow(Time.nanos() + TimeSpan.timeSpan(3).seconds().nanos(),
+                                             Time.millis(),
                                              () -> false);
         DhtDeparturePush.dhtDeparturePush(rebalancer, collector, SELF, () -> _ -> DeparturePushObserver.noop())
                         .apply(window)
@@ -147,8 +148,8 @@ class DhtDeparturePushTest {
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
         collector.onClusterSyncPing(drainPing(Set.of(CO_DRAINER)));
 
-        var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
-                                             System.currentTimeMillis(),
+        var window = DrainWindow.drainWindow(Time.nanos() + TimeSpan.timeSpan(3).seconds().nanos(),
+                                             Time.millis(),
                                              () -> false);
         DhtDeparturePush.dhtDeparturePush(rebalancer, collector, CO_DRAINER, () -> _ -> DeparturePushObserver.noop())
                         .apply(window)
@@ -175,8 +176,8 @@ class DhtDeparturePushTest {
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
         collector.onClusterSyncPing(drainPing(Set.of(SELF, CO_DRAINER)));
 
-        var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
-                                             System.currentTimeMillis(),
+        var window = DrainWindow.drainWindow(Time.nanos() + TimeSpan.timeSpan(3).seconds().nanos(),
+                                             Time.millis(),
                                              () -> true);
         DhtDeparturePush.dhtDeparturePush(rebalancer, collector, SELF, () -> _ -> DeparturePushObserver.noop())
                         .apply(window)
@@ -202,9 +203,9 @@ class DhtDeparturePushTest {
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
         collector.onClusterSyncPing(drainPing(Set.of(SELF, CO_DRAINER)));
 
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var window = DrainWindow.drainWindow(started + TimeSpan.timeSpan(10).seconds().nanos(),
-                                             System.currentTimeMillis(),
+                                             Time.millis(),
                                              () -> false)
                                 .withDeadline(started + TimeSpan.timeSpan(150).millis().nanos());
         DhtDeparturePush.dhtDeparturePush(rebalancer, collector, SELF, () -> _ -> slowAtRisk(atRiskCalls))
@@ -212,7 +213,7 @@ class DhtDeparturePushTest {
                         .await();
 
         assertThat(atRiskCalls.get()).as("control: the sole key was reported at risk").isEqualTo(1);
-        assertThat(System.nanoTime() - started).isGreaterThanOrEqualTo(TimeSpan.timeSpan(1_500).millis().nanos());
+        assertThat(Time.nanos() - started).isGreaterThanOrEqualTo(TimeSpan.timeSpan(1_500).millis().nanos());
     }
 
     private static DeparturePushObserver slowAtRisk(AtomicInteger calls) {

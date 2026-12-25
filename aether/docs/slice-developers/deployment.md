@@ -644,7 +644,7 @@ All Aether deployments use ALL_OR_NOTHING atomicity by default. This means:
 
 - **All slices in a blueprint deploy together** — if any slice fails to load, the entire deployment rolls back
 - **No partial deployments** — you never end up with some slices running and others failed
-- **Automatic rollback** — on failure, previously running slices are restored to their prior state
+- **Automatic rollback** — on failure, the recorded previous version is loaded again. The slices being replaced have been stopped by then: a plain publish does not keep them serving while the new version loads (see [What a plain publish does to traffic](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic))
 
 This is enforced at the blueprint level. Individual slice deployments inherit the same behavior.
 
@@ -654,7 +654,7 @@ When a blueprint deployment fails:
 
 1. The failing slice reports a `SliceLoadingFailure` cause
 2. The Cluster Deployment Manager (CDM) detects the failure
-3. All slices in the blueprint are rolled back to their previous versions
+3. The blueprint is rolled back to its recorded previous version, and the slices stopped by the publish are loaded again. With [no recorded previous version](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic), the new blueprint is removed and the replaced versions are not loaded again
 4. The failure cause is propagated through the KV store
 5. The CLI/API returns the specific error with deployment context
 

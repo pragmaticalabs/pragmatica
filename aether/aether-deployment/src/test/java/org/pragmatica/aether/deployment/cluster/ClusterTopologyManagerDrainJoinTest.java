@@ -601,6 +601,7 @@ class ClusterTopologyManagerDrainJoinTest {
         join(TARGET);
 
         awaitRaised(UNRECONCILED);
+        awaitWarningBarrier();
         assertThat(sink.requests()).as("a member whose reservation is unknown is not evicted").isEmpty();
         assertThat(texts).as("the warning of a node that is not refused").anyMatch(text -> text.contains("could not be reconciled with the ledger"));
         assertThat(texts).noneMatch(text -> text.contains("is refused and is being drained"));

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -460,7 +461,7 @@ public final class InvocationMetricsCollector {
 
         @Contract
         void arrival(Origin origin) {
-            of(origin).arrivals.incrementAndGet();
+            of(origin).arrivals.increment();
         }
 
         @Contract
@@ -479,29 +480,31 @@ public final class InvocationMetricsCollector {
         }
     }
 
+    /// `LongAdder`, not `AtomicLong`: every call of one method writes the same counters from many threads (#2730).
     private static final class OriginTally {
-        final AtomicLong arrivals = new AtomicLong();
-        final AtomicLong rejected = new AtomicLong();
-        final AtomicLong completed = new AtomicLong();
-        final AtomicLong failed = new AtomicLong();
+        final LongAdder arrivals = new LongAdder();
+        final LongAdder rejected = new LongAdder();
+        final LongAdder completed = new LongAdder();
+        final LongAdder failed = new LongAdder();
 
         @Contract
         void settle(Settlement settlement) {
             switch (settlement) {
-                case COMPLETED -> completed.incrementAndGet();
-                case FAILED -> failed.incrementAndGet();
-                case REJECTED -> rejected.incrementAndGet();
+                case COMPLETED -> completed.increment();
+                case FAILED -> failed.increment();
+                case REJECTED -> rejected.increment();
             }
         }
 
         ArrivalCounts counts() {
             // Settlements are read BEFORE arrivals: an arrival is always counted before it settles, so a concurrent
-            // read can never show more settled than offered.
-            var done = completed.get();
-            var broken = failed.get();
-            var refused = rejected.get();
+            // read can never show more settled than offered. `sum()` keeps that: a settlement it includes happened after
+            // its arrival was recorded, so the later sum of arrivals includes the arrival.
+            var done = completed.sum();
+            var broken = failed.sum();
+            var refused = rejected.sum();
 
-            return ArrivalCounts.arrivalCounts(arrivals.get(), done + broken, refused, done, broken);
+            return ArrivalCounts.arrivalCounts(arrivals.sum(), done + broken, refused, done, broken);
         }
     }
 

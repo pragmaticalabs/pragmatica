@@ -4,18 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
-import org.pragmatica.testlogging.SourceText;
-import org.pragmatica.testlogging.SourceWalk;
+import org.pragmatica.aether.deployment.RepositorySources;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -75,41 +70,14 @@ class NodeSideHolderTripwireTest {
     }
 
     private static List<String> productionFiles(Predicate<String> naming) {
-        try {
-            return SourceWalk.files(repoRoot())
-                             .stream()
-                             .filter(NodeSideHolderTripwireTest::isMainSource)
-                             .filter(path -> naming.test(code(path)))
-                             .map(path -> path.getFileName().toString())
-                             .sorted()
-                             .toList();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static Path repoRoot() {
-        var dir = Path.of("").toAbsolutePath();
-
-        while (dir != null && !(Files.isDirectory(dir.resolve("aether")) && Files.isDirectory(dir.resolve("integrations")))) {
-            dir = dir.getParent();
-        }
-
-        return dir;
-    }
-
-    private static boolean isMainSource(Path path) {
-        return path.toString().endsWith(".java")
-               && path.toString().contains("/src/main/java/")
-               && !path.toString().contains("/target/");
-    }
-
-    /// The source without its comment lines, so a javadoc mention is not a holder or a reader.
-    private static String code(Path path) {
-        try {
-            return SourceText.withoutCommentLines(path);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return RepositorySources.mainCode()
+                                .entrySet()
+                                .stream()
+                                .filter(source -> naming.test(source.getValue()))
+                                .map(source -> source.getKey()
+                                                     .getFileName()
+                                                     .toString())
+                                .sorted()
+                                .toList();
     }
 }

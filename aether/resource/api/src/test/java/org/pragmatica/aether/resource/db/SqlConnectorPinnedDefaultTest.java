@@ -55,11 +55,6 @@ class SqlConnectorPinnedDefaultTest {
         public DatabaseConnectorConfig config() {
             throw new UnsupportedOperationException("not needed by the test");
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     };
 
     @Test

@@ -135,13 +135,6 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         return config.effectiveType(DatabaseConnectorConfig.Transport.ASYNC);
     }
 
-    @Override
-    public Promise<Boolean> isHealthy() {
-        return connectible.completeQuery("SELECT 1")
-                          .map(_ -> true)
-                          .recover(_ -> false);
-    }
-
     /// Ends every live subscription, then closes both sources; each step runs whatever the earlier one did, and the first
     /// failure is the result (ReleaseChain invariant, #3635). The order is the design (#4261; the tests pin that stop ends subscriptions, not the order against `closeSources`): both sources hold a
     /// lease on the builder-owned event-loop group and the group goes down with the last close, so a subscription that
@@ -510,11 +503,6 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         public DatabaseType databaseType() {
             return config.effectiveType(DatabaseConnectorConfig.Transport.ASYNC);
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     }
 
     private record TransactionalSqlConnector(DatabaseConnectorConfig config, Transaction transaction) implements SqlConnector {
@@ -569,11 +557,6 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         @Override
         public <T> Promise<T> transactional(TransactionCallback<T> callback) {
             return callback.execute(this);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
         }
 
         @Override
