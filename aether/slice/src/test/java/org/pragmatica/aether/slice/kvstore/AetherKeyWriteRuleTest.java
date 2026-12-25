@@ -133,6 +133,11 @@ class AetherKeyWriteRuleTest {
 
     private void putForeign(SoftAssertions softly, Class<? extends AetherKey> keyType) {
         var key = guarded(mock(keyType));
+        // As in putTwice: the store drops every plain put of such a key, and a test run that sends one fails the build (#3885).
+        if (AetherKeyWriteRule.writeRuleOf(key).fences().contains(Fence.FENCED_WRITE_ONLY)) {
+            return;
+        }
+
         var store = store();
         // A real value type that the table lists for another key only: the drop is decided by the type, not by the class being unknown.
         var foreign = key instanceof AetherKey.QuorumHeartbeatKey
