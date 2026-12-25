@@ -197,7 +197,7 @@ p_run() {  # <label> [VAR=value ...]
     local fw="$WORK/fw.$label"; mkdir -p "$fw"; : > "$fw/calls"; echo 0 > "$fw/applied"; echo 0 > "$fw/exists"
     ( export FW="$fw" PATH="$WORK/bin:$PATH" CLOUD_FW_POLL_S=0.2 CLOUD_PARTITION_APPLY_TIMEOUT_S=2 HOME="$WORK" TARGET_HOST=localhost BOOTSTRAP_CLUSTER_NAME=test-b "$@"
       source "${INTEG_DIR}/lib/common.sh" >/dev/null 2>&1; source "$LIB" >/dev/null 2>&1
-      cloud_server_id() { echo 777; }; _cloud_transport_ports() { echo "8090 8190"; }
+      cloud_server_id() { echo 777; }; _cloud_transport_port() { echo 8090; }
       cloud_partition_node nodeP ) > "$WORK/out.$label" 2>&1
     echo $? > "$WORK/rc.$label"; rm -f /tmp/aether-partition-fw-nodeP.id
 }

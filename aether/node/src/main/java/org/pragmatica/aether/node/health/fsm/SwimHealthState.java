@@ -34,7 +34,6 @@ import org.slf4j.LoggerFactory;
 
 
 public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHealthEvents> {
-    int SWIM_PORT_OFFSET = 100;
     Logger LOG = LoggerFactory.getLogger(SwimHealthState.class);
     SwimHealthContext ctx();
 
@@ -49,7 +48,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         @Contract
         public void handle(SwimHealthEvents event, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
             switch (event) {
-                case StartRequested _ -> startOrRefuse(tx);
+                case StartRequested(var start) -> startOrRefuse(start, tx);
                 case StopRequested _ -> closeIfOpen(tx);
                 case PeerJoined pj -> tx.handle(() -> handleStoppedPeerJoined(pj.member()));
                 case PeerSuspect ps -> tx.handle(() -> ctx.reportHint(ps.member().nodeId(),
@@ -64,14 +63,14 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
             }
         }
 
-        private void startOrRefuse(TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
+        private void startOrRefuse(long start, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
             if (closed) {
                 tx.handle(Stopped::logStartRefused);
 
                 return;
             }
 
-            tx.transitionTo(ctx.starting());
+            tx.transitionTo(ctx.starting(start));
         }
 
         private void closeIfOpen(TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
@@ -89,7 +88,8 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         }
     }
 
-    /// A ProtocolReady reaching Stopped means stop() won the race against an in-flight start(): the
+    /// A ProtocolReady whose start is no longer the current one: stop() won the race against that in-flight
+    /// start(), and the detector is Stopped, in a newer start, or Running the newer start's protocol. The
     /// protocol and its bound transport exist, but no state owns them. Close both, or the SWIM port
     /// stays bound for the life of the process (#1308).
     private static void stopOrphanedProtocol(ProtocolReady ready) {
@@ -105,17 +105,15 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
                  member.nodeId());
     }
 
-    record Starting(SwimHealthContext ctx) implements SwimHealthState {
+    /// `start` is the id of the one start this state waits for. Only its own result settles it: a ProtocolReady of another start is
+    /// closed as an orphan, a StartFailed of another start is ignored.
+    record Starting(SwimHealthContext ctx, long start) implements SwimHealthState {
         @Override
         @Contract
         public void handle(SwimHealthEvents event, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
             switch (event) {
-                case ProtocolReady ready -> tx.transitionTo(new Running(ctx,
-                                                                        ready.swim(),
-                                                                        ready.transport(),
-                                                                        ready.encryptor(),
-                                                                        Option.none()));
-                case StartFailed _ -> tx.transitionTo(ctx.stopped());
+                case ProtocolReady ready -> runOrCloseOrphan(ready, tx);
+                case StartFailed failed -> stopIfOwnStart(failed, tx);
                 case StopRequested _ -> tx.transitionTo(ctx.stopped());
                 case PeerJoined pj -> tx.handle(() -> handleStoppedPeerJoined(pj.member()));
                 case PeerSuspect ps -> tx.handle(() -> ctx.reportHint(ps.member().nodeId(),
@@ -127,6 +125,26 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
                 case ReportHint rh -> tx.handle(() -> ctx.reportHint(rh.peer(), rh.hint()));
                 case StartRequested _, LeaderChanged _ -> tx.ignore();
             }
+        }
+
+        private void runOrCloseOrphan(ProtocolReady ready, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
+            if (ready.start() != start) {
+                tx.handle(() -> stopOrphanedProtocol(ready));
+
+                return;
+            }
+
+            tx.transitionTo(new Running(ctx, ready.swim(), ready.transport(), ready.encryptor(), Option.none()));
+        }
+
+        private void stopIfOwnStart(StartFailed failed, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
+            if (failed.start() != start) {
+                tx.ignore();
+
+                return;
+            }
+
+            tx.transitionTo(ctx.stopped());
         }
     }
 
@@ -148,7 +166,8 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
                 case PeerLeft pl -> tx.handle(() -> handlePeerLeft(pl.peer()));
                 case PeerConnected pc -> tx.handle(() -> handlePeerConnected(pc));
                 case ReportHint rh -> tx.handle(() -> ctx.reportHint(rh.peer(), rh.hint()));
-                case StartRequested _, ProtocolReady _, StartFailed _ -> tx.ignore();
+                case ProtocolReady ready -> tx.handle(() -> stopOrphanedProtocol(ready));
+                case StartRequested _, StartFailed _ -> tx.ignore();
             }
         }
 
@@ -231,7 +250,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         }
 
         private void readdUnknownFromTopology(NodeId peer) {
-            ctx.resolveSwimAddress(peer, SWIM_PORT_OFFSET).onPresent(addr -> addSeedAndLog(peer, addr));
+            ctx.resolveSwimAddress(peer).onPresent(addr -> addSeedAndLog(peer, addr));
         }
 
         private void addSeedAndLog(NodeId peer, InetSocketAddress address) {
@@ -240,7 +259,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         }
 
         private static InetSocketAddress addressOf(NodeInfo info) {
-            return SwimHealthContext.toSwimAddress(info, SWIM_PORT_OFFSET);
+            return SwimHealthContext.toSwimAddress(info);
         }
 
         private void stopProtocolAndTransport() {

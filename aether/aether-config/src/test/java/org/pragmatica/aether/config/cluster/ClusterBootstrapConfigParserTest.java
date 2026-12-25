@@ -457,7 +457,6 @@ class ClusterBootstrapConfigParserTest {
                     assertThat(ops.ports().cluster()).isEqualTo(8090);
                     assertThat(ops.ports().management()).isEqualTo(8080);
                     assertThat(ops.ports().appHttp()).isEqualTo(8070);
-                    assertThat(ops.ports().swim()).isEqualTo(8190);
                 });
         }
     }

@@ -1,8 +1,8 @@
 # Aether Scaling Test -- 5 Core Nodes
 #
 # Inter-node communication uses QUIC (UDP) on port 8090 for cluster transport
-# (consensus, KV-Store, HTTP forwarding, DHT) and UDP port 8091 for SWIM failure
-# detection. Within the Docker bridge network, all ports are accessible between
+# (consensus, KV-Store, HTTP forwarding, DHT) and for SWIM failure
+# detection (SWIM shares the cluster UDP port, #3899). Within the Docker bridge network, all ports are accessible between
 # containers without explicit mapping.
 #
 # Usage:

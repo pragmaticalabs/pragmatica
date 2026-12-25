@@ -353,7 +353,7 @@ class SwimDeadIdAnsweredByAnotherNodeTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             this.handler.set(handler);
 
             return Promise.success(Unit.unit());

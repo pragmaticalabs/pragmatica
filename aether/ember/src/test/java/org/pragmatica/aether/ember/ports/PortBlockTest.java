@@ -35,8 +35,7 @@ class PortBlockTest {
         assertThat(block.ports().count()).isEqualTo(128);
         assertThat(block.quicBase() + PortBlock.MAX_SLOTS - 1).isLessThan(block.mgmtBase());
         assertThat(block.mgmtBase() + PortBlock.MAX_SLOTS - 1).isLessThan(block.appBase());
-        assertThat(block.appBase() + PortBlock.MAX_SLOTS - 1).isLessThan(block.swimBase());
-        assertThat(block.swimBase() + PortBlock.MAX_SLOTS - 1).isEqualTo(20_000 + 127);
+        assertThat(block.appBase() + PortBlock.MAX_SLOTS - 1).isLessThan(20_000 + PortBlock.STRIDE);
     }
 
     private static Cause failureOf(int slots) {

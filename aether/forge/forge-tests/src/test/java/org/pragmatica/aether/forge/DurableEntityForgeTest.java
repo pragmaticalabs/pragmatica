@@ -122,7 +122,7 @@ class DurableEntityForgeTest {
     private static final System.Logger LOG = System.getLogger(DurableEntityForgeTest.class.getName());
     /// Registered in `TEST_PORT_ALLOCATION.md` (#1627). This suite used to bind 19000/19100/19200, which
     /// `DurableTopicDeliveryForgeTest` also binds. The block is compact because this cluster has 5 nodes:
-    /// the cluster ports are 24300-24304 and SWIM is +100 (UDP 24400-24404). Management is 24320-24324
+    /// the cluster ports, shared by QUIC and SWIM, are 24300-24304. Management is 24320-24324
     /// and app HTTP is 24340-24344.
     private static final int BASE_PORT = 24300;
     private static final int BASE_MGMT_PORT = 24320;

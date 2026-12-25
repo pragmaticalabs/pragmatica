@@ -10,26 +10,33 @@
 
 package org.pragmatica.consensus.net.quic;
 
+import io.netty.channel.EventLoop;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
 
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
+import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLPeerUnverifiedException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
+import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.addressOf;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.clientSsl;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.connected;
@@ -38,19 +45,15 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.infoOf
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.serverSsl;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.startedNetwork;
 
-/// Tripwire pairs for D-01 and D-02 (cluster T assessment, rc4 `7c786db0d3`).
+/// Certificate rotation of a serving node: what its peers keep, and what it never gives up.
 ///
-/// D-01: `rotateCertificate` is a server restart (`stopAndRestartServer`: stop the old server and shut its event-loop
-/// group down, build a new one on the same port), and every connection a node ACCEPTED lives on that socket. The code
-/// comment says "existing connections drain naturally" and `tls-certificates.md` says they are "unaffected ... sub-second".
+/// D-01 (cluster T assessment, rc4 `7c786db0d3`; a tripwire pair): a rotation closes every connection the node ACCEPTED, and
+/// their dialers re-dial. The new certificate is swapped in on the live socket by replacing the QUIC codec, and the old codec
+/// closes the connections it carried. `tls-certificates.md` says they are "unaffected ... sub-second". Whether they should
+/// survive is left to the overhaul; the real assertion states only the operator-visible claim.
 ///
-/// D-02 (second review: mechanism CONFIRMED, severity lowered): `rebuildAndStart` assigns the new server object before
-/// `start(port)`; if the bind then fails, `boundPort()` is empty and every later rotation fails with "Server not
-/// running". The bind failure is forced here by taking the port in the window between the old server closing it and
-/// the new one binding (the old event-loop group's graceful shutdown keeps that window open for seconds).
-///
-/// How D-01 is fixed (for instance rotation without a server restart) is left to the overhaul; the
-/// real assertions state only the operator-visible claim: an accepted link survives a rotation.
+/// D-02 (same assessment) is fixed: a rotation used to release the port and bind it again, and one that lost it left a node that
+/// failed every later rotation. The port is never released now, and a failed rotation leaves the node serving.
 @Timeout(120)
 class CertificateRotationTripwireTest {
     private static final NodeId LOW = new NodeId("aaa-rot");
@@ -91,7 +94,7 @@ class CertificateRotationTripwireTest {
         pair.high()
             .rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client"))
             .await(AWAIT)
-            .onFailure(cause -> org.junit.jupiter.api.Assertions.fail("control: the rotation itself must succeed: " + cause.message()));
+            .onFailure(cause -> fail("control: the rotation itself must succeed: " + cause.message()));
 
         return holdsFor(() -> pair.high().activeConnectionForTests(LOW).or((QuicPeerConnection) null) == before, WINDOW);
     }
@@ -100,95 +103,116 @@ class CertificateRotationTripwireTest {
     void rotateCertificate_dropsTheLinksTheNodeAccepted() {
         assertThat(acceptedLinkSurvivesARotation())
             .as("TRIPWIRE D-01: after rotating the acceptor's certificate, the connection it had accepted is gone within "
-                + "3 s (the rotation restarts the server and shuts its event-loop group down). Accepted links now "
+                + "3 s (the replaced QUIC codec closes the connections it carried). Accepted links now "
                 + "survive a rotation. Delete this tripwire and enable "
                 + "rotateCertificate_keepsTheLinksTheNodeAccepted.")
             .isFalse();
     }
 
-    @Disabled("D-01: enable when certificate rotation no longer restarts the server (links accepted before the rotation survive it). "
+    @Disabled("D-01: enable when certificate rotation no longer closes the accepted links (links accepted before the rotation survive it). "
               + "Today red: the accepted connection is closed.")
     @Test
     void rotateCertificate_keepsTheLinksTheNodeAccepted() {
         assertThat(acceptedLinkSurvivesARotation()).as("accepted link survives the rotation").isTrue();
     }
 
-    /// Rotation 1 loses the port race and fails; the port is then released; returns whether a second rotation succeeds and
-    /// the node accepts a fresh inbound link afterwards.
-    private boolean nodeRecoversFromAFailedRotation(AtomicReference<String> secondRotationFailure) {
+    /// The cluster port stays bound for the whole rotation: nothing else can take it, and SWIM, which rides the same socket
+    /// (#3899), never loses it. Mutation that reddens it: stop the server and start a new one.
+    @Test
+    void rotateCertificate_neverReleasesThePort() {
         var high = startedNetwork(new TripwireTopology(HIGH, false, FAST_PING), MessageRouter.mutable(), networks);
-        var low = startedNetwork(new TripwireTopology(LOW, false, FAST_PING), MessageRouter.mutable(), networks);
         var port = high.boundPort().or(-1);
-        var rotation = high.rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client"));
-        var thief = takePortAsSoonAsItIsFree(port);
+        var shared = high.sharedUdpPort().or(() -> fail("the QUIC network shares its port"));
+        var loop = shared.eventLoop().or((EventLoop) null);
 
-        rotation.await(AWAIT)
-                .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("control: the first rotation was expected to lose the port race"));
-        assertThat(high.boundPort().isEmpty()).as("control: after the failed bind the node has no bound port").isTrue();
-        thief.close();
-        high.rotateCertificate(serverSsl("rotated-again-server"), clientSsl("rotated-again-client"))
+        assertThat(loop).as("control: the shared socket has a loop before the rotation").isNotNull();
+
+        for (var round = 1; round <= 3; round++) {
+            var rotation = high.rotateCertificate(serverSsl("rotated-server-" + round), clientSsl("rotated-client-" + round));
+
+            do {
+                assertThat(shared.boundPort().or(-1)).as("rotation %d: the shared socket is bound throughout", round).isEqualTo(port);
+            } while (!rotation.isResolved());
+            rotation.await(AWAIT).onFailure(cause -> fail("rotation failed: " + cause.message()));
+            assertThat(high.boundPort().or(-1)).as("rotation %d keeps the port", round).isEqualTo(port);
+            assertThat(shared.eventLoop().or((EventLoop) null)).as("rotation %d keeps the socket's loop", round).isSameAs(loop);
+            assertThat(loop.isShuttingDown()).as("rotation %d leaves the loop running", round).isFalse();
+        }
+    }
+
+    /// A rotation that fails changes nothing for the peers: the accepted link stays, a new one is accepted, and the next
+    /// rotation succeeds. The failure is a CLIENT context in the server's place, which the QUIC codec refuses.
+    @Test
+    void rotateCertificate_thatFails_leavesTheNodeServing() {
+        var pair = connectedPair();
+        var high = pair.high();
+        var port = high.boundPort().or(-1);
+        var before = high.activeConnectionForTests(LOW).or((QuicPeerConnection) null);
+
+        high.rotateCertificate(clientSsl("not-a-server"), clientSsl("rotated-client"))
             .await(AWAIT)
-            .onFailure(cause -> secondRotationFailure.set(cause.message()));
-        if (secondRotationFailure.get() != null) {
-            return false;
-        }
-        low.dialForTests(infoOf(HIGH, high), false);
+            .onSuccess(_ -> fail("control: the rotation was expected to fail"))
+            .onFailure(cause -> assertThat(cause).isInstanceOf(QuicTransportError.CertificateRotationFailed.class));
 
-        return awaitConnected(low, high);
+        assertThat(high.boundPort().or(-1)).as("the port is still bound").isEqualTo(port);
+        assertThat(holdsFor(() -> high.activeConnectionForTests(LOW).or((QuicPeerConnection) null) == before, WINDOW)).as("the accepted link stays").isTrue();
+        assertAcceptsADialFrom(new NodeId("bbb-rot"), high, "after the failed rotation");
+
+        high.rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client"))
+            .await(AWAIT)
+            .onFailure(cause -> fail("the next rotation must succeed: " + cause.message()));
+        assertAcceptsADialFrom(new NodeId("ccc-rot"), high, "after the next rotation");
     }
 
-    private static boolean awaitConnected(QuicClusterNetwork low, QuicClusterNetwork high) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    private void assertAcceptsADialFrom(NodeId dialer, QuicClusterNetwork high, String when) {
+        var network = startedNetwork(new TripwireTopology(dialer, false, FAST_PING), MessageRouter.mutable(), networks);
 
-        while (System.nanoTime() < deadline) {
-            if (connected(low, HIGH) && connected(high, LOW)) {
-                return true;
-            }
-            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
-        }
-
-        return false;
+        network.dialForTests(infoOf(HIGH, high), false);
+        awaitTrue(() -> connected(network, HIGH) && connected(high, dialer), AWAIT, "a new inbound link " + when);
     }
 
-    /// Spins until the cluster port can be bound exclusively (the old server has closed it), then holds it.
-    private static DatagramSocket takePortAsSoonAsItIsFree(int port) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-
-        while (System.nanoTime() < deadline) {
-            try {
-                var socket = new DatagramSocket(null);
-
-                socket.setReuseAddress(false);
-                socket.bind(new InetSocketAddress(port));
-
-                return socket;
-            } catch (java.io.IOException stillHeldByTheOldServer) {
-                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
-            }
-        }
-
-        return org.junit.jupiter.api.Assertions.fail("the old server never released port " + port);
-    }
-
+    /// The close that makes a dialer re-dial must not overtake the new certificate: a dialer that re-dials the moment its
+    /// connection closes is served the NEW one. Mutation that reddens it: close the accepted connections before the new
+    /// codec is installed.
     @Test
-    void rotateCertificate_afterAFailedRestart_failsForeverWithServerNotRunning() {
-        var failure = new AtomicReference<String>();
-        var recovered = nodeRecoversFromAFailedRotation(failure);
+    void redialAtTheCloseOfTheAcceptedLink_getsTheNewCertificate() throws Exception {
+        var high = startedNetwork(new TripwireTopology(HIGH, false, FAST_PING), MessageRouter.mutable(), networks);
+        var client = QuicClusterClient.quicClusterClient(LOW,
+                                                         addressOf("127.0.0.1", 19994),
+                                                         Map.of(),
+                                                         LaneProbe.codec(),
+                                                         LaneProbe.codec(),
+                                                         QuicTransportMetrics.quicTransportMetrics(),
+                                                         clientSsl("redialer"),
+                                                         Option.empty(),
+                                                         (_, _) -> {});
 
-        assertThat(recovered).as("TRIPWIRE D-02: the node did not recover").isFalse();
-        assertThat(failure.get()).as("TRIPWIRE D-02: a later rotation, with the port free again, fails because boundPort() is "
-                                     + "empty after the failed restart. The node now recovers. Delete this tripwire and "
-                                     + "enable rotateCertificate_afterAFailedRestart_recovers.")
-                                 .contains("Server not running");
+        try {
+            var target = new InetSocketAddress("127.0.0.1", high.boundPort().or(-1));
+            var first = connect(client, target);
+            var oldCertificate = certificateServedOn(first);
+            var redial = new CompletableFuture<Promise<QuicPeerConnection>>();
+
+            first.connection().closeFuture().addListener(_ -> redial.complete(client.connect(HIGH, target)));
+            high.rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client"))
+                .await(AWAIT)
+                .onFailure(cause -> fail("rotation failed: " + cause.message()));
+
+            var second = redial.get(AWAIT.millis(), TimeUnit.MILLISECONDS)
+                               .await(AWAIT)
+                               .fold(cause -> fail("the re-dial failed: " + cause.message()), link -> link);
+
+            assertThat(certificateServedOn(second)).as("the certificate served to the re-dial").isNotEqualTo(oldCertificate);
+        } finally {
+            client.close().await(AWAIT);
+        }
     }
 
-    @Disabled("D-02: enable when a failed restart leaves a recoverable node (rollback to the old server, or a retry that rebinds). "
-              + "Today red: every later rotation fails with 'Server not running' and the node accepts no inbound link.")
-    @Test
-    void rotateCertificate_afterAFailedRestart_recovers() {
-        var failure = new AtomicReference<String>();
+    private static QuicPeerConnection connect(QuicClusterClient client, InetSocketAddress target) {
+        return client.connect(HIGH, target).await(AWAIT).fold(cause -> fail("dial failed: " + cause.message()), link -> link);
+    }
 
-        assertThat(nodeRecoversFromAFailedRotation(failure)).as("node accepts inbound again; second rotation failed with: %s", failure.get())
-                                                            .isTrue();
+    private static Certificate certificateServedOn(QuicPeerConnection link) throws SSLPeerUnverifiedException {
+        return link.connection().sslEngine().getSession().getPeerCertificates()[0];
     }
 }

@@ -61,7 +61,7 @@ class BootstrapPhasePostEndpointTest {
     @Test
     void managementEndpoint_honoursANonDefaultManagementPort() {
         assertThat(BootstrapPhasePost.managementEndpoint(context(true,
-                                                                PortMapping.portMapping(8090, 9100, 8070, 8190),
+                                                                PortMapping.portMapping(8090, 9100, 8070),
                                                                 PUBLIC_IP)))
                   .as("operations.ports.management is the source of truth; a literal would make this "
                       + "endpoint unreachable for every cluster that moves the port")

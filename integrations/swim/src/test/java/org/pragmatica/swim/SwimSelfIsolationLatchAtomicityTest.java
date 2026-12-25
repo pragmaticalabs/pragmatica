@@ -172,7 +172,7 @@ class SwimSelfIsolationLatchAtomicityTest {
     }
 
     static class SilentTransport implements SwimTransport {
-        @Override public Promise<Unit> start(int port, SwimMessageHandler messageHandler) {
+        @Override public Promise<Unit> start(SwimMessageHandler messageHandler) {
             return Promise.success(Unit.unit());
         }
 

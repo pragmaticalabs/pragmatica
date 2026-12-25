@@ -59,9 +59,9 @@ class QuorumReportWiringTest {
 
     @BeforeEach
     void setUp() throws InterruptedException {
-        var swimPort = freeUdpPort();
+        var clusterPort = ClusterTestPorts.freeClusterPort();
         var self = NodeInfo.nodeInfo(SELF,
-                                     NodeAddress.nodeAddress("127.0.0.1", swimPort - CoreSwimHealthDetector.SWIM_PORT_OFFSET)
+                                     NodeAddress.nodeAddress("127.0.0.1", clusterPort)
                                                 .unwrap());
         var peer = NodeInfo.nodeInfo(PEER, NodeAddress.nodeAddress("127.0.0.2", 9001).unwrap());
         var topologyConfig = new TopologyConfig(SELF, 2, timeSpan(1).seconds(), timeSpan(10).seconds(), List.of(self, peer));
@@ -229,11 +229,5 @@ class QuorumReportWiringTest {
         }
 
         return fail("detector not Running: " + detector.lifecycleState().getClass().getSimpleName());
-    }
-
-    /// The SWIM port of a node whose cluster port [ClusterTestPorts] issued: cluster UDP, cluster TCP and this SWIM UDP port are probed
-    /// free and locked for the JVM's life, so nothing takes it between this call and the detector's bind (#1826).
-    private static int freeUdpPort() {
-        return ClusterTestPorts.freeClusterPort() + CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     }
 }

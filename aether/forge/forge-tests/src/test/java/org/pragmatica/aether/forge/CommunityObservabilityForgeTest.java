@@ -52,7 +52,7 @@ import static org.awaitility.Awaitility.await;
 /// brings the community back to ACTIVE with the matching recovery edge and `MEMBER_JOINED`. The roster
 /// diff that emits MEMBER_LEFT is pinned in `CommunityLifecycleEventsTest$Roster`.
 ///
-/// Registered in `TEST_PORT_ALLOCATION.md`: cluster 12800-12805, SWIM UDP 12900-12905 (cluster + 100), management
+/// Registered in `TEST_PORT_ALLOCATION.md`: cluster 12800-12805 (QUIC and SWIM), management
 /// 12950-12955, app HTTP 13300-13305 — below 32768, the start of the Linux ephemeral range, and clear of every
 /// other registered row per `tools/check-test-ports.py`.
 @Execution(ExecutionMode.SAME_THREAD)

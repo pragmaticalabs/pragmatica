@@ -18,7 +18,7 @@ The HTTP/3 listeners of the management API and of application HTTP run over QUIC
 They offer the `h3` ALPN token, which every HTTP/3 client requires, whether the certificate is self-signed, configured,
 or rotated (#2310). Before rc5 they offered no ALPN token, and no HTTP/3 client could complete a handshake.
 
-Additionally, SWIM gossip messages (UDP port 8190) are encrypted with AES-256-GCM using a key
+Additionally, SWIM gossip messages (on the cluster UDP port, 8090 by default, shared with QUIC) are encrypted with AES-256-GCM using a key
 derived from the same cluster secret.
 
 ## Auto-Generated Certificates (Development and Simple Deployments)

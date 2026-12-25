@@ -34,6 +34,9 @@ public sealed interface QuicTransportError extends Cause {
         HELLO_TIMEOUT("Hello handshake timed out"),
         UNEXPECTED_MESSAGE("Expected Hello message but received different type"),
         SERVER_NOT_STARTED("QUIC server is not started"),
+        /// #3899: a SWIM send found no published channel on the shared UDP port: the QUIC server has not bound yet,
+        /// has stopped, or is mid-rebuild (certificate rotation). SWIM tolerates the lost datagram.
+        SHARED_PORT_NOT_BOUND("The shared cluster UDP port is not bound"),
         /// #1456: the bind completed after stop() had already run. The just-bound channel was closed
         /// rather than published, so the start reports failure instead of arming a transport nobody
         /// owns. Terminal — retrying cannot un-stop a server; only a fresh start can.

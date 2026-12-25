@@ -200,6 +200,7 @@ final class NodeLayerModel {
         # GUESS: note text for target_rf (names the cluster's [replication] section; ConfigLoaderTest pins it).
         dht.replication|target_rf|REMOVED|NONE|the DHT replication factor and confirmation factor come from the cluster's [replication] section (replication_factor, confirmation_factor)
         worker||REMOVED|NONE|worker nodes were folded into the node layer
+        worker|swim_port|REMOVED|NONE|SWIM shares the UDP port of [cluster.ports] cluster with QUIC (#3899); open that port for UDP
         worker.swim||REMOVED|NONE|worker membership uses the cluster SWIM settings
         # The 24 [timeouts.*] keys that ConfigLoader parses and no main code reads (re-verified S1a4).
         timeouts.invocation|retry_base_delay|REMOVED|NONE|no node component reads it

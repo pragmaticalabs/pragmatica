@@ -7,10 +7,9 @@ CI runs this at the pull request's MERGE ref, because that is the only place two
 can see each other (#1688 and #1703 both took 14500+; each branch's own grep was clean).
 
 (1) Overlap (always fatal). Each TEST_PORT_ALLOCATION.md row is expanded the way the code allocates ports, per
-    protocol, because the same number on TCP and on UDP does not collide (every row puts mgmt TCP and SWIM UDP both at
-    base+100):
+    protocol, because the same number on TCP and on UDP does not collide (QUIC and, since #3899, SWIM share the one
+    cluster UDP port; management is TCP):
       cluster (QUIC)  UDP  base .. base+S-1                    S = max offset + nodes
-      SWIM            UDP  base+100 .. base+100+S-1            CoreSwimHealthDetector.SWIM_PORT_OFFSET, or "SWIM UDP a-b"
       management      TCP  mgmt .. mgmt+S-1                    "Base Mgmt Port", or base+N
       app-http        TCP  app .. app+S-1                      "app-http N" / "app-http base+N" in Notes, if present
       scan rows ("a-b scan") reserve a .. b+100+S-1 on BOTH protocols.
@@ -39,7 +38,6 @@ SKIP_DIRS = ("target", "bin", "out", "build", "node_modules")
 
 def prune(dirs):
     dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP_DIRS]
-SWIM_PORT_OFFSET = 100
 NUMBER = re.compile(r"(?<![\w.])(\d{4,5})(?![\w.])")
 
 
@@ -83,7 +81,7 @@ def parse_row(cells, lineno):
     span = int(off_cell) + int(nodes_m.group(1)) + int(nodes_m.group(2) or 0)
     scan = re.fullmatch(r"(\d+)\s*-\s*(\d+)\s+scan", base_cell)
     if scan:
-        lo, hi = int(scan.group(1)), int(scan.group(2)) + SWIM_PORT_OFFSET + span - 1
+        lo, hi = int(scan.group(1)), int(scan.group(2)) + span - 1
         return {"name": name, "line": lineno, "ranges": [("udp", lo, hi, "scan"), ("tcp", lo, hi, "scan")]}
     if not re.fullmatch(r"\d+", base_cell):
         raise RowError("%s: Base Port %r is neither a number nor 'a-b scan'" % (where, base_cell))
@@ -97,9 +95,6 @@ def parse_row(cells, lineno):
 
     mgmt = rel(mgmt_cell, "Base Mgmt Port")
     ranges = [("udp", base, base + span - 1, "cluster")]
-    swim = re.search(r"SWIM UDP (\d+)\s*-\s*(\d+)", notes)
-    ranges.append(("udp", int(swim.group(1)), int(swim.group(2)), "swim") if swim
-                  else ("udp", base + SWIM_PORT_OFFSET, base + SWIM_PORT_OFFSET + span - 1, "swim"))
     ranges.append(("tcp", mgmt, mgmt + span - 1, "mgmt"))
     app = re.search(r"app-http (base\s*\+\s*\d+|\d+)", notes)
     if app:

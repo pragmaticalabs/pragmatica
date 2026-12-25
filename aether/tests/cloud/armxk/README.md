@@ -77,7 +77,7 @@ VMs. Only `lib/provision-hetzner.sh` calls the provider.
 - Arm K runs first: the driver (`driver/ArmKDriver.java`) on worker host `wh-1`, before its workers start; never on a core.
 - Workers several per host on the worker hosts, round-robin, admitted as above; the community policy is committed through
   `POST /api/v1/cluster/config` (max size 25 at N ≥ 50, else 5, as M-1).
-- Ports: SWIM listens on the cluster port + 100 (measured), so cluster ports take the first hundred of each 200-block from 26000
+- Ports: SWIM shares the cluster UDP port (#3899); cluster ports still take the first hundred of each 200-block from 26000
   and TCP ports (management, app HTTP, agent) a band from 30000; all below the Linux ephemeral floor (32768), so another process's
   ephemeral socket cannot hold a node's port (dry run 1 lost a core to exactly that at 47030).
 

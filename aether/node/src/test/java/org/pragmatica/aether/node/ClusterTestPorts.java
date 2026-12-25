@@ -5,7 +5,6 @@
 package org.pragmatica.aether.node;
 
 import java.util.Locale;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -39,7 +38,7 @@ import static org.pragmatica.lang.Result.success;
 
 /// #2016 / #2731: ports for node tests that boot a real [AetherNode].
 ///
-/// A node binds QUIC on its cluster port and SWIM on `port + SWIM_PORT_OFFSET`, both UDP, on the wildcard address.
+/// A node binds QUIC and SWIM on its one cluster port (UDP, shared since #3899), plus the same number over TCP, on the wildcard address.
 /// The port is configuration, known to every peer before any node boots, so "bind port 0 and read it back" is not
 /// available here; the port has to be chosen first and bound later. #2731: the old helper drew candidates from
 /// `DatagramSocket(0)`, i.e. the kernel ephemeral range, and released them, so every outgoing socket on the host
@@ -63,7 +62,7 @@ import static org.pragmatica.lang.Result.success;
 ///   one used before #4377 (`/tmp/aether-test-ports`), which keeps files only their creator can write; nothing there is
 ///   touched. Residual: a run of a checkout older than #4377 locks under the old directory, so the two do not exclude each
 ///   other; the probes still see what is bound.
-/// - **No socket held it at issue time:** cluster UDP, cluster TCP and SWIM UDP are probed on the wildcard address,
+/// - **No socket held it at issue time:** cluster UDP and cluster TCP are probed on the wildcard address,
 ///   the address the node binds.
 ///
 /// Residual, stated: a process that does not use the lock directory and binds an explicit port inside the window can
@@ -72,7 +71,6 @@ import static org.pragmatica.lang.Result.success;
 /// redirected tmpdir still meet. A test that must control who can open the lock files (their mode, their existence) passes a
 /// directory of its own to the `Path lockDir` seams and never alters the shared one.
 public final class ClusterTestPorts {
-    private static final int SWIM_OFFSET = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     private static final int MAX_PORT = 65_535;
     private static final int ATTEMPTS = 200;
     /// Everything up to the Linux ephemeral floor belongs to fixed and probed test ports: Ember's fixed span
@@ -193,7 +191,7 @@ public final class ClusterTestPorts {
     /// control reads a skip as "a free port was refused" only through [ProbeBusy]; a skip for any other reason is a different
     /// mechanism and is never read as a refused free port.
     sealed interface SkipCause {
-        /// The candidate (or its SWIM port) lies outside the [#WINDOW]; no lock was taken, no probe ran.
+        /// The candidate lies outside the [#WINDOW]; no lock was taken, no probe ran.
         record OutsideWindow() implements SkipCause {
             static OutsideWindow outsideWindow() {
                 return new OutsideWindow();
@@ -249,7 +247,7 @@ public final class ClusterTestPorts {
         }
     }
 
-    /// A cluster port whose cluster UDP, cluster TCP and SWIM UDP ports are locked for this JVM and were free at the call. Fails
+    /// A cluster port whose cluster UDP and cluster TCP ports are locked for this JVM and were free at the call. Fails
     /// only when the window has none left.
     public static int freeClusterPort() {
         return freeClusterPort(WINDOW, windowCandidate(), new ArrayList<>());
@@ -287,18 +285,18 @@ public final class ClusterTestPorts {
         for (int attempt = 0; attempt < attempts; attempt++) {
             var candidate = candidates.getAsInt();
 
-            if (!(window.contains(candidate) && window.contains(candidate + SWIM_OFFSET))) {
+            if (!window.contains(candidate)) {
                 skips.add(Skip.skip(candidate, SkipCause.OutsideWindow.outsideWindow()));
-            } else if (claimAll(lockDir, adoptReserved, skips, candidate, candidate + SWIM_OFFSET)) {
+            } else if (claimAll(lockDir, adoptReserved, skips, candidate)) {
                 return candidate;
             }
         }
-        throw new IllegalStateException("no cluster port with free UDP, TCP and SWIM UDP"
+        throw new IllegalStateException("no cluster port with free UDP and TCP"
                                         + refusals(lockDir, window, attempts, skips.subList(earlier, skips.size())));
     }
 
     /// A port free on BOTH TCP and UDP, for a listener whose protocol (H1, H3, BOTH) the test does not fix. Not for a
-    /// cluster port: that one also needs the SWIM port, see [#freeClusterPort].
+    /// cluster port, see [#freeClusterPort].
     public static int freeTcpAndUdpPort() {
         return freeTcpAndUdpPort(walk(WINDOW, windowCandidate()), WINDOW.size(), false, new ArrayList<>());
     }
@@ -347,8 +345,8 @@ public final class ClusterTestPorts {
 
         return " in " + window.first() + "-" + window.last() + " (" + window.size() + " ports) after " + attempts
                + " attempts: lock held " + count(skips, SkipCause.LockRefused.class) + ", lock not openable " + unopenable.size()
-               + example + ", probe busy: cluster UDP " + probedBusy(skips, Protocol.UDP, false) + ", cluster TCP "
-               + probedBusy(skips, Protocol.TCP, false) + ", SWIM UDP " + probedBusy(skips, Protocol.UDP, true)
+               + example + ", probe busy: cluster UDP " + probedBusy(skips, Protocol.UDP) + ", cluster TCP "
+               + probedBusy(skips, Protocol.TCP)
                + ", outside window " + count(skips, SkipCause.OutsideWindow.class) + " (locks: " + lockDir + ")";
     }
 
@@ -356,18 +354,14 @@ public final class ClusterTestPorts {
         return skips.stream().filter(skip -> cause.isInstance(skip.cause())).count();
     }
 
-    /// Skipped candidates with a busy `protocol` probe on the candidate itself, or (`swim`) on its SWIM port.
-    private static long probedBusy(List<Skip> skips, Protocol protocol, boolean swim) {
-        return skips.stream().filter(skip -> probedBusy(skip, protocol, swim)).count();
-    }
-
-    private static boolean probedBusy(Skip skip, Protocol protocol, boolean swim) {
-        return skip.busy().stream().anyMatch(busy -> busy.protocol() == protocol && (busy.port() != skip.candidate()) == swim);
+    /// Skipped candidates with a busy `protocol` probe.
+    private static long probedBusy(List<Skip> skips, Protocol protocol) {
+        return skips.stream().filter(skip -> skip.busy().stream().anyMatch(busy -> busy.protocol() == protocol)).count();
     }
 
     /// True when every port a node on `clusterPort` binds is free right now.
     public static boolean isFreeClusterPort(int clusterPort) {
-        return udpFree(clusterPort) && tcpFree(clusterPort) && udpFree(clusterPort + SWIM_OFFSET);
+        return udpFree(clusterPort) && tcpFree(clusterPort);
     }
 
     static boolean udpFree(int port) {

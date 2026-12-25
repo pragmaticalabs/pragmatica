@@ -424,7 +424,7 @@ class ClusterBootstrapConfigValidatorTest {
 
         @Test
         void validate_portsNotDistinct_returnsError() {
-            var ports = portMapping(8080, 8080, 8070, 8190);
+            var ports = portMapping(8080, 8080, 8070);
             var ops = operationsConfig(defaultOperationsConfig().autoHeal(), defaultOperationsConfig().tls(),
                                        defaultOperationsConfig().timeouts(), ports);
             var config = clusterBootstrapConfig(clusterIdentity("test", "1.0.0").unwrap(),
@@ -437,7 +437,7 @@ class ClusterBootstrapConfigValidatorTest {
 
         @Test
         void validate_portOutOfRange_returnsError() {
-            var ports = portMapping(0, 8080, 8070, 8190);
+            var ports = portMapping(0, 8080, 8070);
             var ops = operationsConfig(defaultOperationsConfig().autoHeal(), defaultOperationsConfig().tls(),
                                        defaultOperationsConfig().timeouts(), ports);
             var config = clusterBootstrapConfig(clusterIdentity("test", "1.0.0").unwrap(),

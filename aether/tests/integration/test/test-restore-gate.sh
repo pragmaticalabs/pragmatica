@@ -142,7 +142,7 @@ partition() {  # exists(0|1) [describe-json] -> prints the hcloud call log; outp
       source "${INTEG_DIR}/lib/common.sh" >/dev/null 2>&1 || echo "SOURCE-FAILED common.sh" >> "$HC_LOG"
       source "${INTEG_DIR}/lib/cluster.sh" >/dev/null 2>&1 || echo "SOURCE-FAILED cluster.sh" >> "$HC_LOG"
       cloud_server_id() { echo 777; }
-      _cloud_transport_ports() { echo "8090 8190"; }
+      _cloud_transport_port() { echo 8090; }
       export BOOTSTRAP_CLUSTER_NAME=test-b
       cloud_partition_node "$node" > "${WORK}/hc-$1.out" 2>&1 || true
       rm -f "/tmp/aether-partition-fw-${node}.id" )

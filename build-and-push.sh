@@ -124,7 +124,7 @@ COPY --chown=aether:aether aether.toml /app/aether.toml
 
 USER aether
 WORKDIR /app
-EXPOSE 8090/udp 8190/udp 8080
+EXPOSE 8090/udp 8080
 
 # JAR changes often — last layer for optimal caching
 COPY --chown=aether:aether aether-node.jar /app/aether-node.jar

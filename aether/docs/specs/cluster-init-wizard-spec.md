@@ -201,7 +201,7 @@ Collected:
 - Core node count
 
 Defaults applied:
-- Ports: cluster=6000, management=8080, app_http=8070, swim=6100 (offset for local)
+- Ports: cluster=6000, management=8080, app_http=8070 (SWIM shares the cluster UDP port, #3899)
 - Runtime: type=docker, implicit
 - No firewall, no LB, no TLS (local dev)
 
@@ -313,13 +313,7 @@ description = "Application HTTP"
 port = 8090
 protocol = "udp"
 source_cidr = "0.0.0.0/0"
-description = "Cluster QUIC"
-
-[[source.primary.firewall.allow_ingress]]
-port = 8190
-protocol = "udp"
-source_cidr = "0.0.0.0/0"
-description = "SWIM health detection"
+description = "Cluster QUIC and SWIM"
 ```
 
 ### 6.2 Restrictive
@@ -343,13 +337,7 @@ description = "Application HTTP (admin)"
 port = 8090
 protocol = "udp"
 source_cidr = "10.0.0.0/8"
-description = "Cluster QUIC (internal)"
-
-[[source.primary.firewall.allow_ingress]]
-port = 8190
-protocol = "udp"
-source_cidr = "10.0.0.0/8"
-description = "SWIM health detection (internal)"
+description = "Cluster QUIC and SWIM (internal)"
 ```
 
 ### 6.3 Open
@@ -466,13 +454,7 @@ description = "Application HTTP"
 port = 8090
 protocol = "udp"
 source_cidr = "10.0.0.0/8"
-description = "Cluster QUIC (internal)"
-
-[[source.primary.firewall.allow_ingress]]
-port = 8190
-protocol = "udp"
-source_cidr = "10.0.0.0/8"
-description = "SWIM health detection (internal)"
+description = "Cluster QUIC and SWIM (internal)"
 
 [runtime.default]
 type = "container"
@@ -485,7 +467,6 @@ auto_generate = true
 cluster = 8090
 management = 8080
 app_http = 8070
-swim = 8190
 
 # Advanced configuration (uncomment as needed):
 #
@@ -524,7 +505,6 @@ count = 3
 cluster = 6000
 management = 8080
 app_http = 8070
-swim = 6100
 
 # Database (uncomment and configure):
 # [source.docker.databases]

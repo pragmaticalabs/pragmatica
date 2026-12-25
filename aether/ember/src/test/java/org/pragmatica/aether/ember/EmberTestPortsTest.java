@@ -186,17 +186,17 @@ class EmberTestPortsTest {
         assertThat(EmberTestPorts.freeBase(BLOCK, Set.of(first))).isNotEqualTo(first);
     }
 
-    /// #1698's CI flake ("SWIM failed to start on UDP port 38204"): a block whose SWIM UDP port (QUIC port +
-    /// SWIM_PORT_OFFSET) is taken is skipped, even though every TCP port and QUIC UDP port of it is free.
+    /// #1698's CI flake (a SWIM UDP port taken at start): a block whose cluster UDP port (QUIC and, since #3899, SWIM) is taken
+    /// is skipped, even though every TCP port of it is free.
     @Test
-    void freeBase_swimUdpPortTaken_skipsThatBlock() {
+    void freeBase_clusterUdpPortTaken_skipsThatBlock() {
         var first = EmberTestPorts.freeBase(BLOCK);
 
         // The probe and its control run while this test's claim holds `first`, so no claimant of the lock file can move a
         // port of it (#4139: a control that re-probed a released block met whatever had claimed it since).
         assertThat(EmberTestPorts.isFree(BLOCK, first)).as("control: claimed and unbound, the block probes free").isTrue();
-        try (var swim = takeUdp(first + EmberTestPorts.SWIM_PORT_OFFSET)) {
-            assertThat(EmberTestPorts.isFree(BLOCK, first)).as("the SWIM UDP port is part of the block's probe").isFalse();
+        try (var udp = takeUdp(first)) {
+            assertThat(EmberTestPorts.isFree(BLOCK, first)).as("the cluster UDP port is part of the block's probe").isFalse();
             // Released, only the bind probe can make the scan skip `first` (the claim would on its own).
             EmberTestPorts.releaseClaims();
             assertThat(EmberTestPorts.freeBase(BLOCK)).isNotEqualTo(first);
@@ -215,7 +215,7 @@ class EmberTestPortsTest {
                                                     List.of(30));
         var first = EmberTestPorts.freeBase(withDeadSeed);
 
-        // As in the SWIM test above: probe and control run under this test's claim on `first` (#4139).
+        // As in the cluster UDP test above: probe and control run under this test's claim on `first` (#4139).
         try (var deadSeed = takeTcp(first + 30)) {
             assertThat(EmberTestPorts.isFree(withDeadSeed, first)).as("the reserved port is part of the block's probe").isFalse();
             assertThat(EmberTestPorts.isFree(BLOCK, first)).as("control: without the reservation the block is free").isTrue();
@@ -309,7 +309,7 @@ class EmberTestPortsTest {
     @Test
     void hold_bindsThePortsOnAFreeBlock_andReleasesThemOnClose() {
         var tcp = EmberTestPorts.Hold.tcp(BLOCK.mgmtOffset());
-        var udp = EmberTestPorts.Hold.udp(EmberTestPorts.SWIM_PORT_OFFSET);
+        var udp = EmberTestPorts.Hold.udp(1);
         int base;
 
         try (var held = EmberTestPorts.hold(BLOCK, new java.util.HashSet<>(), List.of(tcp, udp))) {
@@ -338,7 +338,6 @@ class EmberTestPortsTest {
         for (int slot = 0; slot < BLOCK.slots(); slot++) {
             holds.add(EmberTestPorts.Hold.tcp(slot));
             holds.add(EmberTestPorts.Hold.udp(slot));
-            holds.add(EmberTestPorts.Hold.udp(slot + EmberTestPorts.SWIM_PORT_OFFSET));
             holds.add(EmberTestPorts.Hold.tcp(BLOCK.mgmtOffset() + slot));
             holds.add(EmberTestPorts.Hold.tcp(BLOCK.appOffset() + slot));
         }

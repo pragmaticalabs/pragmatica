@@ -247,7 +247,7 @@ cluster_secret = "my-cluster-secret"
 
 ### 3.9 UDP Port Documentation
 
-**Operator requirement:** Aether requires UDP port access between all cluster nodes on the cluster port. This is the same requirement SWIM already has (SWIM uses cluster_port + 100). Firewalls and security groups must allow UDP traffic.
+**Operator requirement:** Aether requires UDP port access between all cluster nodes on the cluster port. SWIM shares that port (#3899). Firewalls and security groups must allow UDP traffic.
 
 Docker compose, Hetzner integration, and cloud provider firewall configs must be updated to explicitly open UDP on the cluster port.
 

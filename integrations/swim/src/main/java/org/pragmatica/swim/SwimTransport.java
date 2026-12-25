@@ -27,11 +27,12 @@ import org.pragmatica.lang.Unit;
 public interface SwimTransport {
     /// Send a message to the given target address.
     Promise<Unit> send(InetSocketAddress target, SwimMessage message);
-    /// Start listening for incoming messages on the given port; port 0 lets the OS choose, and [#boundPort()] reports it.
-    Promise<Unit> start(int port, SwimMessageHandler handler);
+    /// Start receiving SWIM messages (#3899). A transport on the cluster's shared UDP socket attaches to it and fails
+    /// until the owner of that socket has bound it; SWIM has no UDP port of its own to bind.
+    Promise<Unit> start(SwimMessageHandler handler);
 
-    /// The port the transport is actually bound to (the OS-assigned one when `start` was given port 0); empty before a successful
-    /// `start`, after `stop`, and for a transport that binds nothing.
+    /// The UDP port the transport sends from and receives on (the cluster port for a shared-socket transport); empty before a
+    /// successful `start`, after `stop`, and for a transport with no socket.
     default Option<Integer> boundPort() {
         return Option.none();
     }

@@ -5370,22 +5370,21 @@ public interface AetherNode extends ManageableNode {
                                    Runnable gossipKeyDivergedExit,
                                    LongSupplier gateClock,
                                    Promise<Unit> startOutcome) {
-        var workerGroup = network.server().map(Server::workerGroup);
+        var sharedUdpPort = network.sharedUdpPort();
         var guarded = GossipKeyDivergenceGuard.gossipKeyDivergenceGuard(encryptor, gossipKeyDivergedExit, gateClock);
         // `startOutcome::fail` and the announcement are dependent steps (`withFailure`/`withSuccess`), so they have run
         // when `start` resolves for whoever awaits it. `failNode` may block (Ember awaits the node's own stop), so it stays
         // a detached handler, registered on the DERIVED promise: it can run only after `startOutcome` was failed.
-        return swimHealthDetector.start(workerGroup, guarded)
+        return swimHealthDetector.start(sharedUdpPort, guarded)
                                  .withFailure(startOutcome::fail)
-                                 .withSuccess(_ -> announceUnlessClosed(swimHealthDetector, announceJoinTrigger))
-                                 .onFailure(cause -> refuseToRunWithoutSwim(swimHealthDetector.swimPort(),
-                                                                            cause,
-                                                                            failNode));
+                                 .withSuccess(_ -> announceIfRunning(swimHealthDetector, announceJoinTrigger))
+                                 .onFailure(cause -> refuseToRunWithoutSwim(cause, failNode));
     }
 
     /// A start refused because `stop()` already closed the detector resolves as a no-op success (it must
-    /// not run `failNode`: in a single-JVM host a stale one could stop a same-id relaunch). There is no
-    /// protocol to announce for, so the announcement is skipped.
+    /// not run `failNode`: in a single-JVM host a stale one could stop a same-id relaunch), and so does a start `stop()` overtook
+    /// (#4329). There is no protocol to announce for, so the announcement is skipped: held for a worker, it would arm an overdue
+    /// warning on a stopped node.
     ///
     /// A dependent step of the start: a trigger that throws must not fail the start it follows (that would run `failNode`),
     /// so a throw is logged instead.
@@ -5394,8 +5393,8 @@ public interface AetherNode extends ManageableNode {
     /// failure detector runs. Guarantee earned: a lost announcement does not stop the node. Mechanism: a single attempt, no retry
     /// here; the WARN is the only record of it.
     @Contract
-    private static void announceUnlessClosed(CoreSwimHealthDetector swimHealthDetector, Runnable announceJoinTrigger) {
-        if (!swimHealthDetector.isClosed()) {
+    private static void announceIfRunning(CoreSwimHealthDetector swimHealthDetector, Runnable announceJoinTrigger) {
+        if (swimHealthDetector.isRunning()) {
             Result.lift(announceJoinTrigger::run).onFailure(cause -> LOG.warn("SWIM join announcement failed: {}",
                                                                               cause.message()));
         }
@@ -5414,10 +5413,9 @@ public interface AetherNode extends ManageableNode {
         return outcome;
     }
 
-    private static void refuseToRunWithoutSwim(int swimPort, Cause cause, Runnable failNode) {
-        LOG.error("SWIM failed to start on UDP port {}: {} — this node cannot answer or send failure-detection "
+    private static void refuseToRunWithoutSwim(Cause cause, Runnable failNode) {
+        LOG.error("SWIM failed to start on the shared cluster UDP port: {} — this node cannot answer or send failure-detection "
                  + "probes, so it will not announce its join and is exiting instead of running without SWIM",
-                  swimPort,
                   cause.message());
         failNode.run();
     }

@@ -127,11 +127,11 @@ class SwimHealthFsmTest {
             var ctx = ctxRef.get();
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Stopped.class);
 
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
 
             var swim = swimWithSeeds(PEER_A, PEER_B);
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swim, new StubTransport(),
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim, new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
 
@@ -173,7 +173,7 @@ class SwimHealthFsmTest {
             assertThat(swim.start().isSuccess()).as("fixture protocol must be running before the orphan lands").isTrue();
 
             try {
-                harness.dispatch(new SwimHealthEvents.ProtocolReady(swim,
+                harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim,
                                                                      transport,
                                                                      GossipEncryptor.none()));
 
@@ -197,15 +197,81 @@ class SwimHealthFsmTest {
         @Test
         void startRequested_inStarting_isIgnored() {
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
 
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(2L));
 
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
             // Two dispatches: first transitioned Stopped→Starting, second was ignored.
             assertThat(harness.transitions()).hasSize(1);
             assertThat(harness.ignored()).hasSize(1);
+        }
+    }
+
+    @Nested
+    class StaleStart {
+        /// A start's protocol that turns up while another start's protocol runs belongs to nobody. Ignored, it would leak its
+        /// tick and its transport; it is closed, and the running one is left alone.
+        @Test
+        void protocolReady_inRunning_stopsTheOrphanAndLeavesTheRunningOneAlone() {
+            buildHarness(true);
+            var running = swimWithSeeds();
+            var runningTransport = new StubTransport();
+            var orphan = swimWithSeeds();
+            var orphanTransport = new StubTransport();
+
+            assertThat(running.start().isSuccess()).as("control: the running protocol is started").isTrue();
+            assertThat(orphan.start().isSuccess()).as("control: the orphan is started").isTrue();
+
+            try {
+                harness.dispatch(new SwimHealthEvents.StartRequested(2L));
+                harness.dispatch(new SwimHealthEvents.ProtocolReady(2L, running, runningTransport, GossipEncryptor.none()));
+                harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, orphan, orphanTransport, GossipEncryptor.none()));
+
+                assertThat(harness.state()).isInstanceOfSatisfying(SwimHealthState.Running.class,
+                                                                   state -> assertThat(state.swim()).isSameAs(running));
+                assertThat(orphanTransport.stopped()).as("the orphan's transport is closed").isTrue();
+                assertThat(orphan.stop()).as("the orphan's protocol is already stopped")
+                                         .isEqualTo(SwimError.General.PROTOCOL_NOT_RUNNING.result());
+                assertThat(runningTransport.stopped()).as("the running transport is untouched").isFalse();
+                assertThat(running.stop().isSuccess()).as("the running protocol was still running").isTrue();
+            } finally {
+                orphan.stop();
+                running.stop();
+            }
+        }
+
+        @Test
+        void protocolReady_ofAnotherStart_inStarting_isClosedAndNotAdopted() {
+            buildHarness(true);
+            var orphanTransport = new StubTransport();
+            var ownTransport = new StubTransport();
+
+            harness.dispatch(new SwimHealthEvents.StartRequested(2L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(), orphanTransport, GossipEncryptor.none()));
+
+            assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
+            assertThat(orphanTransport.stopped()).as("the orphan's transport is closed").isTrue();
+
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(2L, swimWithSeeds(), ownTransport, GossipEncryptor.none()));
+
+            assertThat(harness.state()).as("the start's own protocol is adopted").isInstanceOf(SwimHealthState.Running.class);
+            assertThat(ownTransport.stopped()).isFalse();
+        }
+
+        @Test
+        void startFailed_ofAnotherStart_inStarting_isIgnored() {
+            buildHarness(true);
+
+            harness.dispatch(new SwimHealthEvents.StartRequested(2L));
+            harness.dispatch(new SwimHealthEvents.StartFailed(1L));
+
+            assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
+
+            harness.dispatch(new SwimHealthEvents.StartFailed(2L));
+
+            assertThat(harness.state()).as("the start's own failure ends it").isInstanceOf(SwimHealthState.Stopped.class);
         }
     }
 
@@ -220,7 +286,7 @@ class SwimHealthFsmTest {
             buildHarness(true);
 
             harness.dispatch(new SwimHealthEvents.StopRequested());
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
 
             assertThat(harness.state())
                 .as("a stop that beat the first start must not be undone by that start")
@@ -236,8 +302,8 @@ class SwimHealthFsmTest {
             var transport = new StubTransport();
 
             harness.dispatch(new SwimHealthEvents.StopRequested());
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(), transport, GossipEncryptor.none()));
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(), transport, GossipEncryptor.none()));
 
             assertThat(harness.state()).isNotInstanceOf(SwimHealthState.Running.class);
             assertThat(transport.stopped()).as("the late transport must be closed").isTrue();
@@ -249,12 +315,12 @@ class SwimHealthFsmTest {
         @Test
         void startRequested_afterTwoStops_isRefused() {
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(), new StubTransport(), GossipEncryptor.none()));
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(), new StubTransport(), GossipEncryptor.none()));
             harness.dispatch(new SwimHealthEvents.StopRequested());
             harness.dispatch(new SwimHealthEvents.StopRequested());
 
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
 
             assertThat(harness.state()).isNotInstanceOf(SwimHealthState.Starting.class)
                                        .isNotInstanceOf(SwimHealthState.Running.class);
@@ -267,8 +333,8 @@ class SwimHealthFsmTest {
             buildHarness(true);
             harness.dispatch(new SwimHealthEvents.StopRequested());
 
-            harness.dispatch(new SwimHealthEvents.StartFailed());
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartFailed(1L));
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
 
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Stopped.class);
             assertThat(harness.ignored().stream().map(e -> e.event()))
@@ -279,11 +345,11 @@ class SwimHealthFsmTest {
         @Test
         void startRequested_afterStopOfRunningDetector_restarts() {
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(), new StubTransport(), GossipEncryptor.none()));
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(), new StubTransport(), GossipEncryptor.none()));
             harness.dispatch(new SwimHealthEvents.StopRequested());
 
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
 
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
         }
@@ -294,8 +360,8 @@ class SwimHealthFsmTest {
         @Test
         void peerJoined_inRunning_recordsHandledNotIgnored() {
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
@@ -315,8 +381,8 @@ class SwimHealthFsmTest {
         @Test
         void peerSuspectAndReportHint_inRunning_recordedAsHandled() {
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
 
@@ -340,8 +406,8 @@ class SwimHealthFsmTest {
             // still drives the leader-side aggregation path (`bufferHealthObservation`)
             // so re-election can complete.
             buildHarness(false); // follower
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             harness.dispatch(new SwimHealthEvents.LeaderChanged(Option.some(PEER_A)));
@@ -359,8 +425,8 @@ class SwimHealthFsmTest {
         @Test
         void follower_running_peerFaultyIsNotCurrentLeader_doesNotRouteDisconnect() {
             buildHarness(false); // follower
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             harness.dispatch(new SwimHealthEvents.LeaderChanged(Option.some(PEER_B)));
@@ -375,8 +441,8 @@ class SwimHealthFsmTest {
         @Test
         void leaderChanged_updatesRunningStateCurrentLeader() {
             buildHarness(false);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(((SwimHealthState.Running) harness.state()).currentLeader())
@@ -398,8 +464,8 @@ class SwimHealthFsmTest {
         @Test
         void peerJoined_inRunning_writesNoHealthyObservation() {
             buildHarness(false);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
@@ -418,7 +484,7 @@ class SwimHealthFsmTest {
             // Stopped: bare join, no observation.
             harness.dispatch(new SwimHealthEvents.PeerJoined(faulty(PEER_A)));
             // Starting: bare join, no observation.
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
             harness.dispatch(new SwimHealthEvents.PeerJoined(faulty(PEER_B)));
 
             assertThat(hintsFor(PEER_A))
@@ -437,9 +503,9 @@ class SwimHealthFsmTest {
             // HEALTHY observation, clearing any stale SUSPECTED/FAULTY entry the leader's
             // SwimHintsRegistry still holds (leader-side hint hygiene, not promotion).
             buildHarness(false);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
             var swim = swimWithSeeds(PEER_A);
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swim,
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim,
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
@@ -462,9 +528,9 @@ class SwimHealthFsmTest {
             // observation that clears the stale SUSPECTED entry — otherwise the generation
             // projector stays DEGRADED until the hint's TTL expires.
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
             var swim = swimWithSeeds(PEER_A);
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swim,
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim,
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
@@ -488,10 +554,10 @@ class SwimHealthFsmTest {
             // A FAULTY peer rejoining by gossip must NOT be auto-healed: no HEALTHY observation,
             // and the prior FAULTY evidence is preserved (the last observation for the peer is FAULTY).
             buildHarness(false);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
             // Seed 2 peers so a single PeerFaulty does NOT trip the local-disconnect majority
             // guard (threshold is > totalMembers/2): it routes a real FAULTY observation instead.
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(PEER_A, PEER_B),
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(PEER_A, PEER_B),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
@@ -524,8 +590,8 @@ class SwimHealthFsmTest {
             // genuine death verdict and records the FAULTY observation. A second-hand
             // (firstHand=false) PeerFaulty therefore still records FAULTY here.
             buildHarness(false);
-            harness.dispatch(new SwimHealthEvents.StartRequested());
-            harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(PEER_A, PEER_B),
+            harness.dispatch(new SwimHealthEvents.StartRequested(1L));
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(1L, swimWithSeeds(PEER_A, PEER_B),
                                                                  new StubTransport(),
                                                                  GossipEncryptor.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
@@ -577,7 +643,7 @@ class SwimHealthFsmTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             return Promise.unitPromise();
         }
 

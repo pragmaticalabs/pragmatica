@@ -94,7 +94,7 @@ class SelfAddressResolverTest {
         }
 
         @Test
-        void resolve_sendsWhoAmIToSeedSwimPort() {
+        void resolve_sendsWhoAmIToSeedClusterPort() {
             var transport = new EchoingTransport(new InetSocketAddress("198.51.100.42", 40000));
 
             resolverWith((s, d, e) -> Result.success(transport)).resolve(SELF,
@@ -104,8 +104,8 @@ class SelfAddressResolverTest {
                                                                          () -> FALLBACK_HOST);
 
             var sent = transport.lastTarget.get();
-            assertEquals(8090 + SelfAddressResolver.SWIM_PORT_OFFSET, sent.getPort(),
-                         "WhoAmI must target the seed's SWIM port (clusterPort + offset)");
+            assertEquals(8090, sent.getPort(),
+                         "WhoAmI must target the seed's cluster port, which SWIM shares (#3899)");
             assertEquals("10.0.0.1", sent.getHostString());
         }
 
@@ -195,7 +195,7 @@ class SelfAddressResolverTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler messageHandler) {
+        public Promise<Unit> start(SwimMessageHandler messageHandler) {
             handler.set(messageHandler);
             return Promise.unitPromise();
         }
@@ -215,7 +215,7 @@ class SelfAddressResolverTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             return Promise.unitPromise();
         }
 
@@ -233,7 +233,7 @@ class SelfAddressResolverTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             return Causes.cause("bind refused").promise();
         }
 

@@ -236,7 +236,7 @@ public final class EmberCluster {
 
     private final int targetClusterSize;
     private int additionalNodeSlots;
-    /// Port distance between consecutive slots; 1 unless a measurement run needs more than 100 slots (see [#withPortStride]).
+    /// Port distance between consecutive slots; 1 unless a measurement run sets it (see [#withPortStride]).
     private int portStride = 1;
     private final Option<ConfigurationProvider> configProvider;
     private final ObservabilityConfig observability;
@@ -1001,8 +1001,8 @@ public final class EmberCluster {
                                                   .currentRouteTable());
     }
 
-    /// Measurement-only: with more than 100 slots a node's SWIM UDP port (its cluster port + 100) lands on another slot's QUIC port.
-    /// A stride of 3 keeps every QUIC port at an offset divisible by 3 and every SWIM port at one that leaves remainder 1, so they never meet.
+    /// Measurement-only: the distance between consecutive slots' ports. Runs of more than 100 slots needed a stride while SWIM had its own
+    /// port at the cluster port + 100; SWIM shares the cluster port since #3899, so no slot count needs one for SWIM.
     /// Configure before starting nodes.
     public Result<Unit> withPortStride(int stride) {
         if (stride < 1 || !nodes.isEmpty() || !heldBackNodes.isEmpty()) {

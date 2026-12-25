@@ -164,7 +164,7 @@ class SwimUndecodableStateTest {
     static class SilentTransport implements SwimTransport {
         private final AtomicReference<SwimMessageHandler> handler = new AtomicReference<>();
 
-        @Override public Promise<Unit> start(int port, SwimMessageHandler messageHandler) {
+        @Override public Promise<Unit> start(SwimMessageHandler messageHandler) {
             handler.set(messageHandler);
             return Promise.success(Unit.unit());
         }

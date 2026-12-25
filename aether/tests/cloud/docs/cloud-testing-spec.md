@@ -151,7 +151,6 @@ zone-1 = "fsn1-dc14"
 cluster = 6000
 management = 8080
 app-http = 8070
-swim = 6100
 
 [deployment.tls]
 auto_generate = true
@@ -167,7 +166,7 @@ cert_ttl = "720h"
 | `deployment.runtime.type` | `RuntimeType` | `container` | Triggers Docker install in cloud-init |
 | `deployment.runtime.image` | `Option<String>` | `ghcr.io/...` | If absent, defaults to `ghcr.io/pragmaticalabs/aether-node:<version>` |
 | `deployment.zones.zone-1` | `Map<String,String>` | `fsn1-dc14` (an EXAMPLE — the region decides where your data resides) | `firstZoneLocation()` extracts `fsn1` as the location |
-| `deployment.ports.*` | `PortMapping` | See above | Default SWIM port = cluster + 100 if not specified |
+| `deployment.ports.*` | `PortMapping` | See above | SWIM shares the cluster UDP port (#3899); `swim` is refused |
 | `deployment.tls.auto_generate` | `boolean` | `true` | Self-signed certs sufficient for testing |
 | `deployment.tls.cluster_secret` | `Option<String>` | (auto-generated) | If absent, `resolveClusterSecret()` generates a random 32-byte Base64 secret |
 | `cluster.name` | `String` | `cloud-test` | Used as label `aether-cluster=cloud-test` on VMs |

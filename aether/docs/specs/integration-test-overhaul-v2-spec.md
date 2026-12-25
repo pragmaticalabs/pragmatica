@@ -122,7 +122,6 @@ count = 5
 cluster = 6000
 management = 8080
 app_http = 8070
-swim = 6100
 
 [operations.auto_heal]
 enabled = true
@@ -187,7 +186,6 @@ instance_type = "cx23"
 cluster = 6000
 management = 8080
 app_http = 8070
-swim = 6100
 
 [operations.tls]
 auto_generate = true

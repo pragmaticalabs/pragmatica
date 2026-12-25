@@ -245,8 +245,7 @@ class EmberPortAllocatorTest {
 
         assertThat(claim.block().ports().boxed()).contains(lastSlotQuic,
                                                            claim.block().mgmtBase() + poolSize * 3 - 1,
-                                                           claim.block().appBase() + poolSize * 3 - 1,
-                                                           claim.block().swimBase() + poolSize * 3 - 1);
+                                                           claim.block().appBase() + poolSize * 3 - 1);
     }
 
     @Test

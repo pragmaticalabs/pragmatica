@@ -16,8 +16,8 @@ modify it to make it your own, and deploy it to a local Forge.
 | Aether (Forge) | same release as the JBCT CLI | `aether-forge --help` |
 
 > **Network requirements:** Aether uses QUIC (UDP) for inter-node cluster communication.
-> When running a multi-node cluster, ensure UDP ports 8090 (cluster transport) and 8190
-> (SWIM failure detection) are open between nodes. For local development with Forge,
+> When running a multi-node cluster, ensure UDP port 8090 (cluster transport and SWIM
+> failure detection share it) is open between nodes. For local development with Forge,
 > no special configuration is needed. See
 > [Networking Requirements](../operators/networking.md) for details.
 

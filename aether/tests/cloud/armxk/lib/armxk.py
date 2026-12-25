@@ -111,8 +111,8 @@ class Run:
     def allocate(self, node_id, role, host):
         slot = self.state["slot"]
         self.state["slot"] = slot + 1
-        # SWIM listens on the cluster port + 100 (measured: core on 26000 also binds UDP 26100), so cluster ports take the first hundred
-        # of every 200-block and their SWIM ports the second; TCP ports (management, app HTTP, agent) take their own band. Everything stays
+        # SWIM shares the cluster UDP port since #3899 (it used to bind cluster port + 100), so the second hundred of every 200-block is
+        # now spare spacing, kept so the port layout of existing runs does not move; TCP ports (management, app HTTP, agent) take their own band. Everything stays
         # below 32768, the Linux ephemeral floor, so another process's ephemeral socket cannot hold a node's port.
         base = self.cfg["portBase"]
         cport = base + 200 * (slot // 100) + slot % 100

@@ -15,7 +15,7 @@ import org.pragmatica.lang.Option;
 ///
 /// Ports are read from [PortMapping#defaultPortMapping] rather than re-spelled here. Re-spelling is
 /// exactly how they drifted: these constants said cluster=7100 / swim=7200 while the documented
-/// defaults (and `PortMapping`) say 8090 / 8190. Wizard-generated configs stayed self-consistent —
+/// defaults (and `PortMapping`) said 8090 / 8190. Wizard-generated configs stayed self-consistent —
 /// `ClusterConfigGenerator` wrote `[operations.ports]` from these same constants — so nothing broke;
 /// the defect was that the wizard disagreed with every other spelling of the same value.
 ///
@@ -40,7 +40,7 @@ public sealed interface FirewallPresets {
 
     /// Public app traffic, cluster mesh reachable, control plane scoped to the operator.
     ///
-    /// Cluster and SWIM stay at `0.0.0.0/0`: with the manual networking model the
+    /// The cluster UDP port (QUIC and SWIM, #3899) stays at `0.0.0.0/0`: with the manual networking model the
     /// nodes address each other by PUBLIC IP, so narrowing these to a private CIDR would stop the
     /// cluster forming. They carry authenticated consensus traffic, unlike the management API.
     private static List<FirewallRule> standardRules(PortMapping ports, Option<String> adminCidr) {
@@ -49,8 +49,10 @@ public sealed interface FirewallPresets {
         rules.add(rule(ports.appHttp(), "tcp", ANY_CIDR, "App HTTP"));
         // The cluster transport is QUIC — UDP. A tcp rule here left inbound QUIC dropped by the
         // deny-by-default firewall: 0/5 cores ever formed behind it (live-proven 2026-08-09).
-        rules.add(rule(ports.cluster(), "udp", ANY_CIDR, "Cluster (Rabia consensus over QUIC)"));
-        rules.add(rule(ports.swim(), "udp", ANY_CIDR, "SWIM gossip"));
+        rules.add(rule(ports.cluster(),
+                       "udp",
+                       ANY_CIDR,
+                       "Cluster (Rabia consensus over QUIC; SWIM gossip shares this UDP port)"));
         addAdminScoped(rules, ports, adminCidr);
 
         return List.copyOf(rules);
@@ -62,8 +64,10 @@ public sealed interface FirewallPresets {
         var rules = new ArrayList<FirewallRule>();
 
         rules.add(rule(ports.appHttp(), "tcp", internalCidr, "App HTTP (internal)"));
-        rules.add(rule(ports.cluster(), "udp", internalCidr, "Cluster (internal, QUIC)"));
-        rules.add(rule(ports.swim(), "udp", internalCidr, "SWIM gossip (internal)"));
+        rules.add(rule(ports.cluster(),
+                       "udp",
+                       internalCidr,
+                       "Cluster (internal, QUIC; SWIM gossip shares this UDP port)"));
         addAdminScoped(rules, ports, adminCidr);
 
         return List.copyOf(rules);

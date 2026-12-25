@@ -170,11 +170,11 @@ class QuicWritabilityEventWiringTest {
         assertDelivers(laneOf(accepting, dialerAt, StreamType.CONSENSUS), eventsAtAcceptor, "network's server lane");
     }
 
-    /// #3313 E6: a certificate rotation rebuilds the server and the client (`rebuildAndStart`); both rebuilt ends get the
-    /// network's closer too. The rotated node then accepts one link (rebuilt server) and dials another (rebuilt client);
+    /// #3313 E6: a certificate rotation replaces the server's QUIC codec and the client's TLS context; the links made after it
+    /// get the network's closer too. The rotated node then accepts one link (new codec) and dials another (new context);
     /// the event on the lane stream of each reaches the rotated node's closer.
     @Test
-    void network_handsItsCloserToTheServerAndTheClientItRebuildsOnCertificateRotation() {
+    void network_handsItsCloserToTheLinksMadeAfterACertificateRotation() {
         var dialerAt = new NodeId("aaa-rotate");
         var rotatedAt = new NodeId("mmm-rotate");
         var acceptorAt = new NodeId("zzz-rotate");
@@ -199,8 +199,8 @@ class QuicWritabilityEventWiringTest {
                   AWAIT,
                   "the rotated node CONNECTED to the node it accepted and to the node it dialed");
 
-        assertDelivers(laneOf(rotated, dialerAt, StreamType.CONSENSUS), eventsAtRotated, "rebuilt server's lane");
-        assertDelivers(laneOf(rotated, acceptorAt, StreamType.CONSENSUS), eventsAtRotated, "rebuilt client's lane");
+        assertDelivers(laneOf(rotated, dialerAt, StreamType.CONSENSUS), eventsAtRotated, "rotated server's lane");
+        assertDelivers(laneOf(rotated, acceptorAt, StreamType.CONSENSUS), eventsAtRotated, "rotated client's lane");
     }
 
     /// The lane stream of the peer's active connection. The dialer's end has every lane when the connect completes, but the

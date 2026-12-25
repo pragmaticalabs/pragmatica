@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -44,10 +43,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
-/// #2016 / #2731: the cluster-port helper issues from a window outside the ephemeral range under cross-JVM locks, probes the protocols a node binds (UDP cluster, TCP cluster, UDP SWIM),
+/// #2016 / #2731: the cluster-port helper issues from a window outside the ephemeral range under cross-JVM locks, probes the protocols a node binds (UDP cluster, which SWIM shares since #3899, and TCP cluster),
 /// and no node test goes back to reserving its cluster port over TCP alone.
 class ClusterTestPortsTest {
-    private static final int SWIM = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     /// TCP-only: the port is for an HTTP/1 management server and nothing UDP ever binds it.
     /// Reservation forms caught: `ServerSocket(0`, `ServerSocket(0, backlog, addr)`, `ServerSocketChannel.open()` with no argument or with an INET/INET6 family (a UNIX-family channel binds a filesystem path and reserves no port), and an
     /// explicit `bind(new InetSocketAddress(..., 0))`. A bare `new InetSocketAddress(.., 0)` is NOT matched: it is also
@@ -72,12 +70,11 @@ class ClusterTestPortsTest {
     }
 
     @Test
-    void issuedPort_hasFreeClusterUdpTcpAndSwimUdp() {
+    void issuedPort_hasFreeClusterUdpAndTcp() {
         var port = ClusterTestPorts.freeClusterPort();
 
         assertThat(ClusterTestPorts.udpFree(port)).as("cluster UDP " + port).isTrue();
         assertThat(ClusterTestPorts.tcpFree(port)).as("cluster TCP " + port).isTrue();
-        assertThat(ClusterTestPorts.udpFree(port + SWIM)).as("SWIM UDP " + (port + SWIM)).isTrue();
     }
 
     @Test
@@ -115,10 +112,8 @@ class ClusterTestPortsTest {
         for (int i = 0; i < 50; i++) {
             var port = ClusterTestPorts.freeClusterPort();
 
-            assertThat(window.contains(port) && window.contains(port + SWIM)).as("cluster " + port + " and SWIM in " + window)
-                                                                                .isTrue();
+            assertThat(window.contains(port)).as("cluster " + port + " in " + window).isTrue();
             assertThat(port >= ephemeral.first() && port <= ephemeral.last()).as("cluster " + port + " ephemeral").isFalse();
-            assertThat(port + SWIM >= ephemeral.first() && port + SWIM <= ephemeral.last()).as("SWIM ephemeral").isFalse();
         }
     }
 
@@ -142,7 +137,7 @@ class ClusterTestPortsTest {
     /// socket closes, the SAME candidate is accepted, so the refusal came from the occupation and nothing else.
     @Test
     void freeClusterPort_skipsACandidateWhoseClusterUdpIsHeld_andAcceptsItOnceReleased() throws IOException {
-        var taken = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
 
         try (var held = new DatagramSocket(new InetSocketAddress(taken))) {
             var skips = new ArrayList<ClusterTestPorts.Skip>();
@@ -162,7 +157,7 @@ class ClusterTestPortsTest {
     /// the window deterministically: the control must hold, and the allocator must have skipped the port because a probe read it busy.
     @Test
     void releasedPortControl_holdsWhenAThirdPartyTakesThePortInTheWindow() throws IOException {
-        var taken = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
 
         try (var contender = new DatagramSocket(new InetSocketAddress(taken))) {
             var skips = new ArrayList<ClusterTestPorts.Skip>();
@@ -178,10 +173,10 @@ class ClusterTestPortsTest {
     /// any other cause (window, lock) is not "a probe read it busy" and does not excuse the refusal; the failure names the cause.
     @Test
     void releasedPortControl_failsWhenAFreePortWasRefused() {
-        var taken = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
         var refusedForLock = List.of(ClusterTestPorts.Skip.skip(taken, ClusterTestPorts.SkipCause.LockRefused.lockRefused()));
         var refusedForWindow = List.of(ClusterTestPorts.Skip.skip(taken, ClusterTestPorts.SkipCause.OutsideWindow.outsideWindow()));
-        var refusedForBusyProbe = List.of(ClusterTestPorts.Skip.skip(taken, busyProbe(new ClusterTestPorts.Busy(taken + SWIM, ClusterTestPorts.Protocol.UDP))));
+        var refusedForBusyProbe = List.of(ClusterTestPorts.Skip.skip(taken, busyProbe(new ClusterTestPorts.Busy(taken, ClusterTestPorts.Protocol.UDP))));
 
         assertThatThrownBy(() -> assertAcceptedUnlessProbedBusy(taken + 1, taken, refusedForLock, "refused"))
             .isInstanceOf(AssertionError.class)
@@ -222,43 +217,26 @@ class ClusterTestPortsTest {
     }
 
     /// #3471: a third party that holds more of the candidate than the probe the test holds must not hide it: the skip records every busy
-    /// probe (cluster UDP, cluster TCP, SWIM UDP), so "the held protocol is in the record" holds whatever else is taken.
+    /// probe (cluster UDP, cluster TCP), so "the held protocol is in the record" holds whatever else is taken.
     @Test
     void freeClusterPort_recordsEveryBusyProbeOfASkippedCandidate() throws IOException {
-        var taken = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
 
         try (var udp = new DatagramSocket(new InetSocketAddress(taken));
-             var tcp = new ServerSocket();
-             var swim = new DatagramSocket(new InetSocketAddress(taken + SWIM))) {
+             var tcp = new ServerSocket()) {
             tcp.bind(new InetSocketAddress(taken));
             var skips = new ArrayList<ClusterTestPorts.Skip>();
 
             assertThat(ClusterTestPorts.freeClusterPort(offering(taken), skips)).isNotEqualTo(taken);
             assertSkippedBusy(skips, "cluster UDP", taken, taken, ClusterTestPorts.Protocol.UDP);
             assertSkippedBusy(skips, "cluster TCP", taken, taken, ClusterTestPorts.Protocol.TCP);
-            assertSkippedBusy(skips, "SWIM UDP", taken, taken + SWIM, ClusterTestPorts.Protocol.UDP);
         }
-    }
-
-    @Test
-    void freeClusterPort_skipsACandidateWhoseSwimUdpIsHeld_andAcceptsItOnceReleased() throws IOException {
-        var taken = occupiableClusterCandidate(true);
-
-        try (var held = new DatagramSocket(new InetSocketAddress(taken + SWIM))) {
-            var skips = new ArrayList<ClusterTestPorts.Skip>();
-
-            assertThat(ClusterTestPorts.freeClusterPort(offering(taken), skips)).as("SWIM UDP held").isNotEqualTo(taken);
-            assertSkippedBusy(skips, "the skip names the SWIM probe", taken, taken + SWIM, ClusterTestPorts.Protocol.UDP);
-        }
-        var skips = new ArrayList<ClusterTestPorts.Skip>();
-
-        assertAcceptedUnlessProbedBusy(ClusterTestPorts.freeClusterPort(offering(taken), skips), taken, skips, "control: SWIM released");
     }
 
     /// The both-protocol helper must skip a candidate whose TCP side is taken, and one whose UDP side is taken.
     @Test
     void freeTcpAndUdpPort_skipsACandidateWithTcpTaken() throws IOException {
-        var taken = occupiableClusterCandidate(false);
+        var taken = occupiableClusterCandidate();
 
         try (var held = new ServerSocket()) {
             held.bind(new InetSocketAddress(taken));
@@ -274,7 +252,7 @@ class ClusterTestPortsTest {
 
     @Test
     void freeTcpAndUdpPort_skipsACandidateWithUdpTaken() throws IOException {
-        var taken = occupiableClusterCandidate(false);
+        var taken = occupiableClusterCandidate();
 
         try (var held = new DatagramSocket(new InetSocketAddress(taken))) {
             var skips = new ArrayList<ClusterTestPorts.Skip>();
@@ -313,8 +291,6 @@ class ClusterTestPortsTest {
 
             assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> victim)).as("child's port " + victim + " offered to the parent")
                                                                                    .isInstanceOf(IllegalStateException.class);
-            assertThatThrownBy(() -> ClusterTestPorts.freeTcpAndUdpPort(() -> victim + SWIM)).as("child's SWIM port offered")
-                                                                                          .isInstanceOf(IllegalStateException.class);
             child.kill();
             assertThat(ClusterTestPorts.freeClusterPort(() -> victim)).as("after the child died").isEqualTo(victim);
         } finally {
@@ -331,7 +307,7 @@ class ClusterTestPortsTest {
 
         try {
             var victim = child.ports().getFirst();
-            var mine = occupiableClusterCandidate(false);
+            var mine = occupiableClusterCandidate();
 
             assertThat(ClusterTestPorts.reserve(victim)).as("child's port " + victim + " is locked by another JVM").isFalse();
             // Opening and closing the lock file here drops this JVM's OS lock on it (POSIX), so `mine` is not used after the check.
@@ -371,16 +347,16 @@ class ClusterTestPortsTest {
     void windowSkips_recordOutsideWindow_andTakeNoLock() {
         var window = ClusterTestPorts.WINDOW;
         var below = window.first() - 1;
-        var swimOutside = window.last() - SWIM + 1;
+        var aboveWindow = window.last() + 1;
         var tcpUdpOutside = window.last() + 1;
         var clusterSkips = new ArrayList<ClusterTestPorts.Skip>();
         var tcpUdpSkips = new ArrayList<ClusterTestPorts.Skip>();
 
-        ClusterTestPorts.freeClusterPort(offeringAll(below, swimOutside), clusterSkips);
+        ClusterTestPorts.freeClusterPort(offeringAll(below, aboveWindow), clusterSkips);
         ClusterTestPorts.freeTcpAndUdpPort(offeringAll(tcpUdpOutside), tcpUdpSkips);
 
         assertSingleSkip(clusterSkips, below, ClusterTestPorts.SkipCause.OutsideWindow.class);
-        assertSingleSkip(clusterSkips, swimOutside, ClusterTestPorts.SkipCause.OutsideWindow.class);
+        assertSingleSkip(clusterSkips, aboveWindow, ClusterTestPorts.SkipCause.OutsideWindow.class);
         assertSingleSkip(tcpUdpSkips, tcpUdpOutside, ClusterTestPorts.SkipCause.OutsideWindow.class);
         assertThat(List.of(below, tcpUdpOutside)).as("nothing locked for a candidate outside the window")
                                                               .noneMatch(ClusterTestPorts::heldHere);
@@ -390,8 +366,8 @@ class ClusterTestPortsTest {
     /// record copied into every caller's list is caught.
     @Test
     void skipRecord_isPerCall_notSharedAcrossCallers() throws IOException {
-        var taken = occupiableClusterCandidate(true);
-        var free = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
+        var free = occupiableClusterCandidate();
         var first = new ArrayList<ClusterTestPorts.Skip>();
         var second = new ArrayList<ClusterTestPorts.Skip>();
 
@@ -408,7 +384,7 @@ class ClusterTestPortsTest {
     /// port (the allocator citing a busy probe nobody saw) fails here; the released-port controls tolerate any busy probe, so they cannot.
     @Test
     void reservedFreePort_isAccepted_withNoCauseRecorded() {
-        var taken = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
         var skips = new ArrayList<ClusterTestPorts.Skip>();
 
         assertThat(ClusterTestPorts.freeClusterPort(offering(taken), skips)).as("nothing holds " + taken).isEqualTo(taken);
@@ -419,16 +395,16 @@ class ClusterTestPortsTest {
     /// must not release the issued port: it stays held for the JVM's life.
     @Test
     void issuedReservedPort_staysLocked_afterTheReservationIsDropped() {
-        var taken = occupiableClusterCandidate(true);
+        var taken = occupiableClusterCandidate();
         var skips = new ArrayList<ClusterTestPorts.Skip>();
         var got = ClusterTestPorts.freeClusterPort(offering(taken), skips);
 
         assertAcceptedUnlessProbedBusy(got, taken, skips, "control: a reserved free port");
         if (got == taken) {
-            ClusterTestPorts.unreserve(taken, taken + SWIM);
-            assertThat(List.of(ClusterTestPorts.heldHere(taken), ClusterTestPorts.heldHere(taken + SWIM)))
-                .as("the issued port's locks survive unreserve (adoptReserved moved them)")
-                .containsExactly(true, true);
+            ClusterTestPorts.unreserve(taken);
+            assertThat(ClusterTestPorts.heldHere(taken))
+                .as("the issued port's lock survives unreserve (adoptReserved moved it)")
+                .isTrue();
         }
     }
 
@@ -436,7 +412,7 @@ class ClusterTestPortsTest {
     /// bindable; a probe socket that is never closed shows as growing descriptors.
     @Test
     void probes_releaseTheirSocket() throws IOException {
-        var port = occupiableClusterCandidate(true);
+        var port = occupiableClusterCandidate();
         var before = openFds();
 
         for (int i = 0; i < 200; i++) {
@@ -455,33 +431,17 @@ class ClusterTestPortsTest {
     /// `reserve`.
     @Test
     void probeBusySkip_releasesTheLocksItTook_andLeavesNoProbeSocket() throws IOException {
-        assertProbeBusySkipLeavesNoLock(0);
-    }
-
-    /// #3994: the fixture's own fallback may issue a port whose footprint (cluster port, SWIM port) overlaps the candidate's: an issued
-    /// port at `candidate + SWIM` holds the candidate's SWIM lock, one at `candidate - SWIM` holds the candidate's cluster lock. That
-    /// is the allocator working, not a leak, so the fixture must keep its fallback off the candidate's footprint. Forced here by a
-    /// fallback whose first draw is that port. (`candidate - SWIM` cannot be issued here: its SWIM probe reads the candidate's held UDP
-    /// busy, so it is refused and released; the lock-refusal fixture below is where that overlap bites.)
-    @Test
-    void probeBusySkip_isNotMistakenForALeak_whenTheFallbackDrawsTheCandidatesSwimPort() throws IOException {
-        assertProbeBusySkipLeavesNoLock(SWIM);
-    }
-
-    /// The candidate is probed busy; the fallback's first draw is `candidate + firstDrawOffset` (0: the candidate itself, #3819).
-    private void assertProbeBusySkipLeavesNoLock(int firstDrawOffset) throws IOException {
-        var candidate = unlockedFreeCandidate(firstDrawOffset);
+        var candidate = unlockedFreeCandidate();
         var skips = new ArrayList<ClusterTestPorts.Skip>();
 
         try (var held = new DatagramSocket(new InetSocketAddress(candidate))) {
-            ClusterTestPorts.freeClusterPort(offering(drawingFirst(candidate + firstDrawOffset), candidate), skips);
+            ClusterTestPorts.freeClusterPort(offering(drawingFirst(candidate), candidate), skips);
         }
         assertSingleSkip(skips, candidate, ClusterTestPorts.SkipCause.ProbeBusy.class);
-        assertThat(List.of(ClusterTestPorts.heldHere(candidate), ClusterTestPorts.heldHere(candidate + SWIM)))
-            .as("locks left behind by a probe-busy skip").containsExactly(false, false);
+        assertThat(ClusterTestPorts.heldHere(candidate)).as("lock left behind by a probe-busy skip").isFalse();
         assertThat(ClusterTestPorts.isFreeClusterPort(candidate)).as("a probe socket left behind").isTrue();
-        assertThat(ClusterTestPorts.reserve(candidate, candidate + SWIM)).as("the locks can be taken again").isTrue();
-        reservations.add(new int[] {candidate, candidate + SWIM});
+        assertThat(ClusterTestPorts.reserve(candidate)).as("the lock can be taken again").isTrue();
+        reservations.add(new int[] {candidate});
     }
 
     /// #3471, A6 and m12: a candidate whose lock another JVM holds is skipped for the lock, with every probe reading it free; the cause is
@@ -505,45 +465,6 @@ class ClusterTestPortsTest {
         }
     }
 
-    /// #3471, m11: a lock refusal on the SECOND port of a candidate releases the lock already taken on the first. The candidate's SWIM
-    /// port belongs to another JVM, its cluster port to nobody: after the skip the cluster port can be locked again.
-    @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void lockRefusalOnTheSwimPort_releasesTheLockTakenOnTheClusterPort() throws Exception {
-        assertLockRefusalOnTheSwimPortReleasesTheClusterLock(0);
-    }
-
-    /// #3994, sibling of the probe-busy fixture: the fallback's first draw is the port whose SWIM port is the candidate, so an issued
-    /// fallback would hold the candidate's cluster lock legitimately. The fixture keeps its fallback off the candidate's footprint.
-    @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void lockRefusalOnTheSwimPort_isNotMistakenForALeak_whenTheFallbackDrawsAPortWhoseSwimPortIsTheCandidate() throws Exception {
-        assertLockRefusalOnTheSwimPortReleasesTheClusterLock(-SWIM);
-    }
-
-    private void assertLockRefusalOnTheSwimPortReleasesTheClusterLock(int firstDrawOffset) throws Exception {
-        var child = PortHolder.start("new", "20");
-
-        try {
-            var candidate = child.ports().stream()
-                                 .map(port -> port - SWIM)
-                                 .filter(ClusterTestPorts.WINDOW::contains)
-                                 .filter(ClusterTestPortsTest::lockIsFree)
-                                 .filter(port -> firstDrawOffset == 0 || issuable(port + firstDrawOffset))
-                                 .findFirst()
-                                 .orElseThrow();
-            var skips = new ArrayList<ClusterTestPorts.Skip>();
-
-            assertThat(ClusterTestPorts.freeClusterPort(offering(drawingFirst(candidate + firstDrawOffset), candidate), skips)).isNotEqualTo(candidate);
-            assertSingleSkip(skips, candidate, ClusterTestPorts.SkipCause.LockRefused.class);
-            assertThat(ClusterTestPorts.heldHere(candidate)).as("the cluster port's lock left behind by the refusal").isFalse();
-            assertThat(ClusterTestPorts.reserve(candidate)).as("the cluster port can be locked again").isTrue();
-            reservations.add(new int[] {candidate});
-        } finally {
-            child.kill();
-        }
-    }
-
     /// #4377: a lock file this user cannot open is not a held port. Counted as held, it hid the cause: on a host where another
     /// user's files covered most of the window the allocation failed and said only that 200 attempts had been made. Read-only
     /// mode stands in for "owned by another user": both make the write-open fail. The lock directory is the test's own: the
@@ -554,7 +475,6 @@ class ClusterTestPortsTest {
         var skips = new ArrayList<ClusterTestPorts.Skip>();
 
         createUnwritable(lockFile(lockDir, port));
-        createUnwritable(lockFile(lockDir, port + SWIM));
 
         assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(lockDir, () -> port, skips))
             .isInstanceOf(IllegalStateException.class)
@@ -569,7 +489,7 @@ class ClusterTestPortsTest {
     /// one, and the walk starts just past it, so it is reached last, far beyond the 200 attempts of the injected seam.
     @Test
     void allocation_walksTheWholeWindow_andFindsTheOnlyFreePort() {
-        var target = IntStream.generate(() -> unlockedFreeCandidate(0))
+        var target = IntStream.generate(() -> unlockedFreeCandidate())
                               .limit(2_000)
                               .filter(port -> port - 10 >= ClusterTestPorts.WINDOW.first()
                                               && port + 339 <= ClusterTestPorts.WINDOW.last())
@@ -577,8 +497,8 @@ class ClusterTestPortsTest {
                               .orElseThrow();
         var window = new ClusterTestPorts.Window(target - 10, target + 339, ClusterTestPorts.WINDOW.ephemeral());
 
-        IntStream.rangeClosed(window.first(), window.last() - SWIM)
-                 .filter(port -> port != target && port != target + SWIM)
+        IntStream.rangeClosed(window.first(), window.last())
+                 .filter(port -> port != target)
                  .filter(port -> ClusterTestPorts.reserve(port))
                  .forEach(port -> reservations.add(new int[] {port}));
 
@@ -598,13 +518,12 @@ class ClusterTestPortsTest {
 
     @Test
     void busyProbes_areCountedPerProtocol() throws IOException {
-        var port = occupiableClusterCandidate(true);
+        var port = occupiableClusterCandidate();
 
-        try (var udp = new DatagramSocket(port);
-             var swim = new DatagramSocket(port + SWIM)) {
+        try (var udp = new DatagramSocket(port)) {
             assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("probe busy: cluster UDP 200, cluster TCP 0, SWIM UDP 200");
+                .hasMessageContaining("probe busy: cluster UDP 200, cluster TCP 0, outside window 0");
         }
     }
 
@@ -651,17 +570,6 @@ class ClusterTestPortsTest {
         }
     }
 
-    /// The derived port the old helper never looked at: cluster port and TCP free, only the SWIM UDP port taken.
-    @Test
-    void probe_seesHeldSwimUdpAtTheDerivedPort() throws IOException {
-        var clusterPort = ClusterTestPorts.freeClusterPort();
-
-        try (var held = new DatagramSocket(new InetSocketAddress(InetAddress.getLoopbackAddress(), clusterPort + SWIM))) {
-            assertThat(held.getLocalPort()).isEqualTo(clusterPort + SWIM);
-            assertThat(ClusterTestPorts.isFreeClusterPort(clusterPort)).isFalse();
-        }
-    }
-
     /// The tripwire pattern flags every TCP reservation form and no UNIX-family channel (#3101).
     @Test
     void reservesPattern_flagsTcpForms_andNotUnixDomainChannels() {
@@ -693,16 +601,16 @@ class ClusterTestPortsTest {
         }
     }
 
-    /// A window port free right now on cluster UDP, cluster TCP and SWIM UDP and NOT held by this JVM: a test occupies it.
-    /// #2902: the cross-JVM lock on it (and on its SWIM port, when `withSwim`) is taken first and kept through the whole test, so
+    /// A window port free right now on cluster UDP and cluster TCP and NOT held by this JVM: a test occupies it.
+    /// #2902: the cross-JVM lock on it is taken first and kept through the whole test, so
     /// no other allocator can issue it between the probe and the control "released, accepted again" (the allocation attempt adopts
     /// the reservation, see [ClusterTestPorts#reserve]). A port another JVM holds is simply not chosen.
-    private int occupiableClusterCandidate(boolean withSwim) {
+    private int occupiableClusterCandidate() {
         for (int attempt = 0; attempt < 200; attempt++) {
             var port = ClusterTestPorts.windowCandidate();
-            var ports = withSwim ? new int[] {port, port + SWIM} : new int[] {port};
+            var ports = new int[] {port};
 
-            if (ClusterTestPorts.WINDOW.contains(port + SWIM) && ClusterTestPorts.reserve(ports)) {
+            if (ClusterTestPorts.WINDOW.contains(port) && ClusterTestPorts.reserve(ports)) {
                 if (ClusterTestPorts.isFreeClusterPort(port)) {
                     reservations.add(ports);
                     return port;
@@ -732,23 +640,17 @@ class ClusterTestPortsTest {
                      : ClusterTestPorts.windowCandidate();
     }
 
-    /// A window port, with its SWIM port, that no allocator holds right now (checked by taking and dropping the locks) and whose
-    /// sockets are free. NOT kept reserved: a reservation would hide a lock the allocator leaks. With `drawOffset != 0` the port
-    /// `candidate + drawOffset` (and its SWIM port) is also in the window, unlocked and free, so a fallback draw of it IS issued.
-    private static int unlockedFreeCandidate(int drawOffset) {
+    /// A window port that no allocator holds right now (checked by taking and dropping the locks) and whose
+    /// sockets are free. NOT kept reserved: a reservation would hide a lock the allocator leaks.
+    private static int unlockedFreeCandidate() {
         for (int attempt = 0; attempt < 200; attempt++) {
             var port = ClusterTestPorts.windowCandidate();
 
-            if (issuable(port) && (drawOffset == 0 || issuable(port + drawOffset))) {
+            if (ClusterTestPorts.WINDOW.contains(port) && lockIsFree(port) && ClusterTestPorts.isFreeClusterPort(port)) {
                 return port;
             }
         }
         throw new IllegalStateException("no unlocked free window port");
-    }
-
-    private static boolean issuable(int port) {
-        return ClusterTestPorts.WINDOW.contains(port) && ClusterTestPorts.WINDOW.contains(port + SWIM)
-               && lockIsFree(port) && lockIsFree(port + SWIM) && ClusterTestPorts.isFreeClusterPort(port);
     }
 
     private static boolean lockIsFree(int port) {
@@ -782,8 +684,6 @@ class ClusterTestPortsTest {
 
     /// Offers each of `ports` once, in order, then random window ports. #3819: the fallback NEVER draws a port offered explicitly,
     /// so a fixture that offers a subject once never offers it again (a second draw of a held subject recorded a second skip).
-    /// #3994: nor a port whose cluster/SWIM footprint overlaps an offered one (`port +- SWIM`): an issued fallback there would hold
-    /// the subject's own lock legitimately, which the fixtures that assert "no lock left behind" read as a leak.
     private static IntSupplier offeringAll(int... ports) {
         return offeringAll(ClusterTestPorts::windowCandidate, ports);
     }
@@ -795,7 +695,7 @@ class ClusterTestPortsTest {
 
         for (int port : ports) {
             offers.add(port);
-            offered.addAll(List.of(port, port - SWIM, port + SWIM));
+            offered.add(port);
         }
         return () -> offers.isEmpty()
                      ? drawOtherThan(draws, offered)

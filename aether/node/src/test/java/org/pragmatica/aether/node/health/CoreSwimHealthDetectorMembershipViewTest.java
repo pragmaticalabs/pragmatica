@@ -67,10 +67,10 @@ class CoreSwimHealthDetectorMembershipViewTest {
         var ctx = detector.contextForTest();
         var transport = new RecordingTransport();
 
-        ctx.dispatch(new SwimHealthEvents.StartRequested());
+        ctx.dispatch(new SwimHealthEvents.StartRequested(1L));
         swim = SwimTestProtocols.swimProtocol(SwimConfig.DEFAULT, transport, noopListener(), SELF, new InetSocketAddress("127.0.0.1", 9101))
                            .unwrap();
-        ctx.dispatch(new SwimHealthEvents.ProtocolReady(swim, transport, GossipEncryptor.none()));
+        ctx.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim, transport, GossipEncryptor.none()));
         detector.announceJoin(self, "c", 1L, 7L, List.of(SEED));
         swim.onMessage(KNOWN_SWIM,
                        Ack.ack(KNOWN, 0L, List.of(MembershipUpdate.membershipUpdate(KNOWN, MemberState.ALIVE, 1, KNOWN_SWIM))));
@@ -126,7 +126,7 @@ class CoreSwimHealthDetectorMembershipViewTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             return Promise.unitPromise();
         }
 

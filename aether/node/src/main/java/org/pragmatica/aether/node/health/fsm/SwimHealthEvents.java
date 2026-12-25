@@ -15,11 +15,13 @@ import org.pragmatica.swim.SwimTransport;
 
 
 public sealed interface SwimHealthEvents {
-    record StartRequested() implements SwimHealthEvents {}
+    /// `start` identifies the start that issued the event. [ProtocolReady] and [StartFailed] carry the id of the start they settle, so a
+    /// result that outlived its start (a stop and a newer start ran meanwhile) is told apart from the current one.
+    record StartRequested(long start) implements SwimHealthEvents {}
 
-    record ProtocolReady(SwimProtocol swim, SwimTransport transport, GossipEncryptor encryptor) implements SwimHealthEvents {}
+    record ProtocolReady(long start, SwimProtocol swim, SwimTransport transport, GossipEncryptor encryptor) implements SwimHealthEvents {}
 
-    record StartFailed() implements SwimHealthEvents {}
+    record StartFailed(long start) implements SwimHealthEvents {}
 
     record StopRequested() implements SwimHealthEvents {}
 

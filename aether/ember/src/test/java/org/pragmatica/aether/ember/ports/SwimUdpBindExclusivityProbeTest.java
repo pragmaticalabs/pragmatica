@@ -21,28 +21,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
-/// #3021 probe 9: the production SWIM transport binds its UDP port exclusively, so a foreign socket that sets
+/// #3021 probe 9: the production SWIM transport binds its UDP socket exclusively, so a foreign socket that sets
 /// `SO_REUSEADDR` cannot share it (`NettySwimTransport` sets no `SO_REUSEADDR` on its `Bootstrap`, and the JDK default is
-/// off). Must be run on the CI platform: Linux and BSD UDP reuse rules differ. The control proves the instrument can go
+/// off). Since #3899 SWIM's production socket is the QUIC server's, bound by `QuicClusterServer` with the same default; this
+/// probe starts the transport STANDALONE (its own ephemeral socket, the one form that binds) and reads the port back. Must be run on the CI platform: Linux and BSD UDP reuse rules differ. The control proves the instrument can go
 /// red: two sockets that BOTH set `SO_REUSEADDR` share a port, so the bind succeeds.
 ///
-/// The transport is started alone, on a claimed block's SWIM port; the "after a full cluster start" arm of the design
-/// belongs with the extension (step 4).
+/// The transport is started alone; the "after a full cluster start" arm of the design belongs with the extension (step 4).
 class SwimUdpBindExclusivityProbeTest {
     @Test
     @Timeout(60)
-    void swimPort_afterStart_cannotBeSharedByASocketThatSetsReuseAddress() throws Exception {
-        try (var claim = EmberPortAllocator.emberPortAllocator().claim(1).unwrap()) {
-            var port = claim.block().swimBase();
-            var transport = NettySwimTransport.nettySwimTransport(stub(Serializer.class), stub(Deserializer.class)).unwrap();
+    void swimSocket_afterStart_cannotBeSharedByASocketThatSetsReuseAddress() throws Exception {
+        var transport = NettySwimTransport.nettySwimTransport(stub(Serializer.class), stub(Deserializer.class)).unwrap();
 
-            try {
-                assertThat(transport.start(port, (_, _) -> {}).await().isSuccess()).isTrue();
+        try {
+            assertThat(transport.start((_, _) -> {}).await().isSuccess()).isTrue();
 
-                assertThatThrownBy(() -> bindWithReuse(port)).isInstanceOf(BindException.class);
-            } finally {
-                transport.stop().await();
-            }
+            var port = transport.boundPort().or(0);
+
+            assertThat(port).as("the standalone transport bound an ephemeral port").isPositive();
+            assertThatThrownBy(() -> bindWithReuse(port)).isInstanceOf(BindException.class);
+        } finally {
+            transport.stop().await();
         }
     }
 
@@ -51,7 +51,7 @@ class SwimUdpBindExclusivityProbeTest {
     void control_twoSocketsThatBothSetReuseAddress_shareTheUdpPort() throws Exception {
         try (var claim = EmberPortAllocator.emberPortAllocator().claim(1).unwrap();
              var first = new DatagramSocket(null)) {
-            var port = claim.block().swimBase();
+            var port = claim.block().quicBase();
 
             first.setReuseAddress(true);
             first.bind(new InetSocketAddress(port));

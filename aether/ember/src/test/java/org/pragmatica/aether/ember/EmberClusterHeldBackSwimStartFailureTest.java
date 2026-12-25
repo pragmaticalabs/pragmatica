@@ -11,7 +11,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.io.TimeSpan;
 
@@ -22,7 +21,7 @@ import org.junit.jupiter.api.Timeout;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #1308 (rev1343 MEDIUM-2) — a held-back node whose SWIM port is taken when `startHeldBackNodes()`
+/// #1308 (rev1343 MEDIUM-2) — a held-back node whose shared cluster UDP port (QUIC and SWIM, #3899) is taken when `startHeldBackNodes()`
 /// releases it must be STOPPED, and the release must FAIL with the bind failure.
 ///
 /// The held-back path registers a node in the running set only once its `start()` succeeds, so the
@@ -64,8 +63,8 @@ class EmberClusterHeldBackSwimStartFailureTest {
 
     @Test
     @Timeout(300)
-    void startHeldBackNodes_stopsTheNodeAndFailsWithTheBindFailure_whenItsSwimPortIsTaken() throws IOException {
-        try (var held = formedHoldingTheHeldBackSwimPort()) {
+    void startHeldBackNodes_stopsTheNodeAndFailsWithTheBindFailure_whenItsSharedClusterPortIsTaken() throws IOException {
+        try (var held = formedHoldingTheHeldBackClusterPort()) {
             var startedAt = System.nanoTime();
             var outcome = cluster.startHeldBackNodes().await(RELEASE_BOUND).fold(Cause::message, _ -> "started");
             var elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
@@ -90,19 +89,18 @@ class EmberClusterHeldBackSwimStartFailureTest {
             .hasSize(2);
     }
 
-    /// The 2-of-3 formation is the fixture and the test binds the held-back node's SWIM port itself; both race the
+    /// The 2-of-3 formation is the fixture and the test binds the held-back node's cluster UDP port (shared with SWIM, #3899) itself; both race the
     /// probe, so a collision before formation retries on a fresh block. The release of the held-back node, after this,
     /// is NOT retried: its bind failure is the behaviour under test. The port is held from before formation, which is
     /// equivalent: the held-back node binds nothing until `startHeldBackNodes()`.
-    private EmberTestPorts.Held formedHoldingTheHeldBackSwimPort() {
+    private EmberTestPorts.Held formedHoldingTheHeldBackClusterPort() {
         var attempted = new HashSet<Integer>();
         var failure = "";
 
         for (int attempt = 1; attempt <= EmberTestPorts.START_ATTEMPTS; attempt++) {
             var held = EmberTestPorts.hold(PORTS,
                                            attempted,
-                                           List.of(EmberTestPorts.Hold.udp(HELD_BACK_SLOT
-                                                                           + CoreSwimHealthDetector.SWIM_PORT_OFFSET)));
+                                           List.of(EmberTestPorts.Hold.udp(HELD_BACK_SLOT)));
 
             basePort = held.base();
             baseMgmtPort = basePort + PORTS.mgmtOffset();

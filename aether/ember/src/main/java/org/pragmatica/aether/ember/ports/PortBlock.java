@@ -6,22 +6,21 @@ package org.pragmatica.aether.ember.ports;
 
 import java.util.stream.IntStream;
 
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 
 
 /// One cluster's port block: `STRIDE` consecutive ports from `base`, every one of them claimed (M9).
 ///
-/// Layout from `base`: QUIC `[0, slots)`, management at `MGMT_OFFSET + slot`, app HTTP at `APP_OFFSET + slot`, SWIM UDP at
-/// `SWIM_OFFSET + slot` (the node's QUIC port plus the production constant). `slots` is the cluster's WHOLE slot pool
+/// Layout from `base`: QUIC `[0, slots)` (SWIM shares each node's QUIC port as UDP, #3899), management at `MGMT_OFFSET + slot`,
+/// app HTTP at `APP_OFFSET + slot`. `slots` is the cluster's WHOLE slot pool
 /// (`poolSize * stride`, `EmberCluster` ports are `base + slot * portStride`), so `addNode` and relaunch bind only claimed
-/// ports. The management and app offsets are a choice of this allocator [guess: the design fixes only the SWIM offset and
-/// the 128 stride].
+/// ports. The management and app offsets are a choice of this allocator [guess: the design fixes only the 128 stride].
 public record PortBlock(int base, int slots) {
-    public static final int SWIM_OFFSET = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     public static final int MAX_SLOTS = 28;
-    public static final int STRIDE = SWIM_OFFSET + MAX_SLOTS;
+    /// Kept at 128 although the SWIM range it once ended with is gone (#3899): a block is the unit other processes' claim files
+    /// and the test-port windows are already laid out in, so shrinking it would change every base they hand out.
+    public static final int STRIDE = 128;
     public static final int MGMT_OFFSET = 32;
     public static final int APP_OFFSET = 64;
 
@@ -48,10 +47,6 @@ public record PortBlock(int base, int slots) {
 
     public int appBase() {
         return base + APP_OFFSET;
-    }
-
-    public int swimBase() {
-        return base + SWIM_OFFSET;
     }
 
     /// Every port of the block, claimed whether a slot uses it or not.

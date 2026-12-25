@@ -261,14 +261,13 @@ class SwimFalseDeadRejoinTest {
                                            8,
                                            timeSpan(200).millis(),
                                            "c",
-                                           0,
                                            timeSpan(0).millis());
         var address = new InetSocketAddress("127.0.0.1", port);
         var transport = new MemoryTransport(address, port);
         var protocol = SwimTestProtocols.swimProtocol(config, transport, new SwimProtocolTest.RecordingListener(), id, address, () -> false)
                                    .unwrap();
 
-        transport.start(port, protocol::onMessage);
+        transport.start(protocol::onMessage);
         protocol.announceJoin(NodeInfo.nodeInfo(id,
                                                 NodeAddress.nodeAddress("127.0.0.1", port).unwrap(),
                                                 Map.of(NodeInfo.LABEL_ROLE, "core")),
@@ -408,7 +407,7 @@ class SwimFalseDeadRejoinTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             net.put(self, handler);
 
             return Promise.success(Unit.unit());
