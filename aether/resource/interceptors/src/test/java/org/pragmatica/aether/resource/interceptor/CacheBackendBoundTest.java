@@ -107,7 +107,11 @@ class CacheBackendBoundTest {
         var backend = new ScriptedBackend();
 
         backend.silentGet = true;
-        assertThat(callOnce(backend, CacheStrategy.CACHE_ASIDE)).isEqualTo("result-k");
+        var call = intercepted(backend, CacheStrategy.CACHE_ASIDE).apply("k");
+        // The documented bound, written out: the constant itself must not move unnoticed.
+        time.never(call::isResolved, timeSpan(4_999).millis());
+        time.until(call::isResolved, timeSpan(1).millis());
+        assertThat(answered(call)).isEqualTo("result-k");
     }
 
     @Test
@@ -178,9 +182,11 @@ class CacheBackendBoundTest {
     }
 
     private static String callOnce(CacheBackend backend, CacheStrategy strategy) {
-        var intercepted = new CacheMethodInterceptor(backend, strategy, IDENTITY).intercept((String request) -> Promise.success("result-" + request));
+        return answered(intercepted(backend, strategy).apply("k"));
+    }
 
-        return answered(intercepted.apply("k"));
+    private static Fn1<Promise<String>, String> intercepted(CacheBackend backend, CacheStrategy strategy) {
+        return new CacheMethodInterceptor(backend, strategy, IDENTITY).intercept((String request) -> Promise.success("result-" + request));
     }
 
     private static String answered(Promise<String> call) {
