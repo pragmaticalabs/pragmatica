@@ -28,11 +28,19 @@ import static org.pragmatica.lang.Option.some;
 /// | When | What |
 /// |---|---|
 /// | every `interval` (5 s) | one sample |
+/// | when a core answers whose join is open ([#coreAnswered]) | one sample, carried by the answer |
 /// | right after a membership input was enqueued ([#afterMembershipInput]) | one sample, so a sample that already lacks a node is appended **behind** that node's removal (review M1) |
 ///
-/// A sample is delivered as `SeamsRefreshed` only when it differs from the one delivered before (W-14: no enqueue without a change, one enqueue
-/// per change), through the interpreter's *drop the older, append the newer* coalescing. A token that a sample sees go from 0 to `t` is
+/// A sample is delivered as `SeamsRefreshed` only when it, or the active incarnation of the FSM ([Sink#activeIncarnation]), differs from the
+/// delivery before (W-14: no enqueue without a change, one enqueue per change), through the interpreter's *drop the older, append the newer*
+/// coalescing. A token that a sample sees go from 0 to `t` is
 /// delivered once as `ProcessKnown(node, t)`; the registry only ever moves that way (`BootTokens`).
+///
+/// **Every activation receives a sample** (#4509), by the first poll that sees it active, so within one `interval` while the cadence runs. The
+/// incarnation is part of what is compared because the view alone does not tell what the FSM holds: a Dormant FSM drops the sample it is handed,
+/// and a `Rebuild` starts from [#sample], which records no delivery. The incarnation is read before the enqueue, so a sample that an activation
+/// overtakes is recorded under the older incarnation and the next poll delivers again. The end of an activation is a change too: it costs one
+/// sample, which the Dormant FSM drops.
 ///
 /// **Atomic sample and enqueue.** [#poll] samples and enqueues under one monitor. The 5 s timer and a membership input's own sample run on
 /// different threads, and a sample taken before a removal but enqueued after the sample that follows it would put a stale view behind the
@@ -86,6 +94,19 @@ public final class SeamPoller {
     public interface Sink {
         boolean seamsRefreshed(Seams seams);
         boolean processKnown(NodeId node, long token);
+        /// Whether the active FSM still waits for the answer of `node`: the join of that core is open.
+        boolean awaitsAnswer(NodeId node);
+        /// The answer of `node` with the sample taken at it; false when the FSM no longer waits for it and took neither.
+        boolean coreAnswered(NodeId node, long token, Seams seams);
+        /// The incarnation of the FSM that is Active now, 0 while none is.
+        long activeIncarnation();
+    }
+
+    /// What was handed to the sink last, and the incarnation that was active just before.
+    private record Delivery(long incarnation, Seams seams) {
+        static Delivery delivery(long incarnation, Seams seams) {
+            return new Delivery(incarnation, seams);
+        }
     }
 
     private final Sources sources;
@@ -93,7 +114,7 @@ public final class SeamPoller {
     private final TimerService clock;
     private final long intervalMs;
     private final Map<NodeId, Long> tokens = new HashMap<>();
-    private Option<Seams> delivered = none();
+    private Option<Delivery> delivered = none();
 
     private Runnable cancellation = () -> {};
 
@@ -160,19 +181,40 @@ public final class SeamPoller {
         poll();
     }
 
-    /// One sample and, if anything changed, its delivery.
+    /// #4509: a core answered this node's ping. The answer joins the core at once, so it carries a sample taken here: the views the join is stepped
+    /// under include what the pong reported (its readiness is recorded before this call). The sample is part of the answer and is not enqueued on its
+    /// own, because the coalescing would let a later sample take its place behind the answer. Nothing is sampled for an answer the FSM does not wait
+    /// for.
     @Contract
-    public synchronized void poll() {
-        var seams = sample();
-
-        deliverProcessKnown();
-        deliverIfChanged(seams);
+    public void coreAnswered(NodeId node, long token) {
+        if (sink.awaitsAnswer(node)) {
+            answerWithSample(node, token);
+        }
     }
 
-    private void deliverIfChanged(Seams seams) {
-        if (!delivered.equals(some(seams))) {
-            delivered = some(seams);
-            sink.seamsRefreshed(seams);
+    /// The sample of an answer the sink took is a delivery like any other, so the next poll compares with it. One it refused is not.
+    @Contract
+    private synchronized void answerWithSample(NodeId node, long token) {
+        var next = Delivery.delivery(sink.activeIncarnation(), sample());
+
+        if (sink.coreAnswered(node, token, next.seams())) {
+            delivered = some(next);
+        }
+    }
+
+    /// One sample and, if it or the active incarnation changed, its delivery.
+    @Contract
+    public synchronized void poll() {
+        var next = Delivery.delivery(sink.activeIncarnation(), sample());
+
+        deliverProcessKnown();
+        deliverIfChanged(next);
+    }
+
+    private void deliverIfChanged(Delivery next) {
+        if (!delivered.equals(some(next))) {
+            delivered = some(next);
+            sink.seamsRefreshed(next.seams());
         }
     }
 

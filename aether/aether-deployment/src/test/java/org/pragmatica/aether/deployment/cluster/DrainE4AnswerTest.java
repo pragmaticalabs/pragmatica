@@ -4,25 +4,20 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
-import java.time.Duration;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.IntStream;
 
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.ControlledTime;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.A;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.ID;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
@@ -34,23 +29,22 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.read;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// E4-2 to E4-8, the answer table driven through caller (iv) (#3413 P13a, lane A): R15 rows 1-7, 6a, 11, 12, 15 (the CTMR hop), 16 to 16f (the read marker, G26 r2, replacing the old row 16), 18, 21, 22.
+/// E4-2 to E4-8, the answer table driven through caller (iv) (#3413 P13a, lane A): R15 rows 1-7, 6a, 11, 12, 15 (the CTMR hop), 16 to 16g (the read marker, G26 r2, replacing the old row 16), 18, 21, 22; rows 16f and 16h are in [DrainE4AnswerRaceTest].
 /// Every row drives the process NOT shown live (L1, L2, L3 all false) unless the row says otherwise, so the refusal cannot mask a mutation.
 ///
 /// E4-pending is read as `derive(t) = some(K)` (facts-i3413-p13a.md section R, ruling R-p13a-1): a started head with a derivable key is read on
 /// every tick the head has no marker (G26 r2: the map head to issue). Rows 4, 5, 22 depend on it; rows 16 to 16f pin its cost.
 class DrainE4AnswerTest {
-    /// The bound on a wait for a read, a tick or a marker removal that does not depend on E4's own timeout.
-    private static final Duration EXPIRY = Duration.ofSeconds(60);
     /// The bound on one by-id read for the rows that wait it out; the other rows keep the shipped one, so their held reads cannot expire under them.
     private static final TimeSpan SHORT_READ_TIMEOUT = timeSpan(3).seconds();
     /// The bound on a wait for the short read timeout to fire: below the shipped one, so that a manager ignoring the supplied bound fails here.
-    private static final Duration TIMEOUT_EXPIRY = Duration.ofSeconds(20);
+    private static final TimeSpan TIMEOUT_EXPIRY = timeSpan(20).seconds();
     /// How long an expected no-op (an old completion) is watched for an effect it must not have.
-    private static final Duration ABSENT = Duration.ofMillis(500);
-    private static final int RACE_REPETITIONS = 200;
-    private static final int CONCURRENT_TICKS = 4;
+    private static final TimeSpan ABSENT = timeSpan(500).millis();
     private static final String DEFAULT_READ = read(SourceName.DEFAULT.value(), ID);
+
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     private DrainE4World world;
 
@@ -243,7 +237,7 @@ class DrainE4AnswerTest {
         var first = world.ctm().e4Issues().get(A);
 
         assertThat(first).as("row 16b: the read is in flight before the bound").isNotNull();
-        await().atMost(TIMEOUT_EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        time.until(() -> world.ctm().e4Issues().isEmpty(), TIMEOUT_EXPIRY);
         world.heldTick();
 
         assertThat(world.reads()).as("row 16b: the timed-out read is replaced by exactly one more").hasSize(2).containsOnly(DEFAULT_READ);
@@ -259,41 +253,9 @@ class DrainE4AnswerTest {
         world.heldTick();
 
         assertThat(world.ctm().e4Issues()).as("row 16g: the read is in flight before the bound").containsOnlyKeys(A);
-        await().atMost(TIMEOUT_EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        time.until(() -> world.ctm().e4Issues().isEmpty(), TIMEOUT_EXPIRY);
 
         assertThat(world.terminatedSubmits()).as("row 16g: the timeout is a failed read, never the NotFound a sighted pair would be granted on").isEmpty();
-    }
-
-    @Test
-    void row16h_concurrentTicksOnOneHead_neverTwoReadsInFlight() throws Exception {
-        world.answerHeld();
-
-        for (var i = 0; i < RACE_REPETITIONS; i++) {
-            await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
-            raceTicks(CONCURRENT_TICKS);
-            world.completeAllHeld(InstanceStatus.RUNNING, false);
-        }
-
-        assertThat(world.maxOutstanding()).as("row 16h: %d rounds of %d simultaneous ticks, one marker put wins, so one read at a time".formatted(RACE_REPETITIONS,
-                                                                                                                                                 CONCURRENT_TICKS))
-                                          .isEqualTo(1);
-    }
-
-    /// The racing ticks are not awaited: with a held read the winner's promise stays open until the read is completed.
-    private void raceTicks(int ticks) throws Exception {
-        var gate = new CountDownLatch(1);
-
-        try (var pool = Executors.newFixedThreadPool(ticks)) {
-            var started = IntStream.range(0, ticks)
-                                   .mapToObj(_ -> pool.submit(() -> startThen(gate, () -> world.ctm().e4Recheck())))
-                                                    .toList();
-
-            gate.countDown();
-
-            for (var tick : started) {
-                tick.get(EXPIRY.toSeconds(), TimeUnit.SECONDS);
-            }
-        }
     }
 
     @Test
@@ -319,7 +281,7 @@ class DrainE4AnswerTest {
 
         world.completeHeld(0, InstanceStatus.TERMINATED, true);
 
-        await().atMost(EXPIRY).during(ABSENT).until(() -> world.ctm().e4Issues().get(A) == second && world.terminatedSubmits().isEmpty());
+        time.never(() -> world.ctm().e4Issues().get(A) != second || !world.terminatedSubmits().isEmpty(), ABSENT);
         world.heldTick();
         assertThat(world.reads()).as("row 16d: the old completion is a no-op: still one in flight, so the next tick issues none").hasSize(2);
     }
@@ -329,7 +291,7 @@ class DrainE4AnswerTest {
         shortenReadTimeout();
         world.answerHeld();
         world.heldTick();
-        await().atMost(TIMEOUT_EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        time.until(() -> world.ctm().e4Issues().isEmpty(), TIMEOUT_EXPIRY);
         world.heldTick();
         var second = world.ctm().e4Issues().get(A);
 
@@ -337,45 +299,9 @@ class DrainE4AnswerTest {
 
         world.completeHeld(0, InstanceStatus.TERMINATED, true);
 
-        await().atMost(EXPIRY).during(ABSENT).until(() -> world.ctm().e4Issues().get(A) == second && world.terminatedSubmits().isEmpty());
+        time.never(() -> world.ctm().e4Issues().get(A) != second || !world.terminatedSubmits().isEmpty(), ABSENT);
         world.heldTick();
         assertThat(world.reads()).as("row 16e: the late answer is dropped: still one in flight, so the next tick issues none").hasSize(2);
-    }
-
-    @Test
-    void row16f_theIssueRacingTheCompletion_neverTwoInFlight() throws Exception {
-        world.answerHeld();
-
-        for (var i = 0; i < RACE_REPETITIONS; i++) {
-            await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
-            world.heldTick();
-            raceCompletionAgainstATick(world.heldReads() - 1);
-            world.completeAllHeld(InstanceStatus.RUNNING, false);
-        }
-
-        assertThat(world.maxOutstanding()).as("row 16f: %d races of a tick against the completion of the read in flight, never two reads open at once".formatted(RACE_REPETITIONS))
-                                          .isEqualTo(1);
-    }
-
-    /// The racing tick is not awaited: with a held read its promise stays open until the read or its timeout completes it.
-    private void raceCompletionAgainstATick(int index) throws Exception {
-        var gate = new CountDownLatch(1);
-
-        try (var pool = Executors.newFixedThreadPool(2)) {
-            var completion = pool.submit(() -> startThen(gate, () -> world.completeHeld(index, InstanceStatus.RUNNING, false)));
-            var tick = pool.submit(() -> startThen(gate, () -> world.ctm().e4Recheck()));
-
-            gate.countDown();
-            completion.get(EXPIRY.toSeconds(), TimeUnit.SECONDS);
-            tick.get(EXPIRY.toSeconds(), TimeUnit.SECONDS);
-        }
-    }
-
-    private static Unit startThen(CountDownLatch gate, Runnable action) throws InterruptedException {
-        gate.await();
-        action.run();
-
-        return Unit.unit();
     }
 
     @Test
