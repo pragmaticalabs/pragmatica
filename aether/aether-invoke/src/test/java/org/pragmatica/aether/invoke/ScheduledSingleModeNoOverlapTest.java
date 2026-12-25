@@ -169,11 +169,12 @@ class ScheduledSingleModeNoOverlapTest {
         await(() -> requests.size() >= 2, 8_000);
     }
 
-    /// A departed callee node ends the wait at once as a FAILURE (the callee is gone, so it is not running), and the claim
-    /// is released.
+    /// A departed callee node ends the wait at once as a FAILURE and releases the claim. The departed node's run is not
+    /// cancelled, so the next tick starts a second run while the first may still be going. A late answer to the first run
+    /// is not counted.
     @Test
     @Timeout(60)
-    void remoteSingleModeFire_whoseCalleeNodeDeparts_isAFailure_andReleasesTheClaim() {
+    void remoteSingleModeFire_whoseCalleeNodeDeparts_isAFailure_andTheNextTickStartsWhileTheFirstRunGoesOn() {
         startSingleModeTask();
         await(() -> !requests.isEmpty(), 5_000);
 
@@ -183,6 +184,12 @@ class ScheduledSingleModeNoOverlapTest {
         assertThat(state.get(stateKey()).lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(state.get(stateKey()).totalExecutions()).isZero();
         await(() -> requests.size() >= 2, 5_000);
+
+        invoker.onInvokeResponse(InvokeResponse.invokeResponse(HOST, requests.get(0).correlationId(), "r", true, new byte[0]));
+        invoker.onInvokeResponse(InvokeResponse.invokeResponse(HOST, requests.get(1).correlationId(), "r", true, new byte[0]));
+        await(() -> state.get(stateKey()).totalExecutions() >= 1, 5_000);
+
+        assertThat(state.get(stateKey()).totalExecutions()).as("only the second run is counted").isEqualTo(1);
     }
 
     /// A node of a two-node cluster: its own invoker over a network that records the requests it sends, its own registry, and
