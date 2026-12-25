@@ -1670,13 +1670,13 @@ Get Prometheus-format metrics for scraping.
 
 **Content-Type**: `text/plain; version=0.0.4; charset=utf-8`
 
-Includes the consensus-load gauges (#674): `consensus_decisions_total`, `consensus_proposals_total`,
-`consensus_vote_round1_total`, `consensus_vote_round2_total`,
-`consensus_sync_success_total`, `consensus_sync_failure_total`, `consensus_apply_timeouts_total` (monotonic
-totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same names
-and values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
+Includes the consensus-load gauges (#674): `consensus_decisions`, `consensus_proposals`,
+`consensus_vote_round1`, `consensus_vote_round2`,
+`consensus_sync_success`, `consensus_sync_failure`, `consensus_apply_timeouts` (monotonic
+totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same
+values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
 The age is 0 when no batch is pending (#1117): a value that keeps growing is a submission the cluster has not
-decided, and `consensus_apply_timeouts_total` counts the applies that were never answered within the apply
+decided, and `consensus_apply_timeouts` counts the applies that were never answered within the apply
 timeout (30 s by default). The engine also logs `SLOW-APPLY-RUNNING` with the worker's stack once a consensus
 task has run longer than one second.
 
@@ -1685,6 +1685,17 @@ Includes the streams gauges: `aether_streams_memory_used_bytes`, `aether_streams
 `aether_streams_wal_failstopped` (#2201 D-01): the number of partitions materialized on this node whose WAL fail-stopped, 0 from
 boot and at least 1 while a partition refuses every publish (`storage-wal-fail-stopped`, `wal.failStopped`). Each sample line ends in its
 value; the registry writes no timestamp.
+
+Includes the transport loss gauges (#3154), one series per lane (`CONSENSUS`, `KV`, `METRICS`, `INVOKE`, `FORWARD`, `DHT`,
+`CONTROL`, `SYNC`), every series present from boot and 0 until its first event. Both are cumulative since the node started:
+- `quic_refused_total` (tag `lane`): sends refused because the lane was not writable; the sender was told, nothing was written;
+- `quic_dropped_after_sent_total` (tags `lane`, `site`): frames dropped on this node after the send was reported successful.
+  `site` is one of `drain`, `pendingLaneWrite`, `retryGaveUp`, `writeFailed`, `offlineOldest`, `laneOpenOldest`,
+  `replacedConnection`, `backstopEviction`, `removedAtRetry`.
+
+Both are registered as gauges, and the Prometheus client drops the `_total` suffix from a gauge's name: the scrape shows
+`quic_refused{lane="KV"}` and `quic_dropped_after_sent{lane="KV",site="drain"}`. `GET /api/v1/metrics/transport` carries the
+same values under the full names.
 
 Includes the storage maintenance gauges (#800): `aether_storage_maintenance_consecutive_failed_ticks` (maintenance ticks
 in a row with a failed pass, 0 after a tick with none), `aether_storage_maintenance_seconds_since_last_pass` (seconds since
@@ -1708,6 +1719,16 @@ Get transport-layer metrics. **Scope: node-local** — a flat map of **node-leve
 failures, backpressure and write-failure indicators, stream-zombie heal counters. All counters are
 monotonic; consumers difference them over their own window.
 
+**Also on Prometheus, without `_total`.** Every `quic_*` counter of this endpoint and `boot_token_refusals_total` is also in
+the scrape of `GET /api/v1/metrics/prometheus`, as a gauge without the `_total` suffix: `quic_offline_expired`,
+`quic_backpressure_queued`, `quic_backpressure_retries`, `quic_backpressure_queue_depth`, `quic_stream_zombie_lazy_opens`,
+`quic_stream_zombie_evictions`, `quic_stream_zombie_lazy_open_coalesced`, `quic_stream_zombie_lazy_open_drops`,
+`quic_drop_to_unknown_peer`, `quic_unknown_type_tag_drops`, `quic_boot_token_drops`, `quic_inbound_unbound_drops`,
+`quic_inbound_policy_drops`, `quic_inbound_fault_filter_drops`, `quic_superseded_closes`,
+`quic_superseded_lane_streams_at_risk`, `quic_loser_drains_flushed`, `quic_loser_drains_bound_hit`, `boot_token_refusals`,
+and the message, byte, handshake, dial, write-failure and backpressure-drop counters named here.
+`membership_process_evidence_refusals_total` is on this endpoint only.
+
 **`quic_handshake_failures_total` / `quic_dial_failures_total` (#1489).** `quic_handshake_failures_total`
 counts only outbound QUIC connects that failed in their TLS handshake. `quic_dial_failures_total` counts
 every failed outbound dial, whatever the stage: unreachable, refused, timed out, identity or boot-token
@@ -1721,6 +1742,10 @@ boundary — the serialized frame handed to the channel on send, and the frame d
 buffer on receive — after the pipeline has already stripped QUIC framing, TLS encryption overhead,
 and retransmits. This is **not a wire-byte or bandwidth figure**; do not treat it as one.
 
+**Refusals and drops per lane (#3154).** `quic_refused_total.<lane>` and `quic_dropped_after_sent_total.<lane>.<site>`, for
+example `quic_refused_total.FORWARD` and `quic_dropped_after_sent_total.KV.writeFailed`: the counters described under
+`GET /api/v1/metrics/prometheus`, with the same lanes and sites. Every key is present, 0 until its first event.
+
 **Boot-token refusals (#1528, terminal removal).** Non-zero means a process tried to use a NodeId
 that belongs to a different (dead or retired) process:
 - `boot_token_refusals_total` — admissions the node's shared boot-token registry refused (SWIM
@@ -1730,11 +1755,14 @@ that belongs to a different (dead or retired) process:
 - `quic_inbound_unbound_drops_total`, `quic_inbound_policy_drops_total` and `quic_inbound_fault_filter_drops_total` —
   inbound messages refused after they were counted in `quic_messages_received_total`: the claimed origin is not
   the authenticated peer, the installed inbound message policy refused it, or the fault filter dropped it. The
-  first two also log a WARN on the first and every power-of-two occurrence. These three are on this endpoint only, not on the Prometheus transport surface;
+  first two also log a WARN on the first and every power-of-two occurrence;
 - `quic_superseded_closes_total` and `quic_superseded_lane_streams_at_risk_total` — connections closed at once
   because a fresh handshake superseded them, and the lane streams (writes not yet accepted by quiche, or
   written within the last 2 s) that close put at risk of discarding writes; unacked writes themselves are not
   observable. An INFO line names the peer and the shape (same-direction re-dial or dual-dial loser);
+- `quic_loser_drains_flushed_total` and `quic_loser_drains_bound_hit_total` (#2030) — how the drain of a dual-dial
+  loser ended: every lane stream closed within the 2 s bound, or the bound passed with lanes still open. "Flushed" is
+  not a delivery guarantee: it does not show that the peer received every frame;
 - `membership_process_evidence_refusals_total` — governor/worker-admission evidence the membership
   FSM refused (different token, or a DEAD/DEPARTING identity).
 
@@ -4057,13 +4085,33 @@ A `config` record's `keyId` is synthetic (`config:<declared name>`) and never th
 timestamps are `-1` because a file declaration has no creation, expiry or revocation event. It is
 reported `ACTIVE` because the node does accept it.
 
+#### When no stored ADMIN key is valid
+
+The leader creates the bootstrap admin key only when it finds no record of it and no ADMIN key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. After a whole-cluster restart that brings no record back, **the same key is created again,
+valid as `ADMIN`**, unless the cluster secret was changed. A restore of a backup taken before the revocation brings
+the key back as valid too. When the stored records include no valid ADMIN key, a node logs one `WARN`, the first time
+it becomes leader after its start, that names the way back: a key with role ADMIN in the configuration file of
+**every node**, brought in by replacing the nodes one at a time (call with a `replacement` id and start each new node
+yourself) or by a whole-cluster restart with a restore. The steps, and what happens while only some nodes have the
+entry, are in
+[backup-recovery.md](../operators/runbooks/backup-recovery.md#when-no-stored-admin-key-is-valid).
+
+`[verified: EmberConfigAdminKeyRecoveryTest, for new nodes that have the entry and for the whole-cluster restart;
+the replacement id call: read from the code]`
+
 **Clients that act on this listing must filter on `source`.** `aether cluster rotate-key` does:
 it considers only `cluster` records, because a `config` record cannot be retired here. A record
 with no `source` field comes from an older node and is treated as `cluster`.
 
 ### POST /api/v1/cluster/keys/revoke/{id}
 
-Revoke an API key. The key remains valid during its grace period.
+Revoke an API key. The key remains valid during its grace period, but never past its `expiresAt`. Validity is computed
+from the stored record, and a revocation takes the earlier of the end in the record it reads and the requested end. A
+revocation decided on a copy that is behind can replace a newer record. A repeated revocation keeps the first
+`revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so it can differ from the grace period
+the request asked for.
 
 **RBAC:** ADMIN
 
@@ -4801,10 +4849,10 @@ Which guard applied — and why — is always visible in `message`, both on succ
 }
 ```
 
-**Response (core target — budget exceeded, 409 Conflict):**
+**Response (core target — budget exceeded, 409 Conflict):** the `type` is part of the contract: `aether cluster destroy` recognises this refusal by it, while the wording of `detail` may change.
 ```json
 {
-  "type": "about:blank",
+  "type": "urn:pragmatica:problem:refusal.budget-not-held",
   "title": "Conflict",
   "status": 409,
   "detail": "Disruption budget exceeded: draining node-3 would leave less than a voter majority of cores (role=core; worker drains bypass this guard)"
@@ -5416,14 +5464,18 @@ the stuck state #724 fixed) — and would strand the record with no automatic cl
 `POST /api/v1/schema/retry/{datasource}` accepts `PENDING` immediately: `writeRetryStatus` re-triggers
 dispatch, not only once the record has since failed — the `409` body's "or use retry if it has since
 failed" below describes the common case, not a precondition retry actually enforces. Dispatch itself
-requires this node's deployment FSM to be the elected leader and `Active` (the consensus Put that
-`writeRetryStatus` writes is only ever consumed by that state's handler); given that, it still
+requires this node's deployment FSM to be the elected leader and `Active` (the record write that
+`writeRetryStatus` makes is only ever consumed by that state's handler); given that, it still
 no-ops when either guard `SchemaOrchestratorService.acquireLock` checks is already held — the local
 per-JVM fence (`inFlightMigrations`) or the cross-node consensus lock — so a retry racing an
 in-progress attempt for the same datasource returns `LOCK_HELD` rather than starting a second run.
 `migrate` itself does not re-trigger dispatch `[mechanism: SchemaRoutes.guardReactivation switches on
 the observed status before any orchestrator effect and returns SchemaAlreadyPending for PENDING
 without writing MIGRATING]`.
+
+The write replaces only the record the request read. If it changed meanwhile the answer is `409 Conflict`
+(`SchemaRecordMoved`) and the stored record stands; with no committed core leader it is `503 Service
+Unavailable` (`SchemaRecordNotWritten`).
 
 **Response (success):**
 ```json
@@ -5467,6 +5519,8 @@ On success the response reflects a re-read of what the orchestrator actually did
 version is the artifact's real current version afterward, not the version requested. Preserves the
 existing record's artifact coordinates and owning blueprint.
 
+A schema record that changed while the undo ran (a deploy armed a migration) is not overwritten: `409 Conflict` (`SchemaRecordMoved`). If the record cannot be written because no core leader is committed, the answer is `503 Service Unavailable` (`SchemaRecordNotWritten`). Both messages say whether the undo scripts already ran.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `targetVersion` | int | no | Version to undo to (defaults to `0` when absent; a non-integer value is a `400`) |
@@ -5501,6 +5555,10 @@ Works when the datasource is in `FAILED` **or `PENDING`** state; `MIGRATING` (a 
 in flight) and `COMPLETED` (nothing marked it failed) are refused with `409 Conflict` and
 ``Schema for datasource '<name>' is not in FAILED state (currently <STATUS>) — retry applies to FAILED or PENDING migrations only``
 (the observed status is named, so the refusal explains itself without a second call).
+
+The write replaces only the record the request read. If it changed meanwhile the answer is `409 Conflict`
+(`SchemaRecordMoved`) and the stored record stands; with no committed core leader it is `503 Service
+Unavailable` (`SchemaRecordNotWritten`).
 
 **Response:**
 ```json
@@ -5541,9 +5599,12 @@ that cannot read the status) is refused with `409 Conflict` (`BaselineOverInFlig
 in-flight migration would silently never run. Wait for it to finish or fail, then baseline. To
 baseline over it deliberately, pass `force=true`; the override is written to the audit log
 (`SCHEMA_BASELINE_FORCED`). `force` does not bypass the leader binding or `BaselineConflict`. The status
-is checked again under the orchestrator's migration fence, before the database is touched and just before
-`COMPLETED` is written, so a deploy that arms a migration while the baseline runs is not overwritten; that
-refusal names the stage (after the second check the database baseline has already run).
+is checked again under the orchestrator's migration fence, before the database is touched, and `COMPLETED`
+replaces only the record that check admitted, with or without `force`. A record that changed after it (a
+deploy armed a migration while the baseline ran) is not overwritten: `409 Conflict` (`SchemaRecordMoved`),
+and the armed migration is dispatched again. If the record cannot be written because no core leader is
+committed, the answer is `503 Service Unavailable` (`SchemaRecordNotWritten`). Both messages say whether
+the database baseline already ran.
 [verified: `aether/node/src/test/java/org/pragmatica/aether/api/routes/SchemaRoutesBaselineTest.java` `InFlightGuard` — route plus the real orchestrator over a fake schema manager, not a cluster run]
 
 > **Likewise guarded against a republish**: a publish that declares a version above the one baseline left is refused with
@@ -6767,7 +6828,8 @@ Reuses the same `api-keys` configuration as the management API. Requests must in
 `X-API-Key` header. `security_mode` defaults to `api-key` when omitted (issue #290). If no key is
 provisioned, the first elected leader generates one random ADMIN key on first startup and prints
 it once, prominently, to its log -- capture it, since it is not retrievable afterward except by
-rotating it via `/api/v1/cluster/keys`.
+rotating it via `/api/v1/cluster/keys`. It is not created again while the cluster has an ADMIN key record, see
+[When no stored ADMIN key is valid](#when-no-stored-admin-key-is-valid).
 
 ```toml
 [app-http]

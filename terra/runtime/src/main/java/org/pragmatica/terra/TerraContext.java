@@ -71,7 +71,7 @@ public final class TerraContext {
     }
 
     public ConfigFacade config() {
-        return ConfigFacade.configFacade(scope.artifact, configuration);
+        return RestartOnlyConfig.restartOnlyConfig(ConfigFacade.configFacade(scope.artifact, configuration));
     }
 
     public <T> Promise<Publisher<T>> publisher(Topic<T> topic) {

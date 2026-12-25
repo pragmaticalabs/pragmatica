@@ -12,7 +12,9 @@ import java.util.ServiceLoader;
 
 import org.pragmatica.aether.http.security.JwtSignerSource;
 import org.pragmatica.aether.resource.SpiResourceProvider;
+import org.pragmatica.config.ConfigSource;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.config.source.MapConfigSource;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -32,6 +34,8 @@ import org.pragmatica.terra.management.TerraManagement;
 /// Immutable, checked selection and startup configuration. Loading does not construct slices,
 /// acquire resources, open a listener, or instantiate authentication clients.
 public final class TerraLaunchPlan {
+    private static final String RESOURCE_ATTRIBUTES = "management.opentelemetry.resource-attributes.";
+
     private final Path directory;
     private final TerraBlueprint blueprint;
     private final List<TerraFactory<?>> factories;
@@ -111,7 +115,7 @@ public final class TerraLaunchPlan {
                                                          ConfigurationProvider settings,
                                                          LaunchHttp.RuntimeInputs inputs) {
         return Result.all(LaunchHttp.launchHttp(directory, settings, inputs),
-                          TerraMetrics.Settings.settings(settings),
+                          metricSettings(settings),
                           managementSettings(settings))
                      .flatMap((http, metrics, management) -> management(http, management).flatMap(mounts -> configureSlices(directory,
                                                                                                                             blueprint,
@@ -153,22 +157,32 @@ public final class TerraLaunchPlan {
 
     // #3651: the management.* and info.* settings of terra.toml, read and checked at load like the HTTP settings.
     // Spring's `management.*` keys carry dashes (`base-path`), which an environment name cannot (`_` is its only
-    // separator inside a segment), so `_` reads as `-` in a management key. A setting given in both forms with
-    // different values is refused: neither would be the one the operator meant.
+    // separator inside a segment), so `_` reads as `-` in a management key, except in a resource attribute's own name.
+    // Both forms name one setting, so a higher source (-D, then environment) overrides a lower one (terra.toml) whatever
+    // form each used (#3867). Two forms with different values inside one source are refused: neither would be the one
+    // the operator meant.
     private static Result<ManagementConfig> managementSettings(ConfigurationProvider settings) {
         return managementKeys(settings).flatMap(ManagementConfig::managementConfig);
     }
 
+    static Result<TerraMetrics.Settings> metricSettings(ConfigurationProvider settings) {
+        return managementKeys(settings).flatMap(keys -> MapConfigSource.mapConfigSource("Terra management", keys))
+                             .map(ConfigurationProvider::configurationProvider)
+                             .flatMap(TerraMetrics.Settings::settings);
+    }
+
     static Result<Map<String, String>> managementKeys(ConfigurationProvider settings) {
+        return Result.allOf(settings.sources().stream().map(TerraLaunchPlan::sourceKeys).toList()).map(TerraLaunchPlan::highestFirst);
+    }
+
+    private static Result<Map<String, String>> sourceKeys(ConfigSource source) {
         var keys = new LinkedHashMap<String, String>();
 
-        for (var key : settings.keys()) {
-            var value = settings.getString(key);
+        for (var key : source.keys()) {
+            var value = source.getString(key);
 
             if (value.isPresent() && (key.startsWith("management.") || key.startsWith("info."))) {
-                var name = key.startsWith("management.")
-                           ? key.replace('_', '-')
-                           : key;
+                var name = managementName(key);
                 var previous = Option.option(keys.put(name, value.unwrap()));
 
                 if (previous.filter(earlier -> !earlier.equals(value.unwrap())).isPresent()) {
@@ -179,6 +193,26 @@ public final class TerraLaunchPlan {
         }
 
         return Result.success(keys);
+    }
+
+    private static String managementName(String key) {
+        if (!key.startsWith("management.")) {
+            return key;
+        }
+
+        var dashed = key.replace('_', '-');
+
+        return dashed.startsWith(RESOURCE_ATTRIBUTES)
+               ? RESOURCE_ATTRIBUTES + key.substring(RESOURCE_ATTRIBUTES.length())
+               : dashed;
+    }
+
+    private static Map<String, String> highestFirst(List<Map<String, String>> sources) {
+        var keys = new LinkedHashMap<String, String>();
+
+        sources.forEach(source -> source.forEach(keys::putIfAbsent));
+
+        return keys;
     }
 
     // The management endpoints mount beside the slice routes; a default configuration exposes only health at

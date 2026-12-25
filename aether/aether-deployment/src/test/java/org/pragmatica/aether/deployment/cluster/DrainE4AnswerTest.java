@@ -15,6 +15,7 @@ import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +32,7 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.T1;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.read;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// E4-2 to E4-8, the answer table driven through caller (iv) (#3413 P13a, lane A): R15 rows 1-7, 6a, 11, 12, 15 (the CTMR hop), 16 to 16f (the read marker, G26 r2, replacing the old row 16), 18, 21, 22.
 /// Every row drives the process NOT shown live (L1, L2, L3 all false) unless the row says otherwise, so the refusal cannot mask a mutation.
@@ -38,8 +40,12 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
 /// E4-pending is read as `derive(t) = some(K)` (facts-i3413-p13a.md section R, ruling R-p13a-1): a started head with a derivable key is read on
 /// every tick the head has no marker (G26 r2: the map head to issue). Rows 4, 5, 22 depend on it; rows 16 to 16f pin its cost.
 class DrainE4AnswerTest {
-    /// The bound on a wait for E4's own timeout to fire. [unverified: the named read timeout is lane B's; it must stay under this, or raise it.]
+    /// The bound on a wait for a read, a tick or a marker removal that does not depend on E4's own timeout.
     private static final Duration EXPIRY = Duration.ofSeconds(60);
+    /// The bound on one by-id read for the rows that wait it out; the other rows keep the shipped one, so their held reads cannot expire under them.
+    private static final TimeSpan SHORT_READ_TIMEOUT = timeSpan(3).seconds();
+    /// The bound on a wait for the short read timeout to fire: below the shipped one, so that a manager ignoring the supplied bound fails here.
+    private static final Duration TIMEOUT_EXPIRY = Duration.ofSeconds(20);
     /// How long an expected no-op (an old completion) is watched for an effect it must not have.
     private static final Duration ABSENT = Duration.ofMillis(500);
     private static final int RACE_REPETITIONS = 200;
@@ -50,7 +56,11 @@ class DrainE4AnswerTest {
 
     @BeforeEach
     void setUp() {
-        world = DrainE4World.drainE4World();
+        arrange(DrainE4World.drainE4World());
+    }
+
+    private void arrange(DrainE4World arranged) {
+        world = arranged;
         world.activate();
         world.notShownLive();
         world.startedHead(T0, KIND, ID);
@@ -59,6 +69,18 @@ class DrainE4AnswerTest {
     @AfterEach
     void tearDown() {
         world.ctm().deactivate();
+    }
+
+    private void shortenReadTimeout() {
+        world.ctm().deactivate();
+        arrange(DrainE4World.drainE4WorldWithReadTimeout(SHORT_READ_TIMEOUT));
+    }
+
+    @Test
+    void shippedReadTimeout_isThirtySeconds() {
+        var shipped = (ClusterTopologyManagerRecord) world.shippedCtm();
+
+        assertThat(shipped.e4ReadTimeout()).as("a manager built as a node builds it bounds one by-id read at 30 s").isEqualTo(timeSpan(30).seconds());
     }
 
     @Test
@@ -215,11 +237,13 @@ class DrainE4AnswerTest {
 
     @Test
     void row16b_aNeverCompletingRead_thenTheTimeout_theNextTickIssuesOne() {
+        shortenReadTimeout();
         world.answerHeld();
         world.heldTick();
         var first = world.ctm().e4Issues().get(A);
 
-        await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        assertThat(first).as("row 16b: the read is in flight before the bound").isNotNull();
+        await().atMost(TIMEOUT_EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
         world.heldTick();
 
         assertThat(world.reads()).as("row 16b: the timed-out read is replaced by exactly one more").hasSize(2).containsOnly(DEFAULT_READ);
@@ -228,12 +252,14 @@ class DrainE4AnswerTest {
 
     @Test
     void row16g_aSightedPair_thenAReadThatTimesOut_theTimeoutIsNotANotFound() {
+        shortenReadTimeout();
         world.answerFound(InstanceStatus.RUNNING, false);
         world.tick();
         world.answerHeld();
         world.heldTick();
 
-        await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        assertThat(world.ctm().e4Issues()).as("row 16g: the read is in flight before the bound").containsOnlyKeys(A);
+        await().atMost(TIMEOUT_EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
 
         assertThat(world.terminatedSubmits()).as("row 16g: the timeout is a failed read, never the NotFound a sighted pair would be granted on").isEmpty();
     }
@@ -300,11 +326,14 @@ class DrainE4AnswerTest {
 
     @Test
     void row16e_timeoutReissueThenTheFirstReadsLateAnswer_stillOneInFlight() {
+        shortenReadTimeout();
         world.answerHeld();
         world.heldTick();
-        await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        await().atMost(TIMEOUT_EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
         world.heldTick();
         var second = world.ctm().e4Issues().get(A);
+
+        assertThat(second).as("row 16e: the second read is in flight when the first one answers").isNotNull();
 
         world.completeHeld(0, InstanceStatus.TERMINATED, true);
 

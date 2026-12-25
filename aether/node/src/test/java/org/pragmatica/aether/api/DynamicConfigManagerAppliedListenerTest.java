@@ -79,6 +79,25 @@ class DynamicConfigManagerAppliedListenerTest {
         assertThat(provider.overlayMap()).doesNotContainKey("database.pool_size");
     }
 
+    /// #2665: the order the listeners are CALLED in, not only the order their names are held in. The node registers the config-change
+    /// feed ahead of the deployment listener and relies on being run in that order.
+    @Test
+    void putAndRemove_callTheListenersInTheOrderTheirNamesAreReported() {
+        manager.onApplied("first", _ -> seen.add("first"));
+        manager.onApplied("second", _ -> seen.add("second"));
+        manager.onApplied("third", _ -> seen.add("third"));
+
+        manager.onConfigPut(put(ConfigKey.forKey("database.pool_size"), "42"));
+
+        assertThat(seen).as("a put").containsExactly("first", "second", "third").isEqualTo(manager.appliedListenerNames());
+        seen.clear();
+
+        manager.onConfigRemove(new ValueRemove<>(new KVCommand.Remove<>(ConfigKey.forKey("database.pool_size"), Option.none()),
+                                                 Option.none()));
+
+        assertThat(seen).as("a remove").containsExactly("first", "second", "third");
+    }
+
     private static ValuePut<ConfigKey, ConfigValue> put(ConfigKey key, String value) {
         return new ValuePut<>(new KVCommand.Put<>(key, ConfigValue.configValue(key.key(), value)), Option.none());
     }

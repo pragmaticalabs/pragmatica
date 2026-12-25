@@ -19,10 +19,11 @@ import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.function.LongSupplier;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
@@ -60,12 +61,13 @@ public interface GossipDecryptObserver {
     /// [OperatorWarningCode#GOSSIP_KEY_PEER_DECRYPTED] when a datagram from that address next decrypts. `sink` is read at raise time, so a
     /// sink bound after the transport started is honoured.
     static GossipDecryptObserver reporting(Supplier<OperatorWarningSink> sink) {
-        return new Reporting(sink, System::currentTimeMillis);
+        return new Reporting(sink, TimeSource.system());
     }
 
-    /// The same on an injected wall clock (milliseconds), so a test can cross the report window without sleeping.
-    static GossipDecryptObserver reporting(Supplier<OperatorWarningSink> sink, LongSupplier clockMillis) {
-        return new Reporting(sink, clockMillis);
+    /// The same on an injected monotonic time source, so a step of the wall clock does not move the report window
+    /// and a test can cross it without sleeping.
+    static GossipDecryptObserver reporting(Supplier<OperatorWarningSink> sink, TimeSource timeSource) {
+        return new Reporting(sink, timeSource);
     }
 
     /// The source address of a UDP datagram is spoofable and an unknown key id needs no key, so anyone who can send UDP to the SWIM port can make
@@ -89,7 +91,7 @@ public interface GossipDecryptObserver {
         private static final Logger LOG = LoggerFactory.getLogger(Reporting.class);
 
         private final Supplier<OperatorWarningSink> sink;
-        private final LongSupplier clockMillis;
+        private final TimeSource timeSource;
 
         private final Map<String, Boolean> reported = Collections.synchronizedMap(new LinkedHashMap<>() {
             @Override
@@ -109,11 +111,15 @@ public interface GossipDecryptObserver {
         private int newSendersInWindow;
         private volatile long windowEndMillis;
 
-        private Reporting(Supplier<OperatorWarningSink> sink, LongSupplier clockMillis) {
+        private Reporting(Supplier<OperatorWarningSink> sink, TimeSource timeSource) {
             this.sink = sink;
-            this.clockMillis = clockMillis;
-            this.windowStartMillis = clockMillis.getAsLong();
+            this.timeSource = timeSource;
+            this.windowStartMillis = nowMillis();
             this.windowEndMillis = windowStartMillis + WINDOW_MILLIS;
+        }
+
+        private long nowMillis() {
+            return TimeUnit.NANOSECONDS.toMillis(timeSource.nanoTime());
         }
 
         /// Entries currently remembered as reported, for the bound test.
@@ -170,7 +176,7 @@ public interface GossipDecryptObserver {
 
         /// Opens the next window when the current one has ended, raising the one summary event for the senders it suppressed.
         private void closeWindowIfEnded() {
-            if (clockMillis.getAsLong() < windowEndMillis) {
+            if (nowMillis() < windowEndMillis) {
                 return;
             }
 
@@ -178,7 +184,7 @@ public interface GossipDecryptObserver {
         }
 
         private synchronized void rollWindow() {
-            var now = clockMillis.getAsLong();
+            var now = nowMillis();
 
             if (now < windowStartMillis + WINDOW_MILLIS) {
                 return;

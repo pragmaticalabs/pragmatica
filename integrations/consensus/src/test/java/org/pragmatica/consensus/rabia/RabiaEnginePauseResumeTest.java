@@ -96,7 +96,7 @@ class RabiaEnginePauseResumeTest {
         engine.stop().await();
     }
 
-    private void activateEngine() throws InterruptedException {
+    private void activateEngine() {
         engine.clusterState(ClusterStateNotification.active());
         PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
         engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
@@ -109,7 +109,7 @@ class RabiaEnginePauseResumeTest {
     class PauseResumeRetainsState {
 
         @Test
-        void paused_onQuorumLoss_retainsState() throws InterruptedException {
+        void paused_onQuorumLoss_retainsState() {
             activateEngine();
             assertThat(engine.isActive()).isTrue();
 
@@ -155,7 +155,7 @@ class RabiaEnginePauseResumeTest {
         }
 
         @Test
-        void resume_doesNotTriggerSync() throws InterruptedException {
+        void resume_doesNotTriggerSync() {
             activateEngine();
             engine.clusterState(ClusterStateNotification.passive());
             settle();
@@ -163,7 +163,7 @@ class RabiaEnginePauseResumeTest {
 
             network.clearMessages();
             engine.clusterState(ClusterStateNotification.active());
-            Thread.sleep(100);
+            settle();
 
             // The cold-start path broadcasts a SyncRequest. Resume from Paused MUST NOT.
             var hasSyncRequest = network.getMessages().stream()
@@ -179,7 +179,7 @@ class RabiaEnginePauseResumeTest {
     class ReconfigurePreservesState {
 
         @Test
-        void reconfigure_rejectsUnadmittedVoters_preservingState() throws InterruptedException {
+        void reconfigure_rejectsUnadmittedVoters_preservingState() {
             activateEngine();
 
             // Advance state.
@@ -202,7 +202,7 @@ class RabiaEnginePauseResumeTest {
         }
 
         @Test
-        void reconfigure_sameMembership_isNoOp() throws InterruptedException {
+        void reconfigure_sameMembership_isNoOp() {
             var sameMembers = ClusterConfig.clusterConfig(List.of(NODE_1, NODE_2, NODE_3)).unwrap();
             activateEngine();
 
@@ -249,7 +249,7 @@ class RabiaEnginePauseResumeTest {
     class StateInvariants {
 
         @Test
-        void isActive_isPaused_areMutuallyExclusive() throws InterruptedException {
+        void isActive_isPaused_areMutuallyExclusive() {
             // Stopped: neither.
             assertThat(engine.isActive()).isFalse();
             assertThat(engine.isPaused()).isFalse();
@@ -273,7 +273,7 @@ class RabiaEnginePauseResumeTest {
         }
 
         @Test
-        void pausedEngine_rejectsNewProposals_withoutDataLoss() throws InterruptedException {
+        void pausedEngine_rejectsNewProposals_withoutDataLoss() {
             // Spec §4.5: "Paused state refuses new propose() calls (returns Result.failure(NotInQuorum))".
             // Implementation maps this to ConsensusError.QuorumPaused. Existing pendingBatches and
             // correlationMap are NOT touched — caller's prior submissions remain queued for the
@@ -408,6 +408,8 @@ class RabiaEnginePauseResumeTest {
         return notification.state() == ClusterStateNotification.State.ACTIVE;
     }
 
+    /// Every engine entry point only queues its work on the engine's executor, so a fixed sleep passes or fails with the load of the
+    /// machine (#1605). This returns when everything queued before it has run. The second pass covers work the first batch queued.
     private void settle() {
         engine.settleForTesting().await();
         engine.settleForTesting().await();

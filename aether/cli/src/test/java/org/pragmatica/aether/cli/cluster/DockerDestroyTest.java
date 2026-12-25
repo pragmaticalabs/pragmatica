@@ -174,7 +174,7 @@ class DockerDestroyTest {
     void destroy_aFailedDrain_withForceUndrained_proceeds_andNamesTheUndrainedNodes() {
         ClusterHttpClient.HTTP_OPS_REF.set(new ScriptedDrainHttp(connectionRefused(), notFound(A)));
         ClusterHttpClient.setEndpointOverride("http://127.0.0.1:49999");
-        ClusterDestroyCommand.stateLoader = name -> Result.success(Option.some(BootstrapState.initialState(CLUSTER, "h", "now")));
+        ClusterDestroyCommand.stateLoader = name -> Result.success(Option.some(dockerLedger()));
         var command = new ClusterDestroyCommand();
 
         command.setForceUndrained(true);
@@ -189,7 +189,7 @@ class DockerDestroyTest {
     void destroy_cleanDrain_withoutForce_stillSucceeds() {
         ClusterHttpClient.HTTP_OPS_REF.set(new ScriptedDrainHttp(drainAccepted(A), notFound(A)));
         ClusterHttpClient.setEndpointOverride("http://127.0.0.1:49999");
-        ClusterDestroyCommand.stateLoader = name -> Result.success(Option.some(BootstrapState.initialState(CLUSTER, "h", "now")));
+        ClusterDestroyCommand.stateLoader = name -> Result.success(Option.some(dockerLedger()));
 
         var result = new ClusterDestroyCommand().destroyEnumerated(registry(), CLUSTER, List.of(A));
 
@@ -280,10 +280,17 @@ class DockerDestroyTest {
         return out.toString(StandardCharsets.UTF_8);
     }
 
+    /// A ledger that records nothing leaves destroy nothing to search and is refused (#4531), so a teardown that goes ahead needs a
+    /// recorded resource.
+    private static BootstrapState dockerLedger() {
+        return BootstrapState.initialState(CLUSTER, "h", "now")
+                             .withResource(CreatedResource.DockerContainer.dockerContainer("abc", "primary"));
+    }
+
     private Result<Integer> destroyWith(ScriptedDrainHttp http, List<String> nodes) {
         ClusterHttpClient.HTTP_OPS_REF.set(http);
         ClusterHttpClient.setEndpointOverride("http://127.0.0.1:49999");
-        ClusterDestroyCommand.stateLoader = name -> Result.success(Option.some(BootstrapState.initialState(CLUSTER, "h", "now")));
+        ClusterDestroyCommand.stateLoader = name -> Result.success(Option.some(dockerLedger()));
 
         return new ClusterDestroyCommand().destroyEnumerated(registry(), CLUSTER, nodes);
     }
