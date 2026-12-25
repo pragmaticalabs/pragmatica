@@ -5495,16 +5495,23 @@ public sealed interface AetherValue {
 
     /// The open apply of one application, under [AetherKey.DeploymentApplyKey] (spec R-4.1.1): `blueprintId` is the version it deploys,
     /// `attemptId` names the attempt and `previous` is what a rollback restores, where `none` means delete. No marker: the blueprint
-    /// publish batch writes it, never the deployment state machine.
+    /// publish batch writes it, never the deployment state machine. `abortRequested` is the operator's committed decision to end this attempt
+    /// by a rollback (#4534); every tick of every leader reads it from here.
     record DeploymentApplyValue(BlueprintId blueprintId,
                                 String attemptId,
                                 Option<AppBlueprintValue> previous,
-                                long openedAt) implements AetherValue {
+                                long openedAt,
+                                boolean abortRequested) implements AetherValue {
         public static DeploymentApplyValue deploymentApplyValue(BlueprintId blueprintId,
                                                                 String attemptId,
                                                                 Option<AppBlueprintValue> previous,
                                                                 long openedAt) {
-            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt);
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, false);
+        }
+
+        /// The same apply with the operator's abort mark.
+        public DeploymentApplyValue withAbortRequested() {
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, true);
         }
     }
 

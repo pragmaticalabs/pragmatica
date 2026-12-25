@@ -211,6 +211,17 @@ class DeploymentFsmKvRecordsCodecTest {
             roundTrip(key, DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-18", Option.none(), 1_760_000_444_000L));
         }
 
+        /// #4534: the mark is part of the encoded shape, so a rebuilt leader still ends the attempt.
+        @Test
+        void deploymentApply_roundTripsTheAbortMark() {
+            var key = DeploymentApplyKey.deploymentApplyKey(BLUEPRINT);
+            var open = DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-19", Option.none(), 1_760_000_555_000L);
+
+            assertThat(open.abortRequested()).as("a published apply is not marked").isFalse();
+            assertThat(open.withAbortRequested().abortRequested()).isTrue();
+            roundTrip(key, open.withAbortRequested());
+        }
+
         @Test
         void artifactJudgment_roundTripsUnresponsiveMap() {
             var key = ArtifactJudgmentKey.artifactJudgmentKey(ARTIFACT);
