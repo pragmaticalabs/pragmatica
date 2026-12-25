@@ -27,6 +27,60 @@ class IoCompositionRuleTest {
     }
 
     @Test
+    void rowRecordParsingItsOwnJdkColumns_isClean() {
+        assertTrue(lines("""
+            package com.acme.orders.io;
+            record OrderRow(String id, java.util.UUID owner, int[] sizes, java.util.List<String> tags, Option<String> note) {
+                Result<Order> toDomain() {
+                    return Result.all(OrderId.orderId(id.trim()), Email.email(owner.toString()), Note.note(note.or("")))
+                                 .map(Order::order);
+                }
+                Result<Order> parsed() {
+                    return OrderId.orderId(id).flatMap(_ -> Email.email(tags.getFirst().strip()))
+                                  .flatMap(_ -> Note.note(sizes.clone().toString()));
+                }
+            }
+            """).isEmpty());
+    }
+
+    @Test
+    void jdkTypedFieldsAndFactoryParameters_areNotSteps_butOtherDependenciesAre() {
+        assertTrue(lines("""
+            package com.acme.orders.io;
+            class OrderRows {
+                private final String table = "orders";
+                static OrderRows orderRows(java.math.BigDecimal limit) {
+                    return Result.all(Table.table(limit.toString()), Table.table(limit.toPlainString())).map(OrderRows::new);
+                }
+                Result<Table> load() {
+                    return Result.all(Table.table(table.trim()), Table.table(table.strip())).map(Table::merge);
+                }
+            }
+            """).isEmpty());
+        assertEquals(List.of(3), lines("""
+            package com.acme.orders.io;
+            record OrderGateway(String name, OrderStore store) {
+                Promise<Order> load(Request request) {
+                    return store.find(request.id()).flatMap(store::enrich);
+                }
+            }
+            """));
+    }
+
+    @Test
+    void projectTypeNamedLikeAJdkValue_isStillADependency() {
+        assertEquals(List.of(4), lines("""
+            package com.acme.orders.io;
+            import com.acme.orders.Duration;
+            record OrderGateway(Duration pricing) {
+                Promise<Order> load(Request request) {
+                    return pricing.quote(request).flatMap(pricing::apply);
+                }
+            }
+            """));
+    }
+
+    @Test
     void sequencer_inAnIoPackage_isFlagged_atWarning() {
         var found = IoFixtures.findings(RULE_ID, IoFixtures.rooted("com.acme"), COMPOSING.formatted("com.acme.orders.io"));
 

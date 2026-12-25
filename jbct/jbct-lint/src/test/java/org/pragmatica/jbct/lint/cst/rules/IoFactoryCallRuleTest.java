@@ -50,6 +50,15 @@ class IoFactoryCallRuleTest {
     }
 
     @Test
+    void arrayCreationOfAnIoType_isNoFactoryCall() {
+        assertTrue(lines(USE_CASE.formatted("checkout(new JooqOrders[4])")).isEmpty());
+        assertTrue(lines(USE_CASE.formatted("checkout(new com.acme.checkout.io.JooqOrders [4][])")).isEmpty());
+        assertTrue(lines(USE_CASE.formatted("checkout(new JooqOrders<?>[0])")).isEmpty());
+        assertTrue(lines(USE_CASE.formatted("checkout(new JooqOrders[] {null})")).isEmpty());
+        assertEquals(List.of(11), lines(USE_CASE.formatted("checkout(new JooqOrders[] {new JooqOrders()})")));
+    }
+
+    @Test
     void constructorMethodReferenceAndFullyQualifiedCall_areFlagged() {
         assertEquals(List.of(11), lines(USE_CASE.formatted("checkout(new JooqOrders())")));
         assertEquals(List.of(11), lines(USE_CASE.formatted("supply(JooqOrders::jooqOrders)")));

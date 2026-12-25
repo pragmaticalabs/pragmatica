@@ -259,6 +259,20 @@ class IoReferenceRuleTest {
     }
 
     @Test
+    void wildcardImport_isSilencedByTheSuppressionOfEveryTopLevelType() {
+        var suppressed = """
+            package com.acme.orders;
+            import java.io.*;
+            @SuppressWarnings("JBCT-IO-01")
+            class Report {}
+            """;
+
+        assertTrue(findings(rooted("com.acme"), suppressed).isEmpty());
+        assertEquals(List.of(2), lines(rooted("com.acme"), suppressed + "class Other {}\n"));
+        assertEquals(List.of(2), lines(rooted("com.acme"), suppressed.replace("JBCT-IO-01", "JBCT-IO-02")));
+    }
+
+    @Test
     void wildcardImport_ofAnotherPackage_isClean() {
         assertTrue(findings(rooted("com.acme"), """
             package com.acme.orders;
