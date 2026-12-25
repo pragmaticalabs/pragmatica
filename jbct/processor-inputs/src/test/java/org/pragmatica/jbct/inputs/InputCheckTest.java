@@ -69,7 +69,7 @@ class InputCheckTest {
         Files.delete(source(app).resolve(ROUTES));
 
         assertThat(output(app).resolve(ROUTES)).exists();
-        assertRefused(app, "app: sample/routes.toml was removed");
+        assertRefused(app, "app: sample/routes.toml was removed", "declare its directory as a <resource>");
     }
 
     @Test

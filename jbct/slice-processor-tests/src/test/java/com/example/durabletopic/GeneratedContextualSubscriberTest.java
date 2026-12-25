@@ -55,6 +55,15 @@ class GeneratedContextualSubscriberTest {
         return moduleDir.resolve(Paths.get("jbct", "slice-processor-tests")).resolve(relative);
     }
 
+    /// #4724: the topic durability came from `resources.toml`, so packaging must compare that file.
+    @Test
+    void inputRecord_namesTheConfigurationTheDurabilityCameFrom() throws IOException {
+        var record = Files.readString(locate(Paths.get("target", "classes", "META-INF", "pragmatica", "processor-inputs",
+                                                       "com.example.durabletopic.DurableOrderSlice")));
+
+        assertThat(record).containsPattern("(?m)^[0-9a-f]{64} resources\\.toml$");
+    }
+
     /// The adapter takes the runtime's single erased carrier, casts the payload to the subscriber's
     /// declared type, and restores the two-argument call.
     @Test

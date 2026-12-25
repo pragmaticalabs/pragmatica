@@ -21,6 +21,8 @@ sh bin/terra --check
 sh bin/terra
 ```
 
+`terra:assemble` refuses code generated from other contents of `routes.toml`, `routes-base.toml`, a subscriber's `resources.toml` or a checked migration than the project has now, also in the modules of the same build, and names the file. After a change of such a file run `mvn clean package`: Maven alone does not compile again for it.
+
 On Windows use `bin\terra.cmd`. Run from any directory. Termination closes admission, drains accepted HTTP work and pub-sub, and releases resources; a handler that never finishes prevents graceful shutdown.
 
 ## Configuration

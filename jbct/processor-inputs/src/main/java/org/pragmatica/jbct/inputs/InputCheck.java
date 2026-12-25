@@ -223,7 +223,7 @@ public final class InputCheck {
 
         return Option.some(current.equals(InputRecord.ABSENT)
                            ? path
-                            + " was removed (a file that a plugin writes needs its directory in <build><resources>)"
+                            + " was removed (if a plugin generates it into target/classes, declare its directory as a <resource>)"
                            : path + " was changed");
     }
 }

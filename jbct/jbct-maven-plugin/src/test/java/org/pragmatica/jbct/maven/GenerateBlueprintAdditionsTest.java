@@ -137,6 +137,25 @@ class GenerateBlueprintAdditionsTest {
         assertThat(tmp.resolve("blueprint.toml")).doesNotExist();
     }
 
+    @Test
+    void execute_failsForCodeGeneratedFromAnotherRoutesFile() throws Exception {
+        var mojo = mojo();
+
+        inputRecord("0123 org/example/routes.toml\n");
+
+        assertThatThrownBy(() -> execute(mojo)).isInstanceOf(MojoExecutionException.class)
+                                               .hasMessageContaining("orders-app: org/example/routes.toml")
+                                               .hasMessageContaining("mvn clean package");
+        assertThat(tmp.resolve("blueprint.toml")).doesNotExist();
+    }
+
+    /// The record the slice processor leaves for the slice `org.example.Orders`.
+    private void inputRecord(String content) throws Exception {
+        var directory = Files.createDirectories(tmp.resolve("classes/META-INF/pragmatica/processor-inputs"));
+
+        Files.writeString(directory.resolve("org.example.Orders"), content);
+    }
+
     private void additions(String content) throws Exception {
         var directory = Files.createDirectories(tmp.resolve("src/main/blueprint"));
 
@@ -170,7 +189,8 @@ class GenerateBlueprintAdditionsTest {
 
         Files.createDirectories(classes.resolve("META-INF/slice"));
         Files.writeString(classes.resolve("META-INF/slice/Orders.manifest"),
-                          "slice.name=Orders\nslice.artifactId=orders-api\n");
+                          "slice.name=Orders\nslice.artifactId=orders-api\nslice.interface=org.example.Orders\n");
+        inputRecord("- org/example/routes.toml\n");
 
         var mojo = new GenerateBlueprintMojo();
 
@@ -181,6 +201,7 @@ class GenerateBlueprintAdditionsTest {
             }
         });
         set(mojo, "project", project(classes));
+        set(mojo, "reactorProjects", List.of());
         set(mojo, "projectHelper", ignoringHelper());
         set(mojo, "classesDirectory", classes.toFile());
         set(mojo, "outputDirectory", tmp.toFile());

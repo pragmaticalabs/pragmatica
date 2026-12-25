@@ -152,6 +152,20 @@ rm -rf target/classes/META-INF/slice/
 mvn clean compile
 ```
 
+### "The generated code does not match the project files"
+
+**Error:**
+```
+The generated code does not match the project files: orders: org/example/orders/routes.toml was changed. Run `mvn clean package`.
+```
+
+**Cause:** The annotation processors turn `routes.toml`, `routes-base.toml`, the topic durability in `resources.toml` and the
+`schema/` migrations into Java code. Maven compiles again when a Java file changes, not when one of these files does, so
+the class output still holds the code, and the route security, of the old contents. Packaging refuses it.
+
+**Fix:** Run `mvn clean package`. If the message says a file was removed but a build plugin generates it straight into
+`target/classes`, declare the directory it comes from as a `<resource>` of the project.
+
 ### "Circular dependency detected"
 
 **Error:**
