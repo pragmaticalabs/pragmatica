@@ -763,6 +763,54 @@ public final class AppendLog implements AutoCloseable {
                                 Cause::result);
     }
 
+    /// [#readRange(long, int, long, long)] for a caller that remembers no position: the scan starts at the nearest record at or below
+    /// `fromOffset` that the tail index names and the WAL confirms ([#indexedStart]), at byte 0 when there is none. So damage below
+    /// that record does not fail a read above it. A read that starts below or on damage and reaches it before its page is full fails
+    /// with [WalError.LogDamaged], also when it starts above the damage and no index entry lies between: where a record begins there is
+    /// not known.
+    public Result<RangePage> readIndexed(long fromOffset, int maxRecords) {
+        return syncFailure.fold(() -> readIndexedUnlessCut(fromOffset, maxRecords), Cause::result);
+    }
+
+    private Result<RangePage> readIndexedUnlessCut(long fromOffset, int maxRecords) {
+        var before = cutGeneration.get();
+
+        return cutInProgress(before)
+               ? new WalError.CutRaced(before, before).result()
+               : fenced(before, scanIndexed(fromOffset, maxRecords, promisedHead()));
+    }
+
+    private Result<RangePage> scanIndexed(long fromOffset, int maxRecords, long promise) {
+        return indexedStart(file, fromOffset).flatMap(start -> scanPromised(fromOffset, maxRecords, start, promise));
+    }
+
+    /// The position of the last tail-index entry at or below `fromOffset` whose frame in `file` has a valid CRC and carries the
+    /// entry's offset, `0` when there is none. An entry the WAL does not confirm (stale, or its frame is damaged) is passed over for
+    /// the one before it: it names no place where a record is known to begin.
+    private static Result<Long> indexedStart(Path file, long fromOffset) {
+        var entries = TailIndex.load(file).upTo(fromOffset);
+
+        return entries.isEmpty()
+               ? success(0L)
+               : Result.lift(t -> new FileError.ReadFailed(file,
+                                                           String.valueOf(t.getMessage())),
+                             () -> confirmedStart(file, entries));
+    }
+
+    /// Imperative I/O leaf, as [#replayScan].
+    @SuppressWarnings("JBCT-EX-01")
+    private static long confirmedStart(Path file, List<TailIndex.Entry> newestFirst) throws IOException {
+        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
+            for (var entry : newestFirst) {
+                if (frameEnd(channel, entry) != NO_FRAME) {
+                    return entry.filePos();
+                }
+            }
+
+            return 0L;
+        }
+    }
+
     /// A fail-stopped log is refused the read like the write: its file may be half-swapped (a failed compaction reopen) or behind a page
     /// cache the failed fsync desynchronized, and a reopen (restart) is what recovers it.
     private Result<RangePage> readUnlessFailStopped(long fromOffset,

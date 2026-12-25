@@ -31,6 +31,7 @@ import org.pragmatica.storage.AnchorName;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.EpochKey;
 import org.pragmatica.storage.AppendLog.WalError.CutRaced;
+import org.pragmatica.storage.AppendLog.WalError.LogDamaged;
 import org.pragmatica.storage.AppendLog.WalRecord;
 import org.pragmatica.storage.StorageInstance;
 
@@ -44,6 +45,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.CutBelo
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CutPending.cutPending;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.LIMIT_NOT_POSITIVE;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.OFFSET_BELOW_ZERO;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.LogUnreadable.logUnreadable;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.MarkUnrecognized.markUnrecognized;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal.nothingToSeal;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordExceedsBlock.recordExceedsBlock;
@@ -271,12 +273,19 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private Result<List<StoredRecord>> tailPage(AppendLog log, Limits limits) {
-        return log.readRange(limits.fromOffset(),
-                             limits.maxRecords(),
-                             0L,
-                             AppendLog.NO_HELD_BOUND)
+        return log.readIndexed(limits.fromOffset(),
+                               limits.maxRecords())
+                  .mapError(cause -> readFailure(limits.fromOffset(),
+                                                 cause))
                   .flatMap(page -> storedRecords(log,
                                                  page.records()));
+    }
+
+    /// Damage is named by what the caller asked for; every other failure of the log is answered as it is.
+    private Cause readFailure(long fromOffset, Cause cause) {
+        return cause instanceof LogDamaged
+               ? logUnreadable(StreamNames.uidText(streamUid), partition, fromOffset, cause)
+               : cause;
     }
 
     /// The records `scan` answers, their epochs included, are of one state of `seen`'s log: a cut or compaction between the scan and
