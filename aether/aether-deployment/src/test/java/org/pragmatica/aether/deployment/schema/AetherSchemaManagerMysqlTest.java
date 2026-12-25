@@ -289,11 +289,6 @@ class AetherSchemaManagerMysqlTest {
         }
 
         @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
-
-        @Override
         public Promise<Integer> update(String sql, Object... params) {
             return runUpdate(sql, params).async();
         }
