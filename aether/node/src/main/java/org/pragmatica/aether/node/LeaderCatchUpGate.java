@@ -36,6 +36,9 @@ import org.pragmatica.lang.io.TimeSpan;
 /// catch-up state — at worst the original latency, never a permanent stall. The window resets
 /// whenever the node is not a pending-catch-up leader (caught up, or not leader), so a later
 /// lag re-opens a fresh bounded window rather than inheriting an exhausted one.
+///
+/// The window is measured on a monotonic source, so a wall-clock step changes no suppression
+/// decision.
 public final class LeaderCatchUpGate {
     /// Default suppression window. Kept comfortably above the typical Rabia catch-up time and
     /// below the management forwarder's overall timeout budget so the bounded retry path
@@ -63,7 +66,7 @@ public final class LeaderCatchUpGate {
         this.clock = clock;
     }
 
-    /// Creates a gate using the system wall clock and [#DEFAULT_SUPPRESSION_WINDOW].
+    /// Creates a gate using the monotonic `System.nanoTime` and [#DEFAULT_SUPPRESSION_WINDOW].
     public static LeaderCatchUpGate leaderCatchUpGate(NodeId self,
                                                       Supplier<Option<NodeId>> leaderSupplier,
                                                       BooleanSupplier pendingCatchUp) {
@@ -71,7 +74,7 @@ public final class LeaderCatchUpGate {
                                  leaderSupplier,
                                  pendingCatchUp,
                                  DEFAULT_SUPPRESSION_WINDOW,
-                                 System::currentTimeMillis);
+                                 () -> System.nanoTime() / 1_000_000);
     }
 
     /// Creates a gate with an explicit suppression window and clock (testing seam).

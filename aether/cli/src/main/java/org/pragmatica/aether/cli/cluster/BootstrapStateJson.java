@@ -216,16 +216,11 @@ sealed interface BootstrapStateJson {
                                                                                 node.path("sourceName").asText(),
                                                                                 node.path("role").asText());
             case "CloudFirewall" -> parseCloudFirewall(node, clusterName);
-            case "FloatingIpAssignment" -> CreatedResource.FloatingIpAssignment.floatingIpAssignment(node.path("provider").asText(),
-                                                                                                     node.path("floatingIp").asText(),
-                                                                                                     node.path("targetNodeId").asText());
             case "DockerNetwork" -> CreatedResource.DockerNetwork.dockerNetwork(node.path("networkName").asText());
             case "DockerContainer" -> CreatedResource.DockerContainer.dockerContainer(requiredId(node,
                                                                                                  type,
                                                                                                  "containerId"),
                                                                                       node.path("sourceName").asText());
-            case "SshDeployedConfig" -> CreatedResource.SshDeployedConfig.sshDeployedConfig(node.path("host").asText(),
-                                                                                            node.path("remotePath").asText());
             case "SshKeyResource" -> CreatedResource.SshKeyResource.sshKeyResource(node.path("provider").asText(),
                                                                                    node.path("sshKeyId").asLong(),
                                                                                    node.path("name").asText());
@@ -344,10 +339,8 @@ sealed interface BootstrapStateJson {
         switch (resource) {
             case CreatedResource.ProvisionedVm vm -> appendVm(sb, vm);
             case CreatedResource.CloudFirewall firewall -> appendCloudFirewall(sb, firewall);
-            case CreatedResource.FloatingIpAssignment ip -> appendFloatingIp(sb, ip);
             case CreatedResource.DockerContainer container -> appendDockerContainer(sb, container);
             case CreatedResource.DockerNetwork network -> appendDockerNetwork(sb, network);
-            case CreatedResource.SshDeployedConfig config -> appendSshConfig(sb, config);
             case CreatedResource.SshKeyResource key -> appendSshKey(sb, key);
         }
     }
@@ -386,16 +379,6 @@ sealed interface BootstrapStateJson {
           .append("\"}");
     }
 
-    private static void appendFloatingIp(StringBuilder sb, CreatedResource.FloatingIpAssignment ip) {
-        sb.append("{\"type\": \"FloatingIpAssignment\", \"provider\": \"")
-          .append(escapeJson(ip.provider()))
-          .append("\", \"floatingIp\": \"")
-          .append(escapeJson(ip.floatingIp()))
-          .append("\", \"targetNodeId\": \"")
-          .append(escapeJson(ip.targetNodeId()))
-          .append("\"}");
-    }
-
     private static void appendDockerNetwork(StringBuilder sb, CreatedResource.DockerNetwork network) {
         sb.append("{\"type\": \"DockerNetwork\", \"networkName\": \"")
           .append(escapeJson(network.networkName()))
@@ -407,14 +390,6 @@ sealed interface BootstrapStateJson {
           .append(escapeJson(container.containerId()))
           .append("\", \"sourceName\": \"")
           .append(escapeJson(container.sourceName()))
-          .append("\"}");
-    }
-
-    private static void appendSshConfig(StringBuilder sb, CreatedResource.SshDeployedConfig config) {
-        sb.append("{\"type\": \"SshDeployedConfig\", \"host\": \"")
-          .append(escapeJson(config.host()))
-          .append("\", \"remotePath\": \"")
-          .append(escapeJson(config.remotePath()))
           .append("\"}");
     }
 

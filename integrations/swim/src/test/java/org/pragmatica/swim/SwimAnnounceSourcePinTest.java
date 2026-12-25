@@ -320,7 +320,7 @@ class SwimAnnounceSourcePinTest {
         protocol = manualProtocol();
         protocol.onMessage(A_REAL, announceA());
         var first = lastPingTo(A_REAL);
-        protocol.sweepAddressCandidatesForTest(System.currentTimeMillis() + 11_000);
+        protocol.sweepAddressCandidatesForTest(11_000);
         protocol.onMessage(A_MOVED, announceA());
         var second = lastPingTo(A_MOVED);
 
@@ -382,10 +382,20 @@ class SwimAnnounceSourcePinTest {
         protocol.onMessage(A_REAL, announceA());
         var probe = lastPingTo(A_REAL);
 
-        protocol.sweepAddressCandidatesForTest(System.currentTimeMillis() + 11_000);
+        protocol.sweepAddressCandidatesForTest(11_000);
         protocol.onMessage(A_REAL, provenAck(NODE_A, TOKEN_A, probe.sequence()));
 
         assertThat(protocol.addressPinForTest(NODE_A).isPresent()).as("a late ack finds no candidate").isFalse();
+    }
+
+    @Test
+    void firstContact_aCandidateWithinItsTtl_survivesTheSweep() {
+        protocol = manualProtocol();
+        protocol.onMessage(A_REAL, announceA());
+
+        protocol.sweepAddressCandidatesForTest(5_000);
+
+        assertThat(protocol.addressCandidatesForTest()).as("5 s of a 10 s TTL: an ack may still come").isEqualTo(1);
     }
 
     @Test
