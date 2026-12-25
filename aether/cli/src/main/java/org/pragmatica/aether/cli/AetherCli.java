@@ -151,7 +151,7 @@ public class AetherCli implements Runnable {
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
-        cmd.setParameterExceptionHandler(UsageErrors.withoutKey(cmd.getParameterExceptionHandler()));
+        cmd.setParameterExceptionHandler(UsageErrors.withoutValues(cmd.getParameterExceptionHandler()));
         // Before picocli executes: a usage error is printed by `execute` too.
         var parsed = parseArguments(args);
 

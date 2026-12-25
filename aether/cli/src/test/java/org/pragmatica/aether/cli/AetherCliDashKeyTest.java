@@ -141,6 +141,31 @@ class AetherCliDashKeyTest {
     }
 
     @Test
+    void misspelledOption_messageNamesTheOption_notTheValue() throws IOException {
+        for (var value : List.of(DASH_KEY, "kfixed-plain-key")) {
+            for (var args : List.of(List.of("--api-ky", value, "status"),
+                                    List.of("--api-ky=" + value, "status"),
+                                    List.of("status", "--api-ky", value),
+                                    List.of("status", "--api-ky=" + value))) {
+                var outcome = run(Option.empty(), "", args.toArray(String[]::new));
+
+                assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
+                assertThat(outcome.output()).contains("'--api-ky'").doesNotContain("kfixed");
+            }
+        }
+
+        assertThat(sentKeys).isEmpty();
+    }
+
+    @Test
+    void unmatchedWordWithoutOption_keepsItsOwnMessage() throws IOException {
+        var outcome = run(Option.empty(), "", "status", "surplus-word");
+
+        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
+        assertThat(outcome.output()).contains("surplus-word");
+    }
+
+    @Test
     void help_namesTheFormThatTakesAnyKey() throws IOException {
         var outcome = run(Option.empty(), "", "--help");
 

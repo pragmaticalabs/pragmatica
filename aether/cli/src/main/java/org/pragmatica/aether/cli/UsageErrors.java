@@ -11,10 +11,11 @@ import org.pragmatica.lang.Verify;
 
 import picocli.CommandLine.IParameterExceptionHandler;
 import picocli.CommandLine.ParameterException;
+import picocli.CommandLine.UnmatchedArgumentException;
 
 
-/// picocli names a refused argument in its message. A message that would repeat the value of `--api-key` is replaced by
-/// one that names only the option.
+/// picocli names a refused argument in its message. A message that would repeat the value of `--api-key`, or that lists
+/// an unknown option together with what was given to it, is replaced by one that names only the option.
 sealed interface UsageErrors {
     String KEY_OPTION = "--api-key";
     String KEY_ASSIGNMENT = KEY_OPTION + "=";
@@ -23,14 +24,33 @@ sealed interface UsageErrors {
                        + "' (its value is not repeated here). Give the option before the command, or set AETHER_API_KEY, "
                        + "which takes any key.";
 
-    static IParameterExceptionHandler withoutKey(IParameterExceptionHandler print) {
-        return (error, args) -> print.handleParseException(withoutKey(error, args), args);
+    String UNKNOWN_OPTION = "Unknown option '%s' (nothing given with it is repeated here).";
+
+    static IParameterExceptionHandler withoutValues(IParameterExceptionHandler print) {
+        return (error, args) -> print.handleParseException(withoutValues(error, args), args);
     }
 
-    private static ParameterException withoutKey(ParameterException error, String[] args) {
+    private static ParameterException withoutValues(ParameterException error, String[] args) {
         return givenKeys(args).anyMatch(error.getMessage()::contains)
                ? new ParameterException(error.getCommandLine(), KEY_REFUSED)
+               : withoutUnknownValue(error);
+    }
+
+    private static ParameterException withoutUnknownValue(ParameterException error) {
+        return error instanceof UnmatchedArgumentException unmatched
+               ? unmatched.getUnmatched()
+                          .stream()
+                          .filter(item -> item.startsWith("-"))
+                          .findFirst()
+                          .map(item -> unknownOption(error, item))
+                          .orElse(error)
                : error;
+    }
+
+    private static ParameterException unknownOption(ParameterException error, String item) {
+        var name = item.split("=", 2) [0];
+
+        return new ParameterException(error.getCommandLine(), UNKNOWN_OPTION.formatted(name));
     }
 
     private static Stream<String> givenKeys(String[] args) {
