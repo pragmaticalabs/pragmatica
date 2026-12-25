@@ -680,11 +680,32 @@ class BlueprintServiceInstance implements BlueprintService {
     }
 
     /// R-4.1.2: what a rollback restores: the version that runs, as the targets of the declared slices name it. When they name none, the
-    /// committed value of the same id if it is only registered, otherwise none (the rollback deletes the blueprint).
+    /// committed value of the same id if it is only registered or still runs ([#runs]), otherwise none (the rollback deletes the blueprint). A
+    /// completed version that no target names was replaced, so it does not come back.
     ///
-    /// Every target and blueprint is read through `reads`, so the commit is refused when one of them changed since (#4534).
+    /// Every target and blueprint is read through `reads`, so the commit is refused when one of them changed since (#4534). It is decided here,
+    /// before the attempt writes a target, and only recorded afterwards: a target of the attempt names the same id.
     private static Option<AppBlueprintValue> predecessor(ExpandedBlueprint expanded, CommittedReads reads) {
-        return newestOwner(expanded, reads).orElse(() -> committedBlueprint(expanded.id(), reads).filter(AppBlueprintValue::registerOnly));
+        return newestOwner(expanded, reads).orElse(() -> committedBlueprint(expanded.id(), reads).filter(committed -> comesBack(committed,
+                                                                                                                                reads)));
+    }
+
+    /// Two independent grounds: a registered version may run too, after a rolling update to it.
+    private static boolean comesBack(AppBlueprintValue committed, CommittedReads reads) {
+        return committed.registerOnly() || runs(committed, reads);
+    }
+
+    /// The target of a slice `committed` declares names exactly this version.
+    private static boolean runs(AppBlueprintValue committed, CommittedReads reads) {
+        return committed.blueprint()
+                        .loadOrder()
+                        .stream()
+                        .map(slice -> slice.artifact()
+                                           .base())
+                        .flatMap(base -> reads.target(base)
+                                              .stream())
+                        .map(AetherValue.SliceTargetValue::owningBlueprint)
+                        .anyMatch(committed.blueprint().id()::equals);
     }
 
     /// The targets may name several versions, when a later one declared fewer slices: the one published last. They name no other application,
