@@ -594,6 +594,18 @@ class StreamsPartitionMetaValueGuardTest {
         assertThat(kv.sidePresent).isFalse();
     }
 
+    /// Each refused value differs in one thing from the admitted one asserted last.
+    @Test
+    void firstWrite_outsideItsOwnRow_isRefused() {
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(), Option.none(), 0))).as("cf 0").isFalse();
+        assertThat(kv.step(Option.none(), meta(A, A, E1, Set.of(B, C), List.of(), Option.none(), 2))).as("owner A not in isr").isFalse();
+        assertThat(kv.step(Option.none(), meta(A, A, E1, Set.of(A, B, D), List.of(), Option.none(), 2))).as("isr holds D, no replica").isFalse();
+        assertThat(kv.step(Option.none(), meta(A, B, E1, ABC, List.of(), Option.none(), 2))).as("activeOwner B, owner A").isFalse();
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(), fence(B), 2))).as("a pending fence").isFalse();
+        assertThat(kv.sidePresent).isFalse();
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(), Option.none(), 2))).as("the admitted value").isTrue();
+    }
+
     @Test
     void firstWrite_withAStart_isRefused() {
         assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2))).as("a start is a step of its own").isFalse();
