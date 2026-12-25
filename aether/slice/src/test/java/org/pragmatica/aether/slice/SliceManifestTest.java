@@ -4,18 +4,18 @@
 
 package org.pragmatica.aether.slice;
 
-import org.pragmatica.serialization.MessageFormat;
-import java.util.List;
-import java.util.Properties;
-import java.io.StringReader;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Option;
+import org.pragmatica.serialization.MessageFormat;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Properties;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;

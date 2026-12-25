@@ -1,15 +1,15 @@
 package org.pragmatica.jbct.slice;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import org.junit.jupiter.api.Assertions;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import static Assertions.assertEquals;
-import static Assertions.assertTrue;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Packaged-class-set tests for #712: message/event classes the manifest itself declares
 /// (`publish.message.classes`, `stream.event.classes`) must reach allImplClasses() — the single
