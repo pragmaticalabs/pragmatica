@@ -48,7 +48,14 @@ import static org.pragmatica.lang.Result.success;
 @Codec
 @CodecFor(MethodName.class)
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02", "JBCT-NAM-01"})
-public sealed interface AetherKey extends StructuredKey permits AetherKey.ClusterStateKey, AetherKey.RuntimeKey {
+public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits AetherKey.ClusterStateKey, AetherKey.RuntimeKey {
+    /// The one type [AetherKeyWriteRule] declares for this key type: the store refuses a put of any other (#4546). A key
+    /// type whose rule names more than one overrides this with a type that covers exactly those.
+    @Override
+    default Class<?> valueType() {
+        return AetherKeyWriteRule.declaredValueType(this);
+    }
+
     String asString();
 
     /// State that belongs to the CLUSTER rather than to the nodes currently running it — operator
@@ -3085,6 +3092,11 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     /// is what lets the records of a dead life be reclaimed without reopening the race an epoch tombstone closes.
     record ConsumerGroupKey(String groupId, String streamName, int partition) implements RuntimeKey, AssignmentGuarded {
         private static final String PREFIX = "consumer-group/";
+
+        @Override
+        public Class<?> valueType() {
+            return ConsumerGroupEntry.class;
+        }
 
         @Override
         public Object guardKey() {

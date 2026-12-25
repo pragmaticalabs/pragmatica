@@ -17,14 +17,12 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.CursorKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.DeclaredLossValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue;
@@ -33,6 +31,7 @@ import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -45,6 +44,9 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Streams Wave 1 lane K, the applier fences of `AetherKey.Streams` through a real `KVStore` with the real keys and values.
@@ -54,15 +56,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// committed generation, a cursor with no committed group, a cursor beside another group's or another stream's committed group; control: the
 /// matching generation is admitted.
 ///
-/// Invariant 4, "the control plane is written by the leader, by the KEY". Enforcer: `LeaderAuthorizedKey` on the four control-plane keys. The V values
-/// are already `LeaderAuthorized`, so the failing input is a bare `Put` of a value that is NOT, which only the key marker drops; plus a bare
-/// `Remove`, refused.
+/// Invariant 4, "the control plane is written by the leader". The V values of the four control-plane keys are `LeaderAuthorized` and the store takes no
+/// other type under these keys, so the failing input is a bare `Put` of the declared value; plus a bare `Remove`, refused. No put here isolates the
+/// `LeaderAuthorizedKey` marker from the value's; `KVStoreLeaderAuthorizedKeyTest` pins the key marker.
 ///
 /// Holder (C-K-HOLDER). Enforcer: `HolderGuarded` on `StreamHolderKey` (holder key `NodeRecordKey(node)`) with `StreamHolderValue` as `HolderBound`.
 /// Failing input: a `FencedWrite` put bound to a superseded boot token while the committed node record names the new one; controls: the live
 /// token is admitted, a value bound to none passes. No bare `Put` of the holder key is submitted: it is `FencedWriteOnly`.
 class StreamKeysFenceTest {
-    private record PlainValue(String text) {}
+    /// Outside the `AetherKey` family, so the write rule table states no value type for it.
+    private record PlainKey() implements StructuredKey {}
 
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final LeaderValue LEADER = new LeaderValue(NODE, 5L);
@@ -179,10 +182,10 @@ class StreamKeysFenceTest {
     }
 
     @Test
-    void bareNonLeaderAuthorizedPut_underAControlPlaneKey_isDropped_withNoNotification() {
-        var plain = EntityCheckpointKey.entityCheckpointKey(UID, 0).unwrap();
+    void barePutOfTheDeclaredValue_underAControlPlaneKey_isDropped_withNoNotification() {
+        var plain = new PlainKey();
 
-        apply(new KVCommand.Put<>(plain, new PlainValue("control")));
+        apply(new KVCommand.Put<>(plain, "control"));
         assertThat(published).as("control: a plain key publishes").hasSize(1);
         published.clear();
 
@@ -192,27 +195,21 @@ class StreamKeysFenceTest {
                                           ConsumerGroupKey.consumerGroupKey(UID, GROUP),
                                           lossKey());
 
-        keys.forEach(key -> apply(new KVCommand.Put<>(key, new PlainValue("bare"))));
+        keys.forEach(key -> apply(new KVCommand.Put<>(key, declaredValue(key))));
 
-        assertThat(keys).as("a bare put of a value that is not LeaderAuthorized").noneMatch(this::stored);
+        assertThat(keys).as("a bare put under a leader-authorized key").noneMatch(this::stored);
         assertThat(published).as("and publishes nothing").isEmpty();
     }
 
     @Test
     void leaderTransaction_writesTheControlPlaneKeys_andABareRemoveIsRefused() {
-        var values = Map.<StructuredKey, Object>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
-                                                   firstRow(),
-                                                   StreamDefKey.streamDefKey(UID),
-                                                   new PlainValue("leader"),
-                                                   StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                                   new PlainValue("leader"),
-                                                   ConsumerGroupKey.consumerGroupKey(UID, GROUP),
-                                                   new PlainValue("leader"),
-                                                   lossKey(),
-                                                   DeclaredLossValue.declaredLossValue(0L, Set.of()));
-        var keys = values.keySet();
+        var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
+                                          StreamDefKey.streamDefKey(UID),
+                                          StreamNameIndexKey.streamNameIndexKey(ADDRESS),
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP),
+                                          lossKey());
 
-        values.forEach((key, value) -> assertThat(leaderWrite(key, value)).as(key.toString()).isTrue());
+        keys.forEach(key -> assertThat(leaderWrite(key, declaredValue(key))).as(key.toString()).isTrue());
         keys.forEach(key -> apply(new KVCommand.Remove<StructuredKey>(key, Option.none())));
 
         assertThat(keys).as("a bare Remove of a leader-authorized key").allMatch(this::stored);
@@ -224,7 +221,7 @@ class StreamKeysFenceTest {
     void leaderTransaction_ofAnotherValueType_underAPartitionMetaKey_isRefused() {
         var key = PartitionMetaKey.partitionMetaKey(UID, 0).unwrap();
 
-        assertThat(leaderWrite(key, new PlainValue("leader"))).as("over an absent key").isFalse();
+        assertThat(leaderWrite(key, "leader")).as("over an absent key").isFalse();
         assertThat(stored(key)).isFalse();
         assertThat(leaderWrite(key, firstRow())).as("control: its own type").isTrue();
     }
@@ -237,6 +234,17 @@ class StreamKeysFenceTest {
 
     private static DeclaredLossKey lossKey() {
         return DeclaredLossKey.declaredLossKey(UID, 0, EPOCH).unwrap();
+    }
+
+    /// A value of the type the write rule table names for the key, so that a drop is not decided by the type.
+    private static Object declaredValue(StructuredKey key) {
+        var value = mock(((AetherKey) key).valueType());
+
+        if (value instanceof TransitionFenced transition) {
+            when(transition.admitsFrom(any())).thenReturn(true);
+        }
+
+        return value;
     }
 
     private void commitNodeRecordHolding(long bootToken) {
