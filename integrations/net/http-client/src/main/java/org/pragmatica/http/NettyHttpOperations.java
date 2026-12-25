@@ -186,9 +186,10 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
             return Promise.success(unit());
         }
 
-        return Promise.<Unit> promise(promise -> eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                                                               .addListener(_ -> promise.succeed(unit())))
-                      .timeout(timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
+        return Promise.<Unit> promise(promise -> eventLoopGroup.shutdownGracefully(0,
+                                                                                   SHUTDOWN_TIMEOUT_MS,
+                                                                                   TimeUnit.MILLISECONDS)
+                                                               .addListener(_ -> promise.succeed(unit()))).timeout(timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
     }
 
     // --- HTTP/1.1 ---

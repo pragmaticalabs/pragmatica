@@ -7,15 +7,16 @@
  *
  *      http://www.apache.org/licenses/LICENSE-2.0
  */
-
 package org.pragmatica.net.smtp;
+
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+
 
 /// #4645: closing an SMTP client ends the event loop it owns without a quiet period.
 @Timeout(60)
@@ -25,13 +26,15 @@ class SmtpClientQuietCloseTest {
 
     @Test
     void close_ofAClientOwningItsEventLoop_doesNotWaitForAQuietLoop() {
-        var client = SmtpClient.smtpClient(SmtpConfig.smtpConfig("127.0.0.1", 25, SmtpTlsMode.NONE, SmtpAuth.smtpAuth("u", "p")));
+        var client = SmtpClient.smtpClient(SmtpConfig.smtpConfig("127.0.0.1",
+                                                                 25,
+                                                                 SmtpTlsMode.NONE,
+                                                                 SmtpAuth.smtpAuth("u", "p")));
         var began = System.nanoTime();
 
         client.close()
               .await(TimeSpan.timeSpan(10).seconds())
               .onFailure(cause -> fail("close failed: " + cause.message()));
-
         assertThat(System.nanoTime() - began).as("close took under 1.5 s").isLessThan(CLOSE_BOUND.nanos());
     }
 }

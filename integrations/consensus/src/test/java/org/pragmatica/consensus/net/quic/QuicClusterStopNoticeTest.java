@@ -1,22 +1,24 @@
 package org.pragmatica.consensus.net.quic;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+import java.util.ArrayList;
+import java.util.List;
+
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 
-import java.util.ArrayList;
-import java.util.List;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.connected;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.infoOf;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.startedNetwork;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
+
 
 /// #4645: a stopping node ends its event loops without a quiet period, and its peers are still told at once. The ping
 /// interval is 30 s, so no liveness sweep can account for a peer noticing within [#NOTICE_BOUND]: only the close that
@@ -34,7 +36,8 @@ class QuicClusterStopNoticeTest {
 
     @AfterEach
     void tearDown() {
-        networks.forEach(network -> network.stop().await(AWAIT));
+        networks.forEach(network -> network.stop()
+                                           .await(AWAIT));
         networks.clear();
     }
 
@@ -44,7 +47,6 @@ class QuicClusterStopNoticeTest {
         var acceptor = network(ACCEPTOR);
 
         connect(dialer, acceptor);
-
         assertStopNoticed(dialer, DIALER, acceptor);
     }
 
@@ -54,7 +56,6 @@ class QuicClusterStopNoticeTest {
         var acceptor = network(ACCEPTOR);
 
         connect(dialer, acceptor);
-
         assertStopNoticed(acceptor, ACCEPTOR, dialer);
     }
 
@@ -75,7 +76,6 @@ class QuicClusterStopNoticeTest {
 
         awaitTrue(() -> !connected(peer, stoppingId), NOTICE_BOUND, "the peer saw the stopping end close its link");
         stopped.await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
-
         assertThat(System.nanoTime() - began).as("stop took under 1.5 s").isLessThan(STOP_BOUND.nanos());
     }
 }
