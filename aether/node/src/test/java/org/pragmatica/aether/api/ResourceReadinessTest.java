@@ -142,7 +142,7 @@ class ResourceReadinessTest {
     }
 
     private HttpStatus httpStatus() {
-        return ManagementServer.probeHttpStatus(response().status());
+        return ManagementServerImpl.probeHttpStatus(response().status());
     }
 
     private ComponentHealth resources() {
