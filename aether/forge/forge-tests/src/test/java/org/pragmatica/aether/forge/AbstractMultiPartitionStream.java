@@ -46,9 +46,8 @@ import static org.awaitility.Awaitility.await;
 /// write is durable on >=2 nodes.
 ///
 /// Concrete variants ([MultiPartitionStreamTest] #429, [StreamPublishReshuffleTest] #430) carry the
-/// `@Tag("Heavy")` / `@Execution(SAME_THREAD)` / `@TestInstance(PER_CLASS)` annotations and their own
-/// disjoint base-port ranges so the suite can run both in one JVM without TCP contention; the
-/// `@BeforeAll`/`@AfterAll` cluster lifecycle lives here.
+/// `@Tag("Heavy")` / `@Execution(SAME_THREAD)` / `@TestInstance(PER_CLASS)` annotations; the
+/// `@BeforeAll`/`@AfterAll` cluster lifecycle lives here, and each cluster takes its own [ForgePorts] block.
 ///
 /// The replica-set view is read IN-JVM off the owner node's `StreamReadRouter.replicaSnapshot` (the
 /// same sensor the `/api/v1/streams/replicas` management route serves), scanning every live node and
@@ -76,6 +75,7 @@ abstract class AbstractMultiPartitionStream {
     private static final Pattern NODE_COUNT_FIELD = Pattern.compile("\"nodeCount\"\\s*:\\s*(\\d+)");
 
     EmberCluster cluster;
+    private ForgePorts portBlock;
 
     private static final int MAX_IN_FLIGHT = 16;
 
@@ -89,9 +89,6 @@ abstract class AbstractMultiPartitionStream {
     record Event(long offset, long seq) {}
 
     // --- variant hooks ------------------------------------------------------
-    abstract int basePort();
-    abstract int baseMgmtPort();
-    abstract int baseAppHttpPort();
     abstract String nodePrefix();
     abstract String blueprintId();
 
@@ -109,10 +106,11 @@ abstract class AbstractMultiPartitionStream {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
+        portBlock = ForgePorts.forgePorts();
         cluster = emberCluster(NODES,
-                               basePort(),
-                               baseMgmtPort(),
-                               baseAppHttpPort(),
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
                                nodePrefix(),
                                Option.some(configProvider));
         startAndAwaitReady();
@@ -382,8 +380,8 @@ abstract class AbstractMultiPartitionStream {
                       .orElseThrow(() -> new AssertionError("No app-http route is ready"));
     }
 
-    /// The app-http port of a specific node: `baseAppHttpPort + slot`, where the slot is recovered from
-    /// the node's cluster port (`clusterPort - basePort`). Lets #430 publish through a node that is NOT
+    /// The app-http port of a specific node: the block's app-http base plus the slot, where the slot is recovered
+    /// from the node's cluster port. Lets #430 publish through a node that is NOT
     /// the kill target.
     int appPortFor(String nodeId) {
         return cluster.status()
@@ -391,7 +389,7 @@ abstract class AbstractMultiPartitionStream {
                       .stream()
                       .filter(node -> node.id()
                                           .equals(nodeId))
-                      .map(node -> baseAppHttpPort() + (node.port() - basePort()))
+                      .map(node -> portBlock.appHttp() + (node.port() - portBlock.cluster()))
                       .findFirst()
                       .orElseThrow(() -> new AssertionError("No app-http port for node " + nodeId));
     }

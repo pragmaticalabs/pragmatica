@@ -55,9 +55,8 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SliceInvocationTest {
-    private static final int BASE_PORT = 6000;
-    private static final int BASE_MGMT_PORT = 6100;
-    private static final int BASE_APP_HTTP_PORT = 6200;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final TimeSpan WAIT_BOUND = TimeSpan.timeSpan(240).seconds();
     private static final Duration WAIT_TIMEOUT = WAIT_BOUND.duration();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
@@ -78,7 +77,7 @@ class SliceInvocationTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(3, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "si");
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "si");
         // Bounded, like every other wait in this class. Untimed, this await() ignores JUnit's 8-minute
         // interrupt (PromiseImpl.await re-parks until resolved) and a start that never settles ends only
         // at failsafe's 30-minute fork wall with no test named — observed 2026-09-06 (see #727 report).
@@ -88,7 +87,7 @@ class SliceInvocationTest {
                               throw new AssertionError("Cluster start failed: " + cause.message()
                                                       + "\nCluster state at expiry:\n" + clusterSnapshot());
                           });
-        awaitFormation("cluster leader elected (3 nodes, ports " + BASE_PORT + "+)",
+        awaitFormation("cluster leader elected (3 nodes, ports " + portBlock.cluster() + "+)",
                        () -> cluster.currentLeader()
                                     .isPresent());
         awaitFormation("all 3 nodes report healthy after leader election", this::allNodesHealthy);
