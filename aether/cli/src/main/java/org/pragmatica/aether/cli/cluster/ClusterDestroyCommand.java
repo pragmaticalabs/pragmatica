@@ -248,7 +248,14 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// explicit operator choice. It deletes the ledger only on full success and never falls back to the
     /// cluster-labelled VM or SSH-key sweeps, which select by name and could reach resources this machine never
     /// recorded.
+    ///
+    /// #4531 — a ledger that records nothing leaves the reap nothing to do and names no server, whatever its sources: no
+    /// provider is asked here, so destroy refuses and keeps the ledger.
     private static int reapUnregisteredLedger(BootstrapState state) {
+        if (state.createdResources().isEmpty()) {
+            return refuseEmptyUnregisteredLedger(state.clusterName());
+        }
+
         System.out.printf("Cluster '%s' has no registry entry (its bootstrap never registered it), so there is nothing"
                          + " to drain or deregister. Reaping the %d resource(s) its bootstrap state records.%n",
                           state.clusterName(),
@@ -258,6 +265,20 @@ class ClusterDestroyCommand implements Callable<Integer> {
                                            .apply(state)
                                            .fold(cause -> reportLedgerKept(state, cause),
                                                  _ -> reportLedgerReaped(state));
+    }
+
+    private static int refuseEmptyUnregisteredLedger(ClusterName clusterName) {
+        System.err.printf("  REFUSING to report '%s' destroyed: it has no registry entry and its bootstrap ledger records no"
+                         + " resources, so NOTHING was looked for or deleted at the provider and the ledger is kept.%n",
+                          clusterName);
+        System.err.printf("  Check the provider for its servers, label aether-cluster=%s: from a repository checkout,"
+                         + " tools/cloud-reaper.sh --cluster %s lists them (Hetzner) and --destroy deletes them.%n",
+                          clusterName,
+                          clusterName);
+        System.err.printf("  Only when there are none, or they are gone, remove the ledger: rm '%s'%n",
+                          BootstrapStatePersistence.statePath(clusterName));
+
+        return ExitCode.CLEANUP_FAILED;
     }
 
     private static int reportLedgerReaped(BootstrapState state) {
