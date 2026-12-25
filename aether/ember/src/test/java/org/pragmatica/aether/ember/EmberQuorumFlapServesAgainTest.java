@@ -27,6 +27,7 @@ import org.pragmatica.aether.config.RepositoryType;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
+import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.SlicePair;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.deployment.Fsm2System;
@@ -215,7 +216,7 @@ class EmberQuorumFlapServesAgainTest {
 
     /// #4509: a departure decided before a quorum pause can commit after the return, when the leader has activated again and taken the core back. The
     /// core is then recorded DEPARTED and its goal and routes are gone, but it runs and answers. It has to be admitted and to serve again from what
-    /// the activation already knows: the leader's poller is stopped, so the sample the activation reads itself is the only one.
+    /// the activation already knows: the leader's poller is stopped, so there is no sample after those the cores answered with.
     ///
     /// The late commit is made by hand, with the writes a departure makes, because no cut produces it on demand.
     @Test
@@ -230,14 +231,17 @@ class EmberQuorumFlapServesAgainTest {
         awaitUntil(() -> nodes.stream().allMatch(EmberQuorumFlapServesAgainTest::seesEveryNode), STATE_BOUND_MS, "every node sees the others");
         system(leader).seamPoller().stop();
         activateAgain(leader);
-        var samples = applied(leader, "cluster", "SeamsRefreshed");
+        var view = viewOf(leader);
+
+        assertThat(view.countedCores()).as("the leader's FSM counts the node").contains(departed.self());
+        assertThat(view.ready().or(Set.of())).as("the leader's FSM knows that the node is ready").contains(departed.self());
+
         var rowBefore = observed(leader, pair).unwrap();
         var record = commitDeparture(leader, departed, pair);
 
         awaitUntil(() -> admittedAfter(leader, departed.self(), record), STATE_BOUND_MS, "the departed node is admitted again");
         awaitUntil(() -> servesAgain(leader, departed, pair, rowBefore), STATE_BOUND_MS, "the departed node has its goal back and serves again");
-        assertThat(samples).as("the samples of the first activation were counted").isPositive();
-        assertThat(applied(leader, "cluster", "SeamsRefreshed")).as("no sample reached the leader's FSM after its activation").isEqualTo(samples);
+        assertThat(viewOf(leader)).as("no sample reached the leader's FSM after the cores had answered").isSameAs(view);
         assertThat(ids(cluster.allNodes())).as("the same nodes run").containsAll(ids(nodes));
     }
 
@@ -254,6 +258,15 @@ class EmberQuorumFlapServesAgainTest {
         awaitUntil(() -> applied(leader, "cluster", "CoreAnswered") >= answers + CORES - 1 && joinedTheOthers(interpreter.state(), leader.self()),
                    STATE_BOUND_MS,
                    "the other cores are joined by their answers");
+    }
+
+    /// The view the leader's FSM holds. Each sample replaces the whole object, whichever input carries it, so the same object means no sample since.
+    private static Seams viewOf(AetherNode leader) {
+        var state = system(leader).clusterInterpreter().state();
+
+        assertThat(state).as("the leader's FSM is active").isInstanceOf(ClusterState.Active.class);
+
+        return ((ClusterState.Active) state).model().seams();
     }
 
     /// No other core's join is still open. The cores answer every ping, so an answer can be applied more than once and the count alone says nothing.
