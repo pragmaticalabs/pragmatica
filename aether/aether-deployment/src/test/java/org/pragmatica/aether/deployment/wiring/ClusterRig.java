@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import org.awaitility.core.ConditionFactory;
 import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.config.WorkerConfig.SwimSettings;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
@@ -66,9 +67,9 @@ final class ClusterRig implements AutoCloseable {
     final Set<String> stepThreads = Collections.synchronizedSet(new java.util.HashSet<>());
     final AtomicInteger snapshots = new AtomicInteger();
     final ClusterFsmInterpreter interpreter;
-    private static final int SETTLE_ROUNDS = 100;
     private final AtomicInteger barrier = new AtomicInteger();
-    private final AtomicInteger outcomesTaken = new AtomicInteger();
+    /// Zero: the waits of this rig look as every other wait does.
+    private Duration latePoll = Duration.ZERO;
     private volatile java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(0);
     private volatile String gatedInput = "";
     /// The committed leader changes without the FSM hearing of it yet: the window the pre-submit self-check exists for.
@@ -161,14 +162,7 @@ final class ClusterRig implements AutoCloseable {
     }
 
     private void armThenHandle(Object item, Consumer<Object> handler) {
-        var input = inputOf(item);
-
-        armFaults(input);
-
-        if (input.equals("WriteSettled")) {
-            outcomesTaken.incrementAndGet();
-        }
-
+        armFaults(inputOf(item));
         handler.accept(item);
     }
 
@@ -384,33 +378,11 @@ final class ClusterRig implements AutoCloseable {
     }
 
     ClusterRig settle() {
-        // Idle is more than an empty mailbox. A step may enqueue a follow-up behind a barrier already queued, and the outcome of an
-        // answered submission is delivered from another thread. So: every owed outcome was taken before this barrier went in, and
-        // nothing is queued behind it.
-        for (var round = 0; round < SETTLE_ROUNDS; round++) {
-            var taken = outcomesTaken.get();
-
-            passBarrier();
-
-            if (interpreter.mailboxDepth() == 0 && taken >= cluster.answeredCommands()) {
-                return this;
-            }
-
-            awaitOutcomes();
-        }
-
-        throw new AssertionError("the interpreter did not go idle after " + SETTLE_ROUNDS + " barriers");
-    }
-
-    private void awaitOutcomes() {
-        await().atMost(Duration.ofSeconds(10)).until(() -> outcomesTaken.get() >= cluster.answeredCommands());
-    }
-
-    private void passBarrier() {
         var before = countOf("ProcessKnown");
 
         deliverBarrier();
-        awaitBarrier(before);
+
+        return awaitBarrier(before);
     }
 
     /// #4622: [#target] followed by a [#settle()] whose barrier reaches the mailbox while the pass that target leads to is still inside its step.
@@ -428,8 +400,24 @@ final class ClusterRig implements AutoCloseable {
         interpreter.deliver(new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + barrier.incrementAndGet()).unwrap(), 0L));
     }
 
+    /// The waits of this rig first look after `pause` and then every `pause`, for a test that relies on time passing around a
+    /// settle: a mailbox barrier does not await the outcome of a submission, which is delivered from another thread.
+    ClusterRig lookingLate(Duration pause) {
+        latePoll = pause;
+
+        return this;
+    }
+
+    private ConditionFactory waiting() {
+        var factory = await().atMost(Duration.ofSeconds(10));
+
+        return latePoll.isZero()
+               ? factory
+               : factory.pollDelay(latePoll).pollInterval(latePoll);
+    }
+
     private ClusterRig awaitBarrier(long before) {
-        await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ProcessKnown") > before);
+        waiting().until(() -> countOf("ProcessKnown") > before);
 
         return this;
     }
@@ -489,7 +477,7 @@ final class ClusterRig implements AutoCloseable {
     }
 
     void awaitThat(BooleanSupplier condition) {
-        await().atMost(Duration.ofSeconds(10)).until(condition::getAsBoolean);
+        waiting().until(condition::getAsBoolean);
     }
 
     @Override

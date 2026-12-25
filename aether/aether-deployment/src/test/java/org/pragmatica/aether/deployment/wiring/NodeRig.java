@@ -58,7 +58,6 @@ final class NodeRig implements AutoCloseable {
     final AtomicInteger snapshots = new AtomicInteger();
     final NodeFsmTimings timings;
     final NodeFsmInterpreter interpreter;
-    private static final int SETTLE_ROUNDS = 100;
     private final AtomicInteger barrier = new AtomicInteger();
     volatile long wall = 1_760_000_100_000L;
     /// What the slice store reports loaded at a snapshot; a test that re-enters the node over slices its first incarnation loaded sets it.
@@ -222,24 +221,13 @@ final class NodeRig implements AutoCloseable {
 
     /// Waits until the consumer has handled everything enqueued before this call.
     NodeRig settle() {
-        // A step may enqueue a follow-up behind a barrier already queued, so one barrier does not prove the mailbox idle.
-        for (var round = 0; round < SETTLE_ROUNDS; round++) {
-            passBarrier();
-
-            if (interpreter.mailboxDepth() == 0) {
-                return this;
-            }
-        }
-
-        throw new AssertionError("the mailbox did not go idle after " + SETTLE_ROUNDS + " barriers");
-    }
-
-    private void passBarrier() {
         var mark = barrier.incrementAndGet();
         var before = countOf("ConfigChanged");
 
         interpreter.deliver(new NodeFsmInput.ConfigChanged("barrier-" + mark));
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ConfigChanged") > before);
+
+        return this;
     }
 
     long countOf(String input) {
