@@ -72,6 +72,12 @@ class ManagementStrictBodyTest {
                       "'rolling.manualApproval'");
     }
 
+    @Test
+    void deployStart_nullOrMissingRequiredMember_refusedNamingItAndNothingApplied() {
+        Stream.of("{\"blueprint\":null,\"strategy\":\"rolling\"}", "{\"strategy\":\"rolling\"}")
+              .forEach(body -> assertRefusedNaming(body, "blueprint"));
+    }
+
     /// The control for the refusals above: the same route and codec hand a fully declared body to the manager.
     @Test
     void deployStart_everyDeclaredField_reachesTheManager() {
@@ -181,6 +187,18 @@ class ManagementStrictBodyTest {
 
         assertThat(response.status()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.text()).contains("Unknown field " + field);
+        assertThat(mockingDetails(manager).getInvocations()).isEmpty();
+    }
+
+    private static void assertRefusedNaming(String body, String member) {
+        var manager = manager();
+        var response = post(deployRoutes(manager), DEPLOY_PATH, body);
+
+        assertThat(response.status()).as(body)
+                  .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.text()).as(body)
+                  .contains("Invalid JSON body for DeployRequest")
+                  .contains(member);
         assertThat(mockingDetails(manager).getInvocations()).isEmpty();
     }
 

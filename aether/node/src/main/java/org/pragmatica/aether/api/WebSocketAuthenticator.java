@@ -204,17 +204,19 @@ public final class WebSocketAuthenticator {
             return true;
         }
 
-        var apiKey = parsed.unwrap().apiKey();
+        return parsed.unwrap()
+                     .apiKey()
+                     .filter(key -> !key.isEmpty())
+                     .fold(() -> refuseMissingKey(session),
+                           key -> validateApiKeyAndRespond(session, key, onAuthSuccess));
+    }
 
-        if (apiKey == null || apiKey.isEmpty()) {
-            AuditLog.wsAuthFailure(session.id(), "empty_key");
-            session.send("{\"type\":\"AUTH_FAILED\",\"reason\":\"missing_key\"}");
-            session.close();
+    private boolean refuseMissingKey(WebSocketSession session) {
+        AuditLog.wsAuthFailure(session.id(), "empty_key");
+        session.send("{\"type\":\"AUTH_FAILED\",\"reason\":\"missing_key\"}");
+        session.close();
 
-            return true;
-        }
-
-        return validateApiKeyAndRespond(session, apiKey, onAuthSuccess);
+        return true;
     }
 
     @SuppressWarnings("JBCT-PAT-01")
@@ -264,5 +266,5 @@ public final class WebSocketAuthenticator {
         }
     }
 
-    record AuthMessage(String type, String apiKey) {}
+    record AuthMessage(String type, Option<String> apiKey) {}
 }

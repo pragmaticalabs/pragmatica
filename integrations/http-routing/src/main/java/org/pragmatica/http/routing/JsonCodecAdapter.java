@@ -39,8 +39,7 @@ public record JsonCodecAdapter(JsonMapper mapper) implements JsonCodec {
     /// made. It is also where every request body is read, so the wrapped mapper is [JsonMapper#requestReading()] (#4613).
     /// The general mapper the caller passed (the CLI, cloud clients and state files use such mappers) is unchanged.
     public JsonCodecAdapter {
-        mapper = mapper.clientFacing()
-                       .requestReading();
+        mapper = mapper.clientFacing().requestReading();
     }
 
     /// Creates a JsonCodec adapter for the given JsonMapper.
@@ -104,7 +103,8 @@ public record JsonCodecAdapter(JsonMapper mapper) implements JsonCodec {
     }
 
     private static <T> Result<T> nullDocument(TypeToken<T> token) {
-        return JsonError.TypeMismatch.typeMismatch(JsonBodyRejected.simpleName(token.token()), "null")
+        return JsonError.TypeMismatch.typeMismatch(JsonBodyRejected.simpleName(token.token()),
+                                                   "null")
                                      .result();
     }
 }

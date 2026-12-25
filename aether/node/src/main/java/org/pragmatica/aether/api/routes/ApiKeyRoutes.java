@@ -137,8 +137,7 @@ public final class ApiKeyRoutes implements RouteSource {
                              keyValue,
                              request.keyId() + "-" + System.currentTimeMillis(),
                              ApiKeyAuditValue.apiKeyAuditValue(request.keyId(),
-                                                               request.auditAction()
-                                                                      .or(ApiKeyAuditValue.ACTION_CREATED),
+                                                               request.auditAction().or(ApiKeyAuditValue.ACTION_CREATED),
                                                                request.operatorHint().or("")));
 
         log.info("Creating API key entry: keyId={}, status=ACTIVE", request.keyId());

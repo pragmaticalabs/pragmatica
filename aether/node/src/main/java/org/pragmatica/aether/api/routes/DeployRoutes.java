@@ -226,7 +226,7 @@ public final class DeployRoutes implements RouteSource {
 
     private static Result<HealthThresholds> parseThresholds(Option<ThresholdsBody> raw) {
         return raw.map(DeployRoutes::toHealthThresholds)
-                     .or(() -> Result.success(HealthThresholds.DEFAULT));
+                  .or(() -> Result.success(HealthThresholds.DEFAULT));
     }
 
     private static Result<HealthThresholds> toHealthThresholds(ThresholdsBody body) {
@@ -267,11 +267,11 @@ public final class DeployRoutes implements RouteSource {
 
     private static Result<StrategyConfig> parseCanaryConfig(Option<CanaryBody> raw) {
         return raw.flatMap(body -> option(body.stages()))
-                     .filter(stages -> !stages.isEmpty())
-                     .toResult(MISSING_CANARY_STAGES)
-                     .flatMap(DeployRoutes::parseCanaryStages)
-                     .flatMap(stages -> CanaryConfig.canaryConfig(stages, CanaryAnalysisConfig.DEFAULT))
-                     .map(StrategyConfig.class::cast);
+                  .filter(stages -> !stages.isEmpty())
+                  .toResult(MISSING_CANARY_STAGES)
+                  .flatMap(DeployRoutes::parseCanaryStages)
+                  .flatMap(stages -> CanaryConfig.canaryConfig(stages, CanaryAnalysisConfig.DEFAULT))
+                  .map(StrategyConfig.class::cast);
     }
 
     /// First-failure-wins, deliberately NOT `Result.allOf` (#569). `allOf` accumulates every stage's

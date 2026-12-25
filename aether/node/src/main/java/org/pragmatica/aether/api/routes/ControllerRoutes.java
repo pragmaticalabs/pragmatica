@@ -23,7 +23,6 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
 
-
 public final class ControllerRoutes implements RouteSource {
     private final Supplier<ManageableNode> nodeSupplier;
 
@@ -140,8 +139,8 @@ public final class ControllerRoutes implements RouteSource {
 
     private static Option<String> refusal(String field, Option<?> requested, String setting) {
         return requested.map(_ -> field
-                                         + " is not read by the control loop; use " + setting
-                                         + " in the scaling configuration");
+                                 + " is not read by the control loop; use " + setting
+                                 + " in the scaling configuration");
     }
 
     private ControllerConfig buildControllerConfigResponse() {

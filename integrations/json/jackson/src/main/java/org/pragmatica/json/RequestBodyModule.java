@@ -16,17 +16,18 @@
  */
 package org.pragmatica.json;
 
-import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Patch;
-
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Objects;
 
+import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Patch;
+
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
+
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.Version;
 import tools.jackson.databind.BeanDescription;
@@ -82,13 +83,15 @@ public class RequestBodyModule extends SimpleModule {
         private static boolean isRequiredComponent(Annotated annotated) {
             var type = annotated.getRawType();
 
-            return declaringClass(annotated).isRecord() && !type.isPrimitive() && !Option.class.isAssignableFrom(type) && !Patch.class.isAssignableFrom(type);
+            return declaringClass(annotated).isRecord()
+                   && !type.isPrimitive()
+                   && !Option.class.isAssignableFrom(type)
+                   && !Patch.class.isAssignableFrom(type);
         }
 
         private static Class<?> declaringClass(Annotated annotated) {
             return switch (annotated) {
-                case AnnotatedParameter parameter -> parameter.getOwner()
-                                                              .getDeclaringClass();
+                case AnnotatedParameter parameter -> parameter.getOwner().getDeclaringClass();
                 case AnnotatedMember member -> member.getDeclaringClass();
                 default -> Object.class;
             };

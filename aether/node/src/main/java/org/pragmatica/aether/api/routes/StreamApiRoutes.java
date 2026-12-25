@@ -1227,7 +1227,8 @@ public final class StreamApiRoutes implements RouteSource {
                                                 CreateResponse response) {
         var partitions = streamManager().streamInfo(StreamManager.engineKey(addr))
                                       .map(StreamPartitionManager.StreamInfo::partitions)
-                                      .or(() -> request.partitions().or(DEFAULT_PARTITIONS));
+                                      .or(() -> request.partitions()
+                                                       .or(DEFAULT_PARTITIONS));
 
         return new StreamCreateResponse(request.name(), partitions, response.status());
     }
@@ -1326,7 +1327,8 @@ public final class StreamApiRoutes implements RouteSource {
     }
 
     private static int partitionsOf(CreateRequest request) {
-        return request.partitions().or(DEFAULT_PARTITIONS);
+        return request.partitions()
+                      .or(DEFAULT_PARTITIONS);
     }
 
     /// The named partition count is checked AFTER the mint, which leaves the stream committed whether this create
@@ -1372,7 +1374,10 @@ public final class StreamApiRoutes implements RouteSource {
     }
 
     private static boolean declaresRetention(CreateRequest request) {
-        return request.maxAge().isPresent() || request.maxBytes().isPresent() || request.maxCount().isPresent();
+        return request.maxAge()
+                      .isPresent() || request.maxBytes()
+                                             .isPresent() || request.maxCount()
+                                                                    .isPresent();
     }
 
     /// The declaration defaults of a stream minted without a retention declaration: `max_age` 24 h and
@@ -1393,10 +1398,10 @@ public final class StreamApiRoutes implements RouteSource {
 
     private static Result<Option<Long>> parsedAgeMs(CreateRequest request) {
         return request.maxAge()
-                     .map(age -> TimeSpan.timeSpan(age)
-                                         .map(TimeSpan::toMillis)
-                                         .map(Option::option))
-                     .or(() -> Result.success(Option.none()));
+                      .map(age -> TimeSpan.timeSpan(age)
+                                          .map(TimeSpan::toMillis)
+                                          .map(Option::option))
+                      .or(() -> Result.success(Option.none()));
     }
 
     private static RetentionPolicy retentionOf(CreateRequest request, Option<Long> ageMs) {
