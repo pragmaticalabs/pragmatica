@@ -10,9 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
@@ -21,7 +19,6 @@ import org.pragmatica.aether.ember.ServingGateRig.GateLog;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.testing.PollUntil;
 
@@ -101,7 +98,7 @@ class EmberServingGateOutageTest {
         var healed = System.nanoTime();
 
         cores.forEach(core -> core.blackhole(false));
-        var timeline = new ClearingTimeline(cores, healed);
+        var timeline = ClearingTimeline.clearingTimeline(cores, healed);
         var clearing = PollUntil.pollUntil(() -> timeline.sampled(departed(cores)),
                                            gone -> !gone.isEmpty() || cores.stream()
                                                                            .allMatch(core -> core.membershipFsm()
@@ -110,6 +107,8 @@ class EmberServingGateOutageTest {
                                            HEAL_WINDOW,
                                            POLL_INTERVAL);
         var clearingMs = elapsedMs(healed);
+
+        timeline.sample();
         var window = PollUntil.pollUntil(() -> departed(cores),
                                          gone -> !gone.isEmpty(),
                                          HEAL_WINDOW.minusMillis(Math.min(clearingMs, HEAL_WINDOW.toMillis() - 1)),
@@ -122,13 +121,12 @@ class EmberServingGateOutageTest {
                           + " ms, reopened " + cores.stream()
                                                     .map(core -> core.self() + "=" + gateLog.reopenedAt(core.self()))
                                                     .toList());
-        System.out.println("all-core outage timeline (ms after the heal): " + timeline.summary());
-        Files.writeString(HISTORY, clearingMs + " ms " + timeline.summary() + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        Files.writeString(HISTORY, "SAMPLE " + clearingMs + " ms: " + timeline.voters() + "\n" + timeline.history() + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         System.out.println("all-core outage history: " + Files.readString(HISTORY));
         assertThat(clearing.finalValue()).as("cores with a DEPARTED record while the verdicts cleared").isEmpty();
         assertThat(window.finalValue()).as("cores with a DEPARTED record within three holds of the heal").isEmpty();
         assertThat(clearing.met()).as("every Dead verdict clears after the heal").isTrue();
-        assertThat(clearingMs).as("clearing time against the suspicion hold; timeline (ms after the heal): %s", timeline.summary())
+        assertThat(clearingMs).as("clearing time against the suspicion hold; voters (ms after the heal): %s", timeline.voters())
                   .isLessThan(HOLD.toMillis());
         assertThat(cores).as("every core serves again").allSatisfy(core -> assertServesAgain(running, core));
     }
@@ -267,42 +265,5 @@ class EmberServingGateOutageTest {
 
     private static void pause(Duration length) {
         PollUntil.pollUntil(() -> false, met -> met, length, Duration.ofSeconds(1));
-    }
-
-    /// Test-only measurement of the heal: per observer, when it regained its quorum and when it dropped each Dead verdict, to the poll interval.
-    private static final class ClearingTimeline {
-        private final List<AetherNode> cores;
-        private final long healed;
-        private final Map<String, Long> firstSeenAt = new TreeMap<>();
-
-        private ClearingTimeline(List<AetherNode> cores, long healed) {
-            this.cores = cores;
-            this.healed = healed;
-        }
-
-        private Set<NodeId> sampled(Set<NodeId> departed) {
-            cores.forEach(this::sample);
-
-            return departed;
-        }
-
-        @Contract
-        private void sample(AetherNode core) {
-            var dead = core.membershipFsm().deadMembers().keySet();
-            var at = elapsedMs(healed);
-
-            if (!isBelowQuorum(core)) {
-                firstSeenAt.putIfAbsent(core.self().id() + " quorum", at);
-            }
-
-            cores.stream()
-                 .map(AetherNode::self)
-                 .filter(id -> !id.equals(core.self()) && !dead.contains(id))
-                 .forEach(id -> firstSeenAt.putIfAbsent(core.self().id() + " clears " + id.id(), at));
-        }
-
-        private String summary() {
-            return firstSeenAt.toString();
-        }
     }
 }
