@@ -1190,7 +1190,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     @Override
     public boolean isDepartedWorker(NodeId peer) {
-        return departedWorkers.get().test(peer);
+        return departedWorkers.get()
+                              .test(peer);
     }
 
     @Override
