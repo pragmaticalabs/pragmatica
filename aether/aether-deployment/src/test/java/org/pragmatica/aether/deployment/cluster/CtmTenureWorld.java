@@ -3214,8 +3214,23 @@ final class CtmTenureWorld implements AutoCloseable {
         @Contract
         private void untilOnHeldClock(ControlledTime time, BooleanSupplier condition) {
             time.advance(spanOf(delay));
-            assertThatCode(() -> time.until(condition, spanOf(limit))).as(alias)
-                                                                     .doesNotThrowAnyException();
+            interval.onPresent(step -> pollOnHeldClock(time, condition, step))
+                    .onEmpty(() -> assertThatCode(() -> time.until(condition, spanOf(limit))).as(alias)
+                                                                                            .doesNotThrowAnyException());
+        }
+
+        /// A wait that names its poll interval may act in its condition, so the condition is read once per interval, as on real time.
+        @Contract
+        private void pollOnHeldClock(ControlledTime time, BooleanSupplier condition, Duration step) {
+            for (var left = limit.dividedBy(step); left > 0; left--) {
+                if (condition.getAsBoolean()) {
+                    return;
+                }
+
+                time.advance(spanOf(step));
+            }
+
+            fail(alias + " did not hold within " + limit.toMillis() + " ms of the held clock");
         }
 
         @Contract

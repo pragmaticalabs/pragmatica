@@ -651,7 +651,7 @@ class CtmTenureInterleavingTest {
     private void assertANewManagerWarns(CtmTenureWorld.MarkLeft left) {
         // Each world captures the log: the new manager's world replaces the stopped one's.
         world.close();
-        world = CtmTenureWorld.ctmTenureWorld();
+        world = CtmTenureWorld.ctmTenureWorld(clock.held);
         world.activateForDrains();
         var warnings = world.operatorOnlyWarningsOfALeaderAdopting(PEER_D, left.mark());
 
