@@ -17,11 +17,12 @@ package org.pragmatica.swim;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -41,6 +42,7 @@ import org.pragmatica.swim.SwimSelfIsolationLatchAtomicityTest.SilentListener;
 import org.pragmatica.swim.SwimSelfIsolationLatchAtomicityTest.SilentTransport;
 import org.pragmatica.swim.SwimStopLifetimeTest.FakeScheduler;
 import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.Test;
 
@@ -70,7 +72,8 @@ class SwimClockStepTest {
     private static final int CHANNEL = 7;
     private static final String ABSENT = "ABSENT";
     private static final InetSocketAddress OTHER_HOST = new InetSocketAddress("127.0.0.2", 9201);
-    private static final long CONFLICT_REPORT_WINDOW_MS = 60_000;
+    private static final InetSocketAddress THIRD_HOST = new InetSocketAddress("127.0.0.3", 9201);
+    private static final long CONFLICT_REPORT_WINDOW_MS = Duration.ofMinutes(1).toMillis();
     /// Three probe timeouts of the config [#startedProtocol] builds.
     private static final long RELAY_TIMEOUT_MS = 300;
 
@@ -202,19 +205,25 @@ class SwimClockStepTest {
     /// The residency window of [SwimProtocol]'s FAULTY sweep.
     @Test
     void addressConflict_isReportedAgainOnlyWhenTheReportWindowPassed_onTheTimeSource() {
-        var warnings = new ArrayList<OperatorWarning>();
+        var warnings = new CopyOnWriteArrayList<OperatorWarning>();
         var protocol = startedProtocol(LONG_MS);
 
-        protocol.setOperatorWarningSink(warnings::add);
+        protocol.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warnings::add));
         pinNodeA(protocol);
-        gossipNodeAFromAnotherHost(protocol, 1);
-        assertThat(warnings).as("control: the first conflict is reported").hasSize(1);
+        gossipNodeAFrom(protocol, OTHER_HOST, 1);
         time.pass(CONFLICT_REPORT_WINDOW_MS - 1);
-        gossipNodeAFromAnotherHost(protocol, 2);
-        assertThat(warnings).as("one ms short of the window").hasSize(1);
+        gossipNodeAFrom(protocol, OTHER_HOST, 2);
+        // The hand-off keeps the order, so a report from another host marks that the repeat above raised nothing.
+        gossipNodeAFrom(protocol, THIRD_HOST, 3);
+        assertThat(reportedHosts(warnings, 2)).as("one ms short of the window the repeat is not reported")
+                  .containsExactly(OTHER_HOST.getHostString(),
+                                   THIRD_HOST.getHostString());
         time.pass(1);
-        gossipNodeAFromAnotherHost(protocol, 3);
-        assertThat(warnings).as("the window has passed on the time source").hasSize(2);
+        gossipNodeAFrom(protocol, OTHER_HOST, 4);
+        assertThat(reportedHosts(warnings, 3)).as("at the window the repeat is reported")
+                  .containsExactly(OTHER_HOST.getHostString(),
+                                   THIRD_HOST.getHostString(),
+                                   OTHER_HOST.getHostString());
     }
 
     @Test
@@ -315,14 +324,31 @@ class SwimClockStepTest {
         protocol.announceFromPinnedSourceForTest(ADDR_A, Announce.announce(info, "", 1L, 4242L));
     }
 
-    private static void gossipNodeAFromAnotherHost(SwimProtocol protocol, int sequence) {
+    private static void gossipNodeAFrom(SwimProtocol protocol, InetSocketAddress claimed, int sequence) {
         protocol.onMessage(ADDR_B,
                            new Ping(NODE_B,
                                     sequence,
                                     List.of(MembershipUpdate.membershipUpdate(NODE_A,
                                                                               MemberState.ALIVE,
                                                                               1L + sequence,
-                                                                              OTHER_HOST))));
+                                                                              claimed))));
+    }
+
+    /// Waits for `count` warnings, then returns the refused host each one names, in the order raised.
+    private static List<String> reportedHosts(List<OperatorWarning> warnings, int count) {
+        pollUntil(warnings::size, size -> size >= count, Duration.ofSeconds(30)).assertMet("the warnings were handed off");
+
+        return warnings.stream()
+                       .map(warning -> refusedHost(warning.message()))
+                       .toList();
+    }
+
+    private static String refusedHost(String message) {
+        return Stream.of(OTHER_HOST.getHostString(),
+                         THIRD_HOST.getHostString())
+                     .filter(message::contains)
+                     .findFirst()
+                     .orElse(message);
     }
 
     /// B asks for an indirect probe of A. Returns the sequence of the relayed Ping sent to A.
