@@ -28,6 +28,7 @@ import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -40,6 +41,8 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -209,7 +212,13 @@ class StreamKeysFenceTest {
 
     /// A value of the type the write rule table names for the key, so that a drop is not decided by the type.
     private static Object declaredValue(StructuredKey key) {
-        return mock(((AetherKey) key).valueType());
+        var value = mock(((AetherKey) key).valueType());
+
+        if (value instanceof TransitionFenced transition) {
+            when(transition.admitsFrom(any())).thenReturn(true);
+        }
+
+        return value;
     }
 
     private void commitNodeRecordHolding(long bootToken) {
