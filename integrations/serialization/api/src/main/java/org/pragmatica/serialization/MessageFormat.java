@@ -200,10 +200,7 @@ public record MessageFormat(String fingerprint, List<String> lines) {
         record ComponentMoved(String type, String component, int recordedAt, int foundAt) implements FormatMismatch {
             @Override
             public String message() {
-                return "Component '%s' of %s moved from position %d to %d".formatted(component,
-                                                                                     type,
-                                                                                     recordedAt,
-                                                                                     foundAt);
+                return "Component '" + component + "' of " + type + " moved from position " + recordedAt + " to " + foundAt;
             }
         }
     }
