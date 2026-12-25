@@ -181,7 +181,7 @@ public sealed interface ClusterBootstrapAssembly {
                                                                     config.timeouts().cluster().pingInterval(),
                                                                     rabiaTermSupplier,
                                                                     metricsCollector::allObservations,
-                                                                    communityId -> lookupGovernor(kvStore, communityId),
+                                                                    communityId -> pingedGovernor(kvStore, metricsCollector, communityId),
                                                                     SpokesmanPingLoop.SpokesmanStatusWriter.fromCluster(clusterNode));
 
         spokesmanPingLoop.start();
@@ -421,6 +421,13 @@ public sealed interface ClusterBootstrapAssembly {
         // topology through ONE trigger source. Leader-gated and serialized inside the CTM.
         clusterTopologyManager.reconcileWorkerTopology();
         leaderReconciler.onConfigChange();
+    }
+
+    /// The governor the spokesman pings for a community: none while it is a departed worker (#4678), whose fence a ping would renew.
+    static Option<NodeId> pingedGovernor(KVStore<AetherKey, AetherValue> kvStore,
+                                         ClusterSyncCollector metricsCollector,
+                                         String communityId) {
+        return lookupGovernor(kvStore, communityId);
     }
 
     private static Option<NodeId> lookupGovernor(KVStore<AetherKey, AetherValue> kvStore, String communityId) {
