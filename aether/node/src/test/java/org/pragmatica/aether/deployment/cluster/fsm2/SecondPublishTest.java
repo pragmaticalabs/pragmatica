@@ -398,13 +398,13 @@ class SecondPublishTest {
 
     private String describe(SliceTargetValue target) {
         var version = target.currentVersion().withQualifier();
-        var owner = target.owningBlueprint().map(BlueprintId::asString).or("nobody");
+        var owner = target.owningBlueprint().asString();
 
         return version + " of " + owner + " on " + running(artifact("org.example:orders:" + version)).size() + " nodes";
     }
 
     private DeploymentManager manager() {
-        var manager = DeploymentManager.deploymentManager(cluster, h.store, timeSpan(15).minutes());
+        var manager = DeploymentManager.deploymentManager(cluster, h.store);
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
@@ -484,7 +484,7 @@ class SecondPublishTest {
     }
 
     private Option<BlueprintId> ownerOf(Artifact artifact) {
-        return target(artifact).flatMap(SliceTargetValue::owningBlueprint);
+        return target(artifact).map(SliceTargetValue::owningBlueprint);
     }
 
     private Option<DeploymentOutcomeValue> outcomeOf(String blueprint) {
