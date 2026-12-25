@@ -333,7 +333,9 @@ public final class MemoryStorageEngine implements StorageEngine {
         data.entrySet()
             .stream()
             .filter(e -> e.getValue()
-                          .tombstone() && e.getValue().version().writtenAtOrBefore(expiredAtOrBeforeMillis))
+                          .tombstone() && e.getValue()
+                                           .version()
+                                           .writtenAtOrBefore(expiredAtOrBeforeMillis))
             .filter(e -> inPartition(ring,
                                      e.getKey(),
                                      partition))

@@ -1412,7 +1412,8 @@ public final class DHTNode {
 
     /// Whether `kv` is a tombstone older than the tombstone retention, by its own stamp's HLC physical time.
     public boolean expiredTombstone(DHTMessage.KeyValue kv) {
-        return kv.tombstone() && kv.version().writtenAtOrBefore(expiryCutoffMillis(nowMillis()));
+        return kv.tombstone() && kv.version()
+                                   .writtenAtOrBefore(expiryCutoffMillis(nowMillis()));
     }
 
     /// The HLC physical time at or before which a tombstone stamped is expired as of `atMillis`.
@@ -1428,7 +1429,8 @@ public final class DHTNode {
         var cutoff = expiryCutoffMillis(nowMillis());
 
         return computeDigest(entries.stream()
-                                    .filter(kv -> !kv.tombstone() || !kv.version().writtenAtOrBefore(cutoff))
+                                    .filter(kv -> !kv.tombstone() || !kv.version()
+                                                                        .writtenAtOrBefore(cutoff))
                                     .toList());
     }
 
@@ -1439,7 +1441,8 @@ public final class DHTNode {
         var cutoff = expiryCutoffMillis(nowMillis());
 
         return computeStampDigest(stamps.stream()
-                                        .filter(stamp -> !stamp.tombstone() || !stamp.version().writtenAtOrBefore(cutoff))
+                                        .filter(stamp -> !stamp.tombstone() || !stamp.version()
+                                                                                     .writtenAtOrBefore(cutoff))
                                         .toList());
     }
 

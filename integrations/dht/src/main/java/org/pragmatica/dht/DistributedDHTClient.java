@@ -438,7 +438,8 @@ public final class DistributedDHTClient implements DHTClient {
     private WriteStamp freshStamp() {
         var epoch = ownerEpochSource.currentEpoch();
 
-        return new WriteStamp(WriteVersion.writeVersion(node.hlcClock().now(), node.nodeId()),
+        return new WriteStamp(WriteVersion.writeVersion(node.hlcClock().now(),
+                                                        node.nodeId()),
                               epoch.incarnation(),
                               epoch.rabiaTerm(),
                               epoch.localCounter(),

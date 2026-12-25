@@ -68,7 +68,10 @@ public record WriteVersion(Reading reading, NodeId writer) implements Comparable
     public byte[] digestBytes() {
         var id = writerBytes();
 
-        return ByteBuffer.allocate(Long.BYTES + id.length).putLong(reading.packed()).put(id).array();
+        return ByteBuffer.allocate(Long.BYTES + id.length)
+                         .putLong(reading.packed())
+                         .put(id)
+                         .array();
     }
 
     /// The bytes the writer's id adds to an entry on the wire; the reading is part of an entry's fixed cost.
@@ -87,6 +90,7 @@ public record WriteVersion(Reading reading, NodeId writer) implements Comparable
     }
 
     private byte[] writerBytes() {
-        return writer.id().getBytes(StandardCharsets.UTF_8);
+        return writer.id()
+                     .getBytes(StandardCharsets.UTF_8);
     }
 }
