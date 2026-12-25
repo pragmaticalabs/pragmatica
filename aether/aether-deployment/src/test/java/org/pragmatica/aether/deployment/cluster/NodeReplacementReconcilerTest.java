@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.DrainState;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.Effect;
@@ -24,6 +25,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -936,14 +938,23 @@ class NodeReplacementReconcilerTest {
         model.records.put(OLD, new NodeReplacementValue(NEW, "core", NodeReplacementPhase.DRAINING_OLD, model.clock.get() + 10_000, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
         model.newKnown = true;
         model.newAlive = true;
-        model.drainBlockFlips = 40;
-        driver.reconcile().await();
+        model.drainBlockFlips = 9;
+        try (var warnings = LogCapture.capture(NodeReplacementReconciler.class, Level.WARN, false)) {
+            driver.reconcile().await();
 
-        assertThat(model.phases).hasSize(8);
+            assertThat(model.phases).hasSize(8);
 
-        driver.reconcile().await();
+            driver.reconcile().await();
 
-        assertThat(model.phases).hasSize(16);
+            assertThat(model.phases).hasSize(9);
+
+            model.drainBlockFlips = 40;
+            driver.reconcile().await();
+
+            assertThat(model.phases).hasSize(17);
+            assertThat(warnings.messages()).filteredOn(message -> message.endsWith("Reported once"))
+                      .hasSize(1);
+        }
     }
 
     @Test
