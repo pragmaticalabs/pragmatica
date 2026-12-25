@@ -50,6 +50,8 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RestoreWindowMintForgeTest {
     private static final int NODES = 3;
+    /// The probe releases each port before the cluster binds it, so a start can still lose one to a concurrent process.
+    private static final int START_ATTEMPTS = 5;
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
     private static final TimeSpan HTTP_BOUND = TimeSpan.timeSpan(15).seconds();

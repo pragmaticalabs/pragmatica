@@ -801,16 +801,12 @@ class BlueprintSecurityOverrideClusterWideTest {
     /// Slot arithmetic mirrors [EmberCluster]'s own: cluster port, management port and app-HTTP port
     /// share one slot, so `appHttpPort = baseAppHttpPort + (clusterPort - basePort)`. Pinned against
     /// the harness by [#assertDerivedPortsMatchHarness] rather than trusted.
-    private static int appHttpPortOf(NodeStatus node) {
+    private int appHttpPortOf(NodeStatus node) {
         return portBlock.appHttp() + (node.port() - portBlock.cluster());
     }
 
     private void assertDerivedPortsMatchHarness() {
-        var derived = cluster.status()
-                             .nodes()
-                             .stream()
-                             .map(BlueprintSecurityOverrideClusterWideTest::appHttpPortOf)
-                             .toList();
+        var derived = cluster.status().nodes().stream().map(this::appHttpPortOf).toList();
 
         assertThat(derived).describedAs("derived app-HTTP ports must match the harness's own route-ready list")
                   .containsExactlyInAnyOrderElementsOf(cluster.getAvailableAppHttpPorts());

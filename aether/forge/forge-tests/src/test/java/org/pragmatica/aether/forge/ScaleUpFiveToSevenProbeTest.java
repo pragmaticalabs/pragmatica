@@ -93,6 +93,8 @@ class ScaleUpFiveToSevenProbeTest {
     private static final int INITIAL_CORES = 5;
     private static final int TARGET_CORES = 7;
 
+    // Ember's slot pool is sized 2 * targetClusterSize at start() => 10 slots for a 5-core cluster.
+    // 5→7 needs 2 spare slots; headroom is ample. (Pool size is internal; see caveat in the report.)
     private final ForgePorts portBlock = ForgePorts.forgePorts();
 
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
