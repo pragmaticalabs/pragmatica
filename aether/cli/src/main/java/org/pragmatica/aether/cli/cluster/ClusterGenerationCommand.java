@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli.cluster;
 import java.util.List;
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormat;
 import org.pragmatica.aether.cli.OutputFormatter;
@@ -54,8 +55,9 @@ class ClusterGenerationCommand implements Callable<Integer> {
     }
 
     private int printTableSummary(String json) {
-        return OutputFormatter.MAPPER.readTree(json).fold(ClusterGenerationCommand::onFailure,
-                                                          ClusterGenerationCommand::renderSummary);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .fold(ClusterGenerationCommand::onFailure, ClusterGenerationCommand::renderSummary);
     }
 
     private static int renderSummary(JsonNode node) {

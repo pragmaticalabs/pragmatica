@@ -14,6 +14,7 @@ import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.aether.slice.Publisher;
 import org.pragmatica.aether.slice.annotation.Slice;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
 
@@ -82,15 +83,25 @@ public interface CatalogSlice {
 
     Promise<PriceResponse> calculatePrice(PriceRequest request);
 
-    static CatalogSlice catalogSlice(@Sql SqlConnector db,
+    @FunctionalInterface
+    interface LoadUnitPrice {
+        Promise<Option<Integer>> priceCents(String productId);
+
+        static LoadUnitPrice loadUnitPrice(@Sql SqlConnector db) {
+            return productId -> db.queryOptional("SELECT price_cents FROM products WHERE product_id = ?",
+                                                 row -> row.getInt("price_cents"),
+                                                 productId);
+        }
+    }
+
+    static CatalogSlice catalogSlice(LoadUnitPrice loadUnitPrice,
                                      DiscountSlice discountSlice,
                                      TaxSlice taxSlice,
                                      @HighValueOrderPublisher Publisher<HighValueOrderEvent> highValuePublisher) {
-        record catalogSlice(SqlConnector db,
+        record catalogSlice(LoadUnitPrice loadUnitPrice,
                             DiscountSlice discountSlice,
                             TaxSlice taxSlice,
                             Publisher<HighValueOrderEvent> highValuePublisher) implements CatalogSlice {
-            private static final String SELECT_PRICE = "SELECT price_cents FROM products WHERE product_id = ?";
             private static final Set<String> TAX_EXEMPT_REGIONS = Set.of("US-OR", "US-MT", "US-NH", "DE-FREE");
 
             @Override
@@ -107,10 +118,8 @@ public interface CatalogSlice {
             }
 
             private Promise<Integer> lookupUnitPrice(String productId) {
-                return db.queryOptional(SELECT_PRICE,
-                                        row -> row.getInt("price_cents"),
-                                        productId)
-                         .flatMap(opt -> opt.async(new PricingError.ProductNotFound(productId)));
+                return loadUnitPrice.priceCents(productId)
+                                    .flatMap(opt -> opt.async(new PricingError.ProductNotFound(productId)));
             }
 
             private Promise<PricingContext> discountFor(PriceRequest request, int basePrice) {
@@ -177,7 +186,7 @@ public interface CatalogSlice {
             }
         }
 
-        return new catalogSlice(db, discountSlice, taxSlice, highValuePublisher);
+        return new catalogSlice(loadUnitPrice, discountSlice, taxSlice, highValuePublisher);
     }
 
     record PricingContext(int basePrice, int discountAmount, int taxAmount, List<String> callPath) {

@@ -6,7 +6,6 @@ package org.pragmatica.aether.slice.kvstore;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.UpgradeRunKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -33,8 +32,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// transaction of it at K_A is admitted by restore-authority r3.1 §2 row 1 and refused at any other key (F-HOME); the
 /// full row table is `RestoreAuthorityRowsTest` in aether/node.
 class BackupRestoreKeyAuthorityTest {
+    /// Outside the `AetherKey` family, so the write rule table states no value type for it.
+    private record ControlKey() implements StructuredKey {}
+
     private static final BackupRestoreKey KA = BackupRestoreKey.backupRestoreKey();
-    private static final UpgradeRunKey CONTROL_KEY = UpgradeRunKey.INSTANCE;
+    private static final StructuredKey CONTROL_KEY = new ControlKey();
     private static final LeaderValue LEADER = new LeaderValue(NodeId.nodeId("core").unwrap(), 1);
     private static final BackupRestoreValue IN_PROGRESS = BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS,
                                                                                                 "lineage",

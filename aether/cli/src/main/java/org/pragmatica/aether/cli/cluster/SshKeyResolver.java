@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
 import org.pragmatica.aether.config.cluster.SourceType;
 import org.pragmatica.lang.Cause;
@@ -23,7 +24,7 @@ public sealed interface SshKeyResolver {
     String AETHER_SSH_KEY_ENV = "AETHER_SSH_KEY";
 
     static Result<List<SshPublicKey>> resolve(ClusterBootstrapConfig config, Option<String> cliPublicKeyPath) {
-        return resolve(config, cliPublicKeyPath, System::getenv);
+        return resolve(config, cliPublicKeyPath, CliEnvironment::variableOrNull);
     }
 
     static Result<List<SshPublicKey>> resolve(ClusterBootstrapConfig config,
@@ -40,7 +41,7 @@ public sealed interface SshKeyResolver {
 
     static Result<List<SshPublicKey>> resolveOrFailIfCloud(ClusterBootstrapConfig config,
                                                            Option<String> cliPublicKeyPath) {
-        return resolveOrFailIfCloud(config, cliPublicKeyPath, System::getenv);
+        return resolveOrFailIfCloud(config, cliPublicKeyPath, CliEnvironment::variableOrNull);
     }
 
     static Result<List<SshPublicKey>> resolveOrFailIfCloud(ClusterBootstrapConfig config,
@@ -122,7 +123,7 @@ public sealed interface SshKeyResolver {
 
     private static String expandHome(String path) {
         if (path.startsWith("~/")) {
-            return System.getProperty("user.home") + path.substring(1);
+            return CliEnvironment.current().home() + path.substring(1);
         }
 
         return path;

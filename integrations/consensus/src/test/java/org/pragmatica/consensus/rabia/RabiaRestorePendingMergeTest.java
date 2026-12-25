@@ -154,7 +154,7 @@ class RabiaRestorePendingMergeTest {
         var local = restoreAcrossResync(new TestCommand("identical"), SourceCopy.EMPTY);
 
         local.await(timeSpan(5).seconds());
-        Thread.sleep(100);
+        engine.settleForTesting().await();
 
         assertThat(engine.pendingBatchCountForTesting()).as("precondition: the batch was discarded").isZero();
         assertThat(ageProbe.get().getAsLong())

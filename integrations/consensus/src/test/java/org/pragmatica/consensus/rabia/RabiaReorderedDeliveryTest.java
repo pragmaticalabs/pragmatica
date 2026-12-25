@@ -1017,9 +1017,9 @@ class RabiaReorderedDeliveryTest {
         var lagging = cluster.engines.get(2);
 
         lagging.processDecision(decisions.get(1));
-        Thread.sleep(100);
+        lagging.settleForTesting().await();
         lagging.processDecision(decisions.getFirst());
-        Thread.sleep(50);
+        lagging.settleForTesting().await();
         lagging.processDecision(decisions.get(3));
         cluster.pumpWithTimersUntil(() -> cluster.machines.get(2).getProcessedCommands().size() == 4 && lagging.isActive(), 5_000);
         assertThat(cluster.machines.get(2).getProcessedCommands()).containsExactlyElementsOf(cluster.machines.getFirst().getProcessedCommands());

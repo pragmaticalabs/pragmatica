@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.StringJoiner;
 
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
@@ -17,8 +16,6 @@ import tools.jackson.databind.JsonNode;
 
 
 public sealed interface OutputFormatter {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     static int printQuery(String json, OutputOptions options) {
         return printQuery(json, options, Option.<TableSpec> empty());
     }
@@ -70,7 +67,9 @@ public sealed interface OutputFormatter {
     }
 
     private static int printJson(String json) {
-        return MAPPER.prettyPrint(json).fold(OutputFormatter::handleParseError, OutputFormatter::printToStdout);
+        return CliJson.mapper()
+                      .prettyPrint(json)
+                      .fold(OutputFormatter::handleParseError, OutputFormatter::printToStdout);
     }
 
     private static int printValue(String json, String fieldPath) {
@@ -88,8 +87,9 @@ public sealed interface OutputFormatter {
             return ExitCode.ERROR;
         }
 
-        return MAPPER.extractField(json, fieldPath).fold(OutputFormatter::handleFieldError,
-                                                         OutputFormatter::printToStdout);
+        return CliJson.mapper()
+                      .extractField(json, fieldPath)
+                      .fold(OutputFormatter::handleFieldError, OutputFormatter::printToStdout);
     }
 
     private static int printTable(String json, Option<TableSpec> tableSpec) {
@@ -97,7 +97,10 @@ public sealed interface OutputFormatter {
     }
 
     private static int renderTableJson(String json, TableSpec tableSpec) {
-        return MAPPER.readTree(json).fold(OutputFormatter::handleParseError, node -> renderTable(node, tableSpec));
+        return CliJson.mapper()
+                      .readTree(json)
+                      .fold(OutputFormatter::handleParseError,
+                            node -> renderTable(node, tableSpec));
     }
 
     private static int printCsv(String json, Option<TableSpec> tableSpec) {
@@ -105,7 +108,10 @@ public sealed interface OutputFormatter {
     }
 
     private static int renderCsvJson(String json, TableSpec tableSpec) {
-        return MAPPER.readTree(json).fold(OutputFormatter::handleParseError, node -> renderCsv(node, tableSpec));
+        return CliJson.mapper()
+                      .readTree(json)
+                      .fold(OutputFormatter::handleParseError,
+                            node -> renderCsv(node, tableSpec));
     }
 
     private static int renderTable(JsonNode root, TableSpec tableSpec) {
@@ -249,21 +255,24 @@ public sealed interface OutputFormatter {
     }
 
     static boolean isErrorResponse(String json) {
-        return MAPPER.readTree(json)
-                     .map(OutputFormatter::looksLikeError)
-                     .or(false);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(OutputFormatter::looksLikeError)
+                      .or(false);
     }
 
     static boolean isNotFoundResponse(String json) {
-        return MAPPER.readTree(json)
-                     .map(OutputFormatter::containsNotFound)
-                     .or(false);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(OutputFormatter::containsNotFound)
+                      .or(false);
     }
 
     static String extractErrorMessage(String json) {
-        return MAPPER.readTree(json)
-                     .map(OutputFormatter::extractErrorField)
-                     .or(json);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(OutputFormatter::extractErrorField)
+                      .or(json);
     }
 
     /// RFC 9457 ProblemDetail (`application/problem+json`) carries an integer `status` member

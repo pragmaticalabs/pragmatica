@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapError;
 import org.pragmatica.aether.environment.ClusterSecretSource;
@@ -53,7 +54,7 @@ sealed interface BootstrapPhaseDeploy {
 
     @SuppressWarnings("JBCT-PAT-01")
     static Result<BootstrapContext> execute(BootstrapContext ctx, Fn1<Result<String>, String> healthCheck) {
-        return execute(ctx, healthCheck, RemoteCommandRunner::ssh, System::getenv);
+        return execute(ctx, healthCheck, RemoteCommandRunner::ssh, CliEnvironment::variableOrNull);
     }
 
     @SuppressWarnings("JBCT-PAT-01")
@@ -668,7 +669,7 @@ sealed interface BootstrapPhaseDeploy {
                                  clusterPort,
                                  managementPort,
                                  peers,
-                                 System::getenv);
+                                 CliEnvironment::variableOrNull);
     }
 
     /// Start the container, ONCE, with the finalized PEERS (#1543). The cloud-init script of a
@@ -871,7 +872,7 @@ sealed interface BootstrapPhaseDeploy {
                                     managementPort,
                                     peers,
                                     clusterName,
-                                    System::getenv);
+                                    CliEnvironment::variableOrNull);
     }
 
     /// JVM start, ONCE, with finalized PEERS (#1543). Same env-parity requirement as the container path

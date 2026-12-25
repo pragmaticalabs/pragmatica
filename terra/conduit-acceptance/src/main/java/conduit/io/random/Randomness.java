@@ -1,4 +1,4 @@
-package conduit.adapter.random;
+package conduit.io.random;
 
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.random.RandomGenerator;

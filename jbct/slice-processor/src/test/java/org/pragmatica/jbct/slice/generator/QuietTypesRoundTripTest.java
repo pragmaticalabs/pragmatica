@@ -28,6 +28,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.SliceCodec.TypeCodec;
@@ -104,7 +105,17 @@ class QuietTypesRoundTripTest {
                                                                      entry("java.util.Locale",
                                                                            Locale.forLanguageTag("sr-Latn-RS")),
                                                                      entry("java.util.Currency",
-                                                                           Currency.getInstance("EUR")));
+                                                                           Currency.getInstance("EUR")),
+                                                                     entry("org.pragmatica.lang.vo.Currency", coreEuro()),
+                                                                     entry("org.pragmatica.lang.vo.Money",
+                                                                           Money.money(new BigDecimal("10.50"),
+                                                                                       coreEuro()).unwrap()));
+
+    /// Named in full: the simple name is taken by the JDK `Currency` this test also samples.
+    private static org.pragmatica.lang.vo.Currency coreEuro() {
+        return org.pragmatica.lang.vo.Currency.currency("EUR")
+                                              .unwrap();
+    }
 
     static Stream<String> quietTypes() {
         return RuntimeCodecs.registered()

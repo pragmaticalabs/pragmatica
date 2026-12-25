@@ -1,4 +1,4 @@
-package conduit.adapter.token;
+package conduit.io.token;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -73,8 +73,12 @@ public interface TokenIssuer {
 
         return Result.lift(Causes::fromThrowable,
                            () -> Mac.getInstance(ALGORITHM))
-                     .flatMap(mac -> Result.lift(Causes::fromThrowable,
-                                                 () -> mac.init(key))
-                                           .map(_ -> mac.doFinal(input)));
+                     .flatMap(mac -> digest(mac, key, input));
+    }
+
+    private static Result<byte[]> digest(Mac mac, SecretKeySpec key, byte[] input) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> mac.init(key))
+                     .map(_ -> mac.doFinal(input));
     }
 }

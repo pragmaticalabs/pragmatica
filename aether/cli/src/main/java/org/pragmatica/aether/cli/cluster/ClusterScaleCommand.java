@@ -5,10 +5,10 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.DestructiveAction;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -34,7 +34,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_SCA
 @Command(name = "scale", description = "Scale one source and role of the cluster topology")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterScaleCommand implements Callable<Integer> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final String DEFAULT_ROLE = "core";
 
     @Option(names = "--source", description = "Source name; inferred when exactly one source declares the role")
@@ -117,8 +116,10 @@ class ClusterScaleCommand implements Callable<Integer> {
     }
 
     private static Result<Long> extractConfigVersion(String responseJson) {
-        return MAPPER.readTree(responseJson).map(node -> node.path("configVersion")
-                                                             .asLong(0));
+        return CliJson.mapper()
+                      .readTree(responseJson)
+                      .map(node -> node.path("configVersion")
+                                       .asLong(0));
     }
 
     private int onFailure(Cause cause) {
