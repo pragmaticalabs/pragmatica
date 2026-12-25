@@ -320,7 +320,7 @@ list_resource() {
             BEGIN { n = split(prot, p, "|") }
             {
                 for (i = 1; i <= n; i++) {
-                    if ($3 == p[i]) { next }
+                    if ($3 "" == p[i] "") { next }
                 }
                 print
             }') || return 1

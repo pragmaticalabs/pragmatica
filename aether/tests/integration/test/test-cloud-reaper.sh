@@ -298,6 +298,12 @@ for bad in "--destroy" $'x\ny' "" "a,b"; do
     else fail "R19 '${bad//$'\n'/ }': rc=${RC} deleted=${DELETED}; $(shown)"; fi
 done
 
+# awk compares "1.0" and "1" as numbers here too: excluding one must not protect the other.
+reap '{"servers":[{"id":6,"name":"other","labels":{"aether-cluster":"1.0","aether-node-id":"n6"}}]}' \
+     "" --cluster 1.0 --exclude-cluster 1 --destroy --force
+if is 0 "6,"; then ok "R20 excluded names are compared as text: excluding 1 does not protect cluster 1.0"
+else fail "R20 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
 # A filter that fails leaves an empty listing behind, which must not read as an empty account.
 # break_tool <tool> <text> — until mend_tool, calls of <tool> with <text> among the arguments exit 2.
 break_tool() {
