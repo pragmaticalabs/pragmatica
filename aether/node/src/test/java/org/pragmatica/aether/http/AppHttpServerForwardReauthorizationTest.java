@@ -447,7 +447,7 @@ class AppHttpServerForwardReauthorizationTest {
         var path = "/api/admin/app-http.api-keys.planted-secret";
         var host = hostServing("/api/admin/", SecurityPolicy.roleRequired("admin"), withApiKey(path));
 
-        try (var log = LogCapture.capture(AppHttpServer.class, Level.WARN, false)) {
+        try (var log = LogCapture.capture(AppHttpServerAdapter.class, Level.WARN, false)) {
             host.onHttpForwardRequest(forwardRequest("corr-key-path"));
 
             assertThat(body(relayedResponse())).contains("app-http.api-keys.<redacted>").doesNotContain("planted-secret");
