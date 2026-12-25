@@ -156,7 +156,7 @@ public sealed interface ClusterUpgradeToml {
     }
 
     private static Result<String> confirmVersion(String rewritten, String targetVersion) {
-        return ClusterBootstrapConfigParser.parse(rewritten)
+        return ClusterBootstrapConfigParser.parseStored(rewritten)
                                            .map(config -> config.cluster()
                                                                 .version())
                                            .filter(new ClusterConfigError.ParseFailed("Rewritten config does not read back cluster.version '" + targetVersion
