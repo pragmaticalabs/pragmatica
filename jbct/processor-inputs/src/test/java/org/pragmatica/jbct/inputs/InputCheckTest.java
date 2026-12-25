@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /// Every test follows the order of a build: resources are copied, the processor records, the project is edited,
 /// resources are copied again (Maven overwrites, it never deletes), and the check runs without a new compilation.
+/// `edit` writes the project file and its copy, `write` one of them: Maven does not always copy again.
 class InputCheckTest {
     private static final String ROUTES = "sample/routes.toml";
     private static final String MIGRATIONS = "schema/V*__*.sql";
@@ -61,6 +62,40 @@ class InputCheckTest {
         InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
         edit(app, ROUTES, "default = \"public\"");
         assertRefused(app, "app: sample/routes.toml was changed");
+    }
+
+    /// Maven does not copy a file whose time stamp is older than the copy, so the old copy stays.
+    @Test
+    void check_changedFileNotCopied_refused() throws IOException {
+        write(source(app).resolve(ROUTES), "default = \"authenticated\"");
+        assertRefused(app, "app: sample/routes.toml was changed");
+    }
+
+    @Test
+    void check_usedOneOfTwoFilesDeleted_refused() throws IOException {
+        var other = base.resolve("app/other");
+
+        app.getBuild().addResource(resource(other));
+        write(other.resolve(ROUTES), "default = \"authenticated\"");
+        InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
+        Files.delete(source(app).resolve(ROUTES));
+        assertRefused(app, "app: sample/routes.toml was changed");
+    }
+
+    @Test
+    void check_filteredFile_comparedByItsCopy() throws IOException {
+        app.getResources().getFirst().setFiltering(true);
+        write(source(app).resolve(ROUTES), "default = \"${security}\"");
+        InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
+        write(output(app).resolve(ROUTES), "default = \"authenticated\"");
+        assertRefused(app, "app: sample/routes.toml was changed");
+    }
+
+    /// For example a file that the `<excludes>` of its resource directory name.
+    @Test
+    void check_fileMavenNeverCopies_passes() throws IOException {
+        write(source(app).resolve("sample/routes-base.toml"), "prefix = \"/v1\"");
+        InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
     }
 
     @Test
@@ -99,6 +134,16 @@ class InputCheckTest {
     void check_terraSliceWithoutRecord_refused() throws IOException {
         write(output(app).resolve("META-INF/services/org.pragmatica.terra.TerraFactory"), "sample.BillingTerraFactory\n");
         assertRefused(app, "no record of the files sample.Billing was generated from");
+    }
+
+    @Test
+    void check_terraSliceBesideHandWrittenService_refusedWithoutRecord() throws IOException {
+        var services = "META-INF/services/org.pragmatica.terra.TerraFactory";
+
+        edit(app, services, "sample.ManualTerraFactory\n");
+        InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
+        write(output(app).resolve(services), "sample.ManualTerraFactory\nsample.BillingTerraFactory\n");
+        assertRefused(app, "[app: no record of the files sample.Billing was generated from]");
     }
 
     @Test
@@ -152,17 +197,23 @@ class InputCheckTest {
 
     private MavenProject module(String name) {
         var project = new MavenProject();
-        var resource = new Resource();
 
         project.setGroupId("sample");
         project.setArtifactId(name);
         project.setVersion("1.0");
-        resource.setDirectory(base.resolve(name).resolve("src/main/resources").toString());
         project.getModel().setBuild(new Build());
         project.getBuild().setOutputDirectory(base.resolve(name).resolve("target/classes").toString());
-        project.getBuild().addResource(resource);
+        project.getBuild().addResource(resource(base.resolve(name).resolve("src/main/resources")));
 
         return project;
+    }
+
+    private static Resource resource(Path directory) {
+        var resource = new Resource();
+
+        resource.setDirectory(directory.toString());
+
+        return resource;
     }
 
     private static Path source(MavenProject project) {

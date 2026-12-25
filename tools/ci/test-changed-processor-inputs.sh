@@ -5,15 +5,15 @@
 #   tools/ci/test-changed-processor-inputs.sh        (after `mvn install` of the repository)
 #
 # Builds one small two-module project (an app with a slice, and a slice module it depends on) with the real Maven, once for
-# Terra and once for Aether, and edits its files between builds. MAVEN_REPO_LOCAL names another local repository.
+# Terra and once for Aether, and edits its files between builds. MAVEN_REPO_LOCAL names another local repository; the projects
+# are installed into repositories of their own on top of it, so it never receives them.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION="$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$ROOT/pom.xml" | head -1)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-MVN=(mvn -B -ntp)
-if [ -n "${MAVEN_REPO_LOCAL:-}" ]; then MVN+=("-Dmaven.repo.local=$MAVEN_REPO_LOCAL"); fi
+MVN=(mvn -B -ntp "-Dmaven.repo.local.tail=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}")
 
 dependency() {  # <group> <artifact> <version> <scope>
     echo "<dependency><groupId>$1</groupId><artifactId>$2</artifactId><version>$3</version><scope>$4</scope></dependency>"
@@ -134,24 +134,33 @@ fail() {  # <target> <case>
     exit 1
 }
 
+build() {  # <target> <maven arguments...>
+    local target="$1"
+    shift
+    "${MVN[@]}" "-Dmaven.repo.local=$WORK/repository-$target" -f "$WORK/$target/pom.xml" "$@" > "$WORK/$target.log" 2>&1
+}
+
 accepted() {  # <target> <case> <maven arguments...>
     local target="$1" name="$2"
     shift 2
-    "${MVN[@]}" -f "$WORK/$target/pom.xml" "$@" > "$WORK/$target.log" 2>&1 || fail "$target" "$name: the build failed"
+    build "$target" "$@" || fail "$target" "$name: the build failed"
     echo "ok   $target: $name"
 }
 
-refused() {  # <target> <case> <expected finding>
-    local goal="jbct-maven-plugin:$VERSION:package-slices (default) on project stock:"
-    if [ "$1" = terra ]; then goal="terra-maven-plugin:$VERSION:assemble (default) on project shop:"; fi
-    if "${MVN[@]}" -o -f "$WORK/$1/pom.xml" package > "$WORK/$1.log" 2>&1; then
-        fail "$1" "$2: packaged; shop has the $(policy "$1" shop) policy, stock the $(policy "$1" stock) policy"
+refused() {  # <target> <case> <module whose goal refuses> <expected finding> [maven arguments, default: package]
+    local target="$1" name="$2" goal="jbct-maven-plugin:$VERSION:package-slices" finding="$4"
+    if [ "$target" = terra ]; then goal="terra-maven-plugin:$VERSION:assemble"; fi
+    goal="$goal (default) on project $3:"
+    shift 4
+    if [ "$#" = 0 ]; then set -- package; fi
+    if build "$target" -o "$@"; then
+        fail "$target" "$name: packaged; shop has the $(policy "$target" shop) policy, stock the $(policy "$target" stock) policy"
     fi
     # The goal counts too: a later goal can refuse the same file and hide that an earlier one packaged it.
-    if ! grep -F "$goal" "$WORK/$1.log" | grep -F "$3" | grep -qF 'mvn clean package'; then
-        fail "$1" "$2: not refused by '$goal' naming '$3'"
+    if ! grep -F "$goal" "$WORK/$target.log" | grep -F "$finding" | grep -qF 'mvn clean package'; then
+        fail "$target" "$name: not refused by '$goal' naming '$finding'"
     fi
-    echo "ok   $1: $2"
+    echo "ok   $target: $name"
 }
 
 policy() {  # <target> <module>: the security of the compiled route
@@ -166,10 +175,11 @@ expect_policy() {  # <target> <module> <policy>
 }
 
 cases() {  # <target>, after its first build
-    local target="$1" dir="$WORK/$1" edited other file path
+    local target="$1" dir="$WORK/$1" edited other file path gate
     # The edits go to a module Maven does not compile again. In the Aether project it compiles shop in every build: the jar of
     # stock is new each time, because jbct:collect-slice-deps writes its file again.
     if [ "$target" = terra ]; then edited=shop other=stock; else edited=stock other=shop; fi
+    gate="$edited"
     file="$(routes_file "$dir" "$edited")"
     path="$edited: org/example/$edited"
 
@@ -179,38 +189,60 @@ cases() {  # <target>, after its first build
     [ -z "$(find "$dir/$edited" -name '*.class' -newer "$dir/first-build")" ] || fail "$target" "unchanged $edited was compiled again"
 
     routes "$dir" "$edited" authenticated
-    refused "$target" "public to authenticated" "$path/routes.toml was changed"
+    refused "$target" "public to authenticated" "$gate" "$path/routes.toml was changed"
     accepted "$target" "public to authenticated, clean" -o clean package
     expect_policy "$target" "$edited" authenticated
     expect_policy "$target" "$other" public
 
     routes "$dir" "$edited" public
-    refused "$target" "authenticated to public" "$path/routes.toml was changed"
+    refused "$target" "authenticated to public" "$gate" "$path/routes.toml was changed"
     routes "$dir" "$edited" authenticated
     cd /
     accepted "$target" "the old contents again, from another directory" -o package
 
+    # Maven copies a resource only when it is newer than the copy it has.
+    routes "$dir" "$edited" public
+    touch -t 202001010000 "$file"
+    refused "$target" "changed, with an older time stamp" "$gate" "$path/routes.toml was changed"
+    routes "$dir" "$edited" authenticated
+
     echo 'prefix = "/v1"' > "${file%/*}/routes-base.toml"
-    refused "$target" "file added" "$path/routes-base.toml was added"
+    refused "$target" "file added" "$gate" "$path/routes-base.toml was added"
     rm "${file%/*}/routes-base.toml"
 
     mv "$file" "$dir/routes.saved"
-    refused "$target" "file removed" "$path/routes.toml was removed"
+    refused "$target" "file removed" "$gate" "$path/routes.toml was removed"
     mv "$dir/routes.saved" "$file"
 
     routes "$dir" "$other" authenticated
     if [ "$target" = terra ]; then
-        refused "$target" "changed in the slice module" "stock: org/example/stock/routes.toml was changed"
+        # No goal of the slice module checks it, so its stale jar reaches the local repository.
+        path="stock: org/example/stock/routes.toml was changed"
+        refused "$target" "changed in the slice module" shop "$path"
+        refused "$target" "changed in the slice module, install" shop "$path" install
+        refused "$target" "changed in the slice module, resumed at the application" shop "$path" install -rf :shop
+        accepted "$target" "the slice module installed alone" -o install -pl stock
+        refused "$target" "the application packaged alone" shop "$path" package -pl shop
     else
         accepted "$target" "changed in the module Maven compiles again" -o package
         expect_policy "$target" shop authenticated
+        routes "$dir" stock public
+        refused "$target" "the dependent module packaged alone" shop "stock: org/example/stock/routes.toml was changed" package -pl shop
     fi
+
+    sed -i.saved "s:<build>:<build><resources><resource><directory>src/main/resources</directory><filtering>true</filtering></resource></resources>:" \
+        "$dir/$edited/pom.xml"
+    routes "$dir" "$edited" authenticated
+    accepted "$target" "filtered resources, clean" -o clean package
+    routes "$dir" "$edited" public
+    touch -t 202001010000 "$file"
+    refused "$target" "filtered, changed, with an older time stamp" "$gate" "$edited: org/example/$edited/routes.toml was changed"
 }
 
 # The first builds may download plugins into the shared local repository, so they do not overlap; the others are offline.
 for target in terra aether; do
     project "$target"
-    accepted "$target" "first build" clean package
+    accepted "$target" "first build" clean install
     expect_policy "$target" shop public
 done
 
