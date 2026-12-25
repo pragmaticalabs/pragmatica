@@ -317,7 +317,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         assertThat(provider.reads()).containsExactly(RECORDED);
     }
 
-    /// Only TERMINATED (or not found) is gone. Red when: a status other than RUNNING counts as gone and the attested id decides instead.
+    /// Only TERMINATED (or not found) is gone. Red when: a status other than RUNNING counts as gone and the attested id is read too.
     @Test
     void clearUnconfirmed_anotherIdThatIsGone_whileTheRecordedInstanceIsInAnyStateShortOfTerminated_isRefusedNamingTheRecordedOne() {
         for (var status : List.of(InstanceStatus.PROVISIONING, InstanceStatus.STOPPING, InstanceStatus.UNKNOWN)) {
@@ -331,6 +331,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
                           new UnconfirmedClearRefusal.InstanceStillListed(RETIRED,
                                                                           RECORDED,
                                                                           status.getClass().getSimpleName().toUpperCase(Locale.ROOT)));
+            assertThat(provider.reads()).containsExactly(RECORDED);
         }
     }
 
