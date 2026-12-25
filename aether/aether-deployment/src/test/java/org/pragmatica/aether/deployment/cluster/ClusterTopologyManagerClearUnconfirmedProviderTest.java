@@ -391,7 +391,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         var provider = new ByIdProvider(Map.of(RECORDED, Promise.success(instance(RECORDED, InstanceStatus.RUNNING))));
         var ctm = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED);
 
-        ctm.setRetirementRefusal(_ -> Option.none());
+        onlyTheTestReaps(ctm);
         ctm.reapRetired(RETIRED, SourceName.DEFAULT, true).await()
            .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("a node whose recorded machine runs must not be confirmed gone"))
            .onFailure(cause -> assertThat(cause.message()).contains(RECORDED));
@@ -408,7 +408,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
 
         var ctm = newCtm(capacityOver(new ByIdProvider(Map.of())), MembershipLiveness.UNWIRED);
 
-        ctm.setRetirementRefusal(_ -> Option.none());
+        onlyTheTestReaps(ctm);
         assertThat(ctm.reapRetired(RETIRED, SourceName.DEFAULT, true).await().isSuccess()).isTrue();
         assertThat(kvStore.get(RESERVATION_KEY).isEmpty()).as("the slot is returned").isTrue();
     }
@@ -422,10 +422,17 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         var provider = new ByIdProvider(Map.of(RECORDED, Promise.success(instance(RECORDED, InstanceStatus.RUNNING))));
         var ctm = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED);
 
-        ctm.setRetirementRefusal(_ -> Option.none());
         assertThat(ctm.clearUnconfirmed(RETIRED, "alice", "unknown", true).await().isSuccess()).as("fixture: the forced clear").isTrue();
+        onlyTheTestReaps(ctm);
         assertThat(ctm.reapRetired(RETIRED, SourceName.DEFAULT, true).await().isSuccess()).as("the operator answered for it").isTrue();
         assertThat(kvStore.get(RESERVATION_KEY).isPresent()).as("the slot is kept").isTrue();
+    }
+
+    /// A reap needs the retirement check wired, and the manager's own periodic re-check of the seeded mark would then run beside the test's reap: its reads and
+    /// its write to the mark would mix with the ones asserted. A mark the store no longer shows is not re-checked, so only the test reaps.
+    private static void onlyTheTestReaps(ClusterTopologyManager ctm) {
+        ctm.setUnconfirmedMarks(Map::of);
+        ctm.setRetirementRefusal(_ -> Option.none());
     }
 
     private void assertUnreachable(Promise<Unit> clear, String instance) {
