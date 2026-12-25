@@ -1798,9 +1798,7 @@ class CrossBlueprintDependencyTest {
         started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
                .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_V2),
                                                                                   blueprintId(applying),
-                                                                                  "IN_PROGRESS",
-                                                                                  openedAt,
-                                                                                  timeSpan(15).minutes())));
+                                                                                  openedAt)));
         assertNoRolloutOfTheNextShop();
     }
 
