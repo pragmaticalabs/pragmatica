@@ -51,17 +51,11 @@ class InputReaderLivenessTest {
     }
 
     /// Lower it with every entry removed.
-    private static final int LISTED_CEILING = 3;
+    private static final int LISTED_CEILING = 1;
 
     private static final List<Unread> LISTED = List.of(Unread.unread("org.pragmatica.aether.api.routes.StreamApiRoutes$GroupCreateRequest#initialPosition",
                                                                      "#4576",
-                                                                     "The consumer group create route never reads it"),
-                                                       Unread.unread("org.pragmatica.aether.cli.deploy.DeployCommand#waitForCompletion",
-                                                                     "#4577",
-                                                                     "deploy --wait is accepted and nothing waits"),
-                                                       Unread.unread("org.pragmatica.aether.cli.deploy.DeployCommand#timeoutSeconds",
-                                                                     "#4577",
-                                                                     "deploy --timeout is accepted and never applied"));
+                                                                     "The consumer group create route never reads it"));
 
     @Test
     void cliInputs_fixture_reportsExactlyTheUnreadDeclarations() throws URISyntaxException {

@@ -1,10 +1,14 @@
 package org.pragmatica.dht;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.OwnerEpochGate;
+import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -40,27 +44,32 @@ class DHTSameEpochSweepTest {
     private static final List<NodeId> ALL = List.of(A, R, N);
     private static final byte[] KEY = "sweep-1818".getBytes(StandardCharsets.UTF_8);
 
+    /// The pauses, the evidence bound and the operation timeout run on this clock: a pause moves time and returns once
+    /// every task it started is quiet, so 480 schedules cost no waiting.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     @Test
-    void put_everySchedule_deliveriesInsideTheEvidenceWait() throws Exception {
+    void put_everySchedule_deliveriesInsideTheEvidenceWait() {
         sweep(false, FAST_STEP_MS);
     }
 
     @Test
-    void put_everySchedule_silenceLongerThanTheEvidenceWait() throws Exception {
+    void put_everySchedule_silenceLongerThanTheEvidenceWait() {
         sweep(false, SLOW_STEP_MS);
     }
 
     @Test
-    void remove_everySchedule_deliveriesInsideTheEvidenceWait() throws Exception {
+    void remove_everySchedule_deliveriesInsideTheEvidenceWait() {
         sweep(true, FAST_STEP_MS);
     }
 
     @Test
-    void remove_everySchedule_silenceLongerThanTheEvidenceWait() throws Exception {
+    void remove_everySchedule_silenceLongerThanTheEvidenceWait() {
         sweep(true, SLOW_STEP_MS);
     }
 
-    private static void sweep(boolean removeMode, long stepMs) throws Exception {
+    private void sweep(boolean removeMode, long stepMs) {
         var violations = new ArrayList<String>();
         var xAcked = 0;
         var runs = 0;
@@ -97,22 +106,22 @@ class DHTSameEpochSweepTest {
 
     private record Outcome(boolean xAcked, String violation, long xMs, long wMs, boolean anyTimeout) {}
 
-    private static Outcome runOnce(boolean removeMode, long stepMs, List<Integer> order, int advanceAt) throws Exception {
+    private Outcome runOnce(boolean removeMode, long stepMs, List<Integer> order, int advanceAt) {
         var cluster = new Cluster();
 
         cluster.holding = true;
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var xDone = new java.util.concurrent.atomic.AtomicLong(-1);
         var wDone = new java.util.concurrent.atomic.AtomicLong(-1);
         var x = cluster.clients.get(R).put(KEY, "X".getBytes(StandardCharsets.UTF_8));
-        x.onResult(_ -> xDone.set((System.nanoTime() - started) / 1_000_000L));
-        Thread.sleep(3);
+        x.onResult(_ -> xDone.set((Time.nanos() - started) / 1_000_000L));
+        time.advance(timeSpan(3).millis());
         Promise<?> w = removeMode
                        ? cluster.clients.get(A).remove(KEY)
                        : cluster.clients.get(A).put(KEY, "W".getBytes(StandardCharsets.UTF_8));
-        w.onResult(_ -> wDone.set((System.nanoTime() - started) / 1_000_000L));
+        w.onResult(_ -> wDone.set((Time.nanos() - started) / 1_000_000L));
         cluster.holding = false;
-        Thread.sleep(stepMs);
+        time.advance(timeSpan(stepMs).millis());
 
         // held requests by role: 0 = X->A, 1 = X->N, 2 = W->R, 3 = W->N
         var byRole = new ArrayList<ProtocolMessage>();
@@ -140,13 +149,13 @@ class DHTSameEpochSweepTest {
                 var role = order.get(step);
 
                 cluster.route(byTarget.get(role), byRole.get(role));
-                Thread.sleep(stepMs);
+                time.advance(timeSpan(stepMs).millis());
             }
         }
 
         var xOutcome = x.await(timeSpan(2).seconds());
         var wOutcome = w.await(timeSpan(2).seconds());
-        Thread.sleep(stepMs);
+        time.advance(timeSpan(stepMs).millis());
         boolean anyTimeout = xOutcome.fold(c -> c.message().contains("imeout"), _ -> false)
                              || wOutcome.fold(c -> c.message().contains("imeout"), _ -> false)
                              || xDone.get() < 0 || wDone.get() < 0;
@@ -236,7 +245,9 @@ class DHTSameEpochSweepTest {
 
                 ALL.forEach(ring::addNode);
                 var gate = new Gate(id.equals(N) ? NEW_EPOCH : OLD_EPOCH);
-                var node = dhtNode(id, memoryStorageEngine(gate), ring, CONFIG);
+                // Write stamps come from the held clock: X and W are stamped by different nodes, and only the pause
+                // between them orders the two stamps.
+                var node = dhtNode(id, memoryStorageEngine(gate), ring, CONFIG, HlcClock.hlcClock(id, Time::millis, 500L));
                 DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
 
                 gates.put(id, gate);
