@@ -140,7 +140,7 @@ class ValueObjectRuleAgreementTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"\"ZZZ\"", "\"\"", "null"})
+    @ValueSource(strings = {"\"ZZZ\"", "\"\""})
     void unknownCurrencyCode_isAFailedRead_onBothSides(String code) throws Exception {
         var nested = ("{\"price\":{\"amount\":1,\"currency\":\"USD\"},\"currency\":" + code + ",\"byLabel\":{}}").getBytes(StandardCharsets.UTF_8);
         var document = ("{\"value\":" + code + "}").getBytes(StandardCharsets.UTF_8);

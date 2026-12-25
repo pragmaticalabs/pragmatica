@@ -431,7 +431,16 @@ public class ValueObjectModule extends SimpleModule {
         public Object deserialize(JsonParser parser, DeserializationContext context) {
             return isDocument(parser)
                    ? readDocument(parser, context)
-                   : refuseOrAccept(context, factory, context.readValue(parser, componentType));
+                   : accept(context, context.readValue(parser, componentType));
+        }
+
+        // Jackson may read an empty string as a null component. A factory returning Result judges that itself; core
+        // Currency's cannot refuse, so it is refused here, in the nested form and in the document form.
+        private Object accept(DeserializationContext context, Object component) {
+            return isCurrencyFactory(factory)
+                   ? option(component).fold(() -> refuseMember(context, "Null"),
+                                            value -> refuseOrAccept(context, factory, value))
+                   : refuseOrAccept(context, factory, component);
         }
 
         private Object readDocument(JsonParser parser, DeserializationContext context) {
@@ -451,7 +460,7 @@ public class ValueObjectModule extends SimpleModule {
                          .reduce(none(),
                                  (found, member) -> member.orElse(found))
                          .fold(() -> missing(context),
-                               value -> refuseOrAccept(context, factory, value));
+                               value -> accept(context, value));
         }
 
         private Option<Object> readMember(JsonParser parser, DeserializationContext context, String name) {
