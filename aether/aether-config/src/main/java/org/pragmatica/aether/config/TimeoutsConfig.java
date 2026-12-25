@@ -201,8 +201,9 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
 
         /// Whether a worker the cores removed has fenced itself before a core accepts its connection again ([ReadmitGrace#FLOOR], #3374).
-        /// If not, it hears a core in time, its fence never fires, and it runs beside its replacement without an end. Strictly less: equal
-        /// deadlines race. Reported by `ConfigValidator`, like [#absenceWindowsOrdered].
+        /// If not, it hears a core in time, its fence never fires, and it can keep running beside its replacement long after the stop
+        /// bound; only the quorum-loss fence may still stop it. Strictly less: equal deadlines race. Reported by `ConfigValidator`,
+        /// like [#absenceWindowsOrdered].
         public boolean fencedBeforeReadmission() {
             return latestFence().nanos() < ReadmitGrace.FLOOR.nanos();
         }

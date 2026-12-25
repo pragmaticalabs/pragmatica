@@ -89,7 +89,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 >
 > **`core_absence` + 2 x `ping_interval` must be strictly less than 30 s** (12 s at the defaults); the config load
 > refuses anything else (#3374). 30 s after a core removed a node, it accepts that node's connection again. A worker
-> that has not fenced itself by then would hear a core again and keep running beside its replacement without an end.
+> that has not fenced itself by then would hear a core again and can keep running beside its replacement long after the stop bound; only the quorum-loss fence may still stop it.
 > A pair such as `core_absence = 40s`, `community_absence = 60s` was accepted before and is refused now. The 30 s is
 > not configurable.
 >
