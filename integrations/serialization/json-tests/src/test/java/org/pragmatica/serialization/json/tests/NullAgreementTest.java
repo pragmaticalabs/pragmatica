@@ -7,7 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.pragmatica.http.routing.JsonCodec;
+import org.pragmatica.http.JsonCodec;
 import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
