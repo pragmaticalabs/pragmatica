@@ -9,11 +9,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Disabled;
@@ -26,13 +28,29 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.SlicePair;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.deployment.Fsm2System;
 import org.pragmatica.aether.node.deployment.SeamPoller;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceMethod;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
@@ -192,6 +210,106 @@ class EmberQuorumFlapServesAgainTest {
         awaitUntil(() -> HELD.get() == CORES, STATE_BOUND_MS, "every node registers the slice again");
         loseQuorum(nodes);
         returnQuorum(nodes);
+    }
+
+    /// #4509: a departure decided before a quorum pause can commit after the return, when the leader has activated again and taken the core back. The
+    /// core is then recorded DEPARTED and its goal and routes are gone, but it runs and answers. It has to be admitted and to serve again from what
+    /// the activation already knows: the leader's poller is stopped, so the sample the activation reads itself is the only one.
+    ///
+    /// The late commit is made by hand, with the writes a departure makes, because no cut produces it on demand.
+    @Test
+    @Timeout(600)
+    void lateDeparture_afterTheLeaderActivatedAgain_nodeServesAgainWithoutASecondSample() throws IOException {
+        startWithTheSlice();
+        var nodes = List.copyOf(cluster.allNodes());
+        var leader = leader();
+        var departed = nodes.stream().filter(node -> !node.self().equals(leader.self())).findFirst().orElseThrow();
+        var pair = SlicePair.slicePair(departed.self(), SLICE);
+
+        awaitUntil(() -> nodes.stream().allMatch(EmberQuorumFlapServesAgainTest::seesEveryNode), STATE_BOUND_MS, "every node sees the others");
+        system(leader).seamPoller().stop();
+        activateAgain(leader);
+        var samples = applied(leader, "cluster", "SeamsRefreshed");
+        var rowBefore = observed(leader, pair).unwrap();
+        var record = commitDeparture(leader, departed, pair);
+
+        awaitUntil(() -> admittedAfter(leader, departed.self(), record), STATE_BOUND_MS, "the departed node is admitted again");
+        awaitUntil(() -> servesAgain(leader, departed, pair, rowBefore), STATE_BOUND_MS, "the departed node has its goal back and serves again");
+        assertThat(samples).as("the samples of the first activation were counted").isPositive();
+        assertThat(applied(leader, "cluster", "SeamsRefreshed")).as("no sample reached the leader's FSM after its activation").isEqualTo(samples);
+        assertThat(ids(cluster.allNodes())).as("the same nodes run").containsAll(ids(nodes));
+    }
+
+    /// The leader's FSM ends its activation and starts another, and every other core is taken back by its answer to a ping.
+    private static void activateAgain(AetherNode leader) {
+        var interpreter = system(leader).clusterInterpreter();
+        var before = interpreter.activeIncarnation();
+        var answers = applied(leader, "cluster", "CoreAnswered");
+
+        system(leader).onLeaderChange(LeaderNotification.leaderChange(Option.none(), false));
+        awaitUntil(() -> interpreter.activeIncarnation() == 0L, STATE_BOUND_MS, "the activation of the leader ends");
+        system(leader).onLeaderChange(LeaderNotification.leaderChange(Option.some(leader.self()), true));
+        awaitUntil(() -> interpreter.activeIncarnation() > before, STATE_BOUND_MS, "the leader is activated again");
+        awaitUntil(() -> applied(leader, "cluster", "CoreAnswered") == answers + CORES - 1, STATE_BOUND_MS, "the other cores are joined by their answers");
+    }
+
+    /// The writes of a departure (`DepartureFlow`): the DEPARTED record, and the removal of the goal and the routes. The observed row stays.
+    private static NodeDepartureValue commitDeparture(AetherNode leader, AetherNode departed, SlicePair pair) {
+        var store = leader.kvStore();
+        var key = new AetherKey.NodeDepartureKey(departed.self());
+        var expected = store.getTyped(key, NodeDepartureValue.class);
+        var record = new NodeDepartureValue(DepartureState.DEPARTED,
+                                            expected.map(NodeDepartureValue::epoch).or(0L),
+                                            expected.map(NodeDepartureValue::process).or(new ProcessIncarnation(0L, departed.bootToken())),
+                                            Option.some(DepartureCause.NODE_REMOVED),
+                                            System.currentTimeMillis());
+        var recorded = new KVCommand.Mutation<AetherKey, AetherValue>(key, expected.map(AetherValue.class::cast), Option.some(record));
+        var removals = Stream.of(pair.desiredKey(), new AetherKey.NodeRoutesKey(departed.self(), SLICE))
+                             .flatMap(removed -> store.getTyped(removed, AetherValue.class).map(value -> removal(removed, value)).stream())
+                             .toList();
+        var id = UUID.randomUUID().toString();
+        var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,
+                                                                                  id,
+                                                                                  store.getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap(),
+                                                                                  List.of(),
+                                                                                  Stream.concat(Stream.of(recorded), removals.stream()).toList());
+
+        assertThat(removals).as("the goal is removed with the record").anyMatch(removed -> removed.key().equals(pair.desiredKey()));
+        assertThat(leader.<Object> apply(List.of(transaction)).await(CALL_BOUND).unwrap()).as("the departure commits")
+                                                                                         .anyMatch(result -> isAccepted(result, id));
+
+        return record;
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> removal(AetherKey key, AetherValue value) {
+        return new KVCommand.Mutation<>(key, Option.some(value), Option.none());
+    }
+
+    private static boolean isAccepted(Object result, String id) {
+        return result instanceof KVCommand.TransactionResult answer && answer.transactionId().equals(id) && answer.accepted();
+    }
+
+    private static boolean admittedAfter(AetherNode leader, NodeId node, NodeDepartureValue departure) {
+        return leader.kvStore()
+                     .getTyped(new AetherKey.NodeDepartureKey(node), NodeDepartureValue.class)
+                     .filter(record -> record.state() == DepartureState.ADMITTED && record.epoch() > departure.epoch())
+                     .isPresent();
+    }
+
+    /// The goal is back, the node loaded the slice for it (a newer ACTIVE row than before the departure), and its instance answers.
+    private static boolean servesAgain(AetherNode leader, AetherNode node, SlicePair pair, SliceObservedValue before) {
+        var goal = leader.kvStore().getTyped(pair.desiredKey(), SliceDesiredValue.class).filter(value -> value.goal() == SliceGoal.ACTIVE);
+        var row = observed(leader, pair).filter(value -> value.state() == SliceObservedState.ACTIVE && value.version() > before.version());
+
+        return goal.isPresent() && row.isPresent() && serves(node) && "served".equals(call(node));
+    }
+
+    private static Option<SliceObservedValue> observed(AetherNode node, SlicePair pair) {
+        return node.kvStore().getTyped(pair.observedKey(), SliceObservedValue.class);
+    }
+
+    private static Fsm2System system(AetherNode node) {
+        return node.deploymentWiring().system().unwrap();
     }
 
     /// Two cuts, the second one while at least one node is held in the registration of its slice. The gate keeps it there while the views settle.
@@ -354,10 +472,15 @@ class EmberQuorumFlapServesAgainTest {
     }
 
     private static double losses(AetherNode node) {
+        return applied(node, "node", "QuorumDisappeared");
+    }
+
+    /// How many inputs of one kind the node's `fsm` ("node" or "cluster") has applied.
+    private static double applied(AetherNode node, String fsm, String input) {
         return node.deploymentWiring()
                    .meters()
                    .find("aether_deployment_fsm_inputs_total")
-                   .tags("fsm", "node", "input", "QuorumDisappeared", "result", "applied")
+                   .tags("fsm", fsm, "input", input, "result", "applied")
                    .counters()
                    .stream()
                    .mapToDouble(Counter::count)
