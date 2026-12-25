@@ -92,6 +92,21 @@ class DepartureRiskByHoldingsTest {
         assertThat(run.named().atRisk()).isEmpty();
     }
 
+    /// LOCAL holds a stray copy: the key's walk is A, B, C, D, so LOCAL is no replica of it and its leaving makes no node gain the key.
+    /// Nobody else leaves. The replicas A and B are its deliverers, so their acks complete the push.
+    @Test
+    @Timeout(20)
+    void strayCopyAtTheDrainer_everyReplicaAcked_nothingOwed() {
+        var shape = shape("r-stray", List.of(PEER_A, PEER_B, PEER_C, PEER_D));
+        var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
+        var run = push(shape.node(), network, Set::of);
+
+        assertThat(network.targets()).as("control: the stray copy is pushed to both replicas").contains(PEER_A, PEER_B);
+        assertThat(run.report().owed()).as("the acked replicas deliver the key").isZero();
+        assertThat(run.report().dataAtRisk()).isFalse();
+        assertThat(run.named().atRisk()).isEmpty();
+    }
+
     /// The deliverer B is silent, C (not leaving) acked and passed the deadline probe: owed, but not the only copy.
     @Test
     @Timeout(20)
@@ -286,22 +301,26 @@ class DepartureRiskByHoldingsTest {
     private record Shape(DHTNode node, byte[] key) {}
 
     private static Shape shape(String prefix) {
+        return shape(prefix, List.of(LOCAL, PEER_A, PEER_B, PEER_C));
+    }
+
+    private static Shape shape(String prefix, List<NodeId> walk) {
         var ring = fiveNodeRing();
-        var key = walkKey(ring, prefix);
+        var key = walkKey(ring, prefix, walk);
         var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF2);
         node.putLocal(key, value("payload")).await();
         return new Shape(node, key);
     }
 
-    /// A key whose walk starts LOCAL, A, B, C.
-    private static byte[] walkKey(ConsistentHashRing<NodeId> ring, String prefix) {
+    /// A key whose walk starts with `walk`.
+    private static byte[] walkKey(ConsistentHashRing<NodeId> ring, String prefix, List<NodeId> walk) {
         for (int i = 0; i < 20_000; i++) {
             var candidate = key(prefix + "-" + i);
-            if (ring.nodesFor(candidate, 4).equals(List.of(LOCAL, PEER_A, PEER_B, PEER_C))) {
+            if (ring.nodesFor(candidate, walk.size()).equals(walk)) {
                 return candidate;
             }
         }
-        throw new AssertionError("no key with the walk LOCAL, A, B, C");
+        throw new AssertionError("no key with the walk " + walk);
     }
 
     private static String hex(byte[] key) {

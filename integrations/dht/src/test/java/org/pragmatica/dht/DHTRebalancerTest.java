@@ -1225,7 +1225,7 @@ class DHTRebalancerTest {
 
         /// #2684 F3: self in ring, RF 2, co-drainer B pruned. The key is sole because the node X now in B's slot may never have held
         /// it, so targeting must not treat X as an existing holder: X is pushed to, and as the only target that acks, it delivers the
-        /// key.
+        /// key: nothing is owed at the end, although the other target stays silent.
         @Test
         @Timeout(20)
         void pushOnDeparture_coDrainerPruned_soleKeyPushedToTheSubstituteToo() {
@@ -1240,6 +1240,7 @@ class DHTRebalancerTest {
 
             assertThat(network.targets()).as("the substitute in the pruned co-drainer's slot is a target").contains(substitute);
             assertThat(run.report().soleCopyAtRisk()).isZero();
+            assertThat(run.report().owed()).as("the substitute's copy delivers the key").isZero();
         }
 
         private static void holdOpen(CountDownLatch entered, CountDownLatch release) {
