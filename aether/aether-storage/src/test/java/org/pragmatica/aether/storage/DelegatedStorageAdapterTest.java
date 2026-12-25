@@ -342,13 +342,133 @@ class DelegatedStorageAdapterTest {
                                             .isEqualTo(1 + DelegatedStorageAdapter.MAX_RETRIES);
     }
 
+    /// #1736: the demotion manager stopped and the collector did not, so the group still reads as active; leading again must start both.
+    @Test
+    void activate_afterADeactivationThatStoppedOneManager_startsBothAgain() {
+        var recording = new Recording();
+        var gc = new SwitchableCollector();
+        var adapter = delegatedStorageAdapter(recording.demotionManager(Result.success(unit())), gc);
+
+        adapter.activate().await();
+        gc.failDeactivate.set(true);
+        adapter.deactivate().await();
+
+        assertThat(recording.deactivations).as("the demotion manager was stopped").isEqualTo(1);
+
+        adapter.activate().await();
+
+        assertThat(recording.activations).as("the demotion manager is started again").isEqualTo(2);
+        assertThat(gc.activateCalls.get()).as("the collector is started again").isEqualTo(2);
+        assertThat(adapter.isActive()).isTrue();
+    }
+
+    /// #1736: a partial activation whose rollback fails leaves a manager running; that is an open NOT_STOPPED warning, worded for
+    /// a failed start, which only the activation that succeeds later closes: another one that fails the same way leaves it open.
+    @Test
+    void activate_rollbackFails_raisesNotStoppedUntilAnActivationSucceeds() throws InterruptedException {
+        var raised = new java.util.concurrent.CopyOnWriteArrayList<org.pragmatica.utility.warning.OperatorWarning>();
+        var demotion = new SwitchableDemotion();
+        var gc = new SwitchableCollector();
+        var adapter = adapterOver(demotion, gc, raised);
+
+        leaveDemotionRunning(adapter, demotion, gc);
+        awaitRaised(raised, 2);
+
+        assertThat(raised.getLast().code()).isEqualTo(org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED);
+        assertThat(raised.getLast().message()).contains("failed start");
+
+        adapter.activate().await();
+        gc.failActivate.set(false);
+        adapter.retryPending();
+        awaitRaised(raised, 4);
+
+        assertThat(raised).extracting(org.pragmatica.utility.warning.OperatorWarning::code)
+                          .containsExactly(org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
+                                           org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
+                                           org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_STOPPED,
+                                           org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_STARTED);
+        assertThat(adapter.isActive()).isTrue();
+    }
+
+    /// The retried activation fails again, and this time the running manager's `activate()` fails too: it is still stopped.
+    @Test
+    void retryPending_afterAFailedRollback_stopsTheRunningManager() throws InterruptedException {
+        var raised = new java.util.concurrent.CopyOnWriteArrayList<org.pragmatica.utility.warning.OperatorWarning>();
+        var demotion = new SwitchableDemotion();
+        var gc = new SwitchableCollector();
+        var adapter = adapterOver(demotion, gc, raised);
+
+        leaveDemotionRunning(adapter, demotion, gc);
+        demotion.failDeactivate.set(false);
+        demotion.failActivate.set(true);
+        adapter.retryPending();
+        awaitRaised(raised, 3);
+
+        assertThat(demotion.deactivateCalls.get()).as("the rollback and the retry").isEqualTo(2);
+        assertThat(raised.getLast().code()).isEqualTo(org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_STOPPED);
+
+        adapter.retryPending();
+
+        assertThat(demotion.deactivateCalls.get()).as("nothing runs, nothing to stop").isEqualTo(2);
+    }
+
+    @Test
+    void deactivate_afterAFailedRollback_stopsTheRunningManagerOnce() {
+        var demotion = new SwitchableDemotion();
+        var gc = new SwitchableCollector();
+        var adapter = adapterOver(demotion, gc, new java.util.concurrent.CopyOnWriteArrayList<>());
+
+        leaveDemotionRunning(adapter, demotion, gc);
+        demotion.failDeactivate.set(false);
+        adapter.deactivate().await();
+
+        assertThat(demotion.deactivateCalls.get()).as("the rollback and the deactivation").isEqualTo(2);
+
+        adapter.deactivate().await();
+        adapter.retryPending();
+
+        assertThat(demotion.deactivateCalls.get()).as("nothing runs, nothing to stop").isEqualTo(2);
+    }
+
+    @Test
+    void retryPending_afterAFailedRollbackAndAFailedDeactivation_retriesTheStop() {
+        var demotion = new SwitchableDemotion();
+        var gc = new SwitchableCollector();
+        var adapter = adapterOver(demotion, gc, new java.util.concurrent.CopyOnWriteArrayList<>());
+
+        leaveDemotionRunning(adapter, demotion, gc);
+        adapter.deactivate().await();
+        demotion.failDeactivate.set(false);
+        adapter.retryPending();
+        adapter.retryPending();
+
+        assertThat(demotion.deactivateCalls.get()).as("rollback, deactivation, one successful retry").isEqualTo(3);
+    }
+
+    /// The demotion manager starts, the collector does not, and the rollback cannot stop the demotion manager.
+    private static void leaveDemotionRunning(DelegatedStorageAdapter adapter,
+                                             SwitchableDemotion demotion,
+                                             SwitchableCollector gc) {
+        gc.failActivate.set(true);
+        demotion.failDeactivate.set(true);
+        adapter.activate().await();
+
+        assertThat(demotion.deactivateCalls.get()).as("control: the rollback tried to stop it").isEqualTo(1);
+    }
+
     private static DelegatedStorageAdapter adapterOver(StorageGarbageCollector gc,
+                                                       java.util.List<org.pragmatica.utility.warning.OperatorWarning> raised) {
+        return adapterOver(succeedingDemotionManager(), gc, raised);
+    }
+
+    private static DelegatedStorageAdapter adapterOver(DemotionManager demotion,
+                                                       StorageGarbageCollector gc,
                                                        java.util.List<org.pragmatica.utility.warning.OperatorWarning> raised) {
         var degrade = org.pragmatica.storage.DegradeReporter.degradeReporter(DelegatedStorageAdapter.REPORT_SUBJECT);
 
         degrade.bind(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(raised::add));
 
-        return delegatedStorageAdapter(succeedingDemotionManager(), gc, degrade);
+        return delegatedStorageAdapter(demotion, gc, degrade);
     }
 
     /// A collector whose activation and deactivation fail on demand, counting the calls made to each.
@@ -380,6 +500,40 @@ class DelegatedStorageAdapterTest {
             deactivateCalls.incrementAndGet();
 
             return failDeactivate.get() ? Causes.cause("gc deactivate boom").<Unit> result() : Result.success(unit());
+        }
+
+        @Override
+        public boolean isActive() {
+            return false;
+        }
+    }
+
+    /// A demotion manager whose activation and deactivation fail on demand.
+    private static final class SwitchableDemotion implements DemotionManager {
+        final java.util.concurrent.atomic.AtomicBoolean failActivate = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean failDeactivate = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicInteger deactivateCalls = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public int demote() {
+            return 0;
+        }
+
+        @Override
+        public DemotionStats stats() {
+            return new DemotionStats(0, 0, 0);
+        }
+
+        @Override
+        public Result<Unit> activate() {
+            return failActivate.get() ? Causes.cause("demotion activate boom").<Unit> result() : Result.success(unit());
+        }
+
+        @Override
+        public Result<Unit> deactivate() {
+            deactivateCalls.incrementAndGet();
+
+            return failDeactivate.get() ? Causes.cause("demotion deactivate boom").<Unit> result() : Result.success(unit());
         }
 
         @Override

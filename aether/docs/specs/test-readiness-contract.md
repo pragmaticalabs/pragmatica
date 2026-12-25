@@ -110,7 +110,7 @@ Four endpoints expose health information. Each has a distinct semantic.
 | Endpoint | Status code semantics | Body shape (status field) | Source of truth | Intent |
 |---|---|---|---|---|
 | `GET /health/live` | 200 if JVM is responding; never 5xx for liveness-only check | `{"status": "UP"\|"DOWN", "nodeId", "state", "ready"}` | In-memory NodeState ∈ {STARTING, JOINING, ACTIVE, DRAINING, STOPPED} | Liveness probe (k8s livenessProbe). "Is the process alive?" |
-| `GET /health/ready` | 200 if ready to accept new work; 503 if not ready | `{"status": "UP"\|"DOWN", "nodeId", "state", "ready", "components[]"}` | Composite: consensus + quorum + routes + lifecycle | Readiness probe (k8s readinessProbe). "Should the load balancer send me traffic?" |
+| `GET /health/ready` | 200 if ready to accept new work; 503 if not ready | `{"status": "UP"\|"DOWN", "nodeId", "state", "ready", "components[]"}` | Composite: consensus + quorum + routes + lifecycle + owner-epoch | Readiness probe (k8s readinessProbe). "Should the load balancer send me traffic?" |
 | `GET /api/v1/health` | 200 always (returns body even if unhealthy) | `{"status": "healthy"\|"unhealthy", "ready", "quorum", "nodeCount", "connectedPeers", ...}` | Aggregated node + cluster view | Legacy direct check; use before LB available. Operator dashboard. |
 | `GET /api/v1/nodes/status` | 200 always | Full cluster overview (see `StatusResponse` in `ManagementApiResponses.java`) | Composite: KV ∪ MembershipView ∪ topology ∪ leader | Cluster-wide topology query; "who's the leader?", "what's the cluster shape?" |
 
