@@ -24,5 +24,17 @@
 - A version that is only registered keeps no slice target when a deployment is rolled back to it. [verified: CrossBlueprintDependencyTest]
 - New operator warning `rollout-dropped-target` (INFO): the start of a rolling update drops the version of an earlier publish that has not taken the
   slice yet, and names it, because the rolling update decides which version the slice runs. [verified: CrossBlueprintDependencyTest]
+- The start of a rolling update is refused with 409 while an apply of a version of the blueprint is open, because that apply still decides which
+  versions run; start it again once the apply has ended. [verified: CrossBlueprintDependencyTest]
+- Nothing is rolled back automatically while any slice the blueprint declares is in a rolling update, because the rolling update decides which
+  versions run; the apply stays open and is decided again once the rolling update ends. [verified: SlBlueprintTest, for a failure of the slice
+  being updated; mechanism: the check covers every declared slice]
+- A publish that would store something is refused while a rolling update of the blueprint is active (409) or no core leader is committed (503),
+  and stores nothing. [verified: CrossBlueprintDependencyTest, for the rolling update; mechanism: a publish is one leader transaction, which needs
+  a committed leader]
+- A register-only publish of a running version with other content is refused with 409, because the running slices belong to the content being
+  replaced; publish it to deploy the new content. [verified: RegisteredVersionRolloutTest]
+- A version that was only registered applies its security settings once a rollout writes its slice targets, because the settings follow what is
+  deployed. [verified: RegisteredVersionRolloutTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
   targets may name none.

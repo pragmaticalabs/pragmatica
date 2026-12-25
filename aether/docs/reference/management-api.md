@@ -1428,6 +1428,10 @@ start of a rollout of a blueprint that declares a slice another one owns are ref
 stores nothing. The `detail` names the refused blueprint, the slices and their owners. Deploy these slices from one blueprint, or
 delete the blueprint that owns them.
 
+A publish that would store something is also refused with **409 Conflict** (`BlueprintInRollout`) while a rolling update of the same
+blueprint is active; complete the rolling update or roll it back, then publish again. While no core leader is committed it is refused
+with **503** (`NoCommittedLeader`); retry shortly. Both store nothing.
+
 The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
 is built again. A publish rewrites the targets its blueprint owns and creates none, so two publishes at the same moment that both declare a slice without a target can both
 be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
@@ -3225,6 +3229,8 @@ Each command is decided on the deployment record as read and is written by the l
 | 409 | `NoCurrentVersion` | start | No version is running yet; publish with `POST /api/v1/blueprints/deploy` |
 | 409 | `SameVersionDeployment` | start | The requested version is already active |
 | 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint (`group:artifact`, any version), or of another blueprint that shares a slice, is active; the message names it, its blueprint and its state |
+| 409 | `BlueprintApplyOpen` | start | An apply of a version of the blueprint is open; the message names it and when it opened. Start again once it has ended |
+| 409 | `SliceOwnershipConflict` | start | The blueprint declares a slice another blueprint owns; see [Slice owned by another blueprint](#slice-owned-by-another-blueprint-409-conflict) |
 | 409 | `StartBasisChanged` | start | The blueprint's slices, or the old or new version of any of them, changed while the deployment was starting; the message lists every slice with its versions as found |
 | 409 | `InvalidTransition` | promote, rollback, complete | The deployment's state does not allow the command |
 | 409 | `DeploymentChanged` | promote, rollback, complete | Another command changed the deployment first; the message names its state and routing |
