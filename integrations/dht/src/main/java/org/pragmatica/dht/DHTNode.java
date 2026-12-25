@@ -898,8 +898,9 @@ public final class DHTNode {
     /// that is still catching up (#1777 track 2).
     ///
     /// The reply carries the stamp of the entry held — a value or a tombstone (#1777 track 3) — so the reader keeps
-    /// the newest answer. A store that cannot be read answers "no entry", which votes only from a SERVING replica,
-    /// exactly as before.
+    /// the newest answer. A store that cannot be read is no evidence that there is no entry: it answers as a replica
+    /// catching up, with no value, so the reader fails the slot (FER: the read degrades to the other replicas, never to a
+    /// false absent).
     ///
     /// A node closed to reads ([#closeToReadsAt]) answers as a replica catching up, with no value: the reader fails the slot and never
     /// counts it as "absent". A value would vote whatever the readiness, so the refusal carries none.
@@ -911,9 +912,7 @@ public final class DHTNode {
                .onSuccess(entry -> responseHandler.accept(getResponse(request.requestId(),
                                                                       entry,
                                                                       readiness)))
-               .onFailure(_ -> responseHandler.accept(getResponse(request.requestId(),
-                                                                  none(),
-                                                                  readiness)));
+               .onFailure(_ -> responseHandler.accept(refusedGet(request.requestId())));
     }
 
     private DHTMessage.GetResponse refusedGet(String requestId) {
@@ -1165,9 +1164,7 @@ public final class DHTNode {
                .onSuccess(entry -> responseHandler.accept(existsResponse(request.requestId(),
                                                                          entry,
                                                                          readiness)))
-               .onFailure(_ -> responseHandler.accept(existsResponse(request.requestId(),
-                                                                     none(),
-                                                                     readiness)));
+               .onFailure(_ -> responseHandler.accept(refusedExists(request.requestId())));
     }
 
     private DHTMessage.ExistsResponse existsResponse(String requestId,
