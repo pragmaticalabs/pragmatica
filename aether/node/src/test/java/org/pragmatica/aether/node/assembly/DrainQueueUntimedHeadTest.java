@@ -34,6 +34,8 @@ import static org.awaitility.Awaitility.await;
 /// commanded while the acknowledged head may still answer and push.
 class DrainQueueUntimedHeadTest {
     private static final long TOKEN = 7L;
+    /// Not a voter, so the quorum budget of this three-core fixture admits its drain beside A's.
+    private static final NodeId W = NodeId.nodeId("worker-1").unwrap();
     /// Cannot fire during a test.
     private static final TimeSpan NEVER = TimeSpan.timeSpan(10).minutes();
     private static final TimeSpan DEPARTURE_TIMEOUT = TimeSpan.timeSpan(100).millis();
@@ -84,7 +86,7 @@ class DrainQueueUntimedHeadTest {
         accepted(A);
         accepted(B);
         accepted(C);
-        withdrawnThenCommandedAndAcknowledgedB();
+        withdrawnThenCommandedAndAcknowledged(B);
         pastEveryTimer();
         assertThat(h.fsm.memberStates()).as("no DEPARTING timer on B").containsEntry(B, "Member");
         assertThat(h.registry.drainTargets()).as("B may still push: C is not commanded").containsExactly(B);
@@ -92,54 +94,55 @@ class DrainQueueUntimedHeadTest {
         awaitOnlyCommanded(C);
     }
 
-    /// Tripwire, asserts today's behaviour. B is the topology manager's: its grace timer (`provisioningTimeout`) counts from the request, not from
-    /// the command, and its expiry clears the entry, so C is commanded while B may still be inside its drain grace. When this goes red, enable
-    /// [#managersHead_clearedAtItsRequestGrace_keepsTheNextDrainQueued] and delete it.
+    /// Tripwire, asserts today's behaviour. W is the topology manager's: its grace timer (`provisioningTimeout`) counts from the request, not from
+    /// the command, and its expiry clears the entry, so C is commanded while W may still be inside its drain grace. When this goes red, enable
+    /// [#managersHead_clearedAtItsRequestGrace_keepsTheNextDrainQueued] and delete it. Both call the clear directly: a fix
+    /// that moves the timer instead leaves this green and has to replace both.
     @Test
     void managersHead_clearedAtItsRequestGrace_commandsTheNextDrain_today() {
-        managersBCommandedAndAcknowledgedThenCleared();
+        managersHeadCommandedAndAcknowledgedThenCleared();
         awaitOnlyCommanded(C);
-        assertThat(h.fsm.memberStates()).as("no death evidence for B").containsEntry(B, "Member");
+        assertThat(h.fsm.memberStates()).as("no death evidence for W").containsEntry(W, "Member");
     }
 
     @Test
     @Disabled("#4457: the manager's grace timer counts from the drain request, so it can end the entry of a node still inside its drain grace")
     void managersHead_clearedAtItsRequestGrace_keepsTheNextDrainQueued() {
-        managersBCommandedAndAcknowledgedThenCleared();
+        managersHeadCommandedAndAcknowledgedThenCleared();
         pastEveryTimer();
-        assertThat(h.registry.drainTargets()).as("B may still push: C is not commanded").doesNotContain(C);
+        assertThat(h.registry.drainTargets()).as("W may still push: C is not commanded").doesNotContain(C);
     }
 
     /// The clear is the call the manager's grace timer makes (`ClusterTopologyManager`'s `drainCommandClear`, wired to [TopologyDrains#clear]).
-    private void managersBCommandedAndAcknowledgedThenCleared() {
+    private void managersHeadCommandedAndAcknowledgedThenCleared() {
         List.of(A, C).forEach(this::joinedCore);
-        joined(B, "worker");
+        joined(W, "worker");
         var drains = h.topologyDrains();
 
         accepted(A);
-        assertThat(drains.request(B,
-                                  LedgerIssuerHarness.freshAttempt()).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT of B committed")
+        assertThat(drains.request(W,
+                                  LedgerIssuerHarness.freshAttempt()).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT committed")
                   .isTrue();
         accepted(C);
-        withdrawnThenCommandedAndAcknowledgedB();
-        drains.clear(B);
+        withdrawnThenCommandedAndAcknowledged(W);
+        drains.clear(W);
     }
 
-    /// The queue is [A, B, C]. B's request reaches membership at its ACCEPT, as in production, and is withdrawn while A is the head; then A dies,
-    /// B becomes the head and acknowledges.
-    private void withdrawnThenCommandedAndAcknowledgedB() {
-        assertThat(queueTargets(h.ledger())).as("instrument: the queue").isEqualTo(List.of(A, B, C));
+    /// The queue is [A, queued, C]. The request of `queued` reaches membership at its ACCEPT, as in production, and is withdrawn while A is the
+    /// head; then A dies, `queued` becomes the head and acknowledges.
+    private void withdrawnThenCommandedAndAcknowledged(NodeId queued) {
+        assertThat(queueTargets(h.ledger())).as("instrument: the queue").isEqualTo(List.of(A, queued, C));
         h.fsm.onTransition(edge -> DrainAssembly.clearOperatorDrainOnDeath(h.writer(), edge));
-        h.fsm.onDrainRequested(B);
-        assertThat(h.fsm.memberStates()).as("instrument: B requested").containsEntry(B, "Departing");
+        h.fsm.onDrainRequested(queued);
+        assertThat(h.fsm.memberStates()).as("instrument: the queued drain requested").containsEntry(queued, "Departing");
         await().atMost(BOUND.millis(),
                        TimeUnit.MILLISECONDS)
-             .untilAsserted(() -> assertThat(h.fsm.memberStates()).as("instrument: B withdrawn")
-                                            .containsEntry(B, "Member"));
+             .untilAsserted(() -> assertThat(h.fsm.memberStates()).as("instrument: the queued drain withdrawn")
+                                            .containsEntry(queued, "Member"));
         assertThat(h.registry.drainTargets()).as("instrument: A is still the head").containsExactly(A);
         dead(A);
-        awaitOnlyCommanded(B);
-        acknowledged(B);
+        awaitOnlyCommanded(queued);
+        acknowledged(queued);
     }
 
     private void acknowledged(NodeId node) {
