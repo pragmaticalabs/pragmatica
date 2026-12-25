@@ -199,7 +199,7 @@ class ClusterBootstrapCommandTest {
     class AbortedBootstrapExitCode {
 
         @Test
-        void bootstrap_abortedAtConfirmationPrompt_returnsNonZeroExitCode() throws Exception {
+        void bootstrap_abortedAtConfirmationPrompt_exitsCancelled() throws Exception {
             var tomlPath = writeCanonicalForgeToml("abort-test");
             var cmd = new ClusterBootstrapCommand();
             new CommandLine(cmd).parseArgs(tomlPath.toString());
@@ -218,7 +218,7 @@ class ClusterBootstrapCommandTest {
 
                 assertNotEquals(-1, out.indexOf("Aborted."),
                                 "expected the confirmation-prompt abort path, got: " + out);
-                assertEquals(ExitCode.ERROR, exit,
+                assertEquals(ExitCode.CANCELLED, exit,
                              "an aborted bootstrap must exit non-zero — nothing was provisioned");
             } finally {
                 System.setIn(originalIn);
