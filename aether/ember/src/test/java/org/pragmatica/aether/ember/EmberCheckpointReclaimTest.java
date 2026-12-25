@@ -61,8 +61,8 @@ import static org.pragmatica.aether.node.StreamEntityLogSubstrate.CheckpointRecl
 ///
 /// Arm b (#4496): a replica C is cut off, the survivors delete `B0` and the majority removes C (#4434), and the connection returns while C's
 /// process still runs with its stale `B0`. C halts; no survivor holds or reads `B0` at any observation from the delete on. Outside the arm:
-/// an anti-entropy round between C and a survivor (none can happen, C left the survivors' DHT ring); a return after `tombstone_retention`
-/// (1 h by default), when the tombstone is gone (a DHT-level limit); `FULL` replication.
+/// an anti-entropy round between C and a survivor (the test does not control or observe one, and which side pulls first is a race); a return
+/// after `tombstone_retention` (1 h by default), when the tombstone is gone (a DHT-level limit); `FULL` replication.
 @PortBudget
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -289,7 +289,8 @@ class EmberCheckpointReclaimTest {
 
     /// Observes the survivors from the moment the connection is back until the removed replica has halted AND a survivor anti-entropy round
     /// has run since. The round is proven by a probe written straight into one survivor's DHT engine, past replication: only a round carries
-    /// it to the other. No round can involve the removed replica, which left the survivors' DHT ring before the connection returned.
+    /// it to the other. The test does not control or observe a round between the removed replica and a survivor; which side pulls first is
+    /// a race.
     private void observeReturn(List<AetherNode> survivors, AetherNode removed, BlockId deleted) {
         var returnedAt = System.currentTimeMillis();
         var probeKey = bytes("t4496 anti-entropy probe " + returnedAt);
@@ -367,7 +368,7 @@ class EmberCheckpointReclaimTest {
                                  .or(false);
     }
 
-    /// and never a member again.
+    /// Stops the current cluster and advances the generation, so that the next start builds a fresh one.
     private void startAFreshCluster() {
         stopCluster();
         cluster = null;
