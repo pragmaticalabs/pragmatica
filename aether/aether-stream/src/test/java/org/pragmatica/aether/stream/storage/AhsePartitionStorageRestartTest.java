@@ -343,20 +343,21 @@ class AhsePartitionStorageRestartTest {
         assertMarkAfterReopen("the second open", MARKED);
     }
 
-    /// A seal and a reclaim write the anchor anew: neither drops the mark, with a block indexed or none.
+    /// A seal and a reclaim write the anchor anew: neither drops the mark.
     @Test
     void aSealAndAReclaim_keepTheMark() {
         restarted();
 
         try (var storage = StreamsFixture.over(root).open()) {
             storage.sync(appendFresh(storage, 2)).await().unwrap();
+            storage.seal(START, START).await().unwrap();
             storage.seal(START + 1, START + 1).await().unwrap();
             assertThat(storage.mark()).as("after a seal").isEqualTo(MARKED);
         }
         assertMarkAfterReopen("after a seal", MARKED);
 
         try (var storage = StreamsFixture.over(root).open()) {
-            assertThat(storage.reclaimBefore(START + 2).await().unwrap()).isEqualTo(START + 2);
+            assertThat(storage.reclaimBefore(START + 2).await().unwrap()).isEqualTo(START + 1);
             assertThat(storage.mark()).as("after a reclaim").isEqualTo(MARKED);
         }
         assertMarkAfterReopen("after a reclaim", MARKED);

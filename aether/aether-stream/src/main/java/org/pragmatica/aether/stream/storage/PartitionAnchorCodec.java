@@ -206,9 +206,17 @@ final class PartitionAnchorCodec {
                                                         long seq,
                                                         Option<LogMark> mark,
                                                         AnchorBlockIndex index) {
-        return Result.all(epochOf(term, seq).flatMap(epoch -> LogStart.logStart(lowOffset, epoch)),
-                          mark.toResult(IndexUnreadable.indexUnreadable(RESTART_WITHOUT_MARK)))
-                     .map((start, set) -> Restarting.restarting(index, start, set));
+        return mark.toResult(IndexUnreadable.indexUnreadable(RESTART_WITHOUT_MARK))
+                   .flatMap(set -> markedRestart(lowOffset, term, seq, set, index));
+    }
+
+    private static Result<PartitionAnchor> markedRestart(long lowOffset,
+                                                         long term,
+                                                         long seq,
+                                                         LogMark mark,
+                                                         AnchorBlockIndex index) {
+        return epochOf(term, seq).flatMap(epoch -> LogStart.logStart(lowOffset, epoch))
+                      .map(start -> Restarting.restarting(index, start, mark));
     }
 
     private static Result<Option<OwnerEpoch>> epochOf(long term, long seq) {
