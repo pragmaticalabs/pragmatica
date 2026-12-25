@@ -1,6 +1,5 @@
 package org.pragmatica.consensus.net.quic;
 
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.util.ArrayList;
@@ -17,6 +16,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.portbind.HeldPort;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
@@ -63,7 +63,7 @@ class QuicClusterStopOnceTest {
         var second = new AtomicReference<Promise<Unit>>();
         var endedEarly = new AtomicBoolean();
         // A bound socket that never answers: the dial stays pending and owns one datagram channel.
-        try (var silent = new DatagramSocket(0)) {
+        try (var silent = HeldPort.udp()) {
             client.connect(NodeId.randomNodeId(), new InetSocketAddress("127.0.0.1", silent.getLocalPort()));
             awaitOneChannel(client);
             client.beforeCloseListenersForTest(() -> stopAgain(client::close, second, endedEarly));
