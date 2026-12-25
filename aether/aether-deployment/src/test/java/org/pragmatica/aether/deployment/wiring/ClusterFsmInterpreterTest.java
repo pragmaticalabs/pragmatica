@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -455,6 +456,36 @@ class ClusterFsmInterpreterTest {
             return Seams.UNWIRED.withCountedCores(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3))
                         .withReady(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3))
                         .withCoreView(Option.some(view));
+        }
+
+        private static ClusterModel model(ClusterRig rig) {
+            return ((ClusterState.Active) rig.interpreter.state()).model();
+        }
+
+        // Red when: a core that was removed and is listed again in the same activation is refused because the same process answered before, so it
+        // waits the whole suspicion window.
+        @Test
+        void aCoreListedAgain_inTheSameActivation_isJoinedAtOnceByTheSameToken() {
+            try (var rig = new ClusterRig()) {
+                rig.activate();
+                rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
+                rig.settle();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the first listing: fed").isTrue();
+                rig.settle();
+                assertThat(Liveness.isPending(model(rig), ClusterRig.CORE_2)).as("control: the first answer joined the core").isFalse();
+
+                rig.interpreter.deliver(new ClusterInput.NodeRemoved(ClusterRig.CORE_2));
+                rig.interpreter.refreshSeams(listing(Set.of(SELF)));
+                rig.awaitThat(() -> model(rig).isDeparted(ClusterRig.CORE_2));
+                rig.settle();
+                rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
+                rig.settle();
+                assertThat(Liveness.isPending(model(rig), ClusterRig.CORE_2)).as("control: listed again, its join is open").isTrue();
+
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the second listing: fed again").isTrue();
+                rig.settle();
+                assertThat(model(rig).isDeparted(ClusterRig.CORE_2)).as("joined with no time elapsed").isFalse();
+            }
         }
 
         // Red when: an answer that arrives before the core is listed is recorded as fed, so the listed core waits its whole window; when the
