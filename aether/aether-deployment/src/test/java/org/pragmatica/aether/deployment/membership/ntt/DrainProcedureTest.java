@@ -770,4 +770,59 @@ class DrainProcedureTest {
             return push;
         }
     }
+
+    /// #4715: a commanded drain stays up until a ping has had its `SETTLED` report, so that whoever deletes the machine knows the
+    /// drain ended. The wait is bounded.
+    @Nested
+    class SettledReport {
+        private final AtomicInteger exits = new AtomicInteger();
+        private final AtomicInteger settled = new AtomicInteger();
+
+        private DrainProcedure procedure(TimeSpan wait) {
+            var procedure = DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                          () -> {},
+                                                          reason -> {},
+                                                          _ -> Promise.success(DepartureOutcome.COMPLETED),
+                                                          exits::incrementAndGet,
+                                                          () -> HoldAnswer.NOT_HELD,
+                                                          _ -> settled.incrementAndGet());
+
+            procedure.awaitSettledReport(wait);
+
+            return procedure;
+        }
+
+        @Test
+        void aCommandedDrain_haltsOnlyOnceItsReportWasAnswered() throws InterruptedException {
+            var procedure = procedure(timeSpan(60).seconds());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            await().atMost(Duration.ofSeconds(10)).until(() -> settled.get() == 1);
+            Thread.sleep(300);
+
+            assertThat(exits.get()).isZero();
+
+            procedure.onSettledReportAnswered();
+
+            assertThat(exits.get()).isEqualTo(1);
+        }
+
+        @Test
+        void aReportThatNobodyTakes_holdsTheHaltForTheWaitOnly() {
+            var procedure = procedure(timeSpan(200).millis());
+
+            procedure.initiate(DrainReason.COMMANDED);
+
+            await().atMost(Duration.ofSeconds(10)).until(() -> exits.get() == 1);
+        }
+
+        @Test
+        void aSelfDrain_doesNotWaitForTheReport() {
+            var procedure = procedure(timeSpan(60).seconds());
+
+            procedure.initiate(DrainReason.QUORUM_LOSS);
+
+            await().atMost(Duration.ofSeconds(10)).until(() -> exits.get() == 1);
+        }
+    }
 }

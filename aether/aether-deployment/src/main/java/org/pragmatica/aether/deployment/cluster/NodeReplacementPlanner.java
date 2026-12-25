@@ -148,6 +148,8 @@ public final class NodeReplacementPlanner {
     public static final String JOIN_OVERDUE = "join-overdue";
     public static final String DRAIN_BLOCKED = "drain-blocked: ";
     public static final String CANARY_OK_SINCE = "canary-ok-since:";
+    /// The old node left the ready set while its drain was not over (#4715): a new leader must not take it for a crashed one.
+    public static final String DRAIN_UNFINISHED = "drain-unfinished";
 
     public static Plan plan(NodeReplacementValue record, Observation o, Timings t) {
         return switch (record.phase()) {
@@ -354,7 +356,9 @@ public final class NodeReplacementPlanner {
         if (!o.oldAlive()) {
             return Plan.commit(r.advanced(NodeReplacementPhase.RETIRING_OLD,
                                           o.now() + t.retiringMs(),
-                                          ""));
+                                          o.oldDrainEnded()
+                                          ? ""
+                                          : DRAIN_UNFINISHED));
         }
 
         if (o.oldDrain() == DrainState.COMPLETE) {

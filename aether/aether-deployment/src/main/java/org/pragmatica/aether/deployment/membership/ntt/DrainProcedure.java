@@ -123,6 +123,10 @@ public final class DrainProcedure {
     /// it is the hard backstop, so the push can never gate the halt beyond the grace window.
     private final AtomicBoolean trackerDrained = new AtomicBoolean(false);
     private final AtomicBoolean pushSettled = new AtomicBoolean(false);
+    /// Third condition of the quiesced exit (#4715): set at once, or, for a commanded drain with a [#settledReportWait], when the
+    /// `SETTLED` report has been answered to a ping or that wait has passed.
+    private final AtomicBoolean reportReleased = new AtomicBoolean(false);
+    private volatile Option<TimeSpan> settledReportWait = Option.none();
     /// The drain clock, captured by the single winning [#initiate] (#2034): monotonic for the deadline, wall clock for the
     /// event subject.
     private volatile long drainStartNanos;
@@ -476,7 +480,28 @@ public final class DrainProcedure {
 
         pushSettled.set(true);
         pushSettledEmitter.accept(outcome);
+        awaitReportThenExit();
+    }
+
+    /// Makes a commanded drain stay up, once `SETTLED` is latched, until [#onSettledReportAnswered] or `wait` (#4715): whoever
+    /// deletes this machine learns that way that the drain has ended. Unset, the exit does not wait. A core-absence drain never
+    /// waits, as it has no one to tell.
+    @Contract
+    public void awaitSettledReport(TimeSpan wait) {
+        settledReportWait = Option.some(wait);
+    }
+
+    /// The `SETTLED` report has left this node.
+    @Contract
+    public void onSettledReportAnswered() {
+        reportReleased.set(true);
         maybeExit();
+    }
+
+    private void awaitReportThenExit() {
+        settledReportWait.filter(_ -> isCommandedDrain() && !isCoreAbsenceDrain())
+                         .onPresent(wait -> SharedScheduler.schedule(this::onSettledReportAnswered, wait))
+                         .onEmpty(this::onSettledReportAnswered);
     }
 
     /// Quiesced-fork exit: both the in-flight tracker AND the departure push must have settled, and the hold seam, read once
@@ -484,7 +509,7 @@ public final class DrainProcedure {
     /// the answer is not re-read, so only the grace fork exits. The grace-deadline fork bypasses this entirely (see
     /// [#onGraceExpired]).
     private void maybeExit() {
-        if (trackerDrained.get() && pushSettled.get() && holdAnswer.get() == HoldAnswer.NOT_HELD) {
+        if (trackerDrained.get() && pushSettled.get() && reportReleased.get() && holdAnswer.get() == HoldAnswer.NOT_HELD) {
             performExit();
         }
     }

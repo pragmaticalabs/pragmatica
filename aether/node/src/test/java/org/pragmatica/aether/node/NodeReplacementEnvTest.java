@@ -68,6 +68,7 @@ class NodeReplacementEnvTest {
     private static final org.pragmatica.aether.environment.SourceName DOCK = org.pragmatica.aether.environment.SourceName.sourceNameOrDefault("dock");
     private final ClusterTopologyManager ctm = mock(ClusterTopologyManager.class);
     private final AtomicBoolean oldDraining = new AtomicBoolean(false);
+    private final AtomicBoolean oldDrainCommanded = new AtomicBoolean(false);
     private final AtomicBoolean oldDrainSettled = new AtomicBoolean(true);
     private volatile long now = 1_000L;
     private volatile NodeReplacementWiring.DrainOutcome drainAnswer = NodeReplacementWiring.DrainOutcome.admitted();
@@ -123,6 +124,7 @@ class NodeReplacementEnvTest {
                                                 ctm,
                                                 node -> Promise.success(drainAnswer),
                                                 node -> oldDraining.get(),
+                                                node -> oldDrainCommanded.get(),
                                                 node -> oldDrainSettled.get(),
                                                 Option::none,
                                                 node -> false,
@@ -160,6 +162,7 @@ class NodeReplacementEnvTest {
         wiring.reconciler().reconcile().await();
         states.put(OLD, "Departing");
         oldDraining.set(true);
+        oldDrainCommanded.set(true);
         passes(3);
     }
 
@@ -223,6 +226,56 @@ class NodeReplacementEnvTest {
         now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
         passes(1);
 
+        wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
+        passes(2);
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    /// The member is declared Dead at the departure timeout, which is shorter than the drain.
+    @Test
+    void aCommandedNodeDeclaredDead_isNotDeleted_beforeTheDrainBound() {
+        acceptedDrainStillRunning("core");
+        states.put(OLD, "Dead");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(3);
+
+        verifyNotDeleted();
+    }
+
+    @Test
+    void aCrashedNodeThatWasNeverDrained_isDeletedAtOnce() {
+        oldDrainSettled.set(false);
+        record(NodeReplacementPhase.DRAINING_OLD, 999_999L);
+        states.put(OLD, "Dead");
+        passes(3);
+
+        assertThat(committedRecord().reason()).isEmpty();
+        verifyDeleted();
+    }
+
+    /// The command is gone from a new leader's view once the member is Dead: the committed record tells it.
+    @Test
+    void aNewLeader_waitsForANodeThatTheRecordSaysLeftWithItsDrainUnfinished() {
+        oldDrainSettled.set(false);
+        record(NodeReplacementPhase.DRAINING_OLD, 999_999L);
+        oldDrainCommanded.set(true);
+        states.put(OLD, "Dead");
+        passes(1);
+        var left = committedRecord();
+
+        assertThat(left.phase()).isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(left.reason()).isEqualTo(NodeReplacementPlanner.DRAIN_UNFINISHED);
+
+        index.put(new AetherKey.NodeReplacementKey(OLD), left);
+        oldDrainCommanded.set(false);
         wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
         passes(2);
         now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;

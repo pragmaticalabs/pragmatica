@@ -136,6 +136,7 @@ public final class NodeReplacementWiring {
                          ClusterTopologyManager ctm,
                          Function<NodeId, Promise<DrainOutcome>> drain,
                          Predicate<NodeId> draining,
+                         Predicate<NodeId> drainCommanded,
                          Predicate<NodeId> drainSettled,
                          Supplier<Option<ClusterName>> clusterName,
                          Predicate<NodeId> dhtHolds,
@@ -394,7 +395,7 @@ public final class NodeReplacementWiring {
         /// #4715: retirements whose old node reported the end of its drain, and when this leader first saw each RETIRING_OLD record.
         /// Both are this leader's own: a new leader learns the report again or waits the full bound.
         private final Set<Retirement> drainSettled = ConcurrentHashMap.newKeySet();
-        private final Map<Retirement, Long> retiringSince = new ConcurrentHashMap<>();
+        private final Map<Retirement, Long> drainSince = new ConcurrentHashMap<>();
         private final Map<NodeId, String> drainBlocked = new ConcurrentHashMap<>();
         private final Map<NodeId, String> drainRefused = new ConcurrentHashMap<>();
         // Nodes whose provider instance a listing after the terminate showed gone, why the last attempt on a node did not, and
@@ -479,25 +480,28 @@ public final class NodeReplacementWiring {
                                    reapFailure.getOrDefault(original,
                                                             reapFailure.getOrDefault(record.replacement(), "")),
                                    inventoryBlocker(in.kvStore()).or(provisionWait.getOrDefault(record.replacement(), "")),
-                                   drainEnded(new Retirement(original, record.replacement()), record.phase()));
+                                   drainEnded(original, record, oldState, oldAlive));
         }
 
         /// #4715: the old machine may be deleted once its drain is over. Proof is the node's own `SETTLED` report; without it,
-        /// the drain's time limit plus a margin since RETIRING_OLD was first seen, which is after the drain was accepted.
-        /// A `Departing` or `Dead` member is no proof: the departure timeout is shorter than the drain.
-        private boolean drainEnded(Retirement retirement, NodeReplacementPhase phase) {
-            if (in.drainSettled().test(retirement.original())) {
+        /// [#DRAIN_BOUND_MS] since this leader first saw the drain commanded. A `Departing` or `Dead` member is no proof: the
+        /// departure timeout is shorter than the drain. A node that is down and was never seen draining has no drain to wait for.
+        private boolean drainEnded(NodeId original, NodeReplacementValue record, Option<String> state, boolean oldAlive) {
+            var retirement = new Retirement(original, record.replacement());
+            var now = in.clock().getAsLong();
+
+            if (in.drainSettled().test(original)) {
                 drainSettled.add(retirement);
             }
 
-            if (phase != NodeReplacementPhase.RETIRING_OLD) {
-                return false;
+            if (in.drainCommanded().test(original) || state.filter("Departing"::equals).isPresent()
+                || NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason())) {
+                drainSince.putIfAbsent(retirement, now);
             }
 
-            var now = in.clock().getAsLong();
-            var since = retiringSince.computeIfAbsent(retirement, _ -> now);
-
-            return drainSettled.contains(retirement) || now - since >= DRAIN_BOUND_MS;
+            return drainSettled.contains(retirement) || Option.option(drainSince.get(retirement))
+                                                              .map(since -> now - since >= DRAIN_BOUND_MS)
+                                                              .or(!oldAlive);
         }
 
         /// A node that is up under an id whose reap was confirmed is a new incarnation of the id (ruling e9959fa6d(2)): the confirmation described the

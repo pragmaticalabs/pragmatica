@@ -35,6 +35,7 @@ import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.cluster.metrics.ConnectivityState;
 import org.pragmatica.cluster.metrics.PeerConnectivityObservation;
 import org.pragmatica.cluster.metrics.PeerObservationBuffer;
+import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
@@ -261,6 +262,16 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDrainCommandHandler(Runnable handler) {}
 
+    /// #4715 — run each time this node has answered a ping with `SETTLED` and the transport took the frame. The drain waits
+    /// for it before it halts, so that the leader can have the report.
+    default void setSettledAnsweredListener(Runnable listener) {}
+
+    /// #4715 — whether `nodeId` has said `SETTLED`. The answer outlives the eviction of the node from [#reportedStates], which
+    /// follows its halt at once; a later report of another state from the same id withdraws it.
+    default boolean reportedSettled(NodeId nodeId) {
+        return reportedStates().get(nodeId) == NodeReportedState.SETTLED;
+    }
+
     /// Observer for the leader's broadcast drain set (#2014). Invoked on every authoritative ping,
     /// an empty set included (absence is how a cancelled drain is noticed), on EVERY receiver and not only on the targets, so a follower
     /// learns of a planned departure while the leader is the only node that saw `DrainRequested`.
@@ -427,6 +438,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<java.util.function.Consumer<Set<NodeId>>> drainSetObserver = new AtomicReference<>(_ -> {});
 
     private final AtomicReference<Runnable> drainCommandHandler = new AtomicReference<>(() -> {});
+    private final AtomicReference<Runnable> settledAnsweredListener = new AtomicReference<>(() -> {});
+    private final Set<NodeId> settledSenders = ConcurrentHashMap.newKeySet();
 
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
     private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
@@ -722,9 +735,32 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
             acceptAuthoritativeView(ping);
         }
 
-        network.send(ping.sender(), buildPong(ping.observedDirectoryGeneration()));
+        answerPing(ping);
         if (authorized) {
             handleDrainCommand(ping);
+        }
+    }
+
+    private void answerPing(ClusterSyncPing ping) {
+        var pong = buildPong(ping.observedDirectoryGeneration());
+        var sent = network.send(ping.sender(), pong);
+
+        if (NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+            sent.onSuccess(this::settledAnswered);
+        }
+    }
+
+    private void settledAnswered(WriteOutcome outcome) {
+        if (outcome.isSent()) {
+            settledAnsweredListener.get().run();
+        }
+    }
+
+    private void recordSettled(ClusterSyncPong pong) {
+        if (NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+            settledSenders.add(pong.sender());
+        } else {
+            settledSenders.remove(pong.sender());
         }
     }
 
@@ -935,6 +971,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
                   pong.observedEpochTerm(),
                   pong.observedEpochCounter());
         acceptObservation(pong.sender(), pong.observation());
+        recordSettled(pong);
         if (coreSender.get().test(pong.sender())) {
             corePingObserver.get().run();
         }
@@ -959,6 +996,17 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         communityReadiness.set(supplier);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    @Contract
+    public void setSettledAnsweredListener(Runnable listener) {
+        settledAnsweredListener.set(listener);
+    }
+
+    @Override
+    public boolean reportedSettled(NodeId nodeId) {
+        return settledSenders.contains(nodeId) || reportedStates().get(nodeId) == NodeReportedState.SETTLED;
     }
 
     @Override

@@ -3869,6 +3869,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 nodeReplacements,
                                                                                                                 upgradeRuns,
                                                                                                                 metricsCollector,
+                                                                                                                drainCommandRegistry,
                                                                                                                 isLeaderSupplier,
                                                                                                                 metricsScheduler,
                                                                                                                 leaderReconcilerRef,

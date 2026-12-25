@@ -53,6 +53,7 @@ import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
@@ -583,6 +584,7 @@ public sealed interface TopologyAssembly {
                                   NodeReplacementIndex nodeReplacements,
                                   UpgradeRunIndex upgradeRuns,
                                   ClusterSyncCollector metricsCollector,
+                                  DrainCommandRegistry drainCommandRegistry,
                                   BooleanSupplier isLeaderSupplier,
                                   ClusterSyncScheduler metricsScheduler,
                                   AtomicReference<LeaderReconciler> leaderReconcilerRef,
@@ -603,6 +605,15 @@ public sealed interface TopologyAssembly {
     record LeaderReconcilerOutputs(LeaderReconciler leaderReconciler,
                                    NodeReplacementWiring.Wiring replacementWiring,
                                    UpgradeRunWiring.Wiring upgradeWiring) {}
+
+    /// The drain of this node has been commanded, or the node says it is draining (#4715). A queued drain is neither.
+    private static boolean drainCommanded(LeaderReconcilerInputs in, NodeId id) {
+        return in.drainCommandRegistry().isDrainRequested(id) || Option.option(in.metricsCollector()
+                                                                                 .reportedStates()
+                                                                                 .get(id))
+                                                                       .filter(NodeReportedState::isDraining)
+                                                                       .isPresent();
+    }
 
     /// The leader reconciler with its suppliers, the replacement and upgrade-run wiring and their deferred ticks.
     static LeaderReconcilerOutputs leaderReconciler(LeaderReconcilerInputs in) {
@@ -699,9 +710,8 @@ public sealed interface TopologyAssembly {
                                                                                             id -> managementServerRef.get()
                                                                                                                      .map(server -> server.replacementDrainUnderWay(id))
                                                                                                                      .or(false),
-                                                                                            id -> in.metricsCollector()
-                                                                                                    .reportedStates()
-                                                                                                    .get(id) == NodeReportedState.SETTLED,
+                                                                                            id -> drainCommanded(in, id),
+                                                                                            id -> in.metricsCollector().reportedSettled(id),
                                                                                             in.clusterNameSupplier(),
                                                                                             id -> dhtNode.ring()
                                                                                                          .nodes()

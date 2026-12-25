@@ -178,6 +178,7 @@ class NodeReplacementRealRegistryReapTest {
                                                                              ctm,
                                                                              node -> Promise.success(NodeReplacementWiring.DrainOutcome.admitted()),
                                                                              node -> false,
+                                                                             node -> false,
                                                                              node -> true,
                                                                              Option::none,
                                                                              node -> false,

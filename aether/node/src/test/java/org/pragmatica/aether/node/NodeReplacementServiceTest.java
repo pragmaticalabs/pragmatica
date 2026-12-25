@@ -127,6 +127,7 @@ class NodeReplacementServiceTest {
                                                 ctm,
                                                 node -> Promise.success(NodeReplacementWiring.DrainOutcome.admitted()),
                                                 node -> false,
+                                                node -> false,
                                                 node -> true,
                                                 () -> clusterName,
                                                 node -> false,
