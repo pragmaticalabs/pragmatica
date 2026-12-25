@@ -14,7 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
-import org.pragmatica.testlogging.SourceWalk;
+import org.pragmatica.aether.deployment.RepositorySources;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -43,25 +43,12 @@ class CapacityGenerationReaderScanTest {
         }
     }
 
-    private static Path treeRoot() {
-        var directory = Path.of("").toAbsolutePath();
-
-        while (directory != null && !(Files.isDirectory(directory.resolve("aether")) && Files.isDirectory(directory.resolve("core"))
-                                      && Files.isDirectory(directory.resolve("integrations")))) {
-            directory = directory.getParent();
-        }
-        return directory;
-    }
-
-    private static List<Path> mainSources(Path root) {
-        try {
-            return SourceWalk.files(root).stream()
-                             .filter(path -> path.toString().endsWith(".java"))
-                             .filter(path -> path.toString().contains("/src/main/"))
-                             .toList();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+    private static List<Path> mainSources() {
+        return RepositorySources.files()
+                                .stream()
+                                .filter(path -> path.toString().endsWith(".java"))
+                                .filter(path -> path.toString().contains("/src/main/"))
+                                .toList();
     }
 
     /// The source with every comment replaced by blanks of the same length (offsets stay valid), strings untouched.
@@ -97,8 +84,8 @@ class CapacityGenerationReaderScanTest {
 
     @Test
     void noSourceOfTheTree_pairsTheLeadershipGeneration_exceptTheAccessor() {
-        var root = treeRoot();
-        var sources = mainSources(root);
+        var root = RepositorySources.root();
+        var sources = mainSources();
         var names = sources.stream().map(path -> root.relativize(path).toString()).toList();
         var all = sources.stream().flatMap(path -> violations(path.toString(), read(path)).stream()).toList();
 
@@ -113,8 +100,7 @@ class CapacityGenerationReaderScanTest {
 
     @Test
     void theLifecycle_hasExactlyOneMention_insideTheAccessor() {
-        var root = treeRoot();
-        var lifecycle = mainSources(root).stream().filter(path -> path.toString().endsWith(LIFECYCLE_FILE)).findFirst().orElseThrow();
+        var lifecycle = mainSources().stream().filter(path -> path.toString().endsWith(LIFECYCLE_FILE)).findFirst().orElseThrow();
         var code = withoutComments(read(lifecycle));
         var start = code.indexOf(ACCESSOR_START);
         var end = code.indexOf(ACCESSOR_END);
@@ -129,8 +115,7 @@ class CapacityGenerationReaderScanTest {
     /// direct second call, on a method reference, and on a foreign file; it stays green on a comment that names the method.
     @Test
     void theScan_flagsASecondPairing_andIgnoresComments() {
-        var root = treeRoot();
-        var lifecycle = mainSources(root).stream().filter(path -> path.toString().endsWith(LIFECYCLE_FILE)).findFirst().orElseThrow();
+        var lifecycle = mainSources().stream().filter(path -> path.toString().endsWith(LIFECYCLE_FILE)).findFirst().orElseThrow();
         var source = read(lifecycle);
 
         assertThat(violations(LIFECYCLE_FILE, source)).as("the real lifecycle is clean").isEmpty();

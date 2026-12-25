@@ -735,6 +735,8 @@ datasource.
 
 Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
 
+**A plain publish has downtime.** `aether deploy` with no strategy flag does not keep the old version of a changed slice serving while the new one loads. See [What a plain publish does to traffic](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic).
+
 **Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash
@@ -755,6 +757,9 @@ aether deploy <group:artifact:version> --rolling
 #   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01); stored, not evaluated
 #   --latency <ms>           Max latency threshold in ms (default: 500); stored, not evaluated
 #   --manual-approval        No effect: every promote is manual
+
+# Wait for the end of an immediate deployment
+aether deploy <group:artifact:version> --wait [--timeout <seconds>]   # default 300
 
 # List active deployments
 aether deploy list      # a deployment whose record cannot be read has the state UNREADABLE
@@ -780,9 +785,20 @@ aether deploy complete <deploymentId>
 | `<coords> --rolling` | Start rolling deployment |
 | `list` | List active deployments |
 | `status <id>` | Show deployment status |
-| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
+| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored, with a warning |
 | `rollback <id>` | Rollback to previous version |
 | `complete <id>` | Finalize, keeping the new version |
+
+`--wait` applies to an immediate deployment. It polls the blueprint's deployment status and writes progress to stderr. After exit 1 or 7, `aether blueprints status <group:artifact:version>` shows the current state; after 1, fix the cause and deploy again; after 7 the deployment may still complete.
+
+| Exit code with `--wait` | Meaning |
+|-----------|---------|
+| `0` | The node reports the deployment as `DEPLOYED` |
+| `1` | The node recorded the deployment as failed or rolled back (the cause and the failing slices are printed), or the deploy response named no blueprint to poll |
+| `2` | Usage: `--timeout` without `--wait`, `--wait` with `--canary`, `--blue-green` or `--rolling` (every promote is manual), or `--wait` without coordinates, or a `--timeout` of 0 or less. Nothing is sent |
+| `7` | `--timeout` seconds passed first |
+
+A deploy request the cluster refuses exits as it does without `--wait`. A status poll that fails is retried until `--timeout`.
 
 A start, `promote`, `rollback` or `complete` that the cluster refuses (for example `409` because the deployment already ended, or because another command changed it first) writes nothing. The CLI sends each of these commands once and does not repeat a refused one; run `aether deploy list` before trying again. See [Refused deployment commands](management-api.md#refused-deployment-commands).
 

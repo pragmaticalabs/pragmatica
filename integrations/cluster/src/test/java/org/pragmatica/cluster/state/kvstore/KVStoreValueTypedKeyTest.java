@@ -34,6 +34,13 @@ class KVStoreValueTypedKeyTest {
         }
     }
 
+    private record OnceKey() implements StructuredKey, ValueTypedKey, WriteOnceKey {
+        @Override
+        public Class<?> valueType() {
+            return Setting.class;
+        }
+    }
+
     private record FreeKey() implements StructuredKey {}
 
     private static final LeaderValue LEADER = new LeaderValue(new NodeId("core"), 1);
@@ -115,9 +122,12 @@ class KVStoreValueTypedKeyTest {
     /// A dropped bare put tells its caller nothing, so it is counted. A refusal with another cause is not.
     @Test
     void aBarePutRefusedForItsValueType_isCounted() {
-        put(KEY, SETTING);
-        put(LeaderKey.INSTANCE, new LeaderValue(new NodeId("core"), 0));
-        assertThat(store.mistypedPutRefusals()).as("an applied put and a stale one").isZero();
+        var once = new OnceKey();
+
+        put(once, SETTING);
+        put(once, new Setting("off"));
+        assertThat(store.get(once)).as("precondition: the second put is refused").isEqualTo(Option.some(SETTING));
+        assertThat(store.mistypedPutRefusals()).as("an applied put and one refused for another cause").isZero();
 
         put(KEY, FOREIGN);
         put(KEY, FOREIGN);

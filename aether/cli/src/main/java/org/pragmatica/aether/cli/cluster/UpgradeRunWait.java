@@ -8,7 +8,7 @@ import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
-import org.pragmatica.json.JsonMapper;
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -19,8 +19,6 @@ import tools.jackson.databind.JsonNode;
 /// PAUSED (it needs an operator: waiting longer would only hide that), or the bound passes. A poll that fails (a leader change, a node
 /// being replaced under the endpoint) is not an outcome: the next poll tries again until the bound.
 sealed interface UpgradeRunWait {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     /// `unseen` names the nodes the run ended without having seen upgraded; empty = every node was seen.
     record Completed(String targetVersion, String unseen) implements UpgradeRunWait {}
 
@@ -43,7 +41,7 @@ sealed interface UpgradeRunWait {
         var lastLine = "";
 
         while (true) {
-            var status = poll.get().flatMap(MAPPER::readTree);
+            var status = poll.get().flatMap(CliJson.mapper()::readTree);
 
             if (status.isSuccess()) {
                 var node = status.unwrap();

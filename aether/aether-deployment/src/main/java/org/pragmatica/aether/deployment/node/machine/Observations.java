@@ -60,6 +60,7 @@ sealed interface Observations {
                                                                LocalStep.FORCED_CLEANUP,
                                                                0L,
                                                                none()))
+                               .emit(forcedCleanupLine(fsm, artifact))
                      : unparked;
         var cleared = forced.update(artifact,
                                     r -> r.withDesired(none())
@@ -72,6 +73,16 @@ sealed interface Observations {
                             .loaded(artifact, false);
 
         return Planner.armTombstone(fsm, cleared, artifact);
+    }
+
+    /// #4509: the cleanup leaves the committed row as it was, so without this line nothing on the node shows that the slice is gone.
+    private static NodeFsmEffect forcedCleanupLine(NodeFsm fsm, Artifact artifact) {
+        return new NodeFsmEffect.Log(NodeFsmEffect.Level.INFO,
+                                     "FORCED_CLEANUP of " + artifact
+                                    + " on " + fsm.config()
+                                                  .self()
+                                                  .id()
+                                    + ": its goal was removed");
     }
 
     // ---------------------------------------------------------------- observed keys (NI-3)

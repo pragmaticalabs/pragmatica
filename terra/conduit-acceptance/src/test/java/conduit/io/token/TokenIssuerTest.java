@@ -1,4 +1,4 @@
-package conduit.adapter.token;
+package conduit.io.token;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;

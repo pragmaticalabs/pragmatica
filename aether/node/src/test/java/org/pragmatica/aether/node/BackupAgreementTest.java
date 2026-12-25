@@ -156,7 +156,9 @@ class BackupAgreementTest {
     private static AetherNodeConfig gatedConfig() {
         return baseBuilder(Option.none()).membership(Option.none())
                                          .streaming(StreamingConfig.streamingConfig())
-                                         .protocol(ProtocolConfig.testConfig())
+                                         // the node tests' environment shortens the default sync retry to testConfig's value
+                                         .protocol(ProtocolConfig.testConfig()
+                                                                 .withDecisionGapTimeout(TimeSpan.timeSpan(7).seconds()))
                                          .sliceAction(SliceActionConfig.sliceActionConfig())
                                          .cache(DHTConfig.CACHE_DEFAULT)
                                          .controllerConfig(ControllerConfig.DEFAULT)
