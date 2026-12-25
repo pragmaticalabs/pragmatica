@@ -76,7 +76,7 @@ prints the pause reason and exits `1`. Fix the cause, then `aether cluster upgra
 |-----------|---------|
 | `0` | The run completed. When it names nodes it did not see upgraded, a warning on stderr lists them ([below](#nodes-the-run-did-not-see)); otherwise every node in the leader's view reports the target version |
 | `1` | The run was aborted or paused; the reason is printed |
-| `2` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
+| `7` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
 
 ## What You Will See
 
@@ -149,7 +149,7 @@ the run completes, with the limits under [Mixed-Version Clusters](#mixed-version
 | Replacement rolled back (`ROLLED_BACK`) | Pauses, reason names the node | Read the `node-replacement-*` events and the new node's logs, fix the cause (image or jar unreachable, config, capacity), then `aether cluster upgrade-resume` |
 | Replacement kept both nodes (`FAILED_KEPT_BOTH`) | Pauses, reason names the node | Settle the pair: `POST /api/v1/nodes/replacements/settle/{id}` with `{"outcome": "keep-new"}` (finish retiring the old node) or `{"outcome": "roll-back"}` (give the new node up); then `aether cluster upgrade-resume`. Resuming before settling pauses the run again |
 | Refusal when starting (for example a literal `image` or `jar_url` pin, or a docker source whose image has no `{version}`) | Not started, HTTP 409 | Fix the config as described in the prerequisites and re-issue the command |
-| `--wait` exits `2` | Run continues | Follow with `aether cluster upgrade-status`; nothing needs undoing |
+| `--wait` exits `7` | Run continues | Follow with `aether cluster upgrade-status`; nothing needs undoing |
 | Need to stop | Applied after the in-flight replacement | `aether cluster upgrade-pause` (resumable) or `aether cluster upgrade-abort` (final) |
 
 Do not restart a failed or stopped node by hand under its old id: it is refused. A failed node is

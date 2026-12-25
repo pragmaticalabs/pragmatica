@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeResponse;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAttestRefusal;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.ActivationChanged;
@@ -428,7 +429,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
     /// Package-private: the synchronous admission, for the concurrent-admission test (#1720).
     Result<Promise<TransitionResult>> admitForTest(NodeId node, boolean drain, boolean force) {
-        return admitOperatorDrain(node, drain, force);
+        return admitOperatorDrain(node, drain, force, RequestOrigin.current());
     }
 
     @Override
@@ -592,9 +593,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// the target self-drains via its `DrainProcedure`. The CTM grace-terminate backstop reaps the
     /// container if it never self-exits. No `LifecycleWriter` write happens here.
     private Promise<TransitionResult> drainNode(String nodeIdStr, boolean force) {
+        var origin = RequestOrigin.current();
+
         return settled(RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).flatMap(node -> admitOperatorDrain(node,
                                                                                                            true,
-                                                                                                           force)));
+                                                                                                           force,
+                                                                                                           origin)));
     }
 
     /// The admission's own checks ran synchronously, under the monitor; what is left is the commit of the drain request.
@@ -607,9 +611,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// admission must serialise (#1720: two requests never pass against one snapshot) is the ledger writer's: its pure transition
     /// judges the disruption budget and the slice floor against the ledger's open entries, in ledger order, so this method holds no
     /// monitor. The request's refusal is the writer's answer ([#drainRefusal], [SliceFloorBreached]).
-    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node,
+                                                                 boolean requireReady,
+                                                                 boolean force,
+                                                                 RequestOrigin origin) {
         return refuseLeader(node, requireReady).flatMap(_ -> checkDrainReadiness(node, requireReady))
-                           .map(_ -> enqueueOperatorDrain(node, requireReady, force));
+                           .map(_ -> enqueueOperatorDrain(node, requireReady, force, origin));
     }
 
     /// #1720: the notice an admitted request owes about the slice floor, as a Runnable: nothing is raised for a request until its commit
@@ -881,7 +888,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     private Promise<Unit> admitReplacement(NodeId node) {
-        return settled(admitOperatorDrain(node, true, false)).map(_ -> Unit.unit());
+        return settled(admitOperatorDrain(node,
+                                          true,
+                                          false,
+                                          RequestOrigin.systemOrigin(RequestOrigin.SystemActor.NODE_REPLACEMENT))).map(_ -> Unit.unit());
     }
 
     /// Whether a drain of `node` is already commanded or reported by the node itself.
@@ -1024,12 +1034,16 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// port's request succeeded, and a refusal is audited as "not queued" and answered as an [HttpError] of [#refusalAnswer]. A forced
     /// request asks the port's forced channel: the ledger's admission takes the floor as held and judges the budget all the same. The
     /// notice is built here, in the admission: it reads the request's security context, which the commit's continuation no longer has.
-    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node,
+                                                           boolean requireReady,
+                                                           boolean force,
+                                                           RequestOrigin origin) {
         return requestOf(node, force).map(_ -> initiatedResult(node, requireReady))
                         .onSuccess(result -> auditAndEmitLifecycleTransition(result,
                                                                              requireReady
                                                                              ? NodeReportedState.DRAINING.name()
-                                                                             : STOPPED_STATE))
+                                                                             : STOPPED_STATE,
+                                                                             origin))
                         .onSuccessRun(floorNotice(node, requireReady, force))
                         .onFailure(cause -> auditNotQueued(node, requireReady, cause))
                         .onFailure(cause -> raiseFloorRefusal(node,
@@ -1159,9 +1173,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// `drain` (the target self-drains then halts via its `DrainProcedure`); the CTM grace-terminate
     /// backstop reaps the container. No `LifecycleWriter` write happens here.
     private Promise<TransitionResult> shutdownNode(String nodeIdStr, boolean force) {
+        var origin = RequestOrigin.current();
+
         return settled(RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).flatMap(node -> admitOperatorDrain(node,
                                                                                                            false,
-                                                                                                           force)));
+                                                                                                           force,
+                                                                                                           origin)));
     }
 
     Promise<TransitionResult> shutdownNodeForTest(String nodeIdStr) {
@@ -1294,11 +1311,11 @@ public final class NodeLifecycleRoutes implements RouteSource {
         return Option.option(nodeSupplier.get().metricsCollector().reportedStates().get(nodeId));
     }
 
-    private void auditAndEmitLifecycleTransition(TransitionResult result, String newState) {
+    private void auditAndEmitLifecycleTransition(TransitionResult result, String newState, RequestOrigin origin) {
         AuditLog.nodeLifecycleTransition(result.nodeId(), result.state(), result.success(), result.message());
         nodeSupplier.get()
                     .route(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged(result.nodeId(),
                                                                                       newState,
-                                                                                      "api"));
+                                                                                      origin));
     }
 }

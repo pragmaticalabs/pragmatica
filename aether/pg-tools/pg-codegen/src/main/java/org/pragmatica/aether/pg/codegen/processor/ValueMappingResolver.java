@@ -50,9 +50,36 @@ public final class ValueMappingResolver {
         }
     }
 
+    /// The declaration `ValueMapping<vo, columnSide>` a value object carries.
+    record Descriptor(TypeElement vo, TypeMirror columnSide) {
+        static Descriptor descriptor(TypeElement vo, TypeMirror columnSide) {
+            return new Descriptor(vo, columnSide);
+        }
+
+        /// Whether the value object is stored in several columns: its column side is a record of columns. A record that is
+        /// itself a column type (`JsonText`) is one column.
+        boolean isComposite() {
+            return columnSide instanceof DeclaredType declared
+                   && declared.asElement()
+                              .getKind() == ElementKind.RECORD
+                   && !JavaTypeAccessor.SCALARS.containsKey(columnSide.toString());
+        }
+
+        /// The binding of a value object stored in one column, naming it `voName` in generated code.
+        Binding binding(String voName) {
+            return new Binding(voName, columnSide.toString());
+        }
+    }
+
     /// Returns the `ValueMapping` binding for the given type, or empty when the type declares no
-    /// conforming `static valueMapping()` method.
+    /// conforming `static valueMapping()` method or is stored in several columns (`CompositeMapping`).
     public static Option<Binding> resolve(TypeMirror type) {
+        return descriptor(type).filter(descriptor -> !descriptor.isComposite())
+                         .map(descriptor -> descriptor.binding(descriptor.vo().getSimpleName().toString()));
+    }
+
+    /// The `ValueMapping` declaration of the given type, whether it is stored in one column or in several.
+    static Option<Descriptor> descriptor(TypeMirror type) {
         if (! (type instanceof DeclaredType declaredType)) {
             return Option.empty();
         }
@@ -66,17 +93,17 @@ public final class ValueMappingResolver {
                 continue;
             }
 
-            var binding = bindingFor(voType, (ExecutableElement) enclosed);
+            var descriptor = descriptorFor(voType, (ExecutableElement) enclosed);
 
-            if (binding.isPresent()) {
-                return binding;
+            if (descriptor.isPresent()) {
+                return descriptor;
             }
         }
 
         return Option.empty();
     }
 
-    private static Option<Binding> bindingFor(TypeElement voType, ExecutableElement method) {
+    private static Option<Descriptor> descriptorFor(TypeElement voType, ExecutableElement method) {
         if (!method.getSimpleName().contentEquals("valueMapping") || !method.getModifiers().contains(Modifier.STATIC) || !method.getParameters()
                                                                                                                                 .isEmpty()) {
             return Option.empty();
@@ -94,7 +121,6 @@ public final class ValueMappingResolver {
             return Option.empty();
         }
 
-        return Option.present(new Binding(voType.getSimpleName().toString(),
-                                          typeArgs.get(1).toString()));
+        return Option.present(Descriptor.descriptor(voType, typeArgs.get(1)));
     }
 }
