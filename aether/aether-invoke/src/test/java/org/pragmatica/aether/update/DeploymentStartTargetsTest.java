@@ -6,6 +6,7 @@ package org.pragmatica.aether.update;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -27,9 +28,10 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.testlogging.LogCapture;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.update.DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown;
@@ -236,28 +238,80 @@ class DeploymentStartTargetsTest {
         assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(NEXT_FIRST.asString(), NEXT_SECOND.asString());
     }
 
-    /// The next version of the first declarer passes the ownership check. The write of its target still asks for a named owner.
-    /// If the start succeeds, delete this test and enable the one below.
     @Test
-    void start_ofTheFirstDeclarersNextVersion_passesTheCheck_andIsRefusedByTheTargetWrite() {
-        var store = storeRunningWithoutAnOwnerOfTheSecondSlice();
-        var next = blueprint(NEXT_BLUEPRINT, NEXT_FIRST, NEXT_SECOND);
-        var before = committedArtifacts(store, FIRST, SECOND);
-
-        SliceOwnershipCheck.ensureMayOwnSlices(store, next).onFailure(cause -> Assertions.fail("the check refused: " + cause.message()));
-        start(activeManager(store), NEXT_BLUEPRINT, BLUE_GREEN).onSuccess(_ -> Assertions.fail("the start is admitted: enable the test below"))
-             .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnerUnknown(next.id(), SECOND.base())));
-        assertThat(committedArtifacts(store, FIRST, SECOND)).as("nothing is written").isEqualTo(before);
-    }
-
-    @Test
-    @Disabled("the target write of a rollout asks for a named owner")
     void start_isAccepted_forTheNextVersionOfTheApplicationThatDeclaredTheSliceFirst() {
         var store = storeRunningWithoutAnOwnerOfTheSecondSlice();
 
         started(activeManager(store), NEXT_BLUEPRINT, BLUE_GREEN);
 
         assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(NEXT_FIRST.asString(), NEXT_SECOND.asString());
+    }
+
+    @Test
+    void rollback_restoresATargetWithoutAnOwner_afterItsStartChangedIt() {
+        var store = storeRunningWithoutAnOwnerOfTheSecondSlice();
+        var manager = activeManager(store);
+
+        assertRollbackRestoresTheRunningVersions(store, manager, started(manager, NEXT_BLUEPRINT, BLUE_GREEN));
+    }
+
+    /// Red when: a rollback leaves the new version running because the target names no owner, or claims the target, or does not say so.
+    @Test
+    void rollback_restoresATargetWithoutAnOwner_heldByTheRolledBackApplication() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        disownTheSecondSlice(store, SECOND.version());
+
+        var warnings = warningsWhile(() -> assertRollbackRestoresTheRunningVersions(store, manager, deployment));
+
+        assertThat(warnings).singleElement().asString().contains(SECOND.base().asString(), "names no owner");
+        assertThat(ownerOfTheSecondSlice(store)).isEqualTo(Option.none());
+    }
+
+    /// Red when: a start is admitted for a target that nobody holds, and its rollback then leaves the new version running.
+    @Test
+    void rollback_restoresATargetWithoutAnOwner_thatNoPublishedBlueprintDeclares() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+
+        registerOnly(store, BLUEPRINT, FIRST, SECOND);
+        disownTheSecondSlice(store, SECOND_RUNNING);
+
+        assertRollbackRestoresTheRunningVersions(store, manager, started(manager, BLUE_GREEN));
+        assertThat(ownerOfTheSecondSlice(store)).isEqualTo(Option.none());
+    }
+
+    /// Red when: a rollback writes a target without an owner that another application holds, or does not name it.
+    @Test
+    void rollback_leavesATargetWithoutAnOwner_heldByAnotherApplication() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        publish(store, OTHER_BLUEPRINT, 0L, SECOND);
+        disownTheSecondSlice(store, SECOND.version());
+
+        var warnings = warningsWhile(() -> manager.rollback(deployment.deploymentId())
+                                                  .onFailure(cause -> Assertions.fail("rollback refused: " + cause.message())));
+
+        assertThat(warnings).singleElement().asString().contains(SECOND.base().asString(), OTHER_BLUEPRINT);
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly("org.test:first-slice:1.0.0", SECOND.asString());
+        assertThat(ownerOfTheSecondSlice(store)).isEqualTo(Option.none());
+    }
+
+    /// Red when: a rollback overwrites the version a publish deployed since, because the target names no owner.
+    @Test
+    void rollback_leavesATargetWithoutAnOwner_thatNoLongerRunsTheRolledOutVersion() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        disownTheSecondSlice(store, NEXT_SECOND.version());
+        manager.rollback(deployment.deploymentId()).onFailure(cause -> Assertions.fail("rollback refused: " + cause.message()));
+
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly("org.test:first-slice:1.0.0", NEXT_SECOND.asString());
     }
 
     /// Red when: a start takes a running slice that another application declared first, or the refusal does not name that application.
@@ -463,11 +517,34 @@ class DeploymentStartTargetsTest {
         var store = storeRunning(FIRST, SECOND);
 
         publish(store, NEXT_BLUEPRINT, 2L, NEXT_FIRST, NEXT_SECOND);
-        DeploymentManagerImplStatusTest.commit(store,
-                                               List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(SECOND.base()),
-                                                                                                 SliceTargetValue.sliceTargetValue(SECOND_RUNNING, 3))));
+        disownTheSecondSlice(store, SECOND_RUNNING);
 
         return store;
+    }
+
+    private static void disownTheSecondSlice(KVStore<AetherKey, AetherValue> store, Version running) {
+        DeploymentManagerImplStatusTest.commit(store,
+                                               List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(SECOND.base()),
+                                                                                                 SliceTargetValue.sliceTargetValue(running, 3))));
+    }
+
+    private static Option<BlueprintId> ownerOfTheSecondSlice(KVStore<AetherKey, AetherValue> store) {
+        return store.getTyped(SliceTargetKey.sliceTargetKey(SECOND.base()), SliceTargetValue.class)
+                    .flatMap(SliceTargetValue::owningBlueprint);
+    }
+
+    /// The warnings of the manager while `action` runs.
+    private static List<String> warningsWhile(Runnable action) {
+        var warnings = new CopyOnWriteArrayList<String>();
+
+        try (var _ = LogCapture.capture(DeploymentManager.class.getName(),
+                                        Level.WARN,
+                                        true,
+                                        event -> warnings.add(event.getMessage().getFormattedMessage()))) {
+            action.run();
+        }
+
+        return List.copyOf(warnings);
     }
 
     private static ExpandedBlueprint blueprint(String blueprintId, Artifact... named) {
@@ -485,6 +562,14 @@ class DeploymentStartTargetsTest {
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                                                  AppBlueprintValue.appBlueprintValue(blueprint, publishedAt))));
+    }
+
+    private static void registerOnly(KVStore<AetherKey, AetherValue> store, String blueprintId, Artifact... named) {
+        var blueprint = blueprint(blueprintId, named);
+
+        DeploymentManagerImplStatusTest.commit(store,
+                                               List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
+                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint, true, 1L))));
     }
 
     private static KVStore<AetherKey, AetherValue> storeRunning(Artifact first, Artifact second) {
