@@ -8,6 +8,8 @@ import java.util.List;
 
 import org.pragmatica.messaging.Message;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 public sealed interface OperationalEvent extends Message.Local {
     record AccessDenied(String principal,
@@ -32,8 +34,9 @@ public sealed interface OperationalEvent extends Message.Local {
     }
 
     record ConfigChanged(String key, String scope, String action, String requestedBy, long timestamp) implements OperationalEvent {
+        /// The event is shown, never looked up by: it carries the key in its printed form.
         public static ConfigChanged configChanged(String key, String scope, String action, String requestedBy) {
-            return new ConfigChanged(key, scope, action, requestedBy, System.currentTimeMillis());
+            return new ConfigChanged(printedKey(key), scope, action, requestedBy, System.currentTimeMillis());
         }
     }
 

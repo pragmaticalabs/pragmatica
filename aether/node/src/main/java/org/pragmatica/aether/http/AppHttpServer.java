@@ -120,6 +120,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.aether.http.AppHttpServerAdapter.SecurityStatusMessage.securityStatusMessage;
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -1290,7 +1291,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         var method = request.method().name();
         var path = request.path();
 
-        log.trace("Received {} {} [{}]", method, path, requestId);
+        log.trace("Received {} {} [{}]", method, printedKey(path), requestId);
         var routeTable = context.currentRoutes();
         var normalizedPath = normalizePath(path);
 
@@ -1684,7 +1685,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             return;
         }
 
-        log.warn("No route found for {} {} [{}]", method, request.path(), requestId);
+        log.warn("No route found for {} {} [{}]", method, printedKey(request.path()), requestId);
         sendProblem(response,
                     HttpStatus.NOT_FOUND,
                     "No route found for " + method + " " + request.path(),

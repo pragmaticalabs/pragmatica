@@ -158,6 +158,7 @@ import io.netty.handler.codec.http3.Http3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -1293,7 +1294,7 @@ class ManagementServerImpl implements ManagementServer {
         var method = ctx.method();
         var methodName = method.name();
 
-        log.debug("Received {} {}", method, path);
+        log.debug("Received {} {}", method, printedKey(path));
         var instrumented = InstrumentedResponseWriter.instrumentedResponseWriter(response);
 
         if (handleProbeRequest(path, instrumented)) {
@@ -1951,7 +1952,7 @@ class ManagementServerImpl implements ManagementServer {
     }
 
     private void sendForwardError(InstrumentedResponseWriter response, String path, String requestId, Cause cause) {
-        log.warn("Management forward failed [{}] {}: {}", requestId, path, cause.message());
+        log.warn("Management forward failed [{}] {}: {}", requestId, printedKey(path), cause.message());
         ProblemResponses.writeProblem(response,
                                       cause,
                                       managementForwardFailureStatus(cause),
@@ -1973,7 +1974,7 @@ class ManagementServerImpl implements ManagementServer {
                                         String requestId,
                                         String methodName,
                                         long startTime) {
-        log.warn("Management forwarder unavailable [{}] {} {}", requestId, methodName, path);
+        log.warn("Management forwarder unavailable [{}] {} {}", requestId, methodName, printedKey(path));
         ProblemResponses.writeProblem(response,
                                       org.pragmatica.http.HttpStatus.SERVICE_UNAVAILABLE,
                                       "Management forwarding not yet available",
@@ -1997,7 +1998,7 @@ class ManagementServerImpl implements ManagementServer {
     private void recordRequestMetrics(String method, String path, InstrumentedResponseWriter writer, long startTime) {
         var durationNanos = System.nanoTime() - startTime;
 
-        requestObserver.recordRequest(method, path, writer.statusCategory(), durationNanos);
+        requestObserver.recordRequest(method, printedKey(path), writer.statusCategory(), durationNanos);
     }
 
     @SuppressWarnings("JBCT-RET-01")

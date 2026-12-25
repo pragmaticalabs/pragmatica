@@ -68,6 +68,7 @@ import org.pragmatica.utility.ULID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Result.success;
 
 
@@ -1042,7 +1043,7 @@ public final class BackupRestoreCoordinator {
 
     private static String keyName(Object key) {
         return key instanceof AetherKey aetherKey
-               ? aetherKey.asString()
+               ? printedKey(aetherKey.asString())
                : String.valueOf(key);
     }
 

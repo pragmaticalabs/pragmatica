@@ -32,6 +32,8 @@ import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 @SuppressWarnings("JBCT-RET-01")
 public class DynamicConfigManager {
@@ -90,7 +92,7 @@ public class DynamicConfigManager {
         if (shouldApply(key)) {
             putLayered(key, value.value());
             log.debug("Loaded config from KV-Store: {}={}",
-                      key.key(),
+                      printedKey(key.key()),
                       redactIfSensitive(key.key(), value.value()));
         }
     }
@@ -104,7 +106,7 @@ public class DynamicConfigManager {
         if (shouldApply(configKey)) {
             putLayered(configKey, configValue.value());
             log.debug("Config updated from cluster: {}={}",
-                      configKey.key(),
+                      printedKey(configKey.key()),
                       redactIfSensitive(configKey.key(), configValue.value()));
             notifyApplied(configKey.key());
         }
@@ -117,7 +119,7 @@ public class DynamicConfigManager {
 
         if (shouldApply(configKey)) {
             removeLayered(configKey);
-            log.debug("Config removed from cluster: {}", configKey.key());
+            log.debug("Config removed from cluster: {}", printedKey(configKey.key()));
             notifyApplied(configKey.key());
         }
     }
@@ -152,7 +154,7 @@ public class DynamicConfigManager {
                         () -> applied.listener()
                                      .accept(key))
                   .onFailure(cause -> log.error("Config applied-listener failed for {}: {}",
-                                                key,
+                                                printedKey(key),
                                                 cause.message()));
         }
     }
@@ -166,7 +168,7 @@ public class DynamicConfigManager {
         return clusterNode.<Unit> apply(List.of(command))
                           .map(_ -> reportConfigSet(key, value))
                           .onFailure(cause -> log.error("Failed to persist config {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         cause.message()));
     }
 
@@ -179,7 +181,7 @@ public class DynamicConfigManager {
         return clusterNode.<Unit> apply(List.of(command))
                           .map(_ -> reportNodeConfigSet(key, value, nodeId))
                           .onFailure(cause -> log.error("Failed to persist node config {} for {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         nodeId.id(),
                                                         cause.message()));
     }
@@ -192,7 +194,7 @@ public class DynamicConfigManager {
         return clusterNode.<Unit> apply(List.of(command))
                           .map(_ -> reportConfigRemoved(key))
                           .onFailure(cause -> log.error("Failed to persist config removal {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         cause.message()));
     }
 
@@ -204,7 +206,7 @@ public class DynamicConfigManager {
         return clusterNode.<Unit> apply(List.of(command))
                           .map(_ -> reportNodeConfigRemoved(key, nodeId))
                           .onFailure(cause -> log.error("Failed to persist node config removal {} for {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         nodeId.id(),
                                                         cause.message()));
     }
@@ -225,25 +227,25 @@ public class DynamicConfigManager {
     // apply promise resolves). These continuations used to write it a second time, after the fact, which could
     // resurrect a value a later commit had already replaced - silently, without notifying any listener.
     private Unit reportConfigSet(String key, String value) {
-        log.info("Config set and persisted: {}={}", key, redactIfSensitive(key, value));
+        log.info("Config set and persisted: {}={}", printedKey(key), redactIfSensitive(key, value));
 
         return Unit.unit();
     }
 
     private Unit reportNodeConfigSet(String key, String value, NodeId nodeId) {
-        log.info("Node config set and persisted: {}={} for node {}", key, redactIfSensitive(key, value), nodeId.id());
+        log.info("Node config set and persisted: {}={} for node {}", printedKey(key), redactIfSensitive(key, value), nodeId.id());
 
         return Unit.unit();
     }
 
     private Unit reportConfigRemoved(String key) {
-        log.info("Config removed and persisted: {}", key);
+        log.info("Config removed and persisted: {}", printedKey(key));
 
         return Unit.unit();
     }
 
     private Unit reportNodeConfigRemoved(String key, NodeId nodeId) {
-        log.info("Node config removed and persisted: {} for node {}", key, nodeId.id());
+        log.info("Node config removed and persisted: {} for node {}", printedKey(key), nodeId.id());
 
         return Unit.unit();
     }
