@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -33,6 +34,8 @@ final class LocalOpsDouble implements LocalOps {
     volatile boolean closed;
     /// Settle from a thread of its own, as the real executor's virtual threads do.
     volatile boolean asynchronous;
+    /// Outcomes a thread of its own has not handed over yet: the rig's `settle()` waits for them.
+    final AtomicInteger inFlight = new AtomicInteger();
 
     @Override
     public void run(NodeFsmEffect.LocalOp op, LongSupplier currentIncarnation, Consumer<NodeFsmInput.LocalOpSettled> settled) {
@@ -80,9 +83,15 @@ final class LocalOpsDouble implements LocalOps {
           .onPresent(artifact -> deliver(settled, new NodeFsmInput.LocalOpSettled(op.incarnation(), artifact, op.token(), outcome)));
     }
 
+    private void handOver(Consumer<NodeFsmInput.LocalOpSettled> settled, NodeFsmInput.LocalOpSettled input) {
+        settled.accept(input);
+        inFlight.decrementAndGet();
+    }
+
     private void deliver(Consumer<NodeFsmInput.LocalOpSettled> settled, NodeFsmInput.LocalOpSettled input) {
         if (asynchronous) {
-            Thread.ofVirtual().name("local-op-double").start(() -> settled.accept(input));
+            inFlight.incrementAndGet();
+            Thread.ofVirtual().name("local-op-double").start(() -> handOver(settled, input));
         } else {
             settled.accept(input);
         }

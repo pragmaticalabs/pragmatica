@@ -4,12 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -44,7 +45,6 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.swim.SwimConfig;
 
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 
 /// A cluster FSM interpreter assembled the way PR C will assemble it, from the production pieces: the real `ClusterFsm`, `Submitter`,
@@ -67,6 +67,11 @@ final class ClusterRig implements AutoCloseable {
     final AtomicInteger snapshots = new AtomicInteger();
     final ClusterFsmInterpreter interpreter;
     private final AtomicInteger barrier = new AtomicInteger();
+    private final RigMailbox mailbox;
+    private final Map<String, Integer> settlements = new ConcurrentHashMap<>();
+    /// Answered applies whose outcome no one will deliver: the sink threw between the apply and the registration of its callback.
+    private final Set<StubCluster.Answer> lost = ConcurrentHashMap.newKeySet();
+    private volatile Object barrierFromThePass;
     private volatile java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(0);
     private volatile String gatedInput = "";
     /// The committed leader changes without the FSM hearing of it yet: the window the pre-submit self-check exists for.
@@ -132,44 +137,29 @@ final class ClusterRig implements AutoCloseable {
                                                                   stopWaitMs);
         router.addRoute(KVStoreNotification.ValuePut.class, this::onPut);
         router.addRoute(KVStoreNotification.ValueRemove.class, this::onRemove);
-        armFaultsWhenTaken();
+        mailbox = RigMailbox.rigMailbox(interpreter, input -> armFaults(input.getClass().getSimpleName()), this::handled, this::outcomesHandled);
         applier.commitLeader(LEADER);
         interpreter.start();
     }
 
-    /// #4622: wraps the mailbox's handler so the named faults are armed on the consumer thread for exactly the item about to be handled. Production
-    /// has no seam that sees an input before its step, hence the reflective write; it happens before `start()` creates the consumer thread.
-    @SuppressWarnings("unchecked")
-    private void armFaultsWhenTaken() {
-        try {
-            var mailboxField = FsmRuntime.class.getDeclaredField("mailbox");
-            var handlerField = FsmMailbox.class.getDeclaredField("handler");
-
-            mailboxField.setAccessible(true);
-            handlerField.setAccessible(true);
-
-            var mailbox = mailboxField.get(interpreter);
-            var handler = (Consumer<Object>) handlerField.get(mailbox);
-            Consumer<Object> arming = item -> armThenHandle(item, handler);
-
-            handlerField.set(mailbox, arming);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("the rig cannot reach the mailbox handler", e);
+    private void handled(Object input) {
+        if (input instanceof ClusterInput.WriteSettled settled) {
+            settlements.merge(settled.correlationId(), 1, Integer::sum);
         }
     }
 
-    private void armThenHandle(Object item, Consumer<Object> handler) {
-        armFaults(inputOf(item));
-        handler.accept(item);
-    }
+    /// One `WriteSettled` per transaction of each answered apply. Counted by correlation id: a withheld dispatch settles without an apply.
+    private boolean outcomesHandled() {
+        var owed = new HashMap<String, Integer>();
 
-    /// The name the fault is armed by: the input's for an item that carries one, the item's own kind otherwise. Never empty, which is what "disarmed" is.
-    private static String inputOf(Object item) {
-        return switch (item) {
-            case FsmItem.Input<?, ?> input -> input.input().getClass().getSimpleName();
-            case FsmItem.Kv<?, ?> kv -> kv.input().getClass().getSimpleName();
-            default -> item.getClass().getSimpleName();
-        };
+        cluster.answered(false)
+               .stream()
+               .filter(answer -> !lost.contains(answer))
+               .flatMap(answer -> answer.commands().stream())
+               .filter(KVCommand.LeaderTransaction.class::isInstance)
+               .forEach(command -> owed.merge(((KVCommand.LeaderTransaction<?, ?>) command).transactionId(), 1, Integer::sum));
+
+        return owed.entrySet().stream().allMatch(entry -> settlements.getOrDefault(entry.getKey(), 0) >= entry.getValue());
     }
 
     private void armFaults(String input) {
@@ -209,21 +199,29 @@ final class ClusterRig implements AutoCloseable {
 
     private void sink(ClusterEffect effect) {
         if (sinkCountdown.get() > 0 && sinkCountdown.decrementAndGet() == 0) {
+            forgetOutcomeOf(effect);
             throw new IllegalStateException("injected: the sink throws (#3886)");
         }
 
         if (effect instanceof ClusterEffect.Metric metric && metric.name().equals(poisonedMetric)) {
+            forgetOutcomeOf(effect);
             throw new IllegalStateException("injected: a poison step, the sink throws on " + poisonedMetric + " (#3886)");
         }
 
         sunk.add(effect);
         if (barrierInsidePass && effect instanceof ClusterEffect.Metric metric && metric.name().equals("aether_deployment_fsm_reconcile_passes_total")) {
             barrierInsidePass = false;
-            deliverBarrier();
+            barrierFromThePass = deliverBarrier();
         }
 
         if (effect instanceof ClusterEffect.SendDrainCommand command) {
             drainTransport.accept(command);
+        }
+    }
+
+    private void forgetOutcomeOf(ClusterEffect effect) {
+        if (effect instanceof ClusterEffect.Metric metric && metric.name().equals("aether_deployment_fsm_applies_total")) {
+            lost.add(cluster.answers.getLast());
         }
     }
 
@@ -255,7 +253,7 @@ final class ClusterRig implements AutoCloseable {
         if (input.equals(gatedInput)) {
             var held = gate;
 
-            await().atMost(Duration.ofSeconds(10)).until(() -> held.getCount() == 0);
+            RigMailbox.await("the gate opens", () -> held.getCount() == 0);
         }
     }
 
@@ -312,13 +310,6 @@ final class ClusterRig implements AutoCloseable {
     /// #3886 M1: the next step throws.
     ClusterRig failNextStep() {
         failNextStep.set(true);
-
-        return this;
-    }
-
-    /// #3886 M2: the next effect of the next step throws in the sink, after the step committed its state.
-    ClusterRig failNextSink() {
-        sinkCountdown.set(1);
 
         return this;
     }
@@ -384,33 +375,32 @@ final class ClusterRig implements AutoCloseable {
         return this;
     }
 
+    /// Waits until the FSM is at rest: the mailbox is empty, the inputs its own steps enqueued included, and the outcome of every answered
+    /// submission is handled (#4655).
     ClusterRig settle() {
-        var before = countOf("ProcessKnown");
-
-        deliverBarrier();
-
-        return awaitBarrier(before);
-    }
-
-    /// #4622: [#target] followed by a [#settle()] whose barrier reaches the mailbox while the pass that target leads to is still inside its step.
-    ClusterRig targetSettledFromInsideThePass(Artifact artifact, int instances) {
-        var before = countOf("ProcessKnown");
-
-        barrierInsidePass = true;
-        target(artifact, instances);
-
-        return awaitBarrier(before);
-    }
-
-    private void deliverBarrier() {
-        // An inert input: an unknown node's token 0 is what the admission already holds for it, so it changes no row and no clock.
-        interpreter.deliver(new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + barrier.incrementAndGet()).unwrap(), 0L));
-    }
-
-    private ClusterRig awaitBarrier(long before) {
-        await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ProcessKnown") > before);
+        mailbox.settle(this::deliverBarrier);
 
         return this;
+    }
+
+    /// #4622: [#target] followed by a [#settle()] whose first barrier reaches the mailbox while the pass that target leads to is still inside its step.
+    ClusterRig targetSettledFromInsideThePass(Artifact artifact, int instances) {
+        barrierInsidePass = true;
+        target(artifact, instances);
+        RigMailbox.await("the pass delivered its barrier", () -> barrierFromThePass != null);
+        mailbox.awaitBarrier(barrierFromThePass);
+
+        return settle();
+    }
+
+    private Object deliverBarrier() {
+        // An inert input: an unknown node's token 0 is what the admission already holds for it, so it changes no row and no clock.
+        var input = new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + barrier.incrementAndGet()).unwrap(), 0L);
+
+        mailbox.barrier(input);
+        interpreter.deliver(input);
+
+        return input;
     }
 
     long countOf(String input) {
@@ -468,7 +458,7 @@ final class ClusterRig implements AutoCloseable {
     }
 
     void awaitThat(BooleanSupplier condition) {
-        await().atMost(Duration.ofSeconds(10)).until(condition::getAsBoolean);
+        RigMailbox.await("the awaited condition holds", condition);
     }
 
     @Override
