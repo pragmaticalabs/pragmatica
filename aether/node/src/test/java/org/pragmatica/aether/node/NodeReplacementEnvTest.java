@@ -512,7 +512,7 @@ class NodeReplacementEnvTest {
 
     /// A provider listing through the capacity lifecycle also records what it sees; while the replacement is still being provisioned that
     /// raced the provisioning's own fleet-inventory initialisation and made it refuse (bigboy class run: 8 tests rolled back with
-    /// "provisioning refused"). Nothing is listed for observation in PROVISIONING; it starts the tick after.
+    /// "provisioning refused"). Nothing is listed for observation in PROVISIONING; it starts with the next phase.
     @Test
     void noInstanceIsListedForObservation_whileTheReplacementIsStillBeingProvisioned() {
         states.put(OLD, "Member");

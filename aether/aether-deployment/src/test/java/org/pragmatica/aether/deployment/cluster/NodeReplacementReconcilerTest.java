@@ -826,8 +826,8 @@ class NodeReplacementReconcilerTest {
         assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
     }
 
-    /// B4: an effect that has not answered is not run again by the next tick, however late it is, and an answer that comes in
-    /// after the phase deadline still advances the record: a VM that is coming up is never reported as a rollback.
+    /// B4: an effect that has not answered is not run again by the next tick, however late it is. An answer that comes in after
+    /// the join deadline too still records JOINING, and the same run then rolls back, as the next tick did before.
     @Test
     void pendingProvision_isNotReopenedByLaterTicks_andALateAnswerStillAdvances() {
         var model = new Model();
@@ -850,6 +850,36 @@ class NodeReplacementReconcilerTest {
         // The same run goes on from JOINING, whose deadline has passed by then, as the next tick did before.
         assertThat(model.phases).containsExactly(NodeReplacementPhase.JOINING, NodeReplacementPhase.ROLLED_BACK);
         assertThat(model.effects).containsExactly("PROVISION", "TERMINATE_REPLACEMENT");
+    }
+
+    /// The late answer that matters in a real cluster: after the provisioning deadline and still inside the join deadline.
+    @Test
+    void lateProvisionAnswer_insideTheJoinDeadline_goesOnToTheCanary() {
+        var model = new Model();
+        var timings = new Timings(10_000, 120_000, 10_000, 10_000, 2_000, 10_000, 10_000);
+        var driver = NodeReplacementReconciler.nodeReplacementReconciler(model, timings);
+
+        model.begin(NodeReplacementPhase.PROVISIONING);
+        model.provisionPending = Promise.promise();
+        var first = driver.reconcile();
+
+        model.clock.addAndGet(60_000);
+        driver.reconcile().await();
+
+        assertThat(model.records.get(OLD).phase()).as("no rollback while the provider has not answered").isEqualTo(NodeReplacementPhase.PROVISIONING);
+
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newCaughtUp = true;
+        model.oldVoter = false;
+        model.newVoter = true;
+        model.provisionPending.succeed(new EffectResult.Done());
+        first.await();
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.JOINING,
+                                                 NodeReplacementPhase.SWAPPING,
+                                                 NodeReplacementPhase.CANARY);
+        assertThat(model.effects).containsExactly("PROVISION");
     }
 
     @Test
