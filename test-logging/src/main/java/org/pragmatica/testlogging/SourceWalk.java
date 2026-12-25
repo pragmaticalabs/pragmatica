@@ -23,9 +23,13 @@ import java.util.function.Consumer;
 /// with that module. This walk never descends into a directory named in [#BUILD_OUTPUT] (below the root), so such an entry is
 /// never listed, never statted and never visited.
 ///
+/// Files beside the sources come and go too (#4731): a JVM attach (`jstack`, `jcmd`, an agent load) creates
+/// `.attach_pid<pid>` in the target JVM's working directory, the module directory under surefire, and removes it a moment
+/// later. An entry that is gone by its stat and is not a `.java` file is skipped, and an attach trigger is never returned.
+///
 /// What it still refuses, so a scan cannot become vacuous: a root that is not a readable directory, a source directory that
-/// cannot be listed, and a source file that vanishes during the walk. The one tolerated vanishing is the build-output
-/// directory itself (`mvn clean` removing `target/` between the parent's listing and the stat of the entry).
+/// cannot be listed, and a `.java` file that vanishes during the walk. A skipped directory can leave a scan with less than
+/// it expects, so a scan that must find sources pins that it found them.
 ///
 /// Returns regular files only (a symbolic link to one counts), sorted by path, so the order does not depend on the file
 /// system. A scan that needs a different set of directories to skip is not a source scan: declare its own walk and say why.
@@ -35,11 +39,13 @@ public final class SourceWalk {
     /// one of them (a scan of `target/classes`) is walked.
     public static final Set<String> BUILD_OUTPUT = Set.of("target", ".git", ".m2-local", "node_modules", ".bb", ".idea");
 
+    private static final String ATTACH_TRIGGER_PREFIX = ".attach_pid";
+
     private SourceWalk() {}
 
-    /// Every regular file under `root`, outside [#BUILD_OUTPUT] directories, sorted by path.
+    /// Every regular file under `root`, outside [#BUILD_OUTPUT] directories, JVM attach triggers excepted, sorted by path.
     ///
-    /// @throws IOException if `root` is not a readable directory, a source directory cannot be listed, or a source entry
+    /// @throws IOException if `root` is not a readable directory, a source directory cannot be listed, or a `.java` file
     ///                     vanishes during the walk
     public static List<Path> files(Path root) throws IOException {
         return files(root,
@@ -88,7 +94,7 @@ public final class SourceWalk {
         @Override
         public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
             onReached.accept(file);
-            if (attrs.isRegularFile() || attrs.isSymbolicLink() && Files.isRegularFile(file)) {
+            if (!isAttachTrigger(file.getFileName()) && (attrs.isRegularFile() || attrs.isSymbolicLink() && Files.isRegularFile(file))) {
                 found.add(file);
             }
 
@@ -97,7 +103,7 @@ public final class SourceWalk {
 
         @Override
         public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
-            if (!file.equals(root) && isBuildOutput(file.getFileName())) {
+            if (!file.equals(root) && (isBuildOutput(file.getFileName()) || isGoneAndNoSource(file, failure))) {
                 return FileVisitResult.CONTINUE;
             }
 
@@ -106,6 +112,14 @@ public final class SourceWalk {
 
         private static boolean isBuildOutput(Path name) {
             return name != null && BUILD_OUTPUT.contains(name.toString());
+        }
+
+        private static boolean isGoneAndNoSource(Path file, IOException failure) {
+            return failure instanceof NoSuchFileException && !file.toString().endsWith(".java");
+        }
+
+        private static boolean isAttachTrigger(Path name) {
+            return name != null && name.toString().startsWith(ATTACH_TRIGGER_PREFIX);
         }
     }
 }
