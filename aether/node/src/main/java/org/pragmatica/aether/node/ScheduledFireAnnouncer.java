@@ -9,6 +9,7 @@ import java.util.function.Consumer;
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Unit;
 
@@ -20,8 +21,12 @@ import org.pragmatica.lang.Unit;
 /// scheduler of the node that fired (the leader, for a SINGLE-mode task), so the node that observes it raises it, and the
 /// aggregator publishes it from there. The event id is the node, the task and the fire's start time, so a re-delivery of the
 /// same fire's event collapses.
+///
+/// A lost write of a task's outcome row (#3857) raises no event: it is counted, through `lostStateWrite`.
 public interface ScheduledFireAnnouncer extends ScheduledFireObserver {
-    static ScheduledFireAnnouncer scheduledFireAnnouncer(NodeId self, Consumer<OperationalEvent> sink) {
+    static ScheduledFireAnnouncer scheduledFireAnnouncer(NodeId self,
+                                                         Consumer<OperationalEvent> sink,
+                                                         Runnable lostStateWrite) {
         return new ScheduledFireAnnouncer() {
             @Override
             public Unit onFireHeld(ScheduledTaskKey key, long fireStartedAt, long inFlightMs) {
@@ -48,6 +53,13 @@ public interface ScheduledFireAnnouncer extends ScheduledFireObserver {
                                                                                                          key,
                                                                                                          self,
                                                                                                          fireStartedAt)));
+
+                return Unit.unit();
+            }
+
+            @Override
+            public Unit onStateWriteLost(ScheduledTaskStateKey row) {
+                lostStateWrite.run();
 
                 return Unit.unit();
             }

@@ -11,6 +11,7 @@ import java.util.function.BooleanSupplier;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.pragmatica.testing.ControlledTime;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -88,13 +89,15 @@ class ScheduledTaskManagerTest {
         stateWrites = new CopyOnWriteArrayList<>();
         stateMap = new ConcurrentHashMap<>();
         leaderManager = new TestLeaderManager(self);
-        Consumer<KVCommand<AetherKey>> stateWriter = command -> {
+        Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter = command -> {
             stateWrites.add(command);
             if (command instanceof KVCommand.Put<AetherKey, ?> put
                 && put.key() instanceof ScheduledTaskStateKey stateKey
                 && put.value() instanceof ScheduledTaskStateValue stateValue) {
                 stateMap.put(stateKey, stateValue);
             }
+
+            return Promise.unitPromise();
         };
 
         manager = ScheduledTaskManager.scheduledTaskManager(registry,
@@ -367,7 +370,7 @@ class ScheduledTaskManagerTest {
             assertThat(cleared.lastOutcome()).isEmpty();
             assertThat(cleared.completionTimeouts()).as("the history stays").isEqualTo(unknownRow.completionTimeouts());
             assertThat(cleared.fireSeq()).as("the sequence continues").isEqualTo(unknownRow.fireSeq());
-            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).submittedRowCount()).as("nothing in flight is kept for a removed task").isZero();
+            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).ctx().stateWrites.pendingRowCount()).as("nothing in flight is kept for a removed task").isZero();
         }
 
         /// A removal with nothing unknown writes nothing.
@@ -396,7 +399,7 @@ class ScheduledTaskManagerTest {
             assertThat(stateMap.get(goneKey).lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_NODE_DEPARTED);
             assertThat(stateMap.get(goneKey).completionTimeouts()).as("history stays").isEqualTo(unknownRow.completionTimeouts());
             assertThat(stateMap.get(otherKey).outcomeUnknown()).as("another node's row is untouched").isTrue();
-            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).submittedRowCount()).as("nothing in flight is kept for a departed node's row").isZero();
+            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).ctx().stateWrites.pendingRowCount()).as("nothing in flight is kept for a departed node's row").isZero();
         }
 
         @Test
@@ -640,7 +643,7 @@ class ScheduledTaskManagerTest {
                 var fresh = ScheduledTaskManager.scheduledTaskManager(ScheduledTaskRegistry.scheduledTaskRegistry(),
                                                                       stubInvoker,
                                                                       self,
-                                                                      _ -> {},
+                                                                      _ -> Promise.unitPromise(),
                                                                       _ -> Option.none(),
                                                                       leaderManager);
 
@@ -1058,12 +1061,14 @@ class ScheduledTaskManagerTest {
             var invocationsB = new CopyOnWriteArrayList<InvocationRecord>();
             var stubInvokerB = new StubSliceInvoker(invocationsB, Option.none());
             var leaderManagerB = new TestLeaderManager(nodeB);
-            Consumer<KVCommand<AetherKey>> stateWriterB = command -> {
+            Function<KVCommand<AetherKey>, Promise<Unit>> stateWriterB = command -> {
                 if (command instanceof KVCommand.Put<AetherKey, ?> put
                     && put.key() instanceof ScheduledTaskStateKey stateKey
                     && put.value() instanceof ScheduledTaskStateValue stateValue) {
                     stateMap.put(stateKey, stateValue);
                 }
+
+                return Promise.unitPromise();
             };
             var managerB = ScheduledTaskManager.scheduledTaskManager(registryB,
                                                                      stubInvokerB,

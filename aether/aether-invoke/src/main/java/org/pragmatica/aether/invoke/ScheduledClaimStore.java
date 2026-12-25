@@ -56,14 +56,10 @@ public interface ScheduledClaimStore {
         }
     }
 
-    /// A late answer that was committed: the committed row it replaced, the row it was applied to, and the result.
-    record LateResolved(ScheduledTaskStateValue expected,
-                        ScheduledTaskStateValue base,
-                        ScheduledTaskStateValue resolved) {
-        static LateResolved lateResolved(ScheduledTaskStateValue expected,
-                                         ScheduledTaskStateValue base,
-                                         ScheduledTaskStateValue resolved) {
-            return new LateResolved(expected, base, resolved);
+    /// A late answer that was committed: the row it was applied to, and the result.
+    record LateResolved(ScheduledTaskStateValue base, ScheduledTaskStateValue resolved) {
+        static LateResolved lateResolved(ScheduledTaskStateValue base, ScheduledTaskStateValue resolved) {
+            return new LateResolved(base, resolved);
         }
     }
 
@@ -104,7 +100,7 @@ public interface ScheduledClaimStore {
                                                       UnaryOperator<ScheduledTaskStateValue> resolution,
                                                       int round) {
         var base = ScheduledTaskStateValue.resolutionBase(row, fired);
-        var attempt = LateResolved.lateResolved(row, base, resolution.apply(base));
+        var attempt = LateResolved.lateResolved(base, resolution.apply(base));
 
         return replaceState(key, row, attempt.resolved()).flatMap(accepted -> settleLateRound(accepted,
                                                                                               key,

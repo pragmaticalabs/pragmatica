@@ -7,6 +7,7 @@ package org.pragmatica.aether.node;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Answers;
@@ -94,7 +95,8 @@ class SliceInvokerMaxRetriesWiringTest {
                                                                  mock(ScheduledTaskStateRegistry.class),
                                                                  new AtomicReference<>(),
                                                                  mock(DeploymentManager.class),
-                                                                 OperatorWarningSink.logOnly());
+                                                                 OperatorWarningSink.logOnly(),
+                                                                 new SimpleMeterRegistry());
 
         var invoker = SliceRuntimeAssembly.sliceInvoker(inputs).sliceInvoker();
         var field = invoker.getClass().getDeclaredField("maxRetries");

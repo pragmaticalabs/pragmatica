@@ -11,9 +11,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.invoke.ScheduledStateWriteOrderTest.Node;
+import org.pragmatica.aether.invoke.ScheduledTaskManager.ScheduledTaskManagerAdapter;
+import org.pragmatica.aether.invoke.ScheduledTaskManager.TaskOps;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -31,10 +34,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine.Batch;
-import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.rabia.CorrelationId;
-import org.pragmatica.consensus.topology.ClusterStateNotification;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -48,261 +48,96 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #1723 F2: in production the state writer is asynchronous consensus and the reader is the COMMITTED registry, so a
-/// late response can land after a fire's UNKNOWN row was submitted but before it committed. Every other test applies
-/// writes synchronously and cannot see that window. Here commits are deferred and the response wins the race.
+/// #1723 F2, #3857: in production the state writer is asynchronous consensus, so a late response can land while a fire's own
+/// row is still in flight, or lost. The fires are run directly, no timer is armed, so no real-time interval can add one.
 class ScheduledTaskManagerLateRaceTest {
-    private static final Cause LATE_WRITE_TIMED_OUT = () -> "submission timed out";
-    /// Commits never land during the test: every fire's prior must still include the rows this manager already submitted,
-    /// or the second fire reuses the first fire's sequence (and so its event ids) and loses its timeout count.
+    /// While fire 1's row is in flight nothing is written; fire 2 is then built on that row once it is committed, so it takes
+    /// the next number (its event ids depend on it) and keeps fire 1's timeout count.
     @Test
-    void nextFire_buildsOnTheRowAlreadySubmitted_notOnTheLaggingCommittedOne() throws Exception {
-        var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
-        var self = new NodeId("node-self");
-        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
-        var method = MethodName.methodName("cleanup").unwrap();
-        var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
-        Consumer<KVCommand<AetherKey>> writer = command -> {
-            if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
-                submitted.add(value);
-            }
-        };
-        var manager = ScheduledTaskManager.scheduledTaskManager(registry,
-                                                                stub,
-                                                                self,
-                                                                writer,
-                                                                _ -> Option.none(),
-                                                                new ScheduledTaskManagerTest.TestLeaderManager(self));
+    void nextFire_waitsForTheWriteInFlight_andBuildsOnItsCommittedRow() {
+        var node = new Node(ExecutionMode.ALL);
 
-        stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
-                                                                                                         artifact,
-                                                                                                         method),
-                                                                       ScheduledTaskValue.intervalTask(self,
-                                                                                                       "1s",
-                                                                                                       ExecutionMode.ALL)),
-                                                   Option.none()));
-        manager.onQuorumStateChange(ClusterStateNotification.active());
-        var deadline = System.currentTimeMillis() + 6_000;
+        node.hold();
+        node.fireUnknown();
+        node.fireUnknown();
+        assertThat(node.stateWrites).as("fire 2 waits").hasSize(1);
+        node.commitHeld();
+        awaitUntil(() -> node.stateWrites.size() == 2);
 
-        while (submitted.size() < 2 && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10);
-        }
-
-        manager.stop();
-        assertThat(submitted).hasSizeGreaterThanOrEqualTo(2);
-        assertThat(submitted.get(1).fireSeq()).as("fire 2 follows fire 1").isEqualTo(2);
-        assertThat(submitted.get(1).completionTimeouts()).as("both timeouts are counted").isEqualTo(2);
+        assertThat(node.stateWrites.getLast().fireSeq()).as("fire 2 follows fire 1").isEqualTo(2);
+        assertThat(node.stateWrites.getLast().completionTimeouts()).as("both timeouts are counted").isEqualTo(2);
     }
 
-    /// The last-submitted rows protect only what is in flight: once the commit has caught up (the committed row is the
-    /// submitted one, or a newer fire's) the entry is dropped, so the map cannot grow with the task count over time. While
-    /// the commit LAGS the entry stays.
+    /// The scheduler keeps nothing of a row once its writes have settled, so what it holds cannot grow with the task count.
     @Test
-    void submittedRow_isDropped_onceTheCommitCatchesUp_andKeptWhileItLags() throws Exception {
-        var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
-        var self = new NodeId("node-self");
-        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
-        var method = MethodName.methodName("cleanup").unwrap();
-        var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method, self);
-        var committed = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
-        var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
-        Consumer<KVCommand<AetherKey>> writer = command -> {
-            if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
-                submitted.add(value);
-            }
-        };
-        var manager = (ScheduledTaskManager.ScheduledTaskManagerAdapter) ScheduledTaskManager.scheduledTaskManager(registry,
-                                                                                                                   stub,
-                                                                                                                   self,
-                                                                                                                   writer,
-                                                                                                                   k -> Option.option(committed.get(k)),
-                                                                                                                   new ScheduledTaskManagerTest.TestLeaderManager(self));
+    void queuedRow_isKeptWhileAWriteIsInFlight_andDroppedOnceItSettles() {
+        var node = new Node(ExecutionMode.ALL);
 
-        stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
-                                                                                                         artifact,
-                                                                                                         method),
-                                                                       ScheduledTaskValue.intervalTask(self,
-                                                                                                       "1s",
-                                                                                                       ExecutionMode.ALL)),
-                                                   Option.none()));
-        manager.onQuorumStateChange(ClusterStateNotification.active());
-        var deadline = System.currentTimeMillis() + 6_000;
+        node.hold();
+        node.fire();
+        node.fire();
+        assertThat(node.ctx().stateWrites.pendingRowCount()).as("kept while a write is in flight").isEqualTo(1);
+        node.commitHeld();
+        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
 
-        while (submitted.isEmpty() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10);
-        }
-
-        manager.stop();
-        assertThat(submitted).isNotEmpty();
-        assertThat(manager.currentRowFor(key).or((ScheduledTaskStateValue) null)).as("the commit lags: the submitted row is what decisions build on")
-                  .isEqualTo(submitted.getLast());
-        assertThat(manager.submittedRowCount()).as("kept while the commit lags").isEqualTo(1);
-        committed.put(key, submitted.getLast());
-        assertThat(manager.currentRowFor(key).or((ScheduledTaskStateValue) null)).as("caught up: the committed row")
-                  .isEqualTo(submitted.getLast());
-        assertThat(manager.submittedRowCount()).as("the entry is gone once the commit caught up").isZero();
+        assertThat(node.row().fireSeq()).isEqualTo(2);
     }
 
-    /// F2b: fire 1 times out and its UNKNOWN commits; fire 2 FAILS and its row is submitted but not yet committed; then
-    /// fire 1's late success arrives. The resolution is a compare-and-set on the COMMITTED row, and the store applies the
-    /// in-flight write first, as consensus does: the answer lands on fire 2's row, so fire 2's failure is not overwritten
-    /// with fire 1's success and the sequence does not go from 2 back to 1.
+    /// F2b: fire 1 times out and its UNKNOWN commits; fire 2 FAILS and its row is in flight; then fire 1's late success
+    /// arrives. It waits for that write and lands on fire 2's row, so fire 2's failure is not overwritten with fire 1's success
+    /// and the sequence does not go from 2 back to 1.
     @Test
-    void olderFireLateAnswer_whileTheNewerFiresRowIsInFlight_neverOverwritesIt() throws Exception {
-        var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
-        var self = new NodeId("node-self");
-        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
-        var method = MethodName.methodName("cleanup").unwrap();
-        var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method, self);
-        var committed = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
-        var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
-        var inFlight = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
-        // consensus applies what was submitted earlier first: the compare-and-set of the late answer sees those rows
-        var store = new ScheduledTaskManagerTest.MapStateClaimStore(ScheduledClaimStore.inMemory(),
-                                                                    committed,
-                                                                    () -> inFlight.forEach(row -> committed.put(key, row)),
-                                                                    submitted::add);
-        Cause boom = () -> "fire 2 failed";
-        Consumer<KVCommand<AetherKey>> writer = command -> {
-            if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
-                submitted.add(value);
-                if (submitted.size() == 1) {
-                    committed.put(key, value);
-                    stub.unknownWithLateOutcome.set(false);
-                    stub.setCompletionFailure(Option.some(boom));
-                } else if (submitted.size() == 2) {
-                    inFlight.add(value);
-                    stub.lateOutcomes.getFirst()
-                                     .succeed(Unit.unit());
-                }
-            }
-        };
-        var manager = ScheduledTaskManager.scheduledTaskManager(registry,
-                                                                stub,
-                                                                self,
-                                                                writer,
-                                                                k -> Option.option(committed.get(k)),
-                                                                new ScheduledTaskManagerTest.TestLeaderManager(self),
-                                                                ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
-                                                                ScheduledFireObserver.NONE,
-                                                                store);
+    void olderFireLateAnswer_whileTheNewerFiresRowIsInFlight_waitsAndNeverOverwritesIt() {
+        var node = new Node(ExecutionMode.ALL);
 
-        stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
-                                                                                                         artifact,
-                                                                                                         method),
-                                                                       ScheduledTaskValue.intervalTask(self,
-                                                                                                       "1s",
-                                                                                                       ExecutionMode.ALL)),
-                                                   Option.none()));
-        manager.onQuorumStateChange(ClusterStateNotification.active());
-        var deadline = System.currentTimeMillis() + 6_000;
+        node.fireUnknown();
+        node.hold();
+        node.fireFailing();
+        node.answerLate(0);
+        assertThat(node.ctx().stateWrites.waitingFor(node.stateKey)).as("the late answer waits").isEqualTo(1);
+        assertThat(node.row().lateResolutions()).isZero();
+        node.commitHeld();
+        awaitUntil(() -> node.row().lateResolutions() == 1);
 
-        while (submitted.size() < 3 && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10);
-        }
-
-        manager.stop();
-        assertThat(submitted).as("premise: fire 1 UNKNOWN, fire 2 FAILURE, the resolution")
-                  .hasSizeGreaterThanOrEqualTo(3);
-        var fire2 = submitted.get(1);
-        var resolved = submitted.get(2);
-
-        assertThat(fire2.lastOutcome()).as("premise: fire 2 failed").isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
-        assertThat(resolved.fireSeq()).as("the sequence never goes backwards").isGreaterThanOrEqualTo(fire2.fireSeq());
-        assertThat(resolved.lastOutcome()).as("the newer fire's FAILURE stands")
-                  .isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
-        assertThat(resolved.consecutiveFailures()).as("its streak is not reset").isEqualTo(fire2.consecutiveFailures());
-        assertThat(resolved.lateResolutions()).as("fire 1 is still counted as answered").isEqualTo(1);
+        assertThat(node.row().fireSeq()).as("the sequence never goes backwards").isEqualTo(2);
+        assertThat(node.row().lastOutcome()).as("the newer fire's FAILURE stands").isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(node.row().consecutiveFailures()).as("its streak is not reset").isEqualTo(1);
     }
 
-    /// An older fire (seq 5, its response lost) is still unknown. Fire 6 times out; its answer arrives before its
-    /// UNKNOWN commits. The resolution must not write the sequence backwards nor lower the gauge against a count that
-    /// does not yet include fire 6: the committed pair (UNKNOWN, then the resolution) must leave fire 5 counted.
+    /// An older fire (seq 5, its response lost) is still unknown. Fire 6 times out; its answer arrives before its UNKNOWN
+    /// commits. The resolution must not write the sequence backwards nor lower the gauge against a count that does not yet
+    /// include fire 6: the committed pair (UNKNOWN, then the resolution) must leave fire 5 counted.
     @Test
-    void lateAnswer_beforeItsUnknownCommit_neverRegressesTheSequence_orDropsAnotherFiresGauge() throws Exception {
-        var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
-        var self = new NodeId("node-self");
-        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
-        var method = MethodName.methodName("cleanup").unwrap();
-        var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method, self);
-        var committed = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
+    void lateAnswer_beforeItsUnknownCommit_neverRegressesTheSequence_orDropsAnotherFiresGauge() {
+        var node = new Node(ExecutionMode.ALL);
 
-        committed.put(key,
-                      new ScheduledTaskStateValue(0,
-                                                  0,
-                                                  0,
-                                                  3,
-                                                  "",
-                                                  0,
-                                                  0,
-                                                  ScheduledTaskStateValue.OUTCOME_UNKNOWN,
-                                                  5,
-                                                  100L,
-                                                  1,
-                                                  0));
-        var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
-        var inFlight = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
-        // consensus applies what was submitted earlier first: the compare-and-set of the late answer sees those rows
-        var store = new ScheduledTaskManagerTest.MapStateClaimStore(ScheduledClaimStore.inMemory(),
-                                                                    committed,
-                                                                    () -> inFlight.forEach(row -> committed.put(key, row)),
-                                                                    submitted::add);
-        Consumer<KVCommand<AetherKey>> writer = command -> {
-            if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
-                submitted.add(value);
-                if (submitted.size() == 1) {
-                    inFlight.add(value);
-                    // the callee's response arrives just after the timeout, before this Put commits
-                    stub.lateOutcomes.getLast()
-                                     .succeed(Unit.unit());
-                }
-            }
-        };
-        var manager = ScheduledTaskManager.scheduledTaskManager(registry,
-                                                                stub,
-                                                                self,
-                                                                writer,
-                                                                k -> Option.option(committed.get(k)),
-                                                                new ScheduledTaskManagerTest.TestLeaderManager(self),
-                                                                ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
-                                                                ScheduledFireObserver.NONE,
-                                                                store);
-
-        stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
-                                                                                                         artifact,
-                                                                                                         method),
-                                                                       ScheduledTaskValue.intervalTask(self,
-                                                                                                       "1s",
-                                                                                                       ExecutionMode.ALL)),
-                                                   Option.none()));
-        manager.onQuorumStateChange(ClusterStateNotification.active());
-        var deadline = System.currentTimeMillis() + 5_000;
-
-        while (submitted.size() < 2 && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10);
-        }
-
-        manager.stop();
-        assertThat(submitted).as("premise: the UNKNOWN row, then the resolution").hasSizeGreaterThanOrEqualTo(2);
-        var unknown = submitted.get(0);
-        var resolved = submitted.get(1);
+        node.commit(node.stateKey,
+                    new ScheduledTaskStateValue(0,
+                                                0,
+                                                0,
+                                                3,
+                                                "",
+                                                0,
+                                                0,
+                                                ScheduledTaskStateValue.OUTCOME_UNKNOWN,
+                                                5,
+                                                100L,
+                                                1,
+                                                0));
+        node.hold();
+        node.fireUnknown();
+        node.answerLate(0);
+        assertThat(node.row().fireSeq()).as("premise: fire 6 is not committed").isEqualTo(5);
+        node.commitHeld();
+        awaitUntil(() -> node.row().lateResolutions() == 1);
+        var unknown = node.stateWrites.getFirst();
 
         assertThat(unknown.fireSeq()).as("premise: fire 6").isEqualTo(6);
         assertThat(unknown.completionTimeouts()).as("premise: fires 5 and 6 timed out").isEqualTo(2);
-        assertThat(resolved.fireSeq()).as("the sequence never goes backwards").isEqualTo(6);
-        assertThat(resolved.completionTimeouts()).as("fire 6's timeout is kept: the row is built on the UNKNOWN row it wrote")
-                  .isEqualTo(2);
-        assertThat(resolved.lateResolutions()).as("only fire 6 is resolved").isEqualTo(1);
-        assertThat(resolved.totalExecutions()).as("fire 6 was an execution").isEqualTo(4);
-        assertThat(resolved.lastOutcome()).as("fire 6 is the newest").isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
+        assertThat(node.row().fireSeq()).as("the sequence never goes backwards").isEqualTo(6);
+        assertThat(node.row().completionTimeouts()).as("fire 6's timeout is kept").isEqualTo(2);
+        assertThat(node.row().totalExecutions()).as("fire 6 was an execution").isEqualTo(4);
+        assertThat(node.row().lastOutcome()).as("fire 6 is the newest").isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
     }
 
     /// A fire of the old leader is UNKNOWN; its late answer is turned into a compare-and-set while the old leader has not
@@ -339,10 +174,9 @@ class ScheduledTaskManagerLateRaceTest {
         commitLeader(applier, oldNode, 1);
 
         oldStub.unknownWithLateOutcome.set(true);
-        startSingleModeTask(oldRegistry, oldLeader, taskKey, oldNode);
+        fireOnce(oldRegistry, oldLeader, taskKey, oldNode);
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
                                 .isPresent());
-        oldLeader.stop();
         oldStub.lateOutcomes.getFirst().succeed(Unit.unit());
         awaitUntil(() -> !heldLate.isEmpty());
         var newStub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
@@ -353,7 +187,7 @@ class ScheduledTaskManagerLateRaceTest {
 
         commitLeader(applier, newNode, 2);
         newStub.setCompletionFailure(Option.some(() -> "newer fire failed"));
-        startSingleModeTask(newRegistry, newLeader, taskKey, newNode);
+        fireOnce(newRegistry, newLeader, taskKey, newNode);
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
                                 .map(row -> row.fireSeq() > seqAtStop)
                                 .or(false));
@@ -441,113 +275,54 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(ScheduledTaskStateValue.resolutionBase(newer, fired)).isEqualTo(newer);
     }
 
-    /// The manager's committed view does not show the late write yet: only the row it keeps from the answer carries it.
+    /// The late answer's own write is in flight when the next fire ends: the fire waits for it and is built on the answered row.
     @Test
-    void nextFire_keepsTheLateAnswer_whileTheCommittedViewLags() {
-        var row = rowAfterLateAnswerThenNextFire(Fault.LATE_WRITE_NOT_YET_VISIBLE);
+    void nextFire_keepsTheLateAnswer_whoseWriteIsStillInFlight() {
+        var node = new Node(ExecutionMode.SINGLE);
 
-        assertThat(row.lateResolutions()).isEqualTo(1);
-        assertThat(row.totalExecutions()).isEqualTo(2);
+        node.fireUnknown();
+        node.holdingLate = true;
+        node.answerLate(0);
+        node.fire();
+        assertThat(node.stateWrites).as("the fire waits").hasSize(1);
+        node.commitHeld();
+        awaitUntil(() -> node.row().fireSeq() == 2);
+
+        assertThat(node.row().lateResolutions()).isEqualTo(1);
+        assertThat(node.row().totalExecutions()).isEqualTo(2);
     }
 
-    /// The late write is applied but its submission reports failure, so the manager is never told. The row it remembers
-    /// predates the answer and must not win over the committed one.
+    /// The late write is applied but its submission reports failure: the next fire is built on the committed row all the same.
     @Test
     void nextFire_keepsTheLateAnswer_whoseSubmissionReportedFailure() {
-        var row = rowAfterLateAnswerThenNextFire(Fault.LATE_WRITE_REPORTED_FAILED);
+        var node = new Node(ExecutionMode.SINGLE);
 
-        assertThat(row.lateResolutions()).isEqualTo(1);
-        assertThat(row.totalExecutions()).isEqualTo(2);
+        node.fireUnknown();
+        node.failingLate = true;
+        node.answerLate(0);
+        node.fire();
+        awaitUntil(() -> node.row().fireSeq() == 2);
+
+        assertThat(node.row().lateResolutions()).isEqualTo(1);
+        assertThat(node.row().totalExecutions()).isEqualTo(2);
+        assertThat(node.lostWrites).as("reported as lost").hasValue(1);
     }
 
-    /// Fire 2's row is lost, so the manager remembers a row AHEAD of the committed one, built before the late answer. It
-    /// must take the answer too, or fire 3, built on it, drops it.
+    /// Fire 2's row is lost, then fire 1's late answer lands: fire 3 keeps the answer, and fire 2 is missing.
     @Test
-    void laterFire_keepsTheLateAnswer_whenTheRememberedRowsOwnWriteWasLost() {
-        var row = rowAfterLateAnswerThenNextFire(Fault.SECOND_FIRE_WRITE_LOST);
+    void laterFire_keepsTheLateAnswer_whenAFiresOwnWriteWasLost() {
+        var node = new Node(ExecutionMode.SINGLE);
 
-        assertThat(row.lateResolutions()).isEqualTo(1);
-        assertThat(row.totalExecutions()).isEqualTo(3);
-    }
+        node.fireUnknown();
+        node.hold();
+        node.fire();
+        node.loseHeld();
+        node.answerLate(0);
+        node.fire();
+        awaitUntil(() -> node.row().fireSeq() == 2);
 
-    private enum Fault {
-        LATE_WRITE_NOT_YET_VISIBLE,
-        LATE_WRITE_REPORTED_FAILED,
-        SECOND_FIRE_WRITE_LOST
-    }
-
-    /// One manager: fire 1 ends UNKNOWN and commits, its late success is applied, then the next fire completes and commits.
-    /// With [Fault#SECOND_FIRE_WRITE_LOST] fire 2 runs before the late answer and its row never commits.
-    private static ScheduledTaskStateValue rowAfterLateAnswerThenNextFire(Fault fault) {
-        var node = new NodeId("node-self");
-        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
-        var method = MethodName.methodName("cleanup").unwrap();
-        var taskKey = ScheduledTaskKey.scheduledTaskKey("cache", artifact, method);
-        var stateKey = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method);
-        var codec = FrameworkCodecs.frameworkCodecs();
-        var applier = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), codec, codec);
-        var store = ScheduledClaimStore.scheduledClaimStore(applier, commands -> {
-            var applied = process(applier, commands);
-
-            return fault == Fault.LATE_WRITE_REPORTED_FAILED && isLateStateWrite(commands.getFirst())
-                   ? LATE_WRITE_TIMED_OUT.promise()
-                   : Promise.success(applied);
-        });
-        var view = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
-        var stateWrites = new AtomicInteger();
-        Consumer<KVCommand<AetherKey>> writer = command -> {
-            if (stateWrites.incrementAndGet() != 2 || fault != Fault.SECOND_FIRE_WRITE_LOST) {
-                store.write(command);
-                applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                       .onPresent(row -> view.put(stateKey, row));
-            }
-        };
-        var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
-        var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var leaderManager = new ScheduledTaskManagerTest.TestLeaderManager(node);
-
-        leaderManager.setLeader(true);
-        var manager = ScheduledTaskManager.scheduledTaskManager(registry,
-                                                                stub,
-                                                                node,
-                                                                writer,
-                                                                key -> fault == Fault.LATE_WRITE_NOT_YET_VISIBLE
-                                                                       ? Option.option(view.get(key))
-                                                                       : applier.getTyped(key,
-                                                                                          ScheduledTaskStateValue.class),
-                                                                leaderManager,
-                                                                timeSpan(30).seconds(),
-                                                                ScheduledFireObserver.NONE,
-                                                                store);
-
-        commitLeader(applier, node, 1);
-        stub.unknownWithLateOutcome.set(true);
-        startSingleModeTask(registry, manager, taskKey, node);
-        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                                .isPresent());
-        stub.unknownWithLateOutcome.set(false);
-
-        if (fault == Fault.SECOND_FIRE_WRITE_LOST) {
-            awaitUntil(() -> stateWrites.get() >= 2);
-        }
-
-        var nextCommittedFire = fault == Fault.SECOND_FIRE_WRITE_LOST ? 3 : 2;
-
-        stub.lateOutcomes.getFirst().succeed(Unit.unit());
-        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                                .map(row -> row.lateResolutions() == 1 && row.fireSeq() == 1)
-                                .or(false));
-        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                                .map(row -> row.fireSeq() == nextCommittedFire)
-                                .or(false));
-        manager.stop();
-
-        return applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
-    }
-
-    private static boolean isLateStateWrite(KVCommand<AetherKey> command) {
-        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
-               && transaction.key() instanceof ScheduledTaskStateKey;
+        assertThat(node.row().lateResolutions()).isEqualTo(1);
+        assertThat(node.row().totalExecutions()).as("the late one and fire 3").isEqualTo(2);
     }
 
     private record HeldWrite(List<KVCommand<AetherKey>> commands, Promise<List<Object>> pending) {
@@ -581,7 +356,7 @@ class ScheduledTaskManagerLateRaceTest {
     private static ScheduledTaskManager singleModeManager(ScheduledTaskRegistry registry,
                                                           SliceInvoker invoker,
                                                           NodeId self,
-                                                          Consumer<KVCommand<AetherKey>> writer,
+                                                          Function<KVCommand<AetherKey>, Promise<Unit>> writer,
                                                           KVStore<AetherKey, AetherValue> applier,
                                                           ScheduledClaimStore store) {
         var leaderManager = new ScheduledTaskManagerTest.TestLeaderManager(self);
@@ -599,17 +374,14 @@ class ScheduledTaskManagerLateRaceTest {
                                                          store);
     }
 
-    private static void startSingleModeTask(ScheduledTaskRegistry registry,
-                                            ScheduledTaskManager manager,
-                                            ScheduledTaskKey taskKey,
-                                            NodeId owner) {
+    /// One fire, run directly: the task's own timer is never armed.
+    private static void fireOnce(ScheduledTaskRegistry registry, ScheduledTaskManager manager, ScheduledTaskKey taskKey, NodeId owner) {
         registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(taskKey,
                                                                        ScheduledTaskValue.intervalTask(owner,
-                                                                                                       "1s",
+                                                                                                       "1h",
                                                                                                        ExecutionMode.SINGLE)),
                                                    Option.none()));
-        manager.onLeaderChange(LeaderNotification.leaderChange(Option.some(owner), true));
-        manager.onQuorumStateChange(ClusterStateNotification.active());
+        TaskOps.fire(((ScheduledTaskManagerAdapter) manager).ctx(), registry.allTasks().getFirst(), () -> 0L).await();
     }
 
     private static void awaitUntil(BooleanSupplier condition) {

@@ -94,6 +94,7 @@ import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import io.netty.channel.EventLoopGroup;
 import org.slf4j.LoggerFactory;
 
@@ -289,7 +290,8 @@ public sealed interface SliceRuntimeAssembly {
                               ScheduledTaskStateRegistry scheduledTaskStateRegistry,
                               AtomicReference<Runnable> scheduledTaskDrainHookRef,
                               DeploymentManager deploymentManager,
-                              OperatorWarningSink operatorWarningSink) {}
+                              OperatorWarningSink operatorWarningSink,
+                              MeterRegistry deploymentMeters) {}
 
     /// What `sliceInvoker` hands back for the rest of the assembly.
     record SliceInvokerOutputs(SliceInvoker sliceInvoker, ScheduledTaskManager scheduledTaskManager) {}
@@ -328,16 +330,20 @@ public sealed interface SliceRuntimeAssembly {
                                                      config.timeouts().invocation().maxRetries(),
                                                      deploymentManager);
 
+        var lostStateWrites = in.deploymentMeters().counter("aether_scheduled_state_writes_lost_total");
+
         deferredInvoker.setDelegate(sliceInvoker);
         var scheduledTaskManager = ScheduledTaskManager.scheduledTaskManager(scheduledTaskRegistry,
                                                                              sliceInvoker,
                                                                              config.self(),
-                                                                             command -> switchableCluster.apply(List.of(command)),
+                                                                             command -> switchableCluster.apply(List.of(command))
+                                                                                                         .mapToUnit(),
                                                                              scheduledTaskStateRegistry::stateFor,
                                                                              clusterNode.leaderManager(),
                                                                              ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
                                                                              ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),
-                                                                                                                           delegateRouter::route),
+                                                                                                                           delegateRouter::route,
+                                                                                                                           lostStateWrites::increment),
                                                                              ScheduledClaimStore.scheduledClaimStore(kvStore,
                                                                                                                      switchableCluster::apply));
         // #273 item 1: resolve the drain hook now the manager exists. `DrainProcedure.initiate` runs this

@@ -5,6 +5,7 @@
 package org.pragmatica.aether.invoke;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
 import org.pragmatica.lang.Unit;
 
 
@@ -23,6 +24,12 @@ public interface ScheduledFireObserver {
     /// That fire resolved after `inFlightMs`. Called only for a fire [#onFireHeld] was called for. `outcome` is `executed`,
     /// `failed`, `unknown` (the completion bound passed with no response) or `completed` (released by a manual trigger).
     Unit onFireReleased(ScheduledTaskKey task, long fireStartedAt, long inFlightMs, String outcome);
+
+    /// A write of a task's outcome row was lost: it timed out, was not accepted, or was refused (#3857). The task's counters may
+    /// miss a run or a skipped tick; the run itself happened.
+    default Unit onStateWriteLost(ScheduledTaskStateKey row) {
+        return Unit.unit();
+    }
 
     ScheduledFireObserver NONE = new ScheduledFireObserver() {
         @Override

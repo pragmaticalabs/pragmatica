@@ -19,6 +19,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.utility.react.ReactExecutor;
 import org.pragmatica.utility.react.ReactFailureSink;
 import org.pragmatica.utility.react.ReactGate;
@@ -55,7 +56,7 @@ class ScheduledTaskStateExitArmRaceTest {
     private final ScheduledTaskManager manager = ScheduledTaskManager.scheduledTaskManager(registry,
                                                                                            blockingInvoker(),
                                                                                            self,
-                                                                                           _ -> {},
+                                                                                           _ -> Promise.unitPromise(),
                                                                                            _ -> Option.none(),
                                                                                            new ScheduledTaskManagerTest.TestLeaderManager(self));
 

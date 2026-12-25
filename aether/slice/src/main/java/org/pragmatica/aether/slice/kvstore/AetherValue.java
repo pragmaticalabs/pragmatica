@@ -1229,12 +1229,29 @@ public sealed interface AetherValue {
         }
 
         /// The row the late answer of the fire that wrote `fired` is applied to: the `committed` row, unless it predates that
-        /// fire (its own UNKNOWN commit is not visible yet), where `fired` stands in so the sequence never goes backwards.
+        /// fire (its own UNKNOWN was lost or is not visible yet). Then that UNKNOWN is recorded on the committed row again,
+        /// under the number it had, so the sequence never goes backwards and nothing committed since is dropped.
         public static ScheduledTaskStateValue resolutionBase(ScheduledTaskStateValue committed,
                                                              ScheduledTaskStateValue fired) {
             return committed.fireSeq() < fired.fireSeq() && committed.newestFireAt() < fired.newestFireAt()
-                   ? fired
+                   ? unknownAgain(committed, fired)
                    : committed;
+        }
+
+        private static ScheduledTaskStateValue unknownAgain(ScheduledTaskStateValue committed,
+                                                            ScheduledTaskStateValue fired) {
+            return new ScheduledTaskStateValue(committed.lastExecutionAt(),
+                                               fired.nextFireAt(),
+                                               committed.consecutiveFailures(),
+                                               committed.totalExecutions(),
+                                               committed.lastFailureMessage(),
+                                               fired.updatedAt(),
+                                               committed.skippedOverlaps(),
+                                               OUTCOME_UNKNOWN,
+                                               fired.fireSeq(),
+                                               fired.newestFireAt(),
+                                               committed.completionTimeouts() + 1,
+                                               committed.lateResolutions());
         }
 
         /// Whether the newest fire recorded here is the one `fired` recorded. The number alone does not say: a newer fire
