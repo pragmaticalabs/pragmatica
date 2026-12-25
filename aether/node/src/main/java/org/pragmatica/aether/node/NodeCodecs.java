@@ -32,7 +32,7 @@ import static org.pragmatica.serialization.SliceCodec.writeCompact;
 import static org.pragmatica.serialization.SliceCodec.writeString;
 
 
-@CodecFor({InetSocketAddress.class, MethodName.class, TimeSpan.class, URI.class, UUID.class, OffsetDateTime.class, Email.class, Url.class, NonBlankString.class, Uuid.class, IsoDateTime.class, Currency.class, Money.class})
+@CodecFor({InetSocketAddress.class, MethodName.class, TimeSpan.class, URI.class, UUID.class, OffsetDateTime.class, Email.class, Url.class, NonBlankString.class, Uuid.class, IsoDateTime.class})
 public sealed interface NodeCodecs {
     record unused() implements NodeCodecs {}
 
@@ -204,6 +204,7 @@ public sealed interface NodeCodecs {
                                (codec, buf) -> new IsoDateTime(OffsetDateTime.parse(readString(buf))));
     }
 
+    // Currency and Money are not in @CodecFor: it would also generate codecs that read through the constructors.
     private static TypeCodec<Currency> currencyCodec() {
         return new TypeCodec<>(Currency.class,
                                deterministicTag("org.pragmatica.lang.vo.Currency"),
