@@ -237,6 +237,25 @@ class ResourceHealthRequirementTest {
         assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", REQUIRED));
     }
 
+    /// Two sections of one slice wait for the same pool. The failure of `other` reopens it through `store` before the first
+    /// call for `store` has seen its own failure, and that call has no earlier line of its section to put back.
+    @Test
+    void provisionedResources_listsPool_reopenedBeforeTheFailedProvideOfItsSectionEnds() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+        var pending = Promise.<HealthFixtures.Store> promise();
+
+        factory.opening = _ -> pending;
+        var other = provideLater(provider, "a", "other", "warn").withFailure(_ -> reopen(factory, provider));
+        var store = provideLater(provider, "a", "store", "warn");
+
+        pending.fail(Causes.cause("refused"));
+        assertThat(other.await(TIMEOUT).isFailure()).isTrue();
+        assertThat(store.await(TIMEOUT).isFailure()).isTrue();
+        assertThat(factory.opened).hasSize(2);
+        assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", REQUIRED));
+    }
+
     private static void reopen(SharedStoreFactory factory, SpiResourceProvider provider) {
         factory.opening = Promise::success;
         provideLater(provider, "a", "store", "required");
