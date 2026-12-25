@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -107,8 +108,8 @@ class DHTEqualWriteStampTest {
     void repair_twoValuesUnderOneStamp_leavesEveryReplicaWithTheSameValue() {
         var cluster = partitionedWrites(0L);
 
-        assertThat(stored(cluster, "a", KEY).version()).as("premise: the two stamps are equal")
-                  .isEqualTo(stored(cluster, "r", KEY).version());
+        assertThat(readingOf(stored(cluster, "a", KEY).version())).as("premise: the two stamps are equal")
+                  .isEqualTo(readingOf(stored(cluster, "r", KEY).version()));
         assertThat(values(cluster)).as("premise: the replicas differ").containsExactly("W", "X", "X");
         assertRepairConverges(cluster);
     }
@@ -118,8 +119,8 @@ class DHTEqualWriteStampTest {
     void repair_stampsThreeMillisApart_leavesEveryReplicaWithTheSameValue() {
         var cluster = partitionedWrites(3L);
 
-        assertThat(stored(cluster, "a", KEY).version()).as("premise: W is stamped after X")
-                  .isGreaterThan(stored(cluster, "r", KEY).version());
+        assertThat(readingOf(stored(cluster, "a", KEY).version())).as("premise: W is stamped after X")
+                  .isGreaterThan(readingOf(stored(cluster, "r", KEY).version()));
         assertThat(values(cluster)).as("premise: the replicas differ").containsExactly("W", "X", "W");
         assertRepairConverges(cluster);
     }
@@ -404,10 +405,10 @@ class DHTEqualWriteStampTest {
 
         private void send(NodeId target, ProtocolMessage message) {
             switch (message) {
-                case DHTMessage.PutRequest put -> sendRequest(Request.request(put.sender(), target, put.version(), put));
+                case DHTMessage.PutRequest put -> sendRequest(Request.request(put.sender(), target, readingOf(put.version()), put));
                 case DHTMessage.RemoveRequest remove -> sendRequest(Request.request(remove.sender(),
                                                                                     target,
-                                                                                    remove.version(),
+                                                                                    readingOf(remove.version()),
                                                                                     remove));
                 default -> route(target, message);
             }
