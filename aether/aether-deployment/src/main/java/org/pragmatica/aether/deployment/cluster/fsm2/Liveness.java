@@ -16,6 +16,9 @@ import org.pragmatica.consensus.NodeId;
 /// snapshot's view is sampled at `Rebuild` and only starts the clock; it never supersedes by itself.
 ///
 /// - **Window**: `AbsenceBounds#coreSuspicion` `[guess: one window, per the ruling]`.
+/// - **Answer** (#4509): a listed core that answers this leader's ping with its own boot token resolves its window at once, with the same result
+///   as the completed window. The listing is still required, and a core that does not answer waits the whole window. So does a core that is
+///   draining, and one that answers with another token than the known one.
 /// - **Pending** (G-4): a departed core that `coreView` lists is liveness-pending, and its C17b is deferred until the window
 ///   resolves: positively when the window completes (the core becomes joined, so the record is superseded and rewritten, or J8's core arm
 ///   records a different known process, W3'), negatively
@@ -59,6 +62,62 @@ public sealed interface Liveness {
         completed(m, ctx).forEach(node -> windowCompleted(m, ctx, node));
 
         return m;
+    }
+
+    /// CI-15d (#4509): `node` answered this leader's ping with boot token `token`. It resolves an open window positively without waiting for it:
+    /// the answer of a core that is not pending ([#isPending]) or that carries no token changes nothing. A token the model did not have is learned
+    /// first ([Joins#onProcessKnown]), so the record is compared with the answering process.
+    ///
+    /// Two answers join nothing and teach nothing, and leave the window to decide as it does without an answer. A draining core accepts no new
+    /// work and exits, so its departure stands. And an answer does not say under which leadership it was given, so one that carries another token
+    /// than the known one is no evidence of the process this activation knows ([#isOfAnotherProcess]).
+    static ClusterModel onAnswer(ClusterModel m, Ctx ctx, NodeId node, long token) {
+        if (token == 0L || !isPending(m, node)) {
+            return m;
+        }
+
+        if (m.seams.draining().contains(node) || isOfAnotherProcess(m, node, token)) {
+            return m;
+        }
+
+        return windowCompleted(withProcess(m, ctx, node, token), ctx, node);
+    }
+
+    /// Whether the model knows `node` under a token other than `token`. Token `0` is an unknown process (C8), so it differs from none.
+    private static boolean isOfAnotherProcess(ClusterModel m, NodeId node, long token) {
+        return m.admissions.get(node)
+                           .filter(Admission::tokenKnown)
+                           .map(known -> known.token() != token)
+                           .or(false);
+    }
+
+    /// #4509: the active leader is joined by its own activation. It never receives its own ping, so no answer resolves its window ([#onAnswer]), and
+    /// without this a leader recorded as DEPARTED holds itself departed for the whole window. It needs no listing: this process runs the FSM. The
+    /// result is that of a completed window, so a committed membership departure still stands, and a removal input still ends the join.
+    /// The join is that of the running process: the admissions come from a token source that knows the peers only, so the leader's own boot token is
+    /// learned from its settings first. Without it a record of the leader's previous process would read as its own.
+    /// A leader that is itself draining is not joined: it accepts no new work and exits, so its departure stands. The sample of the snapshot names
+    /// it, because the node's own drain state is part of `draining`.
+    static ClusterModel joinSelf(ClusterModel m, Ctx ctx) {
+        if (m.seams.draining().contains(ctx.self())) {
+            return m;
+        }
+
+        return windowCompleted(withProcess(m,
+                                           ctx,
+                                           ctx.self(),
+                                           ctx.settings().process().bootToken()),
+                               ctx,
+                               ctx.self());
+    }
+
+    /// Token `0` is an unknown process (C8): it teaches nothing, so it never replaces a known one.
+    private static ClusterModel withProcess(ClusterModel m, Ctx ctx, NodeId node, long token) {
+        return token == 0L || m.admissions.get(node)
+                                          .or(Admission.UNKNOWN)
+                                          .token() == token
+               ? m
+               : Joins.onProcessKnown(m, ctx, node, token);
     }
 
     /// W3' (CTO ruling 2026-10-14): a positive resolution for a core whose DEPARTED record names a different known process than `admissions[n]`
@@ -120,6 +179,7 @@ public sealed interface Liveness {
     /// The `joined` term is also enforced by C17b's own guard (`DepartureFlow#cleanup` builds nothing for a joined node), so it changes no C17b
     /// decision; it keeps this predicate meaning what G-4 names: a window not yet resolved. A node whose committed membership record says it
     /// departed has no window to wait for: no listing joins it, so its rows are removed while it is listed.
+    /// The same predicate says whether an answer of the core can resolve the window early (#4509, [#onAnswer]).
     static boolean isPending(ClusterModel m, NodeId node) {
         return ! m.livenessVetoed.contains(node)
                && !m.membership.isDeparted(node)
