@@ -329,7 +329,6 @@ public sealed interface SliceRuntimeAssembly {
                                                      config.timeouts().observability().invocationCleanup().millis(),
                                                      config.timeouts().invocation().maxRetries(),
                                                      deploymentManager);
-
         var lostStateWrites = in.deploymentMeters().counter("aether_scheduled_state_writes_lost_total");
 
         deferredInvoker.setDelegate(sliceInvoker);

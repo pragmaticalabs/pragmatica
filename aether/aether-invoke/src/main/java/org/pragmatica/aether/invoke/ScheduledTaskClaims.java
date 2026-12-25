@@ -83,7 +83,8 @@ final class ScheduledTaskClaims {
         }
 
         String newestToken() {
-            return last.get().token();
+            return last.get()
+                       .token();
         }
 
         private boolean endsWith(Option<ScheduledTaskClaimValue> row) {
@@ -201,7 +202,6 @@ final class ScheduledTaskClaims {
                                                     leaderManager.currentLeaderEpoch().or(0L),
                                                     UUID.randomUUID().toString(),
                                                     clock.getAsLong());
-
         var answered = Promise.<Unit> promise();
 
         issued.add(claim.token());
@@ -248,11 +248,14 @@ final class ScheduledTaskClaims {
     /// Whether the claim named by `token` is the one committed for the task of `run`, held or given up.
     boolean isCommitted(OwnRun run, String token) {
         return store.read(run.key())
-                    .filter(row -> row.token().equals(token))
+                    .filter(row -> row.token()
+                                      .equals(token))
                     .isPresent();
     }
 
-    private OwnRun runOf(ScheduledTaskClaimKey key, Option<ScheduledTaskClaimValue> prior, ScheduledTaskClaimValue claim) {
+    private OwnRun runOf(ScheduledTaskClaimKey key,
+                         Option<ScheduledTaskClaimValue> prior,
+                         ScheduledTaskClaimValue claim) {
         return runs.compute(key,
                             (_, run) -> Option.option(run)
                                               .filter(own -> own.endsWith(prior))
@@ -260,9 +263,10 @@ final class ScheduledTaskClaims {
                                               .or(() -> OwnRun.ownRun(key, claim)));
     }
 
-    private Ticket ticketFor(ScheduledTaskClaimKey key, Option<ScheduledTaskClaimValue> prior, ScheduledTaskClaimValue claim) {
-        return new Ticket(Option.some(runOf(key, prior, claim)),
-                          () -> release(key, claim));
+    private Ticket ticketFor(ScheduledTaskClaimKey key,
+                             Option<ScheduledTaskClaimValue> prior,
+                             ScheduledTaskClaimValue claim) {
+        return new Ticket(Option.some(runOf(key, prior, claim)), () -> release(key, claim));
     }
 
     private Promise<Boolean> release(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim) {
@@ -280,7 +284,6 @@ final class ScheduledTaskClaims {
         var released = store.read(key).filter(row -> row.releasedBy(claim.token()));
 
         released.onPresent(row -> runs.computeIfPresent(key, (_, run) -> run.extendedBy(row)));
-
         if (released.isPresent()) {
             issued.remove(claim.token());
         } else {

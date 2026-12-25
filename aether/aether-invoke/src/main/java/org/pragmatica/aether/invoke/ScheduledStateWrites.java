@@ -92,7 +92,9 @@ final class ScheduledStateWrites {
     /// Queues a change of the row. `claims` is the binding of a SINGLE-mode fire's outcome, none for a write made under no
     /// claim. A change that returns its argument unchanged writes nothing.
     @Contract
-    void submit(ScheduledTaskStateKey key, Option<OwnRun> claims, UnaryOperator<Option<ScheduledTaskStateValue>> change) {
+    void submit(ScheduledTaskStateKey key,
+                Option<OwnRun> claims,
+                UnaryOperator<Option<ScheduledTaskStateValue>> change) {
         enqueue(key, new Entry.Change(claims, change));
     }
 
@@ -121,7 +123,9 @@ final class ScheduledStateWrites {
 
     /// Changes of this row waiting for the write in flight (test seam).
     int waitingFor(ScheduledTaskStateKey key) {
-        return waiting.getOrDefault(key, List.of()).size();
+        return waiting.getOrDefault(key,
+                                    List.of())
+                      .size();
     }
 
     @Contract
@@ -171,12 +175,20 @@ final class ScheduledStateWrites {
 
     private static List<Entry> mergeable(List<Entry> entries) {
         return entries.isEmpty() || entries.getFirst() instanceof Entry.LateAnswer
-               ? entries.stream().limit(1).toList()
-               : entries.stream().takeWhile(entry -> sameBinding(entries.getFirst(), entry)).toList();
+               ? entries.stream()
+                        .limit(1)
+                        .toList()
+               : entries.stream()
+                        .takeWhile(entry -> sameBinding(entries.getFirst(),
+                                                        entry))
+                        .toList();
     }
 
     private static boolean sameBinding(Entry first, Entry next) {
-        return first instanceof Entry.Change one && next instanceof Entry.Change other && one.claims().equals(other.claims());
+        return first instanceof Entry.Change one
+               && next instanceof Entry.Change other
+               && one.claims()
+                     .equals(other.claims());
     }
 
     @Contract
@@ -186,12 +198,16 @@ final class ScheduledStateWrites {
         } else {
             switch (batch.getFirst()) {
                 case Entry.LateAnswer late -> late.attempt().get().onResult(result -> finished(key, result));
-                case Entry.Change first -> first.claims()
-                                                .map(claims::claimAnswered)
-                                                .or(Promise.unitPromise())
-                                                .onResultRun(() -> writeChanged(key, first.claims(), batch));
+                case Entry.Change first -> onceClaimAnswered(first.claims(),
+                                                             () -> writeChanged(key, first.claims(), batch));
             }
         }
+    }
+
+    /// Runs `write` once no own claim of the task is in flight, at once for a write bound to none.
+    @Contract
+    private void onceClaimAnswered(Option<OwnRun> binding, Runnable write) {
+        binding.map(claims::claimAnswered).or(Promise.unitPromise()).onResultRun(write);
     }
 
     @Contract
@@ -199,12 +215,18 @@ final class ScheduledStateWrites {
         var base = committed.apply(key);
         var token = binding.map(OwnRun::newestToken);
 
-        changed(base, stopped
-                      ? List.of()
-                      : batch).filter(row -> !base.equals(Option.some(row)))
-                            .map(row -> row.boundTo(token))
-                            .onPresent(row -> put(key, row, binding, token))
-                            .onEmpty(() -> settled(key));
+        changed(base,
+                unlessStopped(batch)).filter(row -> !base.equals(Option.some(row)))
+               .map(row -> row.boundTo(token))
+               .onPresent(row -> put(key, row, binding, token))
+               .onEmpty(() -> settled(key));
+    }
+
+    /// A scheduler that stopped while the batch waited for a claim's answer writes nothing.
+    private List<Entry> unlessStopped(List<Entry> batch) {
+        return stopped
+               ? List.of()
+               : batch;
     }
 
     private static Option<ScheduledTaskStateValue> changed(Option<ScheduledTaskStateValue> base, List<Entry> batch) {
@@ -220,9 +242,13 @@ final class ScheduledStateWrites {
     }
 
     @Contract
-    private void put(ScheduledTaskStateKey key, ScheduledTaskStateValue row, Option<OwnRun> binding, Option<String> token) {
+    private void put(ScheduledTaskStateKey key,
+                     ScheduledTaskStateValue row,
+                     Option<OwnRun> binding,
+                     Option<String> token) {
         writer.apply(new KVCommand.Put<>(key, row))
-              .onResult(result -> finished(key, result.flatMap(_ -> admitted(key, row, binding, token))));
+              .onResult(result -> finished(key,
+                                           result.flatMap(_ -> admitted(key, row, binding, token))));
     }
 
     /// The applier says nothing about a refusal, so a bound write is confirmed by reading back: the row is there, or the
@@ -232,13 +258,16 @@ final class ScheduledStateWrites {
                                   ScheduledTaskStateValue row,
                                   Option<OwnRun> binding,
                                   Option<String> token) {
-        var landed = binding.isEmpty()
-                     || committed.apply(key).equals(Option.some(row))
-                     || binding.flatMap(run -> token.filter(name -> claims.isCommitted(run, name))).isPresent();
+        var landed = binding.isEmpty() || committed.apply(key).equals(Option.some(row)) || stillClaimed(binding, token);
 
         return landed
                ? Result.unitResult()
                : LostWrite.REFUSED.result();
+    }
+
+    private boolean stillClaimed(Option<OwnRun> binding, Option<String> token) {
+        return binding.flatMap(run -> token.filter(name -> claims.isCommitted(run, name)))
+                      .isPresent();
     }
 
     /// FER (degrade forward = the task's counters miss what the write carried): a lost write is reported, not repeated, since
@@ -246,15 +275,13 @@ final class ScheduledStateWrites {
     /// committed row, so nothing else is lost with it.
     @Contract
     private void finished(ScheduledTaskStateKey key, Result<Unit> result) {
-        result.onSuccess(_ -> losing.remove(key))
-              .onFailure(cause -> lost(key, cause));
+        result.onSuccess(_ -> losing.remove(key)).onFailure(cause -> lost(key, cause));
         settled(key);
     }
 
     @Contract
     private void lost(ScheduledTaskStateKey key, Cause cause) {
         observer.onStateWriteLost(key);
-
         if (losing.add(key)) {
             log.warn("Scheduled task state {}: a write was lost, the task's counters may miss a run or a skipped tick (further"
                     + " lost writes are counted, not logged, until one lands): {}",

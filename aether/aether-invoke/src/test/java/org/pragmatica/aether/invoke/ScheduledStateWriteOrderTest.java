@@ -68,12 +68,14 @@ class ScheduledStateWriteOrderTest {
         node.hold();
         node.fire();
         node.loseHeld();
-        node.store.resolveLate(node.stateKey, fired, base -> ScheduledTaskStateValue.lateSuccessState(base, fired))
+        node.store.resolveLate(node.stateKey,
+                               fired,
+                               base -> ScheduledTaskStateValue.lateSuccessState(base, fired))
                   .await()
                   .unwrap();
         node.fire();
-        awaitUntil(() -> node.row().fireSeq() == 2);
-
+        awaitUntil(() -> node.row()
+                             .fireSeq() == 2);
         assertThat(node.row().lateResolutions()).isEqualTo(1);
         assertThat(node.row().totalExecutions()).as("the late one and fire 3; fire 2's write was lost").isEqualTo(2);
     }
@@ -99,8 +101,8 @@ class ScheduledStateWriteOrderTest {
     private static void fortyFires(Node node) {
         IntStream.range(0, 40).forEach(_ -> node.fire());
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().fireSeq() == 40);
-
+        awaitUntil(() -> node.written() && node.row()
+                                               .fireSeq() == 40);
         assertThat(node.stateWrites).hasSize(2);
         assertThat(node.row().totalExecutions()).isEqualTo(40);
         assertThat(node.lostWrites).as("both landed").hasValue(0);
@@ -119,8 +121,8 @@ class ScheduledStateWriteOrderTest {
         node.skip();
         node.claimByAnotherLeader();
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().skippedOverlaps() == 3);
-
+        awaitUntil(() -> node.written() && node.row()
+                                               .skippedOverlaps() == 3);
         assertThat(node.row().totalExecutions()).as("the overridden fire is not recorded").isZero();
         assertThat(node.lostWrites).as("the refused write is counted").hasValue(1);
     }
@@ -141,7 +143,8 @@ class ScheduledStateWriteOrderTest {
             node.releaseClaim();
             node.fire();
             node.commitHeld();
-            awaitUntil(() -> node.written() && node.row().fireSeq() == 1);
+            awaitUntil(() -> node.written() && node.row()
+                                                   .fireSeq() == 1);
         } finally {
             detach.run();
         }
@@ -161,8 +164,8 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         node.fire();
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().fireSeq() == 2);
-
+        awaitUntil(() -> node.written() && node.row()
+                                               .fireSeq() == 2);
         assertThat(node.row().totalExecutions()).isEqualTo(2);
         assertThat(node.stateWrites).as("one binding, one write").hasSize(2);
         assertThat(node.lostWrites).hasValue(0);
@@ -179,14 +182,17 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         node.holdingClaims = true;
         var next = node.startFire();
+
         assertThat(node.heldClaims).as("premise: the claim is committed, not answered").hasSize(1);
         node.commitHeld();
+        awaitUntil(() -> node.ctx().stateWrites
+                             .waitingFor(node.stateKey) == 0);
         assertThat(node.stateWrites).as("the fire's row waits for the claim's answer").hasSize(1);
         node.holdingClaims = false;
         node.heldClaims.getFirst().run();
         next.await();
-        awaitUntil(() -> node.row().fireSeq() == 2);
-
+        awaitUntil(() -> node.row()
+                             .fireSeq() == 2);
         assertThat(node.row().totalExecutions()).isEqualTo(2);
         assertThat(node.lostWrites).hasValue(0);
     }
@@ -205,8 +211,8 @@ class ScheduledStateWriteOrderTest {
         node.losingClaims = false;
         node.fire();
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().fireSeq() == 1);
-
+        awaitUntil(() -> node.written() && node.row()
+                                               .fireSeq() == 1);
         assertThat(node.row().totalExecutions()).as("only the fire made after the lost answer").isEqualTo(1);
         assertThat(node.lostWrites).as("the one before it was refused").hasValue(1);
     }
@@ -225,8 +231,8 @@ class ScheduledStateWriteOrderTest {
         node.losingReleases = false;
         node.fire();
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().fireSeq() == 1);
-
+        awaitUntil(() -> node.written() && node.row()
+                                               .fireSeq() == 1);
         assertThat(node.row().totalExecutions()).as("only the fire made after the lost answer").isEqualTo(1);
         assertThat(node.lostWrites).as("the one before it was refused").hasValue(1);
     }
@@ -241,8 +247,8 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         node.fireFailing();
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().fireSeq() == 2);
-
+        awaitUntil(() -> node.written() && node.row()
+                                               .fireSeq() == 2);
         assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(node.row().consecutiveFailures()).isEqualTo(1);
         assertThat(node.row().totalExecutions()).as("the earlier fire is counted").isEqualTo(1);
@@ -256,9 +262,10 @@ class ScheduledStateWriteOrderTest {
         node.fireUnknown();
         node.fireFailing();
         var newer = node.row();
-        node.answerLate(0);
-        awaitUntil(() -> node.row().lateResolutions() == 1);
 
+        node.answerLate(0);
+        awaitUntil(() -> node.row()
+                             .lateResolutions() == 1);
         assertThat(node.row().totalExecutions()).isEqualTo(newer.totalExecutions() + 1);
         assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(node.row().lastExecutionAt()).isEqualTo(newer.lastExecutionAt());
@@ -276,8 +283,11 @@ class ScheduledStateWriteOrderTest {
         node.fireUnknown();
         TaskOps.clearOpenConditions(node.ctx(), TASK, false);
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().completionTimeouts() == 2 && !node.row().outcomeUnknown());
-
+        awaitUntil(() -> node.written()
+                         && node.row()
+                                .completionTimeouts() == 2
+                         && !node.row()
+                                 .outcomeUnknown());
         assertThat(node.row().fireSeq()).isEqualTo(2);
         assertThat(node.row().lastOutcome()).isEmpty();
     }
@@ -288,17 +298,17 @@ class ScheduledStateWriteOrderTest {
         var node = new Node(ExecutionMode.ALL);
         var departedKey = ScheduledTaskStateKey.scheduledTaskStateKey("cache", ARTIFACT, METHOD, OTHER);
 
-        node.commit(departedKey, ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0L, 100L));
+        node.commit(departedKey,
+                    ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0L, 100L));
         node.hold();
         TaskOps.closeDepartedNodeRows(node.ctx(), OTHER, true);
         TaskOps.closeDepartedNodeRows(node.ctx(), OTHER, true);
         assertThat(node.ctx().stateWrites.waitingFor(departedKey)).as("premise: the second one waits").isEqualTo(1);
         node.commitHeld();
-        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
-
+        awaitUntil(() -> node.ctx().stateWrites
+                             .pendingRowCount() == 0);
         assertThat(node.stateWrites).hasSize(1);
-        assertThat(node.applier.getTyped(departedKey, ScheduledTaskStateValue.class).unwrap().lastOutcome())
-            .isEqualTo(ScheduledTaskStateValue.OUTCOME_NODE_DEPARTED);
+        assertThat(node.applier.getTyped(departedKey, ScheduledTaskStateValue.class).unwrap().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_NODE_DEPARTED);
     }
 
     /// The write is not accepted at all: the next one is built on the committed row at once, and the lost fire is missing.
@@ -311,8 +321,8 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         node.loseHeld();
         node.fire();
-        awaitUntil(() -> node.row().fireSeq() == 2);
-
+        awaitUntil(() -> node.row()
+                             .fireSeq() == 2);
         assertThat(node.row().totalExecutions()).isEqualTo(2);
         assertThat(node.lostWrites).as("the lost write is counted, once").hasValue(1);
     }
@@ -326,10 +336,10 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         node.fire();
         node.manager.onLeaderChange(LeaderNotification.leaderChange(Option.some(OTHER), false));
-
         assertThat(node.stateWrites).hasSize(1);
         node.commitHeld();
-        awaitUntil(() -> node.written() && node.row().fireSeq() == 2);
+        awaitUntil(() -> node.written() && node.row()
+                                               .fireSeq() == 2);
     }
 
     @Test
@@ -341,7 +351,6 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         node.manager.stop();
         node.commitHeld();
-
         assertThat(node.stateWrites).hasSize(1);
         assertThat(node.row().fireSeq()).isEqualTo(1);
     }
@@ -357,10 +366,11 @@ class ScheduledStateWriteOrderTest {
         node.fireUnknown();
         node.loseHeld();
         node.stub.lateOutcomes.getFirst().succeed(Unit.unit());
-        awaitUntil(() -> node.row().lateResolutions() == 1);
+        awaitUntil(() -> node.row()
+                             .lateResolutions() == 1);
         node.stub.lateOutcomes.getLast().succeed(Unit.unit());
-        awaitUntil(() -> node.row().fireSeq() == 2);
-
+        awaitUntil(() -> node.row()
+                             .fireSeq() == 2);
         assertThat(node.row().lateResolutions()).isEqualTo(2);
         assertThat(node.row().totalExecutions()).isEqualTo(2);
         assertThat(node.row().completionTimeouts()).isEqualTo(2);
@@ -368,7 +378,9 @@ class ScheduledStateWriteOrderTest {
     }
 
     private static void awaitUntil(BooleanSupplier condition) {
-        PollUntil.pollUntil(condition::getAsBoolean, Boolean::booleanValue, Duration.ofSeconds(10))
+        PollUntil.pollUntil(condition::getAsBoolean,
+                            Boolean::booleanValue,
+                            Duration.ofSeconds(10))
                  .assertMet("premise reached in time");
     }
 
@@ -385,8 +397,10 @@ class ScheduledStateWriteOrderTest {
         final ScheduledTaskStateKey stateKey;
         final ScheduledTaskManager manager;
         final ScheduledTask task;
+
         final ScheduledTaskManagerTest.StubSliceInvoker stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(),
                                                                                                              Option.none());
+
         final CopyOnWriteArrayList<ScheduledTaskStateValue> stateWrites = new CopyOnWriteArrayList<>();
         final CopyOnWriteArrayList<HeldWrite> held = new CopyOnWriteArrayList<>();
         final AtomicInteger lostWrites = new AtomicInteger();
@@ -416,12 +430,16 @@ class ScheduledStateWriteOrderTest {
                                                                 stub,
                                                                 SELF,
                                                                 this::write,
-                                                                key -> applier.getTyped(key, ScheduledTaskStateValue.class),
+                                                                key -> applier.getTyped(key,
+                                                                                        ScheduledTaskStateValue.class),
                                                                 new ScheduledTaskManagerTest.TestLeaderManager(SELF),
                                                                 timeSpan(30).seconds(),
                                                                 lostWriteCounter(),
                                                                 store);
-            registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(TASK, ScheduledTaskValue.intervalTask(SELF, "1h", mode)),
+            registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(TASK,
+                                                                           ScheduledTaskValue.intervalTask(SELF,
+                                                                                                           "1h",
+                                                                                                           mode)),
                                                        Option.none()));
             task = registry.allTasks().getFirst();
             commitLeader();
@@ -487,7 +505,8 @@ class ScheduledStateWriteOrderTest {
             var landing = List.copyOf(held);
 
             held.clear();
-            landing.forEach(write -> write.land().run());
+            landing.forEach(write -> write.land()
+                                          .run());
         }
 
         void loseHeld() {
@@ -495,22 +514,29 @@ class ScheduledStateWriteOrderTest {
             var lost = List.copyOf(held);
 
             held.clear();
-            lost.forEach(write -> write.lose().run());
+            lost.forEach(write -> write.lose()
+                                       .run());
         }
 
         boolean written() {
-            return applier.getTyped(stateKey, ScheduledTaskStateValue.class).isPresent();
+            return applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                          .isPresent();
         }
 
         ScheduledTaskStateValue row() {
-            return applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
+            return applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                          .unwrap();
         }
 
         void claimByAnotherLeader() {
             var claimKey = ScheduledTaskClaimKey.scheduledTaskClaimKey(TASK);
 
             store.write(new KVCommand.Put<>(claimKey,
-                                            ScheduledTaskClaimValue.claimed(store.read(claimKey), OTHER, 2, "other-claim", 1L)))
+                                            ScheduledTaskClaimValue.claimed(store.read(claimKey),
+                                                                            OTHER,
+                                                                            2,
+                                                                            "other-claim",
+                                                                            1L)))
                  .await()
                  .unwrap();
         }
@@ -519,9 +545,8 @@ class ScheduledStateWriteOrderTest {
         void releaseClaim() {
             var claimKey = ScheduledTaskClaimKey.scheduledTaskClaimKey(TASK);
 
-            store.write(new KVCommand.Put<>(claimKey, store.read(claimKey).unwrap().released()))
-                 .await()
-                 .unwrap();
+            store.write(new KVCommand.Put<>(claimKey,
+                                            store.read(claimKey).unwrap().released())).await().unwrap();
         }
 
         void commit(ScheduledTaskStateKey key, ScheduledTaskStateValue row) {
@@ -574,7 +599,9 @@ class ScheduledStateWriteOrderTest {
         }
 
         private Promise<List<Object>> writeClaim(List<KVCommand<AetherKey>> commands, boolean taking) {
-            if (taking ? losingClaims : losingReleases) {
+            if (taking
+                ? losingClaims
+                : losingReleases) {
                 return WRITE_LOST.promise();
             }
 
@@ -609,11 +636,11 @@ class ScheduledStateWriteOrderTest {
             }
 
             process(List.of(command));
-
             if (holdingAnswers) {
                 var pending = Promise.<Unit> promise();
 
-                held.add(HeldWrite.heldWrite(() -> pending.succeed(Unit.unit()), () -> pending.fail(WRITE_LOST)));
+                held.add(HeldWrite.heldWrite(() -> pending.succeed(Unit.unit()),
+                                             () -> pending.fail(WRITE_LOST)));
 
                 return pending;
             }
@@ -629,7 +656,9 @@ class ScheduledStateWriteOrderTest {
         private List<Object> process(List<KVCommand<AetherKey>> commands) {
             synchronized (applier) {
                 return applier.process(new Batch<>(Batch.Id.randomId(),
-                                                   commands.stream().map(_ -> CorrelationId.randomCorrelationId()).toList(),
+                                                   commands.stream()
+                                                           .map(_ -> CorrelationId.randomCorrelationId())
+                                                           .toList(),
                                                    System.nanoTime(),
                                                    commands));
             }

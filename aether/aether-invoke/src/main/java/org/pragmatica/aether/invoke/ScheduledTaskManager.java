@@ -954,12 +954,12 @@ public interface ScheduledTaskManager {
 
             invocation.onResult(result -> ticket.release()
                                                 .map(landed -> recordWhenLanded(ctx,
-                                                                                      task,
-                                                                                      result,
-                                                                                      landed,
-                                                                                      ticket.claims(),
-                                                                                      nextFireAtSupplier,
-                                                                                      firedAt))
+                                                                                task,
+                                                                                result,
+                                                                                landed,
+                                                                                ticket.claims(),
+                                                                                nextFireAtSupplier,
+                                                                                firedAt))
                                                 .onResultRun(() -> settled.resolve(result)));
 
             return settled;
@@ -1133,7 +1133,9 @@ public interface ScheduledTaskManager {
                                                  ScheduledTaskStateKey key,
                                                  ScheduledTaskStateValue fired,
                                                  BinaryOperator<ScheduledTaskStateValue> resolution) {
-            return ctx.claimStore.resolveLate(key, fired, base -> resolution.apply(base, fired))
+            return ctx.claimStore.resolveLate(key,
+                                              fired,
+                                              base -> resolution.apply(base, fired))
                                  .onSuccess(applied -> applied.onPresent(row -> logLateRecorded(task, row)))
                                  .mapToUnit();
         }
