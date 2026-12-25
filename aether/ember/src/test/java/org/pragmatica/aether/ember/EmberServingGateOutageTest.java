@@ -4,10 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
@@ -63,9 +59,6 @@ class EmberServingGateOutageTest {
     private static final Duration SHORT_OUTAGE_DEADLINE = Duration.ofSeconds(12);
     private static final Duration SERVING_WINDOW = Duration.ofSeconds(45);
 
-    /// Keeps the samples of every repeated run in one workspace: a sealed log holds only its last part.
-    private static final Path HISTORY = Path.of("target", "all-core-outage-history.txt");
-
     private final GateLog gateLog = new GateLog();
     private Option<EmberCluster> cluster = none();
 
@@ -77,7 +70,7 @@ class EmberServingGateOutageTest {
 
     @Test
     @Timeout(900)
-    void everyCoreCutOff_beyondTheBackstop_departsNobody_andEveryGateReopens() throws IOException {
+    void everyCoreCutOff_beyondTheBackstop_departsNobody_andEveryGateReopens() {
         var running = formedCluster("sgout");
         var cores = List.copyOf(running.allNodes());
 
@@ -98,8 +91,7 @@ class EmberServingGateOutageTest {
         var healed = System.nanoTime();
 
         cores.forEach(core -> core.blackhole(false));
-        var timeline = ClearingTimeline.clearingTimeline(cores, healed);
-        var clearing = PollUntil.pollUntil(() -> timeline.sampled(departed(cores)),
+        var clearing = PollUntil.pollUntil(() -> departed(cores),
                                            gone -> !gone.isEmpty() || cores.stream()
                                                                            .allMatch(core -> core.membershipFsm()
                                                                                                  .deadMembers()
@@ -107,8 +99,6 @@ class EmberServingGateOutageTest {
                                            HEAL_WINDOW,
                                            POLL_INTERVAL);
         var clearingMs = elapsedMs(healed);
-
-        timeline.sample();
         var window = PollUntil.pollUntil(() -> departed(cores),
                                          gone -> !gone.isEmpty(),
                                          HEAL_WINDOW.minusMillis(Math.min(clearingMs, HEAL_WINDOW.toMillis() - 1)),
@@ -121,13 +111,10 @@ class EmberServingGateOutageTest {
                           + " ms, reopened " + cores.stream()
                                                     .map(core -> core.self() + "=" + gateLog.reopenedAt(core.self()))
                                                     .toList());
-        Files.writeString(HISTORY, "SAMPLE " + clearingMs + " ms: " + timeline.voters() + "\n" + timeline.history() + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        System.out.println("all-core outage history: " + Files.readString(HISTORY));
         assertThat(clearing.finalValue()).as("cores with a DEPARTED record while the verdicts cleared").isEmpty();
         assertThat(window.finalValue()).as("cores with a DEPARTED record within three holds of the heal").isEmpty();
         assertThat(clearing.met()).as("every Dead verdict clears after the heal").isTrue();
-        assertThat(clearingMs).as("clearing time against the suspicion hold; voters (ms after the heal): %s", timeline.voters())
-                  .isLessThan(HOLD.toMillis());
+        assertThat(clearingMs).as("clearing time against the suspicion hold").isLessThan(HOLD.toMillis());
         assertThat(cores).as("every core serves again").allSatisfy(core -> assertServesAgain(running, core));
     }
 
