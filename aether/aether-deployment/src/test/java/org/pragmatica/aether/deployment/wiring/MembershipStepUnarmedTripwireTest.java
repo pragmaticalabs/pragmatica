@@ -35,6 +35,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.testlogging.SourceText;
 import org.pragmatica.testlogging.SourceWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -568,12 +569,7 @@ class MembershipStepUnarmedTripwireTest {
     /// The source without its comment lines, so a javadoc mention is not a caller.
     private static String code(Path path) {
         try {
-            return Files.readAllLines(path)
-                        .stream()
-                        .filter(line -> !line.stripLeading()
-                                             .startsWith("//"))
-                        .reduce("",
-                                (all, line) -> all + line + "\n");
+            return SourceText.withoutCommentLines(path);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

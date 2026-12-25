@@ -164,7 +164,8 @@ class Fsm2RoutesTest {
             var raw = (KVStore) store;
 
             if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
-                || key instanceof AetherKey.AdmissionEpochKey) {
+                || key instanceof AetherKey.AdmissionEpochKey || !key.valueType().isInstance(value)) {
+                // The family tests send one harmless value under any key; the applier refuses a value of another type (#4546).
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }

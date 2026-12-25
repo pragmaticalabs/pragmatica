@@ -6,6 +6,9 @@ package org.pragmatica.aether.invoke;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.junit.jupiter.api.AfterEach;
+import org.pragmatica.testing.ControlledTime;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
@@ -22,6 +25,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #1930 (owner rule: an operator-facing condition emits an event on its transition, and a recovery event): a fire that is
@@ -29,6 +33,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// however many ticks it skips (a per-tick line is a flood, and a 1 s task would write six hundred of them), and told again
 /// when that fire resolves. A fire nobody was told about is not reported as resolved.
 class ScheduledFireObserverTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private record Held(long fireStartedAt, long inFlightMs) {}
 
     private record Released(long fireStartedAt, long inFlightMs, String outcome) {}
@@ -75,24 +82,26 @@ class ScheduledFireObserverTest {
         manager.onQuorumStateChange(ClusterStateNotification.active());
     }
 
-    private static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + 8_000L;
+    private void awaitTrue(java.util.function.BooleanSupplier condition) {
+        time.until(condition, timeSpan(8).seconds());
+    }
 
-        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+    /// The scheduler is stopped before the clock is released, also when a test fails.
+    @AfterEach
+    void tearDown() {
+        Option.option(manager).onPresent(ScheduledTaskManager::stop);
     }
 
     /// One fire runs across several ticks: ONE held event, however many ticks it skipped; its resolution is reported once.
     @Test
-    void oneEventPerInFlightFire_notPerTick_andARecoveryWhenItResolves() throws Exception {
+    void oneEventPerInFlightFire_notPerTick_andARecoveryWhenItResolves() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
         start();
         awaitTrue(() -> invocations.size() >= 1);
         // at least three more ticks arrive while the fire is still running
-        Thread.sleep(3_300);
+        time.never(() -> invocations.size() > 1 || held.size() > 1 || !released.isEmpty(), timeSpan(3_300).millis());
 
         assertThat(invocations).as("premise: only the one fire ran, every later tick was skipped").hasSize(1);
         assertThat(held).as("ONE held event for the fire, not one per skipped tick").hasSize(1);
@@ -110,7 +119,7 @@ class ScheduledFireObserverTest {
 
     /// A failed fire and an unknown one are reported as such.
     @Test
-    void recoveryNamesHowTheFireEnded_failed() throws Exception {
+    void recoveryNamesHowTheFireEnded_failed() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
@@ -124,7 +133,7 @@ class ScheduledFireObserverTest {
     }
 
     @Test
-    void recoveryNamesHowTheFireEnded_unknownAtTheBound() throws Exception {
+    void recoveryNamesHowTheFireEnded_unknownAtTheBound() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
@@ -139,7 +148,7 @@ class ScheduledFireObserverTest {
 
     /// A fire that finishes before the next tick holds nothing, so there is nothing to announce and nothing to recover from.
     @Test
-    void noEventsForAFireThatResolvesBeforeTheNextTick() throws Exception {
+    void noEventsForAFireThatResolvesBeforeTheNextTick() {
         start();
         awaitTrue(() -> invocations.size() >= 3);
         manager.stop();
@@ -151,7 +160,7 @@ class ScheduledFireObserverTest {
 
     /// The next in-flight fire after a recovery is announced again: the rule is per fire.
     @Test
-    void aSecondInFlightFire_isAnnouncedAgain() throws Exception {
+    void aSecondInFlightFire_isAnnouncedAgain() {
         var first = Promise.<Unit> promise();
 
         stub.heldCompletion.set(first);
@@ -170,7 +179,7 @@ class ScheduledFireObserverTest {
 
     /// The manual trigger holds the same claim: a tick skipped for it is announced too, and its release reads `completed`.
     @Test
-    void aManualTriggerHoldingTheClaim_isAnnouncedAndReleasedAsCompleted() throws Exception {
+    void aManualTriggerHoldingTheClaim_isAnnouncedAndReleasedAsCompleted() {
         start();
         var key = ScheduledTaskKey.scheduledTaskKey("cache", artifact, method);
 
@@ -205,7 +214,7 @@ class ScheduledFireObserverTest {
     /// it announced as held is still running: that hold is released once, as `leadership-lost`, and the fire's own later
     /// completion adds nothing (its record is gone).
     @Test
-    void leadershipLost_whileAHeldFireIsRunning_releasesItOnce_asLeadershipLost() throws Exception {
+    void leadershipLost_whileAHeldFireIsRunning_releasesItOnce_asLeadershipLost() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
@@ -220,7 +229,7 @@ class ScheduledFireObserverTest {
         assertThat(released.getFirst().fireStartedAt()).isEqualTo(held.getFirst().fireStartedAt());
 
         running.succeed(Unit.unit());
-        Thread.sleep(300);
+        time.never(() -> released.size() > 1, timeSpan(300).millis());
         manager.stop();
 
         assertThat(released).as("the fire's own completion does not release it a second time").hasSize(1);
@@ -228,7 +237,7 @@ class ScheduledFireObserverTest {
 
     /// No release for a fire that was never announced as held: the leader loses leadership before any tick was skipped.
     @Test
-    void leadershipLost_beforeAnyTickWasSkipped_releasesNothing() throws Exception {
+    void leadershipLost_beforeAnyTickWasSkipped_releasesNothing() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
@@ -238,7 +247,7 @@ class ScheduledFireObserverTest {
         leaders.setLeader(false);
         manager.onLeaderChange(org.pragmatica.consensus.leader.LeaderNotification.leaderChange(Option.none(), false));
         running.succeed(Unit.unit());
-        Thread.sleep(300);
+        time.never(() -> !released.isEmpty(), timeSpan(300).millis());
         manager.stop();
 
         assertThat(held).as("premise: no tick had been skipped").isEmpty();
@@ -247,7 +256,7 @@ class ScheduledFireObserverTest {
 
     /// A scheduler that stops releases its announced holds too.
     @Test
-    void schedulerStopped_whileAHeldFireIsRunning_releasesItAsLeadershipLost() throws Exception {
+    void schedulerStopped_whileAHeldFireIsRunning_releasesItAsLeadershipLost() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
@@ -261,7 +270,7 @@ class ScheduledFireObserverTest {
     /// ALL-mode fires are not the leader's: losing leadership leaves them alone, but a scheduler that STOPS releases every
     /// announced hold, whatever the mode.
     @Test
-    void allModeHeldFire_isLeftAloneByLeadershipLoss_butReleasedWhenTheSchedulerStops() throws Exception {
+    void allModeHeldFire_isLeftAloneByLeadershipLoss_butReleasedWhenTheSchedulerStops() {
         var running = Promise.<Unit> promise();
 
         stub.heldCompletion.set(running);
@@ -279,7 +288,7 @@ class ScheduledFireObserverTest {
     /// Losing leadership releases the LEADER's holds only: with an ALL-mode and a SINGLE-mode fire both held, only the
     /// SINGLE-mode one is released.
     @Test
-    void leadershipLost_releasesOnlyTheSingleModeHold_notTheAllModeOne() throws Exception {
+    void leadershipLost_releasesOnlyTheSingleModeHold_notTheAllModeOne() {
         var running = Promise.<Unit> promise();
         var refresh = MethodName.methodName("refresh").unwrap();
 
