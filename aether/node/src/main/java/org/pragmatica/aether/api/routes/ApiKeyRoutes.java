@@ -124,21 +124,44 @@ public final class ApiKeyRoutes implements RouteSource {
                    ? ApiKeyValue.DEFAULT_ROLE
                    : request.authorizationRole().toUpperCase(Locale.ROOT);
         var keyValue = ApiKeyValue.apiKeyValue(request.keyId(), request.keyHash(), request.gracePeriodMs(), role);
-        var keyCommand = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(ApiKeyKey.apiKeyKey(request.keyId()),
-                                                                                  keyValue);
-        var auditValue = ApiKeyAuditValue.apiKeyAuditValue(request.keyId(),
-                                                           request.auditAction(),
-                                                           request.operatorHint());
-        var auditId = request.keyId() + "-" + System.currentTimeMillis();
-        var auditCommand = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId),
-                                                                                    auditValue);
+        var write = keyWrite(ApiKeyKey.apiKeyKey(request.keyId()),
+                             keyValue,
+                             request.keyId() + "-" + System.currentTimeMillis(),
+                             ApiKeyAuditValue.apiKeyAuditValue(request.keyId(),
+                                                               request.auditAction(),
+                                                               request.operatorHint()));
 
         log.info("Creating API key entry: keyId={}, status=ACTIVE", request.keyId());
 
-        return nodeSupplier.get()
-                           .<Object> apply(List.of(keyCommand, auditCommand))
-                           .map(_ -> (Object) new CreateKeyResponse(request.keyId(),
-                                                                    "ACTIVE"));
+        return isAccepted(nodeSupplier.get(), write).flatMap(accepted -> createAnswer(accepted, request.keyId()));
+    }
+
+    private static Promise<Object> createAnswer(boolean accepted, String keyId) {
+        return accepted
+               ? Promise.success(new CreateKeyResponse(keyId, "ACTIVE"))
+               : new KeyAlreadyExistsError(keyId).promise();
+    }
+
+    /// The record and its audit entry, stored together or not at all: the store refuses a record that would give a key
+    /// back ([ApiKeyValue#admitsFrom]), and a refused write leaves no audit entry behind.
+    private static KVCommand.FencedWrite<AetherKey, AetherValue> keyWrite(ApiKeyKey key,
+                                                                          ApiKeyValue value,
+                                                                          String auditId,
+                                                                          ApiKeyAuditValue audit) {
+        return KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(key, value),
+                                                         new KVCommand.Put<AetherKey, AetherValue>(ApiKeyAuditKey.apiKeyAuditKey(auditId),
+                                                                                                   audit)));
+    }
+
+    /// Whether the store took the write, read from the result that carries the write's own id.
+    private static Promise<Boolean> isAccepted(ManageableNode node,
+                                               KVCommand.FencedWrite<AetherKey, AetherValue> write) {
+        return node.<Object> apply(List.of(write))
+                   .map(results -> results.stream()
+                                          .filter(KVCommand.TransactionResult.class::isInstance)
+                                          .map(KVCommand.TransactionResult.class::cast)
+                                          .anyMatch(result -> result.transactionId()
+                                                                    .equals(write.transactionId()) && result.accepted()));
     }
 
     /// Every credential this node ACCEPTS, from both of its two sources, each record naming which.
@@ -228,19 +251,32 @@ public final class ApiKeyRoutes implements RouteSource {
         var gracePeriod = request.immediate()
                           ? 0
                           : request.gracePeriodMs();
-        var revoked = value.withRevoked(gracePeriod);
-        var keyCommand = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(key, revoked);
-        var auditValue = ApiKeyAuditValue.apiKeyAuditValue(keyId,
-                                                           ApiKeyAuditValue.ACTION_REVOKED,
-                                                           request.operatorHint());
-        var auditId = keyId + "-" + System.currentTimeMillis();
-        var auditCommand = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId),
-                                                                                    auditValue);
+        var write = keyWrite(key,
+                             value.withRevoked(gracePeriod),
+                             keyId + "-" + System.currentTimeMillis(),
+                             ApiKeyAuditValue.apiKeyAuditValue(keyId,
+                                                               ApiKeyAuditValue.ACTION_REVOKED,
+                                                               request.operatorHint()));
 
         log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}", keyId, request.immediate(), gracePeriod);
 
-        return node.<Object> apply(List.of(keyCommand, auditCommand))
-                   .map(_ -> (Object) new RevokeKeyResponse(keyId, "REVOKED", gracePeriod));
+        return isAccepted(node, write).flatMap(accepted -> accepted
+                                                           ? Promise.success(new RevokeKeyResponse(keyId,
+                                                                                                   "REVOKED",
+                                                                                                   gracePeriod))
+                                                           : heldState(node, key, keyId));
+    }
+
+    /// The answer to a revocation the store refused: another write ended the key at least as early, so read what holds
+    /// and report that. A key that still reads as active was not ended, and is not reported as such.
+    private static Promise<Object> heldState(ManageableNode node, ApiKeyKey key, String keyId) {
+        return node.kvStore()
+                   .getTyped(key, ApiKeyValue.class)
+                   .filter(held -> !held.isActive())
+                   .map(held -> Promise.<Object> success(new RevokeKeyResponse(keyId,
+                                                                               held.status(),
+                                                                               held.gracePeriodMs())))
+                   .or(() -> new RevocationRefusedError(keyId).promise());
     }
 
     private Promise<List<AuditEntry>> handleListAudit() {
@@ -284,16 +320,12 @@ public final class ApiKeyRoutes implements RouteSource {
                                  return;
                              }
 
-                             var expired = v.withExpired();
-
-                             commands.add((KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(key, expired));
-                             var auditId = v.keyId() + "-expired-" + now;
-                             var auditValue = ApiKeyAuditValue.apiKeyAuditValue(v.keyId(),
-                                                                                ApiKeyAuditValue.ACTION_EXPIRED,
-                                                                                "expiration-sweep");
-
-                             commands.add((KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId),
-                                                                                                   auditValue));
+                             commands.add(keyWrite(key,
+                                                   v.withExpired(),
+                                                   v.keyId() + "-expired-" + now,
+                                                   ApiKeyAuditValue.apiKeyAuditValue(v.keyId(),
+                                                                                     ApiKeyAuditValue.ACTION_EXPIRED,
+                                                                                     "expiration-sweep")));
                              log.info("API key expired: keyId={}",
                                       v.keyId());
                          });
@@ -357,6 +389,30 @@ public final class ApiKeyRoutes implements RouteSource {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.NOT_FOUND;
+        }
+    }
+
+    record KeyAlreadyExistsError(String keyId) implements Cause, HttpStatusAware {
+        @Override
+        public String message() {
+            return "API key id already exists: " + keyId;
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    record RevocationRefusedError(String keyId) implements Cause, HttpStatusAware {
+        @Override
+        public String message() {
+            return "API key '" + keyId + "' was changed by another request and was not revoked; read it and retry";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
         }
     }
 

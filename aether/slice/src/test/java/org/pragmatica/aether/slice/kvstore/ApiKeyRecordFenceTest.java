@@ -3,19 +3,19 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
+import java.util.List;
+
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import java.util.List;
-
 import io.netty.buffer.ByteBuf;
-
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,6 +29,7 @@ class ApiKeyRecordFenceTest {
     private static final long NEVER = -1L;
 
     private final long now = System.currentTimeMillis();
+
     private final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(),
                                                                         stubSerializer(),
                                                                         stubDeserializer());
@@ -52,8 +53,7 @@ class ApiKeyRecordFenceTest {
     void put_otherCredentialOverActive_isRefused() {
         assertRefused(active(NEVER), record("other-hash", now, NEVER, "ACTIVE", NEVER, 0L));
         assertRefused(active(NEVER), record("hash", now + 1, NEVER, "ACTIVE", NEVER, 0L));
-        assertRefused(active(NEVER),
-                      ApiKeyValue.apiKeyValue("ops", "hash", now, NEVER, "ACTIVE", NEVER, 0L, "ADMIN"));
+        assertRefused(active(NEVER), ApiKeyValue.apiKeyValue("ops", "hash", now, NEVER, "ACTIVE", NEVER, 0L, "ADMIN"));
     }
 
     @Test
@@ -95,8 +95,8 @@ class ApiKeyRecordFenceTest {
     @Test
     void put_revokedRecordIntoAbsentKey_isStored() {
         put(graced());
-
         assertThat(committed()).isEqualTo(graced());
+        assertThat(graced().restoreRefusal().isPresent()).isFalse();
     }
 
     private ApiKeyValue record(String hash, long createdAt, long expiresAt, String status, long revokedAt, long grace) {
@@ -122,14 +122,12 @@ class ApiKeyRecordFenceTest {
     private void assertRefused(ApiKeyValue committed, ApiKeyValue incoming) {
         seed(committed);
         put(incoming);
-
         assertThat(committed()).isEqualTo(committed);
     }
 
     private void assertStored(ApiKeyValue committed, ApiKeyValue incoming) {
         seed(committed);
         put(incoming);
-
         assertThat(committed()).isEqualTo(incoming);
     }
 
@@ -149,7 +147,8 @@ class ApiKeyRecordFenceTest {
     }
 
     private AetherValue committed() {
-        return store.get(KEY).unwrap();
+        return store.get(KEY)
+                    .unwrap();
     }
 
     private static Serializer stubSerializer() {
@@ -161,6 +160,7 @@ class ApiKeyRecordFenceTest {
 
     private static Deserializer stubDeserializer() {
         return new Deserializer() {
+            @NullReturn
             @Override
             public <T> T read(ByteBuf byteBuf) {
                 return null;

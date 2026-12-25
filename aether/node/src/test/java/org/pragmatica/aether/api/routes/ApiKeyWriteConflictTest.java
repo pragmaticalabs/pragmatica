@@ -4,6 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyAuditKey;
@@ -17,16 +21,12 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-
 import io.netty.buffer.ByteBuf;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,7 +51,6 @@ class ApiKeyWriteConflictTest {
     @BeforeEach
     void setUp() {
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
-
         var node = mock(ManageableNode.class);
 
         when(node.kvStore()).thenReturn(kvStore);
@@ -71,7 +70,6 @@ class ApiKeyWriteConflictTest {
 
         store(revoked);
         assertConflict(routes.handleCreateKey(createRequest("new-hash")));
-
         assertThat(committed()).isEqualTo(revoked);
         assertThat(audits()).isEmpty();
     }
@@ -82,7 +80,6 @@ class ApiKeyWriteConflictTest {
 
         store(existing);
         assertConflict(routes.handleCreateKey(createRequest("new-hash")));
-
         assertThat(committed()).isEqualTo(existing);
         assertThat(audits()).isEmpty();
     }
@@ -92,7 +89,6 @@ class ApiKeyWriteConflictTest {
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("creating a new key failed: " + cause.message()));
-
         assertThat(committed().keyHash()).isEqualTo("new-hash");
         assertThat(audits()).containsExactly("CREATED");
     }
@@ -101,13 +97,13 @@ class ApiKeyWriteConflictTest {
     void revoke_withGraceLosingToImmediate_answersWhatHolds() {
         store(active(-1));
         var immediate = active(-1).withRevoked(0);
-        competing.add(() -> store(immediate));
 
-        routes.handleRevokeKey(KEY_ID, new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+        competing.add(() -> store(immediate));
+        routes.handleRevokeKey(KEY_ID,
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()))
               .onSuccess(response -> assertThat(response.toString()).contains("status=REVOKED", "gracePeriodMs=0"));
-
         assertThat(committed()).isEqualTo(immediate);
         assertThat(audits()).isEmpty();
     }
@@ -118,12 +114,11 @@ class ApiKeyWriteConflictTest {
 
         store(key);
         competing.add(() -> store(key.withExpired()));
-
-        routes.handleRevokeKey(KEY_ID, new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+        routes.handleRevokeKey(KEY_ID,
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()))
               .onSuccess(response -> assertThat(response.toString()).contains("status=EXPIRED"));
-
         assertThat(committed()).isEqualTo(key.withExpired());
         assertThat(audits()).isEmpty();
     }
@@ -131,11 +126,10 @@ class ApiKeyWriteConflictTest {
     @Test
     void revoke_ofAnActiveKey_storesTheRevocationAndItsAudit() {
         store(active(-1));
-
-        routes.handleRevokeKey(KEY_ID, new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test"))
+        routes.handleRevokeKey(KEY_ID,
+                               new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test"))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()));
-
         assertThat(committed().status()).isEqualTo("REVOKED");
         assertThat(audits()).containsExactly("REVOKED");
     }
@@ -148,7 +142,6 @@ class ApiKeyWriteConflictTest {
         store(lapsed);
         competing.add(() -> store(revoked));
         routes.sweepExpiredKeys();
-
         assertThat(committed()).isEqualTo(revoked);
         assertThat(audits()).isEmpty();
     }
@@ -181,13 +174,16 @@ class ApiKeyWriteConflictTest {
     }
 
     private ApiKeyValue committed() {
-        return (ApiKeyValue) kvStore.get(ApiKeyKey.apiKeyKey(KEY_ID)).unwrap();
+        return (ApiKeyValue) kvStore.get(ApiKeyKey.apiKeyKey(KEY_ID))
+                                    .unwrap();
     }
 
     private List<String> audits() {
         var actions = new ArrayList<String>();
 
-        kvStore.forEach(ApiKeyAuditKey.class, ApiKeyAuditValue.class, (_, value) -> actions.add(value.action()));
+        kvStore.forEach(ApiKeyAuditKey.class,
+                        ApiKeyAuditValue.class,
+                        (_, value) -> actions.add(value.action()));
 
         return actions;
     }
@@ -201,6 +197,7 @@ class ApiKeyWriteConflictTest {
 
     private static Deserializer stubDeserializer() {
         return new Deserializer() {
+            @NullReturn
             @Override
             public <T> T read(ByteBuf byteBuf) {
                 return null;
