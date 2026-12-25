@@ -49,7 +49,6 @@ class NodeFsmTimingsTest {
                                                 timeSpan(91).seconds(),
                                                 timeSpan(3).seconds(),
                                                 timeSpan(33).seconds(),
-                                                60,
                                                 timeSpan(15).minutes(),
                                                 timeSpan(2).hours());
 
@@ -65,7 +64,7 @@ class NodeFsmTimingsTest {
         assertThat(timings.activatingCheckMs()).as("N7: no key, SliceState.ACTIVATING").isEqualTo(90_000L);
         assertThat(timings.tombstoneGraceMs()).as("R-1.6.3: no key").isEqualTo(120_000L);
         assertThat(timings.writeAttempts()).as("R-3.4.4: no key").isEqualTo(3);
-        assertThat(timings.failedCycles()).as("P3-Q24: max_lifecycle_retries is not mapped").isEqualTo(6);
+        assertThat(timings.failedCycles()).as("P3-Q24: no key, 6 cycles").isEqualTo(6);
     }
 
     /// Red when: a write attempt does not outlast the submitting path's own timeout by the margin (P3-Q27, G-6), on a

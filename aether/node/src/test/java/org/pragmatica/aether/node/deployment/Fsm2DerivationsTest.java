@@ -139,7 +139,6 @@ class Fsm2DerivationsTest {
                                                                                            defaults.activationChain(),
                                                                                            defaults.transitionRetryDelay(),
                                                                                            TimeSpan.timeSpan(45).seconds(),
-                                                                                           defaults.maxLifecycleRetries(),
                                                                                            TimeSpan.timeSpan(5).minutes(),
                                                                                            TimeSpan.timeSpan(30).minutes());
         var timing = Fsm2System.timing(configured);

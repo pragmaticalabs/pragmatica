@@ -82,7 +82,6 @@ class ClusterTimeoutsAbsenceOrderingTest {
         return new ClusterTimeouts(defaults.hello(),
                                    defaults.reconciliationInterval(),
                                    defaults.pingInterval(),
-                                   defaults.channelProtection(),
                                    defaults.coreAbsence(),
                                    defaults.communityAbsence(),
                                    cap);
@@ -188,7 +187,6 @@ class ClusterTimeoutsAbsenceOrderingTest {
         return new ClusterTimeouts(defaults.hello(),
                                    defaults.reconciliationInterval(),
                                    pingInterval,
-                                   defaults.channelProtection(),
                                    coreAbsence,
                                    communityAbsence,
                                    defaults.offlineBufferCap());

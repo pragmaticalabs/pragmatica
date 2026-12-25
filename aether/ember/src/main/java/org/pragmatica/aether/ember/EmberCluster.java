@@ -2204,7 +2204,6 @@ public final class EmberCluster {
                                   new TimeoutsConfig.ClusterTimeouts(cluster.hello(),
                                                                      cluster.reconciliationInterval(),
                                                                      ping.or(cluster.pingInterval()),
-                                                                     cluster.channelProtection(),
                                                                      coreWindow,
                                                                      communityWindow,
                                                                      cluster.offlineBufferCap()),
@@ -2225,7 +2224,6 @@ public final class EmberCluster {
                                                                d.activationChain(),
                                                                d.transitionRetryDelay(),
                                                                interval.or(d.reconciliationInterval()),
-                                                               d.maxLifecycleRetries(),
                                                                d.applyDeadline(),
                                                                d.applySchemaPauseMax());
 

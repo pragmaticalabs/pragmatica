@@ -111,7 +111,6 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                      TimeSpan activationChain,
                                      TimeSpan transitionRetryDelay,
                                      TimeSpan reconciliationInterval,
-                                     int maxLifecycleRetries,
                                      TimeSpan applyDeadline,
                                      TimeSpan applySchemaPauseMax) {
         public static DeploymentTimeouts deploymentTimeouts() {
@@ -122,7 +121,6 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                           timeSpan(90).seconds(),
                                           timeSpan(2).seconds(),
                                           timeSpan(30).seconds(),
-                                          60,
                                           timeSpan(15).minutes(),
                                           timeSpan(2).hours());
         }
@@ -157,7 +155,6 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     public record ClusterTimeouts(TimeSpan hello,
                                   TimeSpan reconciliationInterval,
                                   TimeSpan pingInterval,
-                                  TimeSpan channelProtection,
                                   TimeSpan coreAbsence,
                                   TimeSpan communityAbsence,
                                   TimeSpan offlineBufferCap) {
@@ -171,7 +168,6 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
             return new ClusterTimeouts(timeSpan(5).seconds(),
                                        timeSpan(5).seconds(),
                                        timeSpan(1).seconds(),
-                                       timeSpan(15).seconds(),
                                        timeSpan(10).seconds(),
                                        timeSpan(20).seconds(),
                                        timeSpan(30).seconds());

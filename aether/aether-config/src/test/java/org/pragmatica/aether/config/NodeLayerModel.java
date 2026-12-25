@@ -162,8 +162,7 @@ final class NodeLayerModel {
         timeouts.forwarding|max_retries|LIVE|INT|
         timeouts.deployment|{loading,activating,deactivating,unloading,activation_chain,transition_retry_delay}|LIVE|TIME_SPAN|
         timeouts.deployment|{reconciliation_interval,apply_deadline,apply_schema_pause_max}|LIVE|TIME_SPAN|
-        timeouts.deployment|max_lifecycle_retries|LIVE|INT|
-        timeouts.cluster|{hello,reconciliation_interval,ping_interval,channel_protection}|LIVE|TIME_SPAN|
+        timeouts.cluster|{hello,reconciliation_interval,ping_interval}|LIVE|TIME_SPAN|
         timeouts.cluster|{core_absence,community_absence,offline_buffer_cap}|LIVE|TIME_SPAN|
         timeouts.election|{base_delay,per_rank_delay,retry_delay}|LIVE|TIME_SPAN|
         timeouts.swim|{period,probe_timeout,suspect_timeout}|LIVE|TIME_SPAN|
@@ -203,6 +202,9 @@ final class NodeLayerModel {
         worker.swim||REMOVED|NONE|worker membership uses the cluster SWIM settings
         # The 24 [timeouts.*] keys that ConfigLoader parses and no main code reads (re-verified S1a4).
         timeouts.invocation|retry_base_delay|REMOVED|NONE|no node component reads it
+        # #4685: no reader; the notes say what applies instead (NodeFsmTimings.FAILED_CYCLES, QuicClusterNetwork.disconnect).
+        timeouts.deployment|max_lifecycle_retries|REMOVED|NONE|the node records a failed slice in at most 6 write cycles, spaced by [timeouts.deployment] transition_retry_delay
+        timeouts.cluster|channel_protection|REMOVED|NONE|the protection window of a new connection is three times the hello timeout ([timeouts.cluster] hello)
         timeouts.rolling_update|{kv_operation,terminal_retention,cleanup_grace_period}|REMOVED|NONE|no node component reads it
         timeouts.consensus|{sync_retry_interval,cleanup_interval,proposal_timeout,phase_stall_check,git_persistence}|REMOVED|NONE|no node component reads it
         timeouts.observability|{sampler_recalculation,trace_store_capacity,alert_history_size}|REMOVED|NONE|no node component reads it
