@@ -254,8 +254,8 @@ public sealed interface DHTError extends Cause {
         }
     }
 
-    /// One replica's refusal of one read slot: it is leaving and answers no more reads (#4457), or it holds no value and is still
-    /// catching up, so its "absent" is not counted (#1777 track 2). The read as a whole fails [NotCaughtUp] if quorum becomes
+    /// One replica's refusal of one read slot: it is leaving and answers no more reads, or could not read its store (#4457), or it is
+    /// still catching up, so its answer is not counted (#1777 track 2). The read as a whole fails [NotCaughtUp] if quorum becomes
     /// unreachable because of it.
     static DHTError replicaCatchingUp(NodeId replica) {
         return new ReplicaCatchingUp(replica);
@@ -264,7 +264,8 @@ public sealed interface DHTError extends Cause {
     record ReplicaCatchingUp(NodeId replica) implements DHTError, Cause.Transient {
         @Override
         public String message() {
-            return "Replica " + replica.id() + " refused the read: it is leaving, or still catching up";
+            return "Replica " + replica.id()
+                 + " refused the read: it is leaving, could not read its store, or is still catching up";
         }
     }
 

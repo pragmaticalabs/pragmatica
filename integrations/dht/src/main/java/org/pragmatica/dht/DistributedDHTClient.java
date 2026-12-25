@@ -957,15 +957,16 @@ public final class DistributedDHTClient implements DHTClient {
 
     /// Count a get or exists answer: only an authoritative replica votes, with an entry or without one. A replica catching up
     /// may hold an entry older than the last acknowledged write, so its slot is refused; the entry — a value or a tombstone —
-    /// is still compared with the others and can be the newest (#1777 tracks 2 and 3, #4457).
+    /// is still compared with the others and can be the newest (#1777 tracks 2 and 3, #4457). A replica that cannot say what it holds
+    /// refuses the slot and leaves nothing to compare, which is how a probe tells the two apart ([#uncountedProbe]).
     private static void recordGet(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                                   Option<DHTMessage.KeyValue> entry,
                                   DHTMessage.Readiness readiness,
                                   NodeId sender) {
-        if (readiness.authoritative()) {
-            collector.onSuccess(entry, sender.id());
-        } else {
-            collector.onUncounted(entry, sender.id(), DHTError.replicaCatchingUp(sender));
+        switch (readiness) {
+            case SERVING -> collector.onSuccess(entry, sender.id());
+            case CATCHING_UP -> collector.onUncounted(entry, sender.id(), DHTError.replicaCatchingUp(sender));
+            case UNKNOWN -> failCollector(collector, DHTError.replicaCatchingUp(sender));
         }
     }
 
@@ -1233,7 +1234,7 @@ public final class DistributedDHTClient implements DHTClient {
         }
 
         return probe.timeout(config.get().operationTimeout())
-                    .recover(cause -> uncountedProbe(cause, collector, probesFailed));
+                    .recover(_ -> uncountedProbe(collector, probesFailed));
     }
 
     /// The newest stranded entry the bounded probes found — by owner epoch then version, so a tombstone beats an
@@ -1297,7 +1298,7 @@ public final class DistributedDHTClient implements DHTClient {
 
     /// The degrade-to-empty of a failed probe, counted where the failure is consumed so the count is settled
     /// before the probe's own promise is — a separate `onFailure` callback could run after the total is read.
-    /// FER: a probe that did not answer reads as empty and is counted as failed, so the miss report names it.
+    /// FER: a probe that did not say what its target holds reads as empty and is counted as failed, so the miss report names it.
     private static Option<DHTMessage.KeyValue> degradeAndCount(AtomicInteger probesFailed) {
         probesFailed.incrementAndGet();
 
@@ -1305,14 +1306,13 @@ public final class DistributedDHTClient implements DHTClient {
     }
 
     /// A target catching up answered: its entry, if it holds one, is the probe's find. The probe asks nodes outside the replica
-    /// set, and those answer as catching up when nothing is wrong, so such an answer is no failed probe. The answer does not say
-    /// why it was given: a target that is leaving or could not read its store is not counted as failed either.
-    private static Option<DHTMessage.KeyValue> uncountedProbe(Cause cause,
-                                                              QuorumCollector<Option<DHTMessage.KeyValue>> collector,
+    /// set, and those answer as catching up when nothing is wrong, so such an answer is no failed probe. A target that reported
+    /// nothing is one: it did not answer in time, is leaving, or could not read its store.
+    private static Option<DHTMessage.KeyValue> uncountedProbe(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                                                               AtomicInteger probesFailed) {
-        return cause instanceof DHTError.NotCaughtUp
-               ? keptEntry(collector)
-               : degradeAndCount(probesFailed);
+        return collector.kept()
+                        .fold(() -> degradeAndCount(probesFailed),
+                              entry -> entry);
     }
 
     private static Option<DHTMessage.KeyValue> keptEntry(QuorumCollector<Option<DHTMessage.KeyValue>> collector) {

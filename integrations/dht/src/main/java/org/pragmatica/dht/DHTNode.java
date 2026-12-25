@@ -932,12 +932,12 @@ public final class DHTNode {
     /// that is still catching up (#1777 track 2, #4457).
     ///
     /// The reply carries the stamp of the entry held — a value or a tombstone (#1777 track 3) — so the reader keeps
-    /// the newest answer. A store that cannot be read is no evidence that there is no entry: it answers as a replica
-    /// catching up, with no value, so the reader fails the slot (FER: the read degrades to the other replicas, never to a
+    /// the newest answer. A store that cannot be read is no evidence that there is no entry: it answers
+    /// [Readiness#UNKNOWN], with no value, so the reader fails the slot (FER: the read degrades to the other replicas, never to a
     /// false absent).
     ///
-    /// A node closed to reads ([#closeToReadsAt]) answers as a replica catching up, with no value: the reader fails the slot and never
-    /// counts it as "absent". The reader would still compare an entry with the other answers, so the refusal carries none.
+    /// A node closed to reads ([#closeToReadsAt]) answers [Readiness#UNKNOWN] too, with no value: the reader fails the slot and never
+    /// counts it as "absent".
     @Contract
     public void handleGetRequest(DHTMessage.GetRequest request, Consumer<DHTMessage.GetResponse> responseHandler) {
         var readiness = readinessFor(request.key());
@@ -950,11 +950,11 @@ public final class DHTNode {
     }
 
     private DHTMessage.GetResponse refusedGet(String requestId) {
-        return new DHTMessage.GetResponse(requestId, nodeId, Option.none(), Readiness.CATCHING_UP);
+        return new DHTMessage.GetResponse(requestId, nodeId, Option.none(), Readiness.UNKNOWN);
     }
 
     private DHTMessage.ExistsResponse refusedExists(String requestId) {
-        return new DHTMessage.ExistsResponse(requestId, nodeId, false, Readiness.CATCHING_UP);
+        return new DHTMessage.ExistsResponse(requestId, nodeId, false, Readiness.UNKNOWN);
     }
 
     /// Whether this node may answer a verified single-replica read for `partition` (A6, D4): it is authoritative for the
@@ -984,8 +984,8 @@ public final class DHTNode {
                         replicationFactor - current.effectiveWriteQuorum(ring.nodeCount()));
     }
 
-    /// Handle a verified single-replica read (A6, D4/D5). A node that is not fresh for the key's partition answers as a
-    /// replica catching up, so the reader moves on and, when no replica qualifies, falls back to the quorum read: a
+    /// Handle a verified single-replica read (A6, D4/D5). A node that is not fresh for the key's partition refuses
+    /// ([Readiness#UNKNOWN]), so the reader moves on and, when no replica qualifies, falls back to the quorum read: a
     /// replica that missed a remove therefore serves the removed block for at most one freshness window. A store that
     /// cannot be read answers the same way (FER: the read degrades to the next replica, never to a false absent).
     @Contract
