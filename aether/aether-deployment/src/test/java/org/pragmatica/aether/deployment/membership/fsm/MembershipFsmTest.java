@@ -310,6 +310,53 @@ class MembershipFsmTest {
             assertThat(removedEdges(deltas)).as("an acknowledged, silent drainer is removed exactly once").hasSize(1);
         }
 
+        /// #3374: the end of an acknowledged drain is the one death the leader does not have to wait out.
+        @Test
+        void acknowledgedDrain_thenDead_removedEdgeIsCommanded() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(true);
+        }
+
+        /// #3374: a member nobody saw acknowledge its drain may still run, so its death reads as Dead.
+        @Test
+        void unacknowledgedDrain_thenDead_removedEdgeIsNotCommanded() {
+            var manager = departureTimeoutManager(LONG_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onSwimDeparted(A, 2L);
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(false);
+        }
+
+        /// #3374: both drain flags outlive a recovery. A member that acknowledged, recovered and then died was serving again, so its
+        /// death reads as Dead: the leader has to wait it out.
+        @Test
+        void acknowledgedDrain_recoveredThenDead_removedEdgeIsNotCommanded() {
+            var manager = departureTimeoutManager(LONG_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).as("arming: the drain was refuted").containsEntry(A, "Member");
+            manager.onSwimFaulty(A, 3L);
+            manager.onLivenessGone(A);
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(false);
+        }
+
         /// Latch reset rule, new incarnation: the acknowledgement belongs to ONE drain episode. A drainee that
         /// acknowledged, then refuted the drain at a newer incarnation (DEPARTING → MEMBER ends the episode), and
         /// is drained again with no fresh acknowledgement must be withdrawn — not reaped on the old episode's latch.

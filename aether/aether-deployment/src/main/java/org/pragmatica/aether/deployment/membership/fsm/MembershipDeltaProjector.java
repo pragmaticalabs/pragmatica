@@ -321,7 +321,7 @@ public final class MembershipDeltaProjector {
     private void process(MembershipDeltaEdge edge) {
         switch (edge.kind()) {
             case JOINED -> processJoined(edge);
-            case REMOVED -> processRemoved(edge.node());
+            case REMOVED -> processRemoved(edge.node(), edge.commanded());
         }
     }
 
@@ -359,7 +359,7 @@ public final class MembershipDeltaProjector {
     /// is a member of at most one baseline (`processJoined` branches strictly on
     /// `MemberDescriptor.isCoreRole`), so the two arms below are mutually exclusive.
     @Contract
-    private void processRemoved(NodeId node) {
+    private void processRemoved(NodeId node, boolean commanded) {
         var wasWorker = announcedWorkers.remove(node);
 
         if (announced.contains(node)) {
@@ -369,7 +369,7 @@ public final class MembershipDeltaProjector {
         }
 
         if (wasWorker) {
-            emitWorkerLeave(node);
+            emitWorkerLeave(node, commanded);
         }
     }
 
@@ -403,11 +403,11 @@ public final class MembershipDeltaProjector {
     /// prune — so a dead worker's entry, and with it its `/api/v1/status` `cluster.nodes[]` row
     /// (`derivedStatus: UNKNOWN`), its place in discovery gossip and its dial-set slot, lived forever.
     @Contract
-    private void emitWorkerLeave(NodeId node) {
+    private void emitWorkerLeave(NodeId node, boolean commanded) {
         var stampedAt = hlcSupplier.get();
 
-        log.debug("Membership delta: WorkerLeft {} (stampedAt={})", node, stampedAt);
-        workerLeaveSink.accept(WorkerLeaveDecision.workerLeaveDecision(node, stampedAt));
+        log.debug("Membership delta: WorkerLeft {} (commanded={}, stampedAt={})", node, commanded, stampedAt);
+        workerLeaveSink.accept(WorkerLeaveDecision.workerLeaveDecision(node, stampedAt, commanded));
         pruneDeparted.accept(node);
     }
 
