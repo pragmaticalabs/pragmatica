@@ -40,5 +40,6 @@ jbct/jbct-derive/src/main/java/org/pragmatica/jbct/derive/parse/SheetParser.java
 jbct/jbct-derive/src/main/java/org/pragmatica/jbct/derive/parse/TomlAccess.java | 1 | sheet access over whole document
 jbct/slice-processor/src/main/java/org/pragmatica/jbct/slice/routing/RouteConfigLoader.java | 19 | slice routes config
 jbct/slice-processor/src/main/java/org/pragmatica/jbct/slice/topic/TopicDurabilityLoader.java | 1 | slice resources.toml topic sections
+terra/runtime/src/main/java/org/pragmatica/terra/RestartOnlyConfig.java | 5 | a slice's configuration view: passes the caller's section and key through
 terra/runtime/src/main/java/org/pragmatica/terra/TerraBlueprint.java | 5 | terra blueprint: walks whole document
 testing/src/main/java/org/pragmatica/testing/ControlledTime.java | 1 | java.lang.Long.getLong, a system property

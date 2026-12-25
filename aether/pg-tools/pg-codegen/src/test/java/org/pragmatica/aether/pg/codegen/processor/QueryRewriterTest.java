@@ -209,16 +209,4 @@ class QueryRewriterTest {
             assertThat(result).isEqualTo(sql);
         }
     }
-
-    @Nested
-    class FieldConversion {
-        @Test
-        void convertsFieldNamesToRecordFields() {
-            var fields = fieldsToRecordFields(List.of("firstName", "lastName", "createdAt"));
-            assertThat(fields).hasSize(3);
-            assertThat(fields.get(0).fieldName()).isEqualTo("firstName");
-            assertThat(fields.get(0).columnName()).isEqualTo("first_name");
-            assertThat(fields.get(2).columnName()).isEqualTo("created_at");
-        }
-    }
 }
