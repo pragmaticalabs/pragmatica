@@ -722,6 +722,38 @@ class AhsePartitionStorageRestartTest {
         }
     }
 
+    /// 300 records of 1 KiB are not due for compaction, so the seal of record 0 does not meet the damage in record 1 and succeeds.
+    /// Across reopens the sealed record, every record from the next index entry (63) on and every new append read once at their offset.
+    @Test
+    void aSealBelowTheDamageOfALogNotDueForCompaction_losesAndDuplicatesNothing() throws IOException {
+        try (var storage = damaged(300, 1024)) {
+            storage.seal(0L, 0L).await().unwrap();
+
+            assertThat(failureOf(storage.seal(0L, 0L).await())).as("repeated").isInstanceOf(PartitionStorageError.NothingToSeal.class);
+            assertThat(failureOf(storage.seal(63L, 63L).await())).as("across").isInstanceOf(WalError.LogDamaged.class);
+            storage.sync(appendFresh(storage, 1)).await().unwrap();
+            assertSealedBelowTheDamage(storage, 301L);
+        }
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertSealedBelowTheDamage(storage, 301L);
+            storage.sync(appendFresh(storage, 1)).await().unwrap();
+            assertSealedBelowTheDamage(storage, 302L);
+            assertThat(failureOf(storage.truncateFrom(64L).await())).as("cut").isInstanceOf(WalError.LogDamaged.class);
+            assertThat(storage.reclaimBefore(1L).await().unwrap()).as("the last block stays").isZero();
+        }
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertSealedBelowTheDamage(storage, 302L);
+            assertThat(storage.restartAt(500L, some(LAST), ORDERED_BY).await().unwrap()).isEqualTo(500L);
+        }
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertThat(storage.bounds().highOffset()).isEqualTo(500L);
+            assertThat(storage.mark()).isEqualTo(MARKED);
+        }
+    }
+
     @Test
     void aTailReadOvertakenBeforeItsScan_isRefused() {
         assertTailReadRefused(AhsePartitionStorage::tailWindowProbe);
@@ -860,6 +892,17 @@ class AhsePartitionStorageRestartTest {
         try (var channel = FileChannel.open(largestFile(root.resolve("logs")), StandardOpenOption.WRITE)) {
             channel.write(ByteBuffer.wrap(new byte[]{99}), (index + 1L) * (FRAME_HEADER_BYTES + FRESH.length) - 1);
         }
+    }
+
+    /// Record 0 sealed, records 1 to 62 behind the damage, and one record at each offset from 63 up to `highOffset`.
+    private static void assertSealedBelowTheDamage(PartitionStorage storage, long highOffset) {
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(1L);
+        assertThat(storage.bounds().highOffset()).isEqualTo(highOffset);
+        assertThat(answeredOffsets(storage, 0L, 1)).containsExactly(0L);
+        assertUnreadable(storage, 1L, 1);
+        assertThat(answeredOffsets(storage, 63L, Integer.MAX_VALUE)).containsExactlyElementsOf(LongStream.range(63L, highOffset)
+                                                                                                        .boxed()
+                                                                                                        .toList());
     }
 
     private static List<Long> answeredOffsets(PartitionStorage storage, long fromOffset, int maxRecords) {
