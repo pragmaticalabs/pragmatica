@@ -1017,11 +1017,25 @@ public sealed interface TopologyAssembly {
                                         node -> deployments.byNode(node)
                                                            .isEmpty(),
                                         pastDrainGrace(reconciler));
+        var countedAtGate = countedCores(membership.get());
 
         return retireSurplusCores(victims,
                                   topology,
                                   wanted -> surplusDrainBlocked(reconciler, membership, suspectedBeforeMembers, wanted),
+                                  tried -> otherMemberLeft(countedAtGate, tried, countedCores(membership.get())),
                                   refusals);
+    }
+
+    private static Set<NodeId> countedCores(MembershipFsm membershipFsm) {
+        return fsmProjection(membershipFsm, MembershipFsm::coreCountedMembers);
+    }
+
+    /// #1055: whether a member counted at the gate no longer counts, other than the victims this pass has already tried (a drained one leaves
+    /// because of its drain). The remaining victims were surplus of the larger count, so they may not be surplus any more.
+    private static boolean otherMemberLeft(Set<NodeId> countedAtGate, List<NodeId> tried, Set<NodeId> countedNow) {
+        return countedAtGate.stream()
+                            .filter(id -> !tried.contains(id))
+                            .anyMatch(id -> !countedNow.contains(id));
     }
 
     /// #1055: whether a replacement in flight or a suspected core stops the retirement drain this pass wants: the reconciler's own rule and
@@ -1087,12 +1101,14 @@ public sealed interface TopologyAssembly {
     static Promise<Unit> retireSurplusCores(List<NodeId> victims,
                                             ClusterTopologyManager topology,
                                             Predicate<Boolean> blocked,
+                                            Predicate<List<NodeId>> otherMemberLeft,
                                             SurplusRefusals refusals) {
         return drainSurplusCores(victims,
                                  pending -> topology.scalingHeld(ClusterTopologyManager.coreSubject(),
                                                                  ClusterTopologyManager.ScalingAsker.RETIREMENT,
                                                                  pending),
                                  blocked,
+                                 otherMemberLeft,
                                  node -> topology.drainNode(node, DrainReason.OVERPROVISION_SCALE_DOWN),
                                  refusals);
     }
@@ -1107,10 +1123,12 @@ public sealed interface TopologyAssembly {
     /// refusal is warned once per transition through `refusals`.
     /// #1055: `blocked` is asked on every evaluated pass too, with "there is a victim the hold lets go", and AFTER the hold was asked with
     /// the real victims: a blocked victim is still pending there, so blocking it does not close the hold's warning. It is asked again
-    /// before every later victim, because that one starts only after the previous drain's outcome; the hold is not.
+    /// before every later victim, because that one starts only after the previous drain's outcome; the hold is not. `otherMemberLeft` is asked
+    /// there too, with the victims already tried: a member that turned suspect and was removed during that drain leaves no doubt behind.
     static Promise<Unit> drainSurplusCores(List<NodeId> victims,
                                            Predicate<Boolean> coreHeld,
                                            Predicate<Boolean> blocked,
+                                           Predicate<List<NodeId>> otherMemberLeft,
                                            Function<NodeId, Promise<Unit>> drain,
                                            SurplusRefusals refusals) {
         var held = coreHeld.test(!victims.isEmpty());
@@ -1125,27 +1143,34 @@ public sealed interface TopologyAssembly {
 
         refusals.retainOnly(victims);
 
-        return drainInTurn(victims, blocked, drain, refusals);
+        return drainFrom(0,
+                         victims,
+                         tried -> blocked.test(true) || otherMemberLeft.test(tried),
+                         drain,
+                         refusals);
     }
 
-    private static Promise<Unit> drainInTurn(List<NodeId> victims,
-                                             Predicate<Boolean> blocked,
-                                             Function<NodeId, Promise<Unit>> drain,
-                                             SurplusRefusals refusals) {
-        return drainVictim(victims.getFirst(), drain, refusals).flatMap(_ -> drainRest(victims.subList(1, victims.size()),
-                                                                                       blocked,
+    private static Promise<Unit> drainFrom(int index,
+                                           List<NodeId> victims,
+                                           Predicate<List<NodeId>> passEnds,
+                                           Function<NodeId, Promise<Unit>> drain,
+                                           SurplusRefusals refusals) {
+        return drainVictim(victims.get(index), drain, refusals).flatMap(_ -> drainRest(index + 1,
+                                                                                       victims,
+                                                                                       passEnds,
                                                                                        drain,
                                                                                        refusals));
     }
 
-    /// A block ends the pass: no later victim is tried, and the 1 s cadence judges the surplus again.
-    private static Promise<Unit> drainRest(List<NodeId> rest,
-                                           Predicate<Boolean> blocked,
+    /// A pass that ends here tries no later victim; the 1 s cadence judges the surplus again.
+    private static Promise<Unit> drainRest(int next,
+                                           List<NodeId> victims,
+                                           Predicate<List<NodeId>> passEnds,
                                            Function<NodeId, Promise<Unit>> drain,
                                            SurplusRefusals refusals) {
-        return rest.isEmpty() || blocked.test(true)
+        return next == victims.size() || passEnds.test(victims.subList(0, next))
                ? Promise.unitPromise()
-               : drainInTurn(rest, blocked, drain, refusals);
+               : drainFrom(next, victims, passEnds, drain, refusals);
     }
 
     private static Promise<Unit> drainVictim(NodeId node,
