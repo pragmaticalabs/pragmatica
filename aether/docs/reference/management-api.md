@@ -711,6 +711,13 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `dht-departure-hold-ended` (INFO — the other recovery of `dht-departure-sole-copy-at-risk`, same subject: a held drain ended without every sole-copy key acknowledged, because an operator accepted the loss or because the node was declared dead while held. The message names the keys owed as of the last report and their digest; they may be lost: restore them from their source of truth. Raised by the leader, which opens the at-risk warning on its own event layer first when it has not seen it, so the log may show that warning twice for one episode. Not raised yet: the drain hold that raises it is later work of #3345)
 - `dht-departure-loss-accepted` (INFO — standalone, closes nothing: an operator accepted the loss of a held drain's unacknowledged DHT keys. Subject is the drain episode; the event carries the key count, the digest the operator confirmed, a sample of the keys and the time of the report they were read from. The at-risk warning stays open until `dht-departure-hold-ended`. Not raised yet: the drain hold that raises it is later work of #3345)
 - `backup-restore-orphan-cursor-dropped` (INFO — standalone, closes nothing: a whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold, because no group can admit it; the restore completes and that consumer position is lost. One event per cursor; subject `kv-backup`, the message names the cursor key)
+- `stream-catalog-entry-refused` (WARNING — a committed stream configuration gets no stream catalog entry: its name is no stream address (a bare alias must be a resource name, `[a-z][a-z0-9-]{0,63}`), it carries no incarnation, its partition count or a factor is not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader, once per leadership and reason; subject is the stored configuration name, the message names the reason)
+- `stream-catalog-entry-accepted` (INFO — the recovery of `stream-catalog-entry-refused`, same subject: nothing refuses the configuration any more, because it was changed or is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery event)
+- `stream-settings-change-refused` (WARNING — the committed configuration of a stream lowers its replication or confirmation factor, or changes a setting that is fixed for the life of a stream; the stream catalog keeps the earlier settings. Raised by the leader, once per leadership while the difference lasts; subject is the stored configuration name)
+- `stream-settings-change-settled` (INFO — the recovery of `stream-settings-change-refused`, same subject: the committed configuration asks for no refused change any more, or is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery event)
+- `stream-definition-retired` (INFO — standalone, closes nothing: the leader retired the catalog entry of a stream whose committed configuration is gone; a stream created again under the name is a new stream. Not raised when the retirement was committed but its answer was lost, for example to an apply timeout, or when the stream was created again before the leader had seen it gone. The ended definition row is kept and nothing removes it yet, so every delete leaves one row in the cluster store and its backups. Subject is the stream address)
+- `stream-catalog-write-stalled` (WARNING — the leader's writes to the stream catalog do not go through: it retries without an attempt limit, after 500 ms doubling to 30 s, and warns once when the wait has reached 30 s. Until a write goes through the catalog can lag behind stream creates, deletes and changes. A pass that finds the stream rows changed under it repeats at once and restarts the wait, so writes that fail while those rows keep changing raise no warning. Subject is the leader node)
+- `stream-catalog-write-resumed` (INFO — the recovery of `stream-catalog-write-stalled`, same subject: the catalog is up to date again. Raised by the leader that raised the warning, in the same leadership: a stall that ends during a leader change gets no recovery event)
 
 Best-effort like every per-node event: during a partition or bootstrap the publish can be dropped, and the log line is then the only record.
 
@@ -4015,7 +4022,13 @@ command:
 
 ### POST /api/v1/cluster/keys
 
-Create or update an API key entry. Used by `aether cluster rotate-key` to push new keys.
+Create an API key entry. Used by `aether cluster rotate-key` to push new keys and by bootstrap to store the admin
+key.
+
+An id that exists is not replaced. Sending the same create again is safe: when the record held under the id is
+`ACTIVE` with the same `keyHash` and `authorizationRole`, the answer is the normal success and nothing is written (no
+second audit entry). With any other record under the id (another hash, another role, revoked or expired) the request
+is refused with `409 Conflict` and nothing is written.
 
 **RBAC:** ADMIN
 
@@ -4033,8 +4046,8 @@ Create or update an API key entry. Used by `aether cluster rotate-key` to push n
 **Response:**
 ```json
 {
-  "status": "stored",
-  "keyId": "ak_1a2b3c4d"
+  "keyId": "ak_1a2b3c4d",
+  "status": "ACTIVE"
 }
 ```
 
@@ -4109,9 +4122,13 @@ with no `source` field comes from an older node and is treated as `cluster`.
 
 Revoke an API key. The key remains valid during its grace period, but never past its `expiresAt`. Validity is computed
 from the stored record, and a revocation takes the earlier of the end in the record it reads and the requested end. A
-revocation decided on a copy that is behind can replace a newer record. A repeated revocation keeps the first
-`revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so it can differ from the grace period
-the request asked for.
+repeated revocation keeps the first `revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so
+it can differ from the grace period the request asked for. The answer carries the stored `gracePeriodMs`.
+
+The store refuses a revocation that would move the end of validity later than the record held, so a revocation decided
+on a copy that is behind does not replace a newer record. When it is refused and the record held is no longer
+`ACTIVE`, the answer reports that record's `status` and `gracePeriodMs`, and no audit entry is written. When the record
+still reads `ACTIVE`, the answer is `409 Conflict`: the key was not revoked.
 
 **RBAC:** ADMIN
 

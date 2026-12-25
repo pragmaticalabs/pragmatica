@@ -41,7 +41,13 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerRuntimeReplayTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 3660, 3760, 3860, "runtime-replay");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "runtime-replay");
 
     @AfterEach
     void stop() {

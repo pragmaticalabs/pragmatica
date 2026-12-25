@@ -31,9 +31,11 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealAbo
 import static org.pragmatica.aether.stream.storage.StreamsFixture.appendDurable;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
 import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// The order guarantees of [AhsePartitionStorage] (streams spec 4.1, 4.2), one test group per invariant row, against a real
-/// `streams` instance. The orderings are pinned with Promises the test holds and resolves by hand; nothing sleeps.
+/// `streams` instance. The orderings are pinned with Promises the test holds and resolves by hand; nothing sleeps,
+/// and the one timed wait is for something that must not happen.
 class AhsePartitionStorageTest {
     private static final int ALL = 1000;
     private static final int BYTES = 1 << 20;
@@ -209,11 +211,18 @@ class AhsePartitionStorageTest {
     void reclaim_startsNoDelete_beforeTheAnchorIsDurable() {
         sealTwoBlocks();
         var slowAnchor = Promise.<Unit>promise();
+        var anchorStarted = Promise.<Unit>promise();
+        var deleteStarted = Promise.<Unit>promise();
 
         fixture.anchorOverride = () -> slowAnchor;
+        fixture.beforeAnchor = () -> anchorStarted.succeed(unit());
+        fixture.beforeDelete = () -> deleteStarted.succeed(unit());
         fixture.events.clear();
         var reclaim = storage.reclaimBefore(5);
 
+        assertThat(anchorStarted.await(timeSpan(10).seconds()).isSuccess()).as("the anchor write begins").isTrue();
+        assertThat(deleteStarted.await(timeSpan(200).millis()).isSuccess()).as("a delete starts while the anchor is not durable")
+                  .isFalse();
         assertThat(fixture.events).containsExactly("putReclaimAnchor");
         assertThat(storage.bounds().lowOffset()).isZero();
 
