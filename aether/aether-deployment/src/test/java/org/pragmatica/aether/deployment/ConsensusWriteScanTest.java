@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.testlogging.SourceWalk;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -97,8 +98,8 @@ class ConsensusWriteScanTest {
     }
 
     private static Stream<Path> javaFiles(Path root) {
-        try (var files = Files.walk(root)) {
-            return files.filter(file -> file.toString().endsWith(".java")).toList().stream();
+        try {
+            return SourceWalk.files(root).stream().filter(file -> file.toString().endsWith(".java"));
         } catch (IOException e) {
             throw new AssertionError("cannot list " + root.toAbsolutePath(), e);
         }
