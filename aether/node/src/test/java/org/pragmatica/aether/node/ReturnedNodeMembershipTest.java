@@ -5,8 +5,13 @@ package org.pragmatica.aether.node;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.node.assembly.MembershipAssembly;
 import org.pragmatica.consensus.NodeId;
@@ -74,12 +79,14 @@ class ReturnedNodeMembershipTest {
 
     /// The leader and the returned node declare each other dead during the cut; the helper only suspects both, so after
     /// the heal it probes both and they probe it. All three links are up again, and the record must reopen while the
-    /// leader's SWIM entry is still resident, i.e. before the sweep.
-    @Test
-    void mutualDeathVerdict_reopensTheRecordBeforeTheSweep_whenTheHelperOnlySuspectedBoth() {
+    /// leader's SWIM entry is still resident, i.e. before the sweep. What the helper hears first depends on when the three
+    /// nodes tick, so every row fixes the ticks of two nodes relative to the leader's.
+    @ParameterizedTest(name = "returned ticks {0} ms and helper {1} ms after the leader, both ends lost the helper too: {2}")
+    @MethodSource("tickPhases")
+    void mutualDeathVerdict_reopensTheRecordBeforeTheSweep_whenTheHelperOnlySuspectedBoth(long returnedPhase, long helperPhase, boolean helperLost) {
         var leader = leader();
-        var returned = network.node(RETURNED, RETURNED_PORT, INCARNATION, SUSPECT_MS, Map.of(LEADER, LEADER_PORT, HELPER, HELPER_PORT));
-        var helper = network.node(HELPER, HELPER_PORT, INCARNATION, SUSPECT_MS, Map.of(LEADER, LEADER_PORT, RETURNED, RETURNED_PORT));
+        var returned = network.node(RETURNED, RETURNED_PORT, INCARNATION, SUSPECT_MS, returnedPhase, Map.of(LEADER, LEADER_PORT, HELPER, HELPER_PORT));
+        var helper = network.node(HELPER, HELPER_PORT, INCARNATION, SUSPECT_MS, helperPhase, Map.of(LEADER, LEADER_PORT, RETURNED, RETURNED_PORT));
 
         network.run(SETTLE_MS);
         assertThat(List.of(stateOf(leader, RETURNED), stateOf(leader, HELPER), stateOf(returned, LEADER), stateOf(helper, LEADER), stateOf(helper, RETURNED)))
@@ -89,6 +96,10 @@ class ReturnedNodeMembershipTest {
         cutAllLinks();
         SwimManualNetwork.reportLinkLost(leader, RETURNED);
         SwimManualNetwork.reportLinkLost(returned, LEADER);
+        if (helperLost) {
+            SwimManualNetwork.reportLinkLost(leader, HELPER);
+            SwimManualNetwork.reportLinkLost(returned, HELPER);
+        }
         runUntilMutualDeath(leader, returned);
         assertThat(stateOf(leader, RETURNED)).as("precondition: the leader declared the node dead").isEqualTo("FAULTY");
         assertThat(stateOf(returned, LEADER)).as("precondition: the node declared the leader dead").isEqualTo("FAULTY");
@@ -99,11 +110,24 @@ class ReturnedNodeMembershipTest {
         network.healAll();
         SwimManualNetwork.reportReconnected(leader, RETURNED, RETURNED_PORT);
         SwimManualNetwork.reportReconnected(returned, LEADER, LEADER_PORT);
+        if (helperLost) {
+            SwimManualNetwork.reportReconnected(leader, HELPER, HELPER_PORT);
+            SwimManualNetwork.reportReconnected(returned, HELPER, HELPER_PORT);
+        }
         network.run(WITHIN_RESIDENCY_MS);
         assertThat(List.of(stateOf(helper, LEADER), stateOf(helper, RETURNED), stateOf(leader, HELPER), stateOf(returned, HELPER)))
                   .as("control: the links carry again, both nodes and the helper hold each other alive").containsOnly("ALIVE");
         assertThat(stateOf(leader, RETURNED)).as("control: the leader's entry was not swept yet").isNotEqualTo("ABSENT");
         assertThat(recordOf(RETURNED)).as("the node is connected and answers: its record must reopen").isNotEqualTo(DEAD);
+    }
+
+    private static Stream<Arguments> tickPhases() {
+        return Stream.of(false, true)
+                     .flatMap(helperLost -> phases().flatMap(returned -> phases().map(helper -> Arguments.of(returned, helper, helperLost))));
+    }
+
+    private static Stream<Long> phases() {
+        return LongStream.of(0, 50, 100, 150).boxed();
     }
 
     private void cutAllLinks() {
@@ -147,7 +171,7 @@ class ReturnedNodeMembershipTest {
 
     private SwimProtocol leader() {
         record.seed(Set.of(RETURNED, HELPER));
-        var leader = network.node(LEADER, LEADER_PORT, INCARNATION, SUSPECT_MS, Map.of(RETURNED, RETURNED_PORT, HELPER, HELPER_PORT));
+        var leader = network.node(LEADER, LEADER_PORT, INCARNATION, SUSPECT_MS, 0, Map.of(RETURNED, RETURNED_PORT, HELPER, HELPER_PORT));
 
         leader.addObservationListener(observation -> MembershipAssembly.routeSwimEdgeToMembershipFsm(observation, record));
 

@@ -66,8 +66,9 @@ public final class SwimManualNetwork {
     }
 
     /// A started node that announced itself at `incarnation` and knows `peers` (id to port) as seeds. Its transport view
-    /// calls a peer connected while the link to it is not cut.
-    public SwimProtocol node(NodeId id, int port, long incarnation, long suspectMs, Map<NodeId, Integer> peers) {
+    /// calls a peer connected while the link to it is not cut. Its first tick comes `phaseMs` after one period, in place of
+    /// the random startup offset, so a run repeats exactly.
+    public SwimProtocol node(NodeId id, int port, long incarnation, long suspectMs, long phaseMs, Map<NodeId, Integer> peers) {
         var self = addressOf(port);
         var config = swimConfig(timeSpan(PERIOD_MS).millis(),
                                 timeSpan(PERIOD_MS / 2).millis(),
@@ -84,7 +85,9 @@ public final class SwimManualNetwork {
                                                                   id,
                                                                   self,
                                                                   peer -> isLinked(self, addressOf(peers.getOrDefault(peer, 0))),
-                                                                  () -> OwnerLifetime.ownerLifetime(this::enqueue),
+                                                                  () -> OwnerLifetime.ownerLifetime((wrapper, delay, period) -> enqueue(wrapper,
+                                                                                                                       firstDelay(delay, period, phaseMs),
+                                                                                                                       period)),
                                                                   time)
                                         .unwrap();
 
@@ -188,6 +191,12 @@ public final class SwimManualNetwork {
 
     private boolean isLinked(InetSocketAddress from, InetSocketAddress to) {
         return from.equals(to) || !cuts.contains(Set.of(from, to));
+    }
+
+    /// The probe tick is the protocol's only periodic timer.
+    private static TimeSpan firstDelay(TimeSpan delay, Option<TimeSpan> period, long phaseMs) {
+        return period.map(length -> timeSpan(length.millis() + phaseMs).millis())
+                     .or(delay);
     }
 
     private ScheduledFuture<?> enqueue(Runnable wrapper, TimeSpan initialDelay, Option<TimeSpan> period) {
