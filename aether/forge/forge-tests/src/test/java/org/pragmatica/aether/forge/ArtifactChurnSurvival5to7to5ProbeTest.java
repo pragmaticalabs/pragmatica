@@ -101,9 +101,9 @@ class ArtifactChurnSurvival5to7to5ProbeTest {
     private static final Logger log = LoggerFactory.getLogger(ArtifactChurnSurvival5to7to5ProbeTest.class);
     private static final int INITIAL_CORES = 5;
     private static final int TARGET_CORES = 7;
-    private static final int BASE_PORT = 5680;
-    private static final int BASE_MGMT_PORT = 5780;
-    private static final int BASE_APP_HTTP_PORT = 5880;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String TEST_ARTIFACT = TestArtifacts.ECHO_SLICE;
     private static final String BLUEPRINT_ID = "forge.test:artifact-churn:1.0.0";
     private static final String ERROR_FALLBACK = "{\"error\":\"request failed\"}";
@@ -130,7 +130,7 @@ class ArtifactChurnSurvival5to7to5ProbeTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "churn");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "churn");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

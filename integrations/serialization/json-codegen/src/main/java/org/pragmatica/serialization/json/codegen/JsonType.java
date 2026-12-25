@@ -60,10 +60,10 @@ sealed interface JsonType {
     record Component(String name, String wireName, JsonType type) {}
 
     /// `factory` is the JBCT construction path (`static Result<T> t(...)` over the components, in order), when
-    /// the record has one. A value object is a single-component record over a scalar that has
-    /// one; nested (a component, an element, a map key or value) it travels unwrapped, as its bare component
-    /// (owner ruling 2026-10-17), while as a whole document it is the object of its one component, like any
-    /// record (owner ruling 2026-10-18).
+    /// the record has one. Core `Currency` alone has one that returns the type itself: over the JDK's currency it
+    /// cannot fail. A value object is a single-component record over a scalar that has one; nested (a component, an
+    /// element, a map key or value) it travels unwrapped, as its bare component (owner ruling 2026-10-17), while as a
+    /// whole document it is the object of its one component, like any record (owner ruling 2026-10-18).
     ///
     /// The value-object rule has exactly one counterpart, on the Jackson side:
     /// `org.pragmatica.json.ValueObjectModule#valueObjectFactory`. The two are pinned together by
@@ -82,6 +82,21 @@ sealed interface JsonType {
             return factory.map(method -> method.getSimpleName()
                                                .toString())
                           .or("");
+        }
+
+        /// The source expression that builds the record through its factory, as a `Result` for core `Currency` too.
+        String factoryCall(String typeName, String arguments) {
+            var call = typeName + "." + factoryName() + "(" + arguments + ")";
+
+            return isCoreCurrency(element)
+                   ? "org.pragmatica.lang.Result.success(" + call + ")"
+                   : call;
+        }
+
+        /// Core `Currency`, the one value object whose factory returns the type itself.
+        static boolean isCoreCurrency(TypeElement element) {
+            return element.getQualifiedName()
+                          .contentEquals("org.pragmatica.lang.vo.Currency");
         }
     }
 

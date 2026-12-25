@@ -174,8 +174,8 @@ final class LifecycleAwait {
                     : "a port the transport did not name (see the snapshot)";
 
         return "\n=> bind collision on " + named
-             + ": a fixed test-port block, see check-test-ports.py"
-             + " and TEST_PORT_ALLOCATION.md; a block hit in CI should be converted to probe-and-skip";
+             + ": a forge cluster's block is probed and claimed from the shared allocator, not a fixed test-port block,"
+             + " see check-test-ports.py and TEST_PORT_ALLOCATION.md";
     }
 
     /// Delegates to [ClusterSnapshot], which is the module's one renderer. The only thing decided

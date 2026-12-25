@@ -56,8 +56,8 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 /// The guard tests inject all three observations ([Probes]) and a temp directory stands in for the operator's
 /// home: the registry file and the state directory live there, and every refusal asserts the directory is
 /// byte-for-byte what it was. The orchestrator test at the bottom runs the REAL entry point against the real
-/// `~/.aether/clusters/<name>` (as `BootstrapStatePersistencePermissionsTest` does: `AETHER_DIR` is fixed at class
-/// load) under a per-run random name, and pins the one property the unit tests cannot: a refused run must not
+/// `~/.aether/clusters/<name>` (as `BootstrapStatePersistencePermissionsTest` does: `aetherDir()` follows
+/// `user.home`) under a per-run random name, and pins the one property the unit tests cannot: a refused run must not
 /// reach the failure-path cleanup that reaps the ledger recorded under that name.
 class BootstrapExistingClusterGuardTest {
     @TempDir
@@ -278,7 +278,7 @@ class BootstrapExistingClusterGuardTest {
         @SuppressWarnings("JBCT-EX-01")
         void restoreAndRemove() throws IOException {
             ClusterBootstrapOrchestrator.setCleanupHook(originalHook);
-            var dir = BootstrapStatePersistence.AETHER_DIR.resolve(name.value());
+            var dir = BootstrapStatePersistence.aetherDir().resolve(name.value());
 
             Files.deleteIfExists(BootstrapStatePersistence.statePath(name));
             Files.deleteIfExists(dir);
@@ -322,7 +322,7 @@ class BootstrapExistingClusterGuardTest {
         void restoreAndRemove() throws IOException {
             ClusterBootstrapOrchestrator.setCleanupHook(originalHook);
             Files.deleteIfExists(BootstrapStatePersistence.statePath(name));
-            Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(name.value()));
+            Files.deleteIfExists(BootstrapStatePersistence.aetherDir().resolve(name.value()));
         }
 
         @Test
