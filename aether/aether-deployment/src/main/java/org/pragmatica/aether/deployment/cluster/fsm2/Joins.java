@@ -218,6 +218,10 @@ public sealed interface Joins {
             return differentProcess(m, ctx, node, join, record);
         }
 
+        if (join.worker() && !Holds.mayAdmit(m, ctx, node, admission)) {
+            return track(m, node, join);
+        }
+
         if (m.departing.containsKey(node)) {
             return write(m,
                          ctx,
@@ -491,6 +495,8 @@ public sealed interface Joins {
     /// - A `STALE` record, whoever recorded it, takes J2.
     /// - Any other cause takes J3, but only when the record is `inherited` (committed before this leader's `Rebuild`). A departure this
     ///   leader decided needs a `WorkerJoin`, so a governor announcement built before the governor saw the worker leave cannot re-admit it.
+    /// - During the worker's hold only the process that left is ([Holds#mayAdmit]); the evidence repeats, so nothing is kept for later.
+    ///
     /// A different known process is refused by J8 as usual. A node whose committed membership record departed is skipped without a warning: every
     /// refresh repeats this evidence until C17b removes the worker's directive, and only a join input is refused aloud.
     static ClusterModel reappeared(ClusterModel m, Ctx ctx, NodeId node) {
@@ -499,6 +505,10 @@ public sealed interface Joins {
                         .filter(record -> evidenceApplies(m, node, record))
                         .filter(_ -> Rows.recordedWorker(m, node) && listedOrAlive(m, ctx, node))
                         .filter(_ -> !DepartureFlow.admissionInFlight(m, node))
+                        .filter(_ -> Holds.mayAdmit(m,
+                                                    ctx,
+                                                    node,
+                                                    m.admissions.get(node).or(Admission.UNKNOWN)))
                         .fold(() -> m,
                               record -> readmitOnEvidence(m, ctx, node, record));
     }

@@ -395,19 +395,18 @@ class DepartureHoldTest {
         assertThat(w.counts(dead)).as("admitted after it").isTrue();
     }
 
-    // Red when: an inferred departure holds nothing, or a removal that takes it over while it is in flight does not start the wait again.
+    // Red when: an inferred departure holds nothing, or its hold ends before the departure is committed, with or without a removal taking it over.
     @Test
-    void removalOverAnInferredDeparture_restartsTheHold() {
+    void departureNotYetCommitted_isHeldPastTheBound_alsoOnceARemovalTakesItOver() {
         var w = world();
-        var taken = 10_000L;
+        var pastTheBound = later(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
         var m = DepartureFlow.infer(w.h.model(), later(w, 0L), dead);
 
-        assertThat(Holds.holds(m, later(w, JUST_BEFORE_THE_BOUND_MS), dead, ORDERS)).as("the inferred departure is held").isTrue();
-        assertThat(Holds.holds(m, later(w, taken + JUST_BEFORE_THE_BOUND_MS), dead, ORDERS)).as("control: until its own bound").isFalse();
-        assertThat(Holds.holds(DepartureFlow.onDeparture(m, later(w, taken), dead, DepartureCause.WORKER_LEAVE),
-                               later(w, taken + JUST_BEFORE_THE_BOUND_MS),
+        assertThat(Holds.holds(m, pastTheBound, dead, ORDERS)).as("the inferred departure").isTrue();
+        assertThat(Holds.holds(DepartureFlow.onDeparture(m, pastTheBound, dead, DepartureCause.WORKER_LEAVE),
+                               later(w, 2 * (JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS)),
                                dead,
-                               ORDERS)).as("the full bound from the removal")
+                               ORDERS)).as("the removal that took it over")
                   .isTrue();
     }
 

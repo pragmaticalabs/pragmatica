@@ -272,9 +272,12 @@ public sealed interface DepartureFlow {
         var previous = m.records.get(node);
 
         Indexer.indexRecord(m, node, value);
+        if (m.departed.contains(node)) {
+            Holds.onRecord(m, ctx, node, previous, value);
+        }
+
         resolveInFlight(m, ctx, node);
         if (m.departed.contains(node)) {
-            Holds.onRecord(m, ctx, node, value);
             departed(m, ctx, node);
         } else if (value.state() == DepartureState.ADMITTED) {
             admitted(m, ctx, node, previous);
