@@ -1,0 +1,2 @@
+### Fixed (2026-12-25 — #2975: a failed slice load closes what the slice's own resource factories opened)
+- **A failed load no longer leaves connections open.** When a slice ships its own resource factory and a later step of its load fails, the resources that factory opened are now closed. Before, only the resources of the node's factories were released, so each failed load or retry left one more connection or pool open until the node stopped.

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.topology.MembershipDecision;
@@ -44,13 +45,14 @@ import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.LockSupport;
 import java.time.Duration;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.testlogging.LogCapture;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.LogEvent;
@@ -74,6 +76,11 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 class DHTRebalancerTest {
+    /// Every protocol wait here runs on this clock: a departure window, resend or pause costs no real time. The real waits
+    /// left are those for another thread (latches, [#collected], `firstSend`).
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     static final NodeId LOCAL = new NodeId("local");
     static final NodeId PEER_A = new NodeId("peer-a");
     static final NodeId PEER_B = new NodeId("peer-b");
@@ -796,10 +803,10 @@ class DHTRebalancerTest {
             List.of(LOCAL, PEER_A).forEach(ring::addNode);
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
             node.putLocal(key("t11b"), value("payload")).await();
-            var started = System.nanoTime();
+            var started = Time.nanos();
             var raisedAfterMillis = new java.util.concurrent.atomic.AtomicLong(-1);
             var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
-            var recorder = new EventRecorder(() -> raisedAfterMillis.compareAndSet(-1, (System.nanoTime() - started) / 1_000_000));
+            var recorder = new EventRecorder(() -> raisedAfterMillis.compareAndSet(-1, (Time.nanos() - started) / 1_000_000));
 
             push(node, network, T(3_000, 4_000, 50), Set.of(PEER_A), recorder);
 
@@ -936,7 +943,7 @@ class DHTRebalancerTest {
             var probe = keyHeldBy(ring, 2, Set.of(LOCAL, PEER_A), "t13");
             node.putLocal(probe, value("payload")).await();
             var network = ScriptedNetwork.scriptedOver(ring, (index, _) -> index == 0 ? removeAndDrop(ring, PEER_A) : Reply.DROP);
-            var t0 = System.nanoTime();
+            var t0 = Time.nanos();
             var run = push(node, network, T(1_500, 500, 50), Set.of());
 
             assertThat(network.sends()).anyMatch(sent -> sent.atNanos() - t0 > ms(1_500).nanos());
@@ -955,7 +962,7 @@ class DHTRebalancerTest {
             node.putLocal(soleKey(ring, "t14"), value("payload")).await();
             var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
             var recorder = new EventRecorder(() -> {});
-            var started = System.nanoTime();
+            var started = Time.nanos();
             var report = dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(started - ms(1).nanos()),
                                                                         T(200, 300, 50).tuning(),
                                                                         Set::of,
@@ -966,7 +973,7 @@ class DHTRebalancerTest {
             assertThat(network.sends()).isEmpty();
             assertThat(recorder.atRisk()).containsExactly(1);
             assertThat(report.soleCopyAtRisk()).isEqualTo(1);
-            assertThat(System.nanoTime() - started).isLessThan(ms(3_000).nanos());
+            assertThat(Time.nanos() - started).isLessThan(ms(3_000).nanos());
         }
 
         /// T14b (F2): an inventory that never enumerates is bounded by the window; the at-risk set is reported unknown.
@@ -977,7 +984,7 @@ class DHTRebalancerTest {
             var node = dhtNode(LOCAL, stampsVia(_ -> Promise.promise()), ring, RF1);
             var recorder = new EventRecorder(() -> {});
             var report = dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.ACK), RF1)
-                             .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(300).nanos()),
+                             .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + ms(300).nanos()),
                                               T(10_000, 10_000, 50).tuning(),
                                               Set::of,
                                               recorder)
@@ -996,7 +1003,7 @@ class DHTRebalancerTest {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, stampsVia(memory -> Promise.promise(ms(300), () -> memory.stamps().await())), ring, RF1);
             node.putLocal(soleKey(ring, "t15"), value("payload")).await();
-            var started = System.nanoTime();
+            var started = Time.nanos();
             var report = dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), RF1)
                              .pushOnDeparture(DepartureWindow.departureWindow(started + ms(2_500).nanos()),
                                               T(10_000, 10_000, 50).tuning(),
@@ -1006,7 +1013,7 @@ class DHTRebalancerTest {
                              .unwrap();
 
             assertThat(report.soleCopyAtRisk()).isEqualTo(1);
-            assertThat(System.nanoTime() - started).isLessThan(ms(5_000).nanos());
+            assertThat(Time.nanos() - started).isLessThan(ms(5_000).nanos());
         }
 
         /// T16 (N3): once the node halted the loop stops at once and sends nothing more.
@@ -1018,7 +1025,7 @@ class DHTRebalancerTest {
             node.putLocal(soleKey(ring, "t16"), value("payload")).await();
             var halted = new AtomicBoolean(false);
             var network = ScriptedNetwork.scripted((_, _) -> haltAndDrop(halted));
-            var started = System.nanoTime();
+            var started = Time.nanos();
 
             dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(started + ms(60_000).nanos(), halted::get),
                                                               T(10_000, 10_000, 50).tuning(),
@@ -1027,7 +1034,7 @@ class DHTRebalancerTest {
                                              .await();
 
             assertThat(network.sends()).hasSize(1);
-            assertThat(System.nanoTime() - started).isLessThan(ms(3_000).nanos());
+            assertThat(Time.nanos() - started).isLessThan(ms(3_000).nanos());
         }
 
         private static Reply haltAndDrop(AtomicBoolean halted) {
@@ -1158,7 +1165,7 @@ class DHTRebalancerTest {
                 var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
                 var rebalancer = dhtRebalancer(node, network, RF1);
                 network.ackVia(rebalancer::onMigrationDataAck);
-                var push = onAnotherThread(() -> rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(60_000).nanos()),
+                var push = onAnotherThread(() -> rebalancer.pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + ms(60_000).nanos()),
                                                                              timing(300, 10_000, 10_000, 10_000, 200).tuning(),
                                                                              Set::of,
                                                                              recorder));
@@ -1369,7 +1376,7 @@ class DHTRebalancerTest {
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
             node.putLocal(soleKey(ring, "b-floor"), value("payload")).await();
             var recorder = new EventRecorder(() -> {}, () -> Promise.promise(ms(3_000), org.pragmatica.lang.Result::unitResult));
-            var started = System.nanoTime();
+            var started = Time.nanos();
             var report = dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), RF1)
                              .pushOnDeparture(DepartureWindow.departureWindow(started + ms(150).nanos()),
                                               timing(10_000, 10_000, 50, 200, 2_000).tuning(),
@@ -1379,7 +1386,7 @@ class DHTRebalancerTest {
                              .unwrap();
 
             assertThat(recorder.atRisk()).as("control: the event was raised and is in flight").containsExactly(1);
-            assertThat(System.nanoTime() - started).isLessThan(ms(1_000).nanos());
+            assertThat(Time.nanos() - started).isLessThan(ms(1_000).nanos());
             assertThat(report.soleCopyAtRisk()).isEqualTo(1);
         }
 
@@ -1395,7 +1402,7 @@ class DHTRebalancerTest {
             node.putLocal(key("b-halt"), value("payload")).await();
             var halted = new AtomicBoolean(false);
             var recorder = new EventRecorder(() -> halted.set(true), () -> Promise.promise());
-            var started = System.nanoTime();
+            var started = Time.nanos();
 
             dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), RF1)
                 .pushOnDeparture(DepartureWindow.departureWindow(started + ms(3_000).nanos(), halted::get),
@@ -1406,7 +1413,7 @@ class DHTRebalancerTest {
 
             assertThat(recorder.atRisk()).as("control: the halting call was made").containsExactly(1);
             assertThat(recorder.incomplete()).as("no report after a halt").isEmpty();
-            assertThat(System.nanoTime() - started).as("the in-flight event is not awaited after a halt").isLessThan(ms(2_000).nanos());
+            assertThat(Time.nanos() - started).as("the in-flight event is not awaited after a halt").isLessThan(ms(2_000).nanos());
         }
 
         /// A halt before the base deadline also silences the scheduled re-evaluation: no AT_RISK is raised at the base deadline.
@@ -1420,12 +1427,13 @@ class DHTRebalancerTest {
             var recorder = new EventRecorder(() -> {});
             var network = ScriptedNetwork.scripted((_, _) -> haltAndDrop(halted));
 
-            dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(60_000).nanos(), halted::get),
+            dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + ms(60_000).nanos(), halted::get),
                                                               T(300, 1_000, 50).tuning(),
                                                               Set::of,
                                                               recorder)
                                              .await();
-            awaitQuietly(new CountDownLatch(1), 800);
+            time.never(() -> network.sends().size() > 1 || !recorder.atRisk().isEmpty() || !recorder.incomplete().isEmpty(),
+                       timeSpan(800).millis());
 
             assertThat(network.sends()).hasSize(1);
             assertThat(recorder.atRisk()).isEmpty();
@@ -1443,7 +1451,7 @@ class DHTRebalancerTest {
             var planRecorder = new EventRecorder(() -> {});
             var hung = dhtNode(LOCAL, stampsVia(_ -> Promise.promise()), ring, RF1);
             var hungRecorder = new EventRecorder(() -> {});
-            var past = System.nanoTime() - ms(1).nanos();
+            var past = Time.nanos() - ms(1).nanos();
             var plan = dhtRebalancer(usedUp, ScriptedNetwork.scripted((_, _) -> Reply.ACK), RF1)
                            .pushOnDeparture(DepartureWindow.departureWindow(past, () -> true), T(200, 300, 50).tuning(), Set::of, planRecorder);
             var enumeration = dhtRebalancer(hung, ScriptedNetwork.scripted((_, _) -> Reply.ACK), RF1)
@@ -1610,14 +1618,14 @@ class DHTRebalancerTest {
                 var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
                 var probes = new AtomicInteger();
                 network.probesAnswer(_ -> probes.getAndIncrement() == 0 ? Reply.DROP : Reply.ACK);
-                var started = System.nanoTime();
+                var started = Time.nanos();
                 var run = direct(node, network, 3_000, 100, Set::of);
 
                 assertThat(run.run().holderLosses()).isZero();
                 assertThat(network.probes()).as("the silent probe was sent again").hasSizeGreaterThanOrEqualTo(2);
                 assertThat(network.sends()).as("no re-push").hasSize(1);
                 assertThat(run.report().owed()).isZero();
-                assertThat(System.nanoTime() - started).as("closed before the deadline").isLessThan(ms(3_000).nanos());
+                assertThat(Time.nanos() - started).as("closed before the deadline").isLessThan(ms(3_000).nanos());
             }
 
             /// A holder lost between a passed probe and the close (here a draining nack for a cancelled page of a node that holds
@@ -1816,9 +1824,9 @@ class DHTRebalancerTest {
                 node.putLocal(unacked, value("payload")).await();
                 var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, unackedText) ? Reply.DROP : Reply.ACK);
                 network.probesAnswer(_ -> Reply.DROP);
-                var started = System.nanoTime();
+                var started = Time.nanos();
                 var run = direct(node, network, 600, 300, Set::of);
-                var elapsed = System.nanoTime() - started;
+                var elapsed = Time.nanos() - started;
 
                 assertThat(network.probes()).as("control: probed at the deadline, not before")
                                             .isNotEmpty()
@@ -1844,13 +1852,13 @@ class DHTRebalancerTest {
                 var halted = new AtomicBoolean(false);
                 var unackedSends = new AtomicInteger();
                 var network = ScriptedNetwork.scripted((_, sent) -> haltAtSecondSoloSend(sent, unackedText, unackedSends, halted));
-                var started = System.nanoTime();
+                var started = Time.nanos();
                 var run = direct(node, network, 3_000, 100, Set::of, new AtomicReference<>(), halted::get);
 
                 assertThat(halted.get()).as("control: the run was halted").isTrue();
                 assertThat(network.ackedKeys()).as("control: a key was acked, so a probe would be due").contains(ackedText);
                 assertThat(network.probes()).as("a halt sends nothing").isEmpty();
-                assertThat(System.nanoTime() - started).as("closed at the halt, not at the deadline").isLessThan(ms(3_000).nanos());
+                assertThat(Time.nanos() - started).as("closed at the halt, not at the deadline").isLessThan(ms(3_000).nanos());
             }
 
             private static Reply haltAtSecondSoloSend(TimedSend sent, String unackedText, AtomicInteger unackedSends, AtomicBoolean halted) {
@@ -1969,7 +1977,7 @@ class DHTRebalancerTest {
                     return Reply.ACK;
                 }
                 if (!drainSet.getAndSet(Set.of()).isEmpty()) {
-                    Thread.ofVirtual().start(handle.get()::onViewChange);
+                    Time.start("join-view-change", handle.get()::onViewChange);
                 }
                 return Reply.DROP;
             }
@@ -1991,14 +1999,14 @@ class DHTRebalancerTest {
             var rebalancer = dhtRebalancer(node, network, node.config());
             network.ackVia(rebalancer::onMigrationDataAck);
             network.viewChangeVia(rebalancer::onViewChange);
-            var started = System.nanoTime();
+            var started = Time.nanos();
             var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(started + timing.windowNanos()),
                                                     timing.tuning(),
                                                     () -> coDeparting,
                                                     recorder)
                                    .await()
                                    .unwrap();
-            return new Run(report, recorder, (System.nanoTime() - started) / 1_000_000);
+            return new Run(report, recorder, (Time.nanos() - started) / 1_000_000);
         }
 
         /// The legacy (base, sole extra) attempt budget of a push (#2034) as one attempts window (#3345): the push runs until nothing is
@@ -2223,7 +2231,7 @@ class DHTRebalancerTest {
         private void signalViewChange() {
             watchedRing.map(ring -> Set.copyOf(ring.nodes()))
                        .filter(view -> !view.equals(lastView.getAndSet(view)))
-                       .onPresent(_ -> Thread.ofVirtual().start(viewChangeSink.get()));
+                       .onPresent(_ -> Time.start("scripted-view-change", viewChangeSink.get()));
         }
 
         @Override
@@ -2237,7 +2245,7 @@ class DHTRebalancerTest {
             if (!(message instanceof DHTMessage.MigrationDataResponse response) || !response.ackRequested()) {
                 return Promise.success(new WriteOutcome.Sent(target));
             }
-            var sent = new TimedSend(target, response, System.nanoTime());
+            var sent = new TimedSend(target, response, Time.nanos());
             if (response.entries().isEmpty()) {
                 // #3345: an EMPTY page is the pre-exit probe of a holder: kept apart from the data pages, answered as scripted
                 // (by default an ack at once).
@@ -2281,8 +2289,7 @@ class DHTRebalancerTest {
                 sent.response().entries().forEach(kv -> ackedKeys.add(new String(kv.key(), StandardCharsets.UTF_8)));
             }
             if (reply.async()) {
-                CompletableFuture.runAsync(() -> ackSink.get().accept(ack),
-                                           CompletableFuture.delayedExecutor(5, TimeUnit.MILLISECONDS));
+                Time.schedule(() -> ackSink.get().accept(ack), timeSpan(5).millis());
             } else {
                 ackSink.get().accept(ack);
             }

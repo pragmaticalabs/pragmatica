@@ -17,6 +17,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
 import org.pragmatica.aether.resource.db.jooq.async.internal.postgres.PgAsyncConnectionFactory;
+import org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.R2dbcError;
 import org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.R2dbcOperations;
 
 import org.junit.jupiter.api.AfterAll;
@@ -131,6 +132,31 @@ class AsyncJooqConnectorTypedErrorsTest {
         failureOf(retrying().intercept(method).apply("x"));
 
         assertThat(attempts.get()).isEqualTo(1);
+    }
+
+    @Test
+    void toConnectorError_uniqueViolation_clientTextCarriesNoServerText() {
+        var cause = failureOf(mapped(operations.update(INSERT_ONE)));
+
+        assertThat(cause.message()).contains("duplicate key value");
+        assertThat(cause.clientMessage()).isEqualTo("Database constraint violated");
+    }
+
+    @Test
+    void toConnectorError_serverReportedSerializationFailure_clientTextCarriesNoServerText() {
+        var cause = failureOf(mapped(operations.update(RAISE_SERIALIZATION_FAILURE)));
+
+        assertThat(cause).isInstanceOf(DatabaseConnectorError.TransactionRolledBack.class);
+        assertThat(cause.clientMessage()).isEqualTo("Database transaction rolled back");
+    }
+
+    @Test
+    void toConnectorError_timeout_clientTextCarriesNoServerText() {
+        var serverText = "ERROR: canceling statement due to statement timeout";
+        var cause = AsyncJooqConnector.toConnectorError(new R2dbcError.Timeout(serverText));
+
+        assertThat(cause.message()).contains(serverText);
+        assertThat(cause.clientMessage()).isEqualTo("Database operation timed out");
     }
 
     @Test

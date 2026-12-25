@@ -390,7 +390,7 @@ aether/
     ├── pom.xml
     └── infra-db-connector/       # Database connector suite
         ├── api/
-        │   ├── DatabaseConnector.java       (lifecycle: config, isHealthy, stop)
+        │   ├── DatabaseConnector.java       (lifecycle: config, stop)
         │   ├── SqlConnector.java            (raw SQL: queryOne, queryList, update, batch)
         │   ├── DatabaseConnectorConfig.java
         │   └── DatabaseConnectorError.java

@@ -50,6 +50,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.utility.IdGenerator;
 
 import org.slf4j.Logger;
@@ -1048,7 +1049,7 @@ final class DeparturePushRun {
             onHalt();
         }
 
-        return ! underTransitions(() -> mayAct(page)) || isClosed() || System.nanoTime() >= until;
+        return ! underTransitions(() -> mayAct(page)) || isClosed() || Time.nanos() >= until;
     }
 
     /// I2: a data page every key of which is already safe at its target is not sent (nor resent).
@@ -1158,10 +1159,12 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`.
+    /// Under `transitions`. No exit starts once the attempts deadline passed, by the clock [#probeStopped] reads: its probes end
+    /// unsent at once, and each end would start the next exit in the same call stack until the deadline timer ran.
     private boolean claimExit() {
-        var ready = !closed && !closing && !exitInFlight && pages.stream().noneMatch(this::liveInChain) && owed(false).stream()
-                                                                                                               .allMatch(key -> key.absent);
+        var ready = !closed && !closing && !exitInFlight && Time.nanos() < attemptsDeadline && pages.stream()
+                                                                                                    .noneMatch(this::liveInChain) && owed(false).stream()
+                                                                                                                                         .allMatch(key -> key.absent);
 
         exitInFlight = exitInFlight || ready;
 
@@ -1384,7 +1387,7 @@ final class DeparturePushRun {
 
     /// The pre-exit probe path with the probe deadline as its bound; an empty set closes at once.
     private Unit probeAtDeadline(Set<NodeId> uncovered) {
-        var until = System.nanoTime() + tuning.resendAfter().nanos();
+        var until = Time.nanos() + tuning.resendAfter().nanos();
         var mark = transition(this::nextMark);
         var probes = transition(() -> registerProbes(uncovered));
 
@@ -1542,7 +1545,7 @@ final class DeparturePushRun {
                                                                        .isEmpty());
 
         return ! closed && !window.halted()
-                                  .getAsBoolean() && !soleOwed.isEmpty() && (unpushable || System.nanoTime() >= attemptsDeadline)
+                                  .getAsBoolean() && !soleOwed.isEmpty() && (unpushable || Time.nanos() >= attemptsDeadline)
                ? raiseAtRisk(soleOwed)
                : Unit.unit();
     }
@@ -1593,7 +1596,7 @@ final class DeparturePushRun {
     /// The events are awaited until the window's deadline, or for `eventDeliveryWait` when that leaves less (a late quiesce, E4),
     /// but never past `eventFloorNanos`. FER: an event still in flight then is not awaited further; the halt must not wait on it.
     private Promise<DeparturePushReport> awaitEvents(DeparturePushReport report) {
-        var now = System.nanoTime();
+        var now = Time.nanos();
         var eventsDeadline = Math.max(window.deadlineNanos(),
                                       Math.min(now + tuning.eventDeliveryWait().nanos(),
                                                window.eventFloorNanos()));
@@ -1641,7 +1644,7 @@ final class DeparturePushRun {
     }
 
     private static long remainingNanos(long deadline) {
-        return Math.max(0, deadline - System.nanoTime());
+        return Math.max(0, deadline - Time.nanos());
     }
 
     private static TimeSpan remainingUntil(long deadline) {

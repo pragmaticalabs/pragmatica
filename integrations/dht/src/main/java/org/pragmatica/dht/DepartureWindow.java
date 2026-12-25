@@ -18,7 +18,7 @@ package org.pragmatica.dht;
 import java.util.function.BooleanSupplier;
 
 
-/// The absolute drain-clock bounds of one graceful-departure push (#2034), in [System#nanoTime] units.
+/// The absolute drain-clock bounds of one graceful-departure push (#2034), in [org.pragmatica.lang.utils.Time#nanos] units (`System.nanoTime` outside a controlled-clock test).
 ///
 /// - `deadlineNanos`: the push resolves by then. Resends stop [DeparturePushTuning#eventDeliveryWait] earlier, so the
 ///   events it raised have that long to land.
