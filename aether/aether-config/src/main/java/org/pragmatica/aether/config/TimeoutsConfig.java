@@ -4,6 +4,7 @@
 package org.pragmatica.aether.config;
 
 import org.pragmatica.aether.environment.AutoHealConfig;
+import org.pragmatica.consensus.net.ReadmitGrace;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -132,17 +133,18 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     ///
     /// The LEADER broadcasts a `ClusterSyncPing` to the whole cluster every `pingInterval` and every
     /// live node answers with a pong, so that one exchange carries liveness in BOTH directions. A node
-    /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core stops
-    /// counting a member it has had no pong from for `communityAbsence` and re-places its community's
-    /// slices. (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
+    /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core reads a member
+    /// it has had no pong from for `communityAbsence` as absent. Re-placement does not wait for that window: a
+    /// worker declared Dead has its slots held for [ClusterTimeouts#workerStopBound] and refilled after it
+    /// (#3374). (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
     /// that loop only activates once a spokesman role is assigned, and nothing currently assigns one.)
     ///
-    /// **`coreAbsence` MUST be strictly less than `communityAbsence`** — checked by `ConfigValidator`
-    /// via [ClusterTimeouts#absenceWindowsOrdered]. If the core re-placed a community's work before
-    /// that community stopped serving it, both would be live on the same slices at once. The gap
-    /// between them is the safety margin for that hand-off.
+    /// **[ClusterTimeouts#workerStopBound] MUST be strictly less than `communityAbsence`** — checked by
+    /// `ConfigValidator` via [ClusterTimeouts#absenceWindowsOrdered]. If the core re-placed a community's
+    /// work before that community stopped serving it, both would be live on the same slices at once.
+    /// Comparing `coreAbsence` alone is not enough (#3374): a fenced worker still notices late and drains.
     ///
-    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 20s to re-place. `coreAbsence`
+    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 17s to have stopped, 20s to be read as absent. `coreAbsence`
     /// has a second floor to clear — pings originate from the leader, so a leader election is a
     /// legitimate ping gap, and a value below worst-case election time dissolves healthy communities
     /// during a routine election.
@@ -162,8 +164,7 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         /// How long a node that fenced itself on core absence waits for its requests in flight before it exits (#3374). Shorter than
         /// the default drain grace because the core may already be re-placing its slices; a request that runs longer is killed.
         /// A guess, not a measured value: `FullCutWorkerStopTest` logs the drain of an idle worker only, so it does not settle it; drain
-        /// times under load would. The one definition: the latest stop of a worker fenced this way is `coreAbsence` + `pingInterval` +
-        /// one detector tick + this.
+        /// times under load would. [#workerStopBound] is the latest stop it leads to.
         public static final TimeSpan CORE_ABSENCE_DRAIN_GRACE = timeSpan(5).seconds();
 
         public static ClusterTimeouts clusterTimeouts() {
@@ -176,13 +177,35 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                        timeSpan(30).seconds());
         }
 
+        /// How long after a worker lost the core its fence fires at the latest (#3374): `coreAbsence`, the ping that was under way when the
+        /// core went silent, and one tick of the detector that notices (it checks once per `pingInterval`).
+        public TimeSpan latestFence() {
+            return coreAbsence.plus(pingInterval)
+                              .plus(pingInterval);
+        }
+
+        /// How long after a worker lost the core it may still run (#3374): [#latestFence] and the grace its drain gets. The one
+        /// definition: the leader holds the slots of a worker declared Dead for this long, 17 s at the defaults. It bounds a process that
+        /// runs; one paused for longer (a stopped VM) is outside it.
+        public TimeSpan workerStopBound() {
+            return latestFence().plus(CORE_ABSENCE_DRAIN_GRACE);
+        }
+
         /// The #590 ordering invariant as a predicate, so the one comparison that matters lives beside
-        /// the two fields it relates. Reported as a validation error by `ConfigValidator` rather than
+        /// the fields it relates. Reported as a validation error by `ConfigValidator` rather than
         /// enforced by a throwing factory: an operator-supplied value that is merely wrong belongs in
         /// the collected-errors report with every other config problem, not as an exception that hides
         /// the rest.
         public boolean absenceWindowsOrdered() {
-            return coreAbsence.nanos() < communityAbsence.nanos();
+            return workerStopBound().nanos() < communityAbsence.nanos();
+        }
+
+        /// Whether a worker the cores removed has fenced itself before a core accepts its connection again ([ReadmitGrace#FLOOR], #3374).
+        /// If not, it hears a core in time, its fence never fires, and it can keep running beside its replacement long after the stop
+        /// bound; only the quorum-loss fence may still stop it. Strictly less: equal deadlines race. Reported by `ConfigValidator`,
+        /// like [#absenceWindowsOrdered].
+        public boolean fencedBeforeReadmission() {
+            return latestFence().nanos() < ReadmitGrace.FLOOR.nanos();
         }
     }
 

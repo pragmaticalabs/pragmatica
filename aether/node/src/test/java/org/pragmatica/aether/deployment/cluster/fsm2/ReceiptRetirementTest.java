@@ -71,6 +71,20 @@ class ReceiptRetirementTest {
         return w.activate();
     }
 
+    /// A CORE unit with its directive and its receipt, whose departure is recorded and whose C17b is lost, so that R-4.3.3 is its only
+    /// retirer. R-4.3.3 retires a departed core's unit only: a departed worker's has one remover, C17b, after the hold (#3374).
+    private MbWorld departedCoreWithReceipt() {
+        var w = bare().directive(worker, ActivationDirectiveValue.core());
+
+        w.h.seedQuietly(receiptKey, CORE_RECEIPT);
+        w.activate();
+        w.h.loseKinds = Set.of(SubmitKind.CLEANUP);
+        w.h.deliver(new ClusterInput.NodeRemoved(worker));
+        w.h.drain();
+
+        return w;
+    }
+
     /// A live worker with its directive and no receipt: a directive committed before receipts existed.
     private MbWorld directedWithoutReceipt() {
         return bare().directive(worker,
@@ -206,15 +220,11 @@ class ReceiptRetirementTest {
         assertTheSameProcessIsDirectedAgain(w);
     }
 
-    // Red when: R-4.3.3 (the operator removes a departed worker's directive) removes the record and leaves the receipt, or removes either at
+    // Red when: R-4.3.3 (the operator removes a departed core's directive) removes the record and leaves the receipt, or removes either at
     // other than its exact value. C17b is lost so that R-4.3.3 is the only retirer.
     @Test
     void r433_retiresRecordAndReceipt_atTheirExactValues_andTheSameProcessIsDirectedAgain() {
-        var w = directedWithReceipt();
-
-        w.h.loseKinds = Set.of(SubmitKind.CLEANUP);
-        w.h.deliver(new ClusterInput.WorkerLeave(worker));
-        w.h.drain();
+        var w = departedCoreWithReceipt();
         var record = recordNow(w);
 
         assertThat(w.present(directiveKey)).as("precondition: the directive stands").isTrue();
@@ -223,28 +233,27 @@ class ReceiptRetirementTest {
         var removal = w.h.submits(SubmitKind.DIRECTIVE_REMOVAL).getLast();
 
         assertThat(removesAt(removal, recordKey, record)).as("R-4.3.3 removes the record at its exact value").isTrue();
-        assertThat(removesAt(removal, receiptKey, WORKER_RECEIPT)).as("R-4.3.3 removes the receipt at its exact value")
+        assertThat(removesAt(removal, receiptKey, CORE_RECEIPT)).as("R-4.3.3 removes the receipt at its exact value")
                   .isTrue();
         assertThat(removal.transaction().mutations().getFirst().key()).as("the record goes first").isEqualTo(recordKey);
         assertNothingOfTheIdIsLeft(w);
         assertTheSameProcessIsDirectedAgain(w);
     }
 
-    // Red when: an R-4.3.3 that the deposed leader never committed (the operator's removal was observed, the record stands, the directive is
-    // gone) is left for good: no remover is left, so the id is deferred or refused for ever (R3: the receipt's WORKER role is the sweep's
-    // evidence). The successor's sweep must retire record and receipt.
+    // Red when: the unit of a departed worker whose directive the operator removed, and whose C17b the deposed leader never committed, is left
+    // for good: no remover is left, so the id is deferred or refused for ever (R3: the receipt's WORKER role is the sweep's evidence). The
+    // successor's sweep must retire record and receipt. R-4.3.3 has no part in it since #3374: C17b is a worker's one remover.
     @Test
-    void r433Lost_afterALeaderChange_successorSweepRetiresRecordAndReceipt_andTheSameProcessIsDirectedAgain() {
+    void directiveRemovedByTheOperator_c17bLost_afterALeaderChange_successorSweepRetiresRecordAndReceipt_andTheSameProcessIsDirectedAgain() {
         var w = directedWithReceipt();
 
-        w.h.loseKinds = Set.of(SubmitKind.CLEANUP);
+        w.h.holdKinds = Set.of(SubmitKind.CLEANUP);
         w.h.deliver(new ClusterInput.WorkerLeave(worker));
         w.h.drain();
-        w.h.holdKinds = Set.of(SubmitKind.DIRECTIVE_REMOVAL);
         w.h.seedRemove(directiveKey);
-        w.h.drain();
-        assertThat(w.h.submits(SubmitKind.DIRECTIVE_REMOVAL)).as("precondition: R-4.3.3 was submitted, and it is held")
-                  .isNotEmpty();
+        settle(w);
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE_REMOVAL)).as("R-4.3.3 leaves a departed worker's unit to C17b").isEmpty();
+        assertThat(w.h.submits(SubmitKind.CLEANUP)).as("precondition: the C17b was submitted, and it is held").isNotEmpty();
         w.h.deliver(new ClusterInput.Deactivate());
         w.h.held.clear();
         w.h.commitLeader(FsmHarness.SELF, 2L);
@@ -252,7 +261,6 @@ class ReceiptRetirementTest {
         assertThat(w.recordOf(worker).map(NodeDepartureValue::state)).as("precondition: the record stands DEPARTED")
                   .isEqualTo(Option.some(DepartureState.DEPARTED));
         assertThat(w.present(directiveKey)).as("precondition: the directive is gone").isFalse();
-        w.h.loseKinds = Set.of();
         w.h.holdKinds = Set.of();
         w.h.activate();
         settle(w);
@@ -333,17 +341,13 @@ class ReceiptRetirementTest {
     // committed (its guards are empty today), which retires the record under a live directive.
     @Test
     void r433_directiveCreatedBeforeCommit_refusesTheRemoval() {
-        var w = directedWithReceipt();
-
-        w.h.loseKinds = Set.of(SubmitKind.CLEANUP);
-        w.h.deliver(new ClusterInput.WorkerLeave(worker));
-        w.h.drain();
+        var w = departedCoreWithReceipt();
         w.h.holdKinds = Set.of(SubmitKind.DIRECTIVE_REMOVAL);
         w.h.seedRemove(directiveKey);
         w.h.drain();
         var removal = w.h.submits(SubmitKind.DIRECTIVE_REMOVAL).getLast();
 
-        w.h.seed(directiveKey, Fixtures.worker("c1"));
+        w.h.seed(directiveKey, ActivationDirectiveValue.core());
         w.h.drain();
         var verdict = w.h.applyHeld(removal.correlationId());
 
@@ -358,17 +362,13 @@ class ReceiptRetirementTest {
     // The refusal derives NOTHING while the directive exists, and exactly one removal once it is gone again.
     @Test
     void r433_directiveCreatedBeforeCommit_afterTheRefusal_derivesNoSecondRemoval_untilTheDirectiveIsGone() {
-        var w = directedWithReceipt();
-
-        w.h.loseKinds = Set.of(SubmitKind.CLEANUP);
-        w.h.deliver(new ClusterInput.WorkerLeave(worker));
-        w.h.drain();
+        var w = departedCoreWithReceipt();
         w.h.holdKinds = Set.of(SubmitKind.DIRECTIVE_REMOVAL);
         w.h.seedRemove(directiveKey);
         w.h.drain();
         var removal = w.h.submits(SubmitKind.DIRECTIVE_REMOVAL).getLast();
 
-        w.h.seed(directiveKey, Fixtures.worker("c1"));
+        w.h.seed(directiveKey, ActivationDirectiveValue.core());
         w.h.drain();
         var verdict = w.h.applyHeld(removal.correlationId());
 

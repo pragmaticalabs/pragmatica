@@ -84,7 +84,7 @@ public final class MembershipInputs {
     /// CI-9: a worker left (B9).
     @Contract
     public void onWorkerLeave(WorkerLeaveDecision decision) {
-        target.deliver(new ClusterInput.WorkerLeave(decision.nodeId()));
+        target.deliver(new ClusterInput.WorkerLeave(decision.nodeId(), decision.commanded()));
         seams.afterMembershipInput();
     }
 }
