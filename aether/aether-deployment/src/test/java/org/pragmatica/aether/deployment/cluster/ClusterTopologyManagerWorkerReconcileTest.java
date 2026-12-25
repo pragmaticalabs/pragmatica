@@ -1658,6 +1658,19 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertSlotReopenedOnce(replacement);
     }
 
+    /// The machine of a kept worker still runs: the clear needs `force`, and until it is given the slot stays held.
+    @Test
+    void clearUnconfirmed_ofAKeptWorkerThatStillRuns_isRefusedWithoutForce() {
+        var kept = keepTheReplacementOfX();
+
+        ctm.clearUnconfirmed(nodeId(kept).unwrap(), "op", "i-" + kept, false).await().onSuccess(_ -> fail("the instance is listed"));
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).containsExactly(kept);
+        await().until(() -> !neverJoinedWarnings().isEmpty());
+        assertThat(neverJoinedWarnings()).singleElement().asString().contains("--force");
+    }
+
     /// Every worker of the slot dies early, the first one too: one replacement, then the slot is held.
     @Test
     void reconcile_workersThatDieEarly_areNotCreatedWithoutBound() {
@@ -1890,6 +1903,17 @@ class ClusterTopologyManagerWorkerReconcileTest {
             });
 
             return Promise.success(info);
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> readInstancesForNode(NodeId nodeId, SourceName source) {
+            return Promise.success(inventory.stream().filter(info -> info.nodeId().or("").equals(nodeId.id())).toList());
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
+            return Option.from(inventory.stream().filter(info -> info.id().equals(instanceId)).findFirst())
+                         .fold(() -> org.pragmatica.aether.environment.EnvironmentError.instanceNotFound(instanceId).promise(), Promise::success);
         }
 
         private static InstanceInfo instanceFor(ProvisionContext context) {
