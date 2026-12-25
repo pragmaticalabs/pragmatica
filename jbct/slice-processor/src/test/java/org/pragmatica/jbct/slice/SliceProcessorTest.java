@@ -662,6 +662,36 @@ class SliceProcessorTest {
         assertThat(diagnostics).contains("Generated routes: UploadService");
     }
 
+    /// #3012: a value object stored in several columns has no single segment to parse, so the refusal says that and what
+    /// to do instead, not that its column record is an unsupported primitive.
+    @Test
+    void compositeValueObjectPathParam_isRefusedAsStoredInSeveralColumns(@TempDir Path classes) throws IOException {
+        var money = JavaFileObjects.forSourceString("upload.Money",
+                                                    """
+            package upload;
+
+            import java.math.BigDecimal;
+            import org.pragmatica.lang.vo.ValueMapping;
+
+            public record Money(BigDecimal amount, String currency) {
+                public record Columns(BigDecimal amount, String currency) {}
+
+                public static ValueMapping<Money, Columns> valueMapping() {
+                    return null;
+                }
+            }
+            """);
+        var diagnostics = compileWithRoutes(classes,
+                                            "upload = \"GET /quotes/{price}\"",
+                                            "record Quote(Money price) {}\n\n    Promise<String> upload(Quote request);",
+                                            List.of(money));
+
+        assertThat(diagnostics).contains("Value object 'upload.Money' bound to path/query parameter 'price'")
+                               .contains("is stored in several columns (its ValueMapping maps to the record 'upload.Money.Columns')")
+                               .contains("Declare each part as its own parameter and build the value object in the slice.")
+                               .doesNotContain("Supported primitives");
+    }
+
     /// #2805 (owner ruling 2026-11-08): `status = 204` on a result that is not `Unit` fails the build; a 204 response
     /// carries no body, so the value would be dropped.
     @Test
