@@ -117,6 +117,44 @@ class DrainAssemblyTriggerWiringTest {
         drain.coreAbsenceDetector().stop();
     }
 
+    /// A `core_absence` above `split_timeout`: the worker's quorum-loss drain starts first, and the fence then ends it early.
+    @Test
+    void coreAbsenceEvent_afterAQuorumLossDrainStarted_endsItAtTheShortGrace() {
+        var fixture = new Fixture();
+        var detector = Mockito.mock(QuorumLossDetector.class);
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(detector, collector);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        captured(detector).accept(new QuorumLossIntent(0L, 1, 2));
+        assertFenceEndsTheRunningDrain(fixture, collector);
+        drain.coreAbsenceDetector().stop();
+    }
+
+    @Test
+    void coreAbsenceEvent_afterACommandedDrainStarted_endsItAtTheShortGrace() {
+        var fixture = new Fixture();
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(Mockito.mock(QuorumLossDetector.class), collector);
+        var command = ArgumentCaptor.forClass(Runnable.class);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        Mockito.verify(collector).setDrainCommandHandler(command.capture());
+        command.getValue().run();
+        assertFenceEndsTheRunningDrain(fixture, collector);
+        drain.coreAbsenceDetector().stop();
+    }
+
+    private static void assertFenceEndsTheRunningDrain(Fixture fixture, ClusterSyncCollector collector) {
+        var pingObserver = ArgumentCaptor.forClass(Runnable.class);
+
+        assertThat(fixture.infrastructure.drainProcedure().state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
+        assertThat(fixture.infrastructure.drainProcedure().isCoreAbsenceDrain()).isFalse();
+        Mockito.verify(collector).setCorePingObserver(pingObserver.capture());
+        pingObserver.getValue().run();
+        await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(fixture.exits.get()).isEqualTo(1));
+    }
+
     @Test
     void quorumLossIntent_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() throws InterruptedException {
         var fixture = new Fixture();

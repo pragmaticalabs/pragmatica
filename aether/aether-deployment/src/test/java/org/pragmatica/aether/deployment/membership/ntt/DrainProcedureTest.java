@@ -112,7 +112,7 @@ class DrainProcedureTest {
         @Timeout(20)
         void coreAbsence_withWorkThatNeverEnds_exitsAtTheShortGrace_notBefore() {
             var exits = new AtomicInteger(0);
-            var procedure = procedureWithWorkInFlight(exits);
+            var procedure = procedureWithWorkInFlight(exits, DEFAULT_GRACE);
             var start = System.nanoTime();
 
             procedure.initiate(DrainReason.CORE_ABSENCE);
@@ -129,19 +129,92 @@ class DrainProcedureTest {
                                .filter(reason -> reason != DrainReason.CORE_ABSENCE)
                                .toList();
 
-            others.forEach(reason -> procedureWithWorkInFlight(exits).initiate(reason));
+            others.forEach(reason -> startedWithWorkInFlight(reason, exits, DEFAULT_GRACE));
             Thread.sleep(8_000L);
 
             assertThat(others).isNotEmpty();
             assertThat(exits.get()).as("exits of %s", others).isZero();
         }
 
-        private static DrainProcedure procedureWithWorkInFlight(AtomicInteger exits) {
+        /// The drain is single-shot, so a drain that started first for another reason would otherwise keep its own 30 s.
+        @Test
+        @Timeout(20)
+        void coreAbsenceDuringARunningDrainOfAnyReason_endsItWithinTheShortGrace() {
+            var exits = new AtomicInteger(0);
+            var running = Arrays.stream(DrainReason.values())
+                                .filter(reason -> reason != DrainReason.CORE_ABSENCE)
+                                .map(reason -> startedWithWorkInFlight(reason, exits, DEFAULT_GRACE))
+                                .toList();
+
+            assertThat(running).isNotEmpty();
+            running.forEach(procedure -> procedure.initiate(DrainReason.CORE_ABSENCE));
+            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(running.size()));
+        }
+
+        @Test
+        @Timeout(20)
+        void coreAbsenceDuringADrainWithTwoSecondsLeft_doesNotLengthenIt_andExitsOnce() throws InterruptedException {
+            var exits = new AtomicInteger(0);
+            var procedure = startedWithWorkInFlight(DrainReason.COMMANDED, exits, timeSpan(2).seconds());
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            await().atMost(4, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exits at its own earlier end").isEqualTo(1));
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            Thread.sleep(6_000L);
+
+            assertThat(exits.get()).as("a grace that ends after the exit changes nothing").isEqualTo(1);
+        }
+
+        /// The end of the drain is read through the window of a push that starts after both events.
+        @Test
+        @Timeout(20)
+        void secondCoreAbsence_changesNothing_andALaterPushSeesTheShortenedEnd() throws InterruptedException {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+            var seen = new AtomicReference<DrainWindow>();
+            var procedure = DrainProcedure.drainProcedure(tracker,
+                                                          () -> {},
+                                                          reason -> {},
+                                                          window -> neverSettled(seen, window),
+                                                          () -> {},
+                                                          DEFAULT_GRACE);
+
+            tracker.enter();
+            procedure.initiate(DrainReason.COMMANDED);
+            var before = System.nanoTime();
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            var after = System.nanoTime();
+
+            Thread.sleep(1_500L);
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            tracker.exit();
+            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+
+            var slack = timeSpan(5).seconds().nanos() - DrainProcedure.HALT_SLACK.nanos();
+
+            assertThat(seen.get().legsDeadlineNanos()).isBetween(before + slack, after + slack);
+        }
+
+        private static Promise<DepartureOutcome> neverSettled(AtomicReference<DrainWindow> seen, DrainWindow window) {
+            seen.set(window);
+
+            return Promise.promise();
+        }
+
+        private static DrainProcedure startedWithWorkInFlight(DrainReason reason, AtomicInteger exits, TimeSpan grace) {
+            var procedure = procedureWithWorkInFlight(exits, grace);
+
+            procedure.initiate(reason);
+
+            return procedure;
+        }
+
+        private static DrainProcedure procedureWithWorkInFlight(AtomicInteger exits, TimeSpan grace) {
             var tracker = InFlightRequestTracker.inFlightRequestTracker();
 
             tracker.enter();
 
-            return DrainProcedure.drainProcedure(tracker, () -> {}, exits::incrementAndGet, DEFAULT_GRACE);
+            return DrainProcedure.drainProcedure(tracker, () -> {}, exits::incrementAndGet, grace);
         }
     }
 
