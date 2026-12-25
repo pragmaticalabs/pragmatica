@@ -953,7 +953,7 @@ class SchemaRouteStatusTest {
                                                            SecurityOverrides.EMPTY,
                                                            false);
 
-        store.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
+        store.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded, 1L));
     }
 
     private SchemaVersionValue recorded() {

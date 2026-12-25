@@ -173,7 +173,7 @@ class SwimDeathNoticeTest {
 
     @Test
     void deathNotice_claimBelowTheRecord_noticeCarriesTheRecordIncarnation() {
-        protocol.putDeathRecordForTest(NODE_A, 3L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 3L, TOKEN_A, 0L);
 
         ping(NODE_A, 7L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A)));
 
@@ -213,7 +213,7 @@ class SwimDeathNoticeTest {
 
     @Test
     void deathNotice_suspectClaim_isNotAnAlivenessClaim_noNotice() {
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
 
         ping(NODE_B, 7L, List.of(updateOf(NODE_A, MemberState.SUSPECT, 1L, TOKEN_A)));
 
@@ -243,8 +243,8 @@ class SwimDeathNoticeTest {
     /// including the requester entry a relayer appends (D3), is gossip the gate already refuses and earns no notice.
     @Test
     void deathNotice_thirdPartyAliveInPing_noNotice_pingersOwnClaimDoes() {
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
-        protocol.putDeathRecordForTest(NODE_B, 1L, TOKEN_B, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
+        protocol.putDeathRecordForTest(NODE_B, 1L, TOKEN_B, 0L);
 
         ping(NODE_B, 7L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A)));
         ping(NODE_B, 8L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A),
@@ -263,8 +263,8 @@ class SwimDeathNoticeTest {
     /// id is answered like the pinger's own claim, every other third-party entry still earns none.
     @Test
     void deathNotice_relayedPing_onBehalfOfRequester_earnsNoticeForTheRequesterOnly() {
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
-        protocol.putDeathRecordForTest(NODE_C, 1L, TOKEN_C, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
+        protocol.putDeathRecordForTest(NODE_C, 1L, TOKEN_C, 0L);
 
         protocol.onMessage(ADDR_B,
                            Ping.relayedPing(NODE_B,
@@ -281,7 +281,7 @@ class SwimDeathNoticeTest {
 
     @Test
     void deathNotice_relayedPing_onBehalfOfNamesOther_noNoticeForTheEntryHeld() {
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
 
         protocol.onMessage(ADDR_B,
                            Ping.relayedPing(NODE_B, 7L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A)), NODE_C));
@@ -357,7 +357,7 @@ class SwimDeathNoticeTest {
     /// but only an `Alive` claim earns a notice. The relayer's snapshot of the requester may be `Suspect`.
     @Test
     void deathNotice_relayedPing_requesterEntryIsSuspect_noNotice_aliveControlEarnsOne() {
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
 
         protocol.onMessage(ADDR_B,
                            Ping.relayedPing(NODE_B, 7L, List.of(updateOf(NODE_A, MemberState.SUSPECT, 1L, TOKEN_A)), NODE_A));
@@ -396,7 +396,7 @@ class SwimDeathNoticeTest {
 
     @Test
     void deathNotice_directPing_emptyOnBehalfOf_unchanged() {
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
 
         ping(NODE_A, 7L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A)));
 
@@ -449,7 +449,7 @@ class SwimDeathNoticeTest {
         createHolder(1);
         protocol.announceJoin(INFO_SELF, "", 1L, SELF_TOKEN, List.of());
         ping(NODE_B, 1L, List.of(updateOf(NODE_B, MemberState.ALIVE, 1L, TOKEN_B)));
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
 
         ping(NODE_A, 7L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A)));
 
@@ -470,7 +470,7 @@ class SwimDeathNoticeTest {
         var second = longId('y', 543);
 
         ping(NODE_B, 1L, List.of(updateOf(first, MemberState.ALIVE, 1L, 0L), updateOf(second, MemberState.ALIVE, 1L, 0L)));
-        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
 
         ping(NODE_B, 6L, List.of());
         ping(NODE_A, 7L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L, TOKEN_A)));
@@ -491,7 +491,7 @@ class SwimDeathNoticeTest {
         protocol.announceJoin(INFO_SELF, "", 1L, SELF_TOKEN, List.of());
         var overlong = longId('z', 1250);
 
-        protocol.putDeathRecordForTest(overlong, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(overlong, 1L, TOKEN_A, 0L);
         ping(overlong, 7L, List.of(updateOf(overlong, MemberState.ALIVE, 1L, TOKEN_A)));
 
         var piggyback = ackOf(transport, 7L).piggyback();
@@ -507,7 +507,7 @@ class SwimDeathNoticeTest {
         var overlong = longId('z', 1250);
 
         ping(NODE_B, 1L, List.of(updateOf(NODE_B, MemberState.ALIVE, 1L, TOKEN_B)));
-        protocol.putDeathRecordForTest(overlong, 1L, TOKEN_A, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(overlong, 1L, TOKEN_A, 0L);
         ping(overlong, 7L, List.of(updateOf(overlong, MemberState.ALIVE, 1L, TOKEN_A)));
 
         assertThat(ackOf(transport, 1L).piggyback()).as("control: the gossip entry is sent without a notice")

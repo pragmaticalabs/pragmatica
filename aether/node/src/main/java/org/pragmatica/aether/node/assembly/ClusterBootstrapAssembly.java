@@ -40,6 +40,7 @@ import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -292,7 +293,7 @@ public sealed interface ClusterBootstrapAssembly {
         // self-healing, leader-armed shape as the bootstrap admin key; a restored value is left alone.
         var clusterIncarnationRegistrar = ClusterIncarnationRegistrar.clusterIncarnationRegistrar(ClusterIncarnationRegistrar.genesisLeg(() -> kvStore,
                                                                                                                                          clusterCommandApplier,
-                                                                                                                                         ClusterIncarnation.Mint.mint(config.deploymentEngine(),
+                                                                                                                                         ClusterIncarnation.Mint.mint(DeploymentEngine.FSM2,
                                                                                                                                                                       config.self())));
 
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
@@ -313,7 +314,6 @@ public sealed interface ClusterBootstrapAssembly {
         // #1533: the restore decision precedes every cluster-state seeder — on EVERY node, so a leader
         // without [backup] still commits DISABLED and opens the gate its backup-enabled peers hold closed.
         var backupRestoreCoordinator = BackupRestoreCoordinator.backupRestoreCoordinator(config.self(),
-                                                                                         config.deploymentEngine(),
                                                                                          kvStore,
                                                                                          clusterCommandApplier,
                                                                                          restoreSource(config,

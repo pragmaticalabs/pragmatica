@@ -115,6 +115,44 @@ class ClusterConfigRoutesApplyTest {
     private static final TopologyEntry CORE_ENTRY = new TopologyEntry("hetzner", "core", 3);
     private static final TopologyEntry WORKER_ENTRY = new TopologyEntry("hetzner", "worker", 2);
 
+    /// `[cluster.core] max_unavailable` is refused in a submitted document only: clusters bootstrapped earlier store it.
+    @Nested
+    class RemovedMaxUnavailableKey {
+        private static final String WITH_REMOVED_KEY = OPERATOR_TOML + """
+
+            [cluster.core]
+            max_unavailable = 1
+            """;
+
+        @Test
+        void handleApplyConfig_submittedDocumentWithTheKey_isRefusedNamingTheLine() {
+            var store = new TestKVStore();
+
+            var result = apply(store, new ApplyConfigRequest(WITH_REMOVED_KEY, 0, Option.none()));
+
+            assertThat(result.isFailure()).isTrue();
+            result.onFailure(cause -> assertThat(cause.message()).contains("[cluster.core] max_unavailable",
+                                                                           "Delete the max_unavailable line"));
+            assertThat(store.get(ClusterConfigKey.CURRENT).isPresent()).isFalse();
+        }
+
+        @Test
+        void handleApplyConfig_storedDocumentWithTheKey_stillTakesACleanApply() {
+            var store = storeWith(ClusterConfigValue.clusterConfigValue(WITH_REMOVED_KEY,
+                                                                        "prod",
+                                                                        "1.0.0",
+                                                                        List.of(CORE_ENTRY, WORKER_ENTRY),
+                                                                        3,
+                                                                        3,
+                                                                        "cloud",
+                                                                        5));
+
+            var result = apply(store, new ApplyConfigRequest(OPERATOR_TOML, 5, Option.none()));
+
+            result.onFailure(cause -> fail(cause.message()));
+        }
+    }
+
     @Nested
     class SeedReplacement {
 

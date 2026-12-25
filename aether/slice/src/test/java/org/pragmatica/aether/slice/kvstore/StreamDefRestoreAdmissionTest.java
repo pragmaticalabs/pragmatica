@@ -3,13 +3,17 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
+import org.pragmatica.aether.slice.ConsistencyMode;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -21,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// backed up, because it keeps an old stream identity from coming back. Only the committed restore decision gives that admission, and only while
 /// it admits restore writes. All cases run through a real `KVStore` applier.
 class StreamDefRestoreAdmissionTest {
-    private static final ResourceAddress ADDRESS = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();
+    private static final StreamAddress ADDRESS = StreamAddress.streamAddress("orders:events:1.0.0").unwrap();
     private static final BackupRestoreValue RESTORING = decision("lineage", "commit");
     private static final StreamDefValue TOMBSTONED = def(4, 3, 2, StreamLifecycleState.TOMBSTONED);
 
@@ -39,7 +43,9 @@ class StreamDefRestoreAdmissionTest {
     private static StreamDefValue def(int partitions, int rf, int cf, StreamLifecycleState state) {
         var retention = RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(100L), false, RetentionCombinator.ANY);
 
-        return StreamDefValue.streamDefValue(ADDRESS, partitions, rf, cf, "streams", retention, state, 1_700_000_000_000L);
+        var settings = StreamSettings.streamSettings(1_048_576L, ConsistencyMode.EVENTUAL, StreamCompression.NONE, Option.none(), Option.none());
+
+        return StreamDefValue.streamDefValue(ADDRESS, partitions, rf, cf, "streams", retention, state, 1_700_000_000_000L, 7L, settings);
     }
 
     private void restoreStarts() {

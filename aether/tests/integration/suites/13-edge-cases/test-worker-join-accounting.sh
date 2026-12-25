@@ -248,7 +248,7 @@ test_core_kill_heals_to_five_cores() {
         if [ -n "$new_ctm" ]; then
             break
         fi
-        sleep 2
+        sleep 2  # sleep-ok: poll interval of a loop with a deadline, waiting for a new CTM replacement
     done
     if [ -z "$new_ctm" ]; then
         log_fail "No NEW CTM replacement appeared after killing ${victim} within ${HEAL_TIMEOUT}s (set-diff empty; auto-heal may not have provisioned)"
@@ -312,7 +312,7 @@ test_replacement_assigned_core() {
         if [ "$role" = "core" ]; then
             break
         fi
-        sleep 2
+        sleep 2  # sleep-ok: poll interval of a loop with a deadline, waiting for the replacement role
     done
     if [ "$role" = "core" ]; then
         log_pass "Replacement ${replacement} classified role=core (descriptor role)"

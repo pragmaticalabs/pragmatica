@@ -16,6 +16,7 @@
 
 package org.pragmatica.consensus.net.quic;
 
+import java.util.stream.Stream;
 import org.pragmatica.net.tcp.TlsConfig;
 import java.net.SocketAddress;
 import java.nio.channels.ClosedChannelException;
@@ -91,6 +92,16 @@ import static org.mockito.Mockito.when;
 ///     reconnect-backoff grace window per peer, logged at WARN with a counter.
 @Timeout(30)
 class QuicClusterNetworkStreamZombieTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("reconnect-acceptor-peer", "durable-heal-peer", "unhealable-zombie", "flap-guarded-zombie",
+                                                        "healthy-peer", "dead-connection-peer", "rebound-peer", "dead-no-rebind-peer", "dead-connection-forward-peer",
+                                                        "zzz-acceptor", "aaa-dialer", "dedup-backstop-peer", "dedup-burst-peer", "dedup-marker-release-peer",
+                                                        "dedup-overflow-peer", "dedup-warn-volume-peer", "retired-lane-peer", "replaced-connection-peer",
+                                                        "failed-lane-peer")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT_TIMEOUT = TimeSpan.timeSpan(10).seconds();
 
     @Nested
@@ -892,7 +903,7 @@ class QuicClusterNetworkStreamZombieTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

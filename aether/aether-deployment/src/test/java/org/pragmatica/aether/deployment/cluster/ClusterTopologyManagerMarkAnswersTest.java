@@ -95,6 +95,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicInteger listings = new AtomicInteger();
     private final AtomicInteger reads = new AtomicInteger();
     private final AtomicBoolean listingsFail = new AtomicBoolean(false);
+    private final AtomicReference<Cause> listingFailure = new AtomicReference<>(EnvironmentError.operationNotSupported("transient listing failure"));
     /// One-shot: the next call of the kind is answered by the test.
     private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldListing = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldRead = new AtomicReference<>(Option.none());
@@ -552,6 +553,26 @@ class ClusterTopologyManagerMarkAnswersTest {
         clear.answer().succeed(Unit.unit());
         assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
         assertWarnedAndMarked(2);
+    }
+
+    /// #4109: the failure of a reap that is given up is stored in the mark and raised; a throwable's text reaches neither.
+    @Test
+    void reapGivenUp_whenTheListingFailureNamesAPath_theWarningCarriesClientTextOnly() {
+        var sentinel = "/srv/secret/SENTINEL-4109";
+
+        listingFailure.set(EnvironmentError.listInstancesFailed(new IllegalStateException(sentinel)));
+        listingsFail.set(true);
+        ctm.activate();
+        lost();
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
+
+        assertThat(events).filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)
+                          .singleElement()
+                          .extracting(OperatorWarning::message)
+                          .asString()
+                          .doesNotContain(sentinel)
+                          .contains("instance of " + LOST.id() + ": Instance listing failed");
+        assertThat(warned(sentinel)).as("the node log keeps the full message").isTrue();
     }
 
     /// The same for a reap that was under way when the clear was asked, so both carry one attempt: the mark of the new warning is not the clear's to drop.
@@ -1365,7 +1386,7 @@ class ClusterTopologyManagerMarkAnswersTest {
             listings.incrementAndGet();
 
             return listingsFail.get()
-                   ? EnvironmentError.operationNotSupported("transient listing failure").promise()
+                   ? listingFailure.get().promise()
                    : heldListing.getAndSet(Option.none()).or(() -> Promise.success(shown.get()));
         }
 

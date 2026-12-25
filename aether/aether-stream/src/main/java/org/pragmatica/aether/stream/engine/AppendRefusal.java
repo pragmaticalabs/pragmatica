@@ -7,12 +7,14 @@ package org.pragmatica.aether.stream.engine;
 import org.pragmatica.lang.Cause;
 
 
-/// Why an owner did not admit an append. Nothing was written, so the client may send the same request again.
+/// Why an append was not admitted. Nothing was written, so the client may send the same request again.
 public enum AppendRefusal implements Cause {
     NO_RECORDS("The append carries no records"),
     FENCED("This owner is fenced by a higher epoch"),
     LEASE_NOT_HELD("This owner does not hold a valid lease"),
-    ISR_BELOW_CF("The in-sync set has fewer members than the confirmation factor");
+    ISR_BELOW_CF("The in-sync set has fewer members than the confirmation factor"),
+    NOT_OWNER("This replica does not own the partition"),
+    CLOSED("The partition is closed here");
     private final String message;
     AppendRefusal(String message) {
         this.message = message;

@@ -17,6 +17,16 @@ import static org.assertj.core.api.Assertions.fail;
 
 
 class DockerGeneratorTest {
+    @Test
+    void generate_permissionChangeRefused_failsNamingTheScripts(@TempDir Path tempDir) {
+        RefusedPermissions.assertGenerationFails(new DockerGenerator(),
+                                                 AetherConfig.aetherConfig(Environment.DOCKER),
+                                                 tempDir,
+                                                 "start.sh",
+                                                 "stop.sh",
+                                                 "status.sh");
+    }
+
     /// #960 class: the generated healthcheck runs INSIDE the node image, so its tool must exist there
     /// (the image installs `wget`, not `curl`) and its path must be one the node serves. The node
     /// serves `/health/live` and `/health/ready`; bare `/health` is a 404 (measured against a running

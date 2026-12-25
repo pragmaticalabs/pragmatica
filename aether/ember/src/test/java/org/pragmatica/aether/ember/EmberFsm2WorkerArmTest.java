@@ -21,7 +21,6 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.deployment.Fsm2System;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -76,11 +75,7 @@ class EmberFsm2WorkerArmTest {
     }
 
     private static EmberCluster fsm2Cluster(int base) {
-        var built = emberCluster(CORES, base, base + MGMT_OFFSET, base + APP_OFFSET, "e12");
-
-        built.withDeploymentEngine(DeploymentEngine.FSM2);
-
-        return built;
+        return emberCluster(CORES, base, base + MGMT_OFFSET, base + APP_OFFSET, "e12");
     }
 
     @Test
@@ -116,7 +111,6 @@ class EmberFsm2WorkerArmTest {
         var workerId = added.unwrap();
         var worker = cluster.getNode(workerId.id()).unwrap();
 
-        assertThat(worker.deploymentWiring().engine()).as("control: the worker runs FSM2").isEqualTo(DeploymentEngine.FSM2);
         awaitCondition("B10: the leader's cluster FSM commits the activation directive of " + workerId.id(),
                        () -> leader().kvStore().getTyped(new AetherKey.ActivationDirectiveKey(workerId), AetherValue.class).isPresent());
         awaitCondition(workerId.id() + " reports ready", worker::isReady);

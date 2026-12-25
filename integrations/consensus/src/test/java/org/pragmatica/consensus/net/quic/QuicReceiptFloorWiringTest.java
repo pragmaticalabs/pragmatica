@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 import io.netty.handler.codec.quic.QuicChannel;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetworkMessage;
@@ -31,6 +32,12 @@ import static org.mockito.Mockito.when;
 /// 30s: an incumbent heard 5s before a fresh handshake is still a working link. Mutations that redden it: the factor
 /// set to 0 (floor falls to the 3s minimum), or `getOrCreatePeer` not passing the floor at all.
 class QuicReceiptFloorWiringTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("rf-a", "rf-b")
+            .map(NodeId::new)
+            .toList();
+
     private static final NodeId PEER = new NodeId("rf-b");
     private static final NodeId SELF = new NodeId("rf-a");
     private static final TimeSpan PING_INTERVAL = TimeSpan.timeSpan(10).seconds();
@@ -79,7 +86,7 @@ class QuicReceiptFloorWiringTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

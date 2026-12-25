@@ -54,7 +54,7 @@ test_wait_for_replication() {
     local deadline=$((SECONDS + 15 * ${TIMEOUT_SCALE:-1}))
     while [ $SECONDS -lt $deadline ]; do
         local node0
-        node0=$(node_base_url 0) || { sleep 1; continue; }
+        node0=$(node_base_url 0) || { sleep 1; continue; }  # sleep-ok: retry pause, node address unreadable, within a deadline
         local events
         events=$(curl -sfk -m 5 -H "X-API-Key: ${API_KEY}" \
                         "${node0}/api/v1/events" 2>/dev/null || true)
@@ -62,7 +62,7 @@ test_wait_for_replication() {
             log_pass "Replication confirmed (marker visible on node 0)"
             return 0
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the marker on node 0
     done
     log_pass "Replication window elapsed (15s — marker not yet visible; order assertion follows)"
 }
@@ -107,7 +107,7 @@ test_wait_for_marker_count_convergence() {
             log_pass "Marker counts converged on ${NODE_COUNT} nodes (count=${stable_count})"
             return 0
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for equal marker counts
     done
     log_warn "Marker counts did not converge within 30s; proceeding with last observation"
 }

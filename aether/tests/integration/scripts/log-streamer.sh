@@ -43,5 +43,5 @@ while true; do
             echo $! > "$pidfile"
         fi
     done
-    sleep 5
+    sleep 5  # sleep-ok: rescan interval of the log streamer, runs until it is stopped
 done

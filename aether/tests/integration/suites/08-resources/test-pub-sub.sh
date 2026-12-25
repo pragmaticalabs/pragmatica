@@ -50,7 +50,7 @@ _publish_with_retry() {
             return 0
         fi
         i=$((i + 1))
-        [ "$i" -le "$attempts" ] && sleep "$backoff"
+        [ "$i" -le "$attempts" ] && sleep "$backoff"  # sleep-ok: retry pause, publish failed; attempts are bounded
     done
     return 1
 }

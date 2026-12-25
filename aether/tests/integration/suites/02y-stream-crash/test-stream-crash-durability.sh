@@ -185,7 +185,7 @@ publish_marker() {
             [ -n "$first503" ] || first503="$SECONDS"
             if [ "$SECONDS" -lt "$deadline" ]; then
                 retries=$((retries + 1))
-                sleep "$delay"
+                sleep "$delay"  # sleep-ok: retry pause, backoff after a retryable 503, within a deadline
                 delay=$(awk -v d="$delay" -v m="$PUBLISH_503_MAX_DELAY_S" 'BEGIN { d = d * 2; if (d > m) d = m; print d }')
                 continue
             fi
@@ -397,7 +397,7 @@ settled_payloads() {
             SETTLED_STATE="NOT settled after ${round} read(s) in ${SETTLED_READ_DEADLINE_S}s: unreadable=[${unreadable% }] short=[${short% }] [${sig% }] heads [${heads% }]"
             return 1
         fi
-        sleep "$SETTLED_READ_INTERVAL_S"
+        sleep "$SETTLED_READ_INTERVAL_S"  # sleep-ok: poll interval of a loop with a deadline, waiting for settled reads
     done
 }
 
@@ -438,7 +438,7 @@ replicas_snapshot_owner_view() {
             served=$(json_scalar "$body" servedByOwner)
             [ "$served" = "true" ] && { printf '%s' "$body"; return 0; }
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for a read served by the owner
     done
     printf '%s' "$last_body"
 }
@@ -590,7 +590,7 @@ test_kill_owner_under_concurrent_publish() {
     PUBLISHER_PID=$!
     proc_track "$PUBLISHER_PID"
 
-    sleep 2   # let the concurrent publisher get into the window before the kill lands
+    sleep 2  # sleep-ok: publishes must accumulate in flight before the kill lands (guess)
 
     log_info "SIGKILL (docker kill) of partition-${KILL_PARTITION} owner ${OWNER_TO_KILL} with publishes in flight"
     if ! kill_node "$OWNER_TO_KILL"; then
