@@ -215,8 +215,8 @@ public sealed interface FrameworkCodecs {
                                    codec.write(buf, val.amount());
                                    codec.write(buf, val.currency());
                                },
-                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf), codec.<Currency> read(buf))
-                                                    .getOrThrow(IllegalArgumentException::new, "Money"));
+                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf), codec.<Currency> read(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                                                                "Money"));
     }
 
     // --- Collections ---

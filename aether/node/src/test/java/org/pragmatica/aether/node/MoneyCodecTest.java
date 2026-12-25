@@ -6,19 +6,21 @@ package org.pragmatica.aether.node;
 
 import java.math.BigDecimal;
 
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.pragmatica.lang.vo.Currency;
 import org.pragmatica.lang.vo.Money;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.SystemTags;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 
 /// Core [Money] and [Currency] (#3010) on the node codec: pinned tags, a lossless round trip, and a read that goes
 /// through the factory, so bytes no factory would have produced fail instead of becoming a `Money`.
@@ -48,7 +50,6 @@ class MoneyCodecTest {
         CODEC.write(expected, new BigDecimal("10.50"));
         SliceCodec.writeCompact(expected, 3370);
         SliceCodec.writeString(expected, "USD");
-
         assertThat(written(Money.money(new BigDecimal("10.50"), currency("USD")).unwrap())).isEqualTo(expected);
     }
 
@@ -63,7 +64,7 @@ class MoneyCodecTest {
         var foreign = written(new Money(new BigDecimal(amount), currency(code)));
 
         assertThatThrownBy(() -> CODEC.read(foreign)).isInstanceOf(IllegalArgumentException.class)
-                                                     .hasMessageContaining(reason);
+                          .hasMessageContaining(reason);
     }
 
     /// The canonical constructor stands in for a peer that wrote another scale: the read restores the currency's.
@@ -80,9 +81,8 @@ class MoneyCodecTest {
 
         SliceCodec.writeCompact(buffer, SystemTags.tagFor("org.pragmatica.lang.vo.Currency"));
         SliceCodec.writeString(buffer, "ZZZ");
-
         assertThatThrownBy(() -> CODEC.read(buffer)).isInstanceOf(IllegalArgumentException.class)
-                                                    .hasMessageContaining("ZZZ");
+                          .hasMessageContaining("ZZZ");
     }
 
     private static ByteBuf written(Object value) {

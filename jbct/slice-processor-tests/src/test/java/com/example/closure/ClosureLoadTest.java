@@ -88,24 +88,26 @@ class ClosureLoadTest {
         var loaded = load(moneyHolder("new Money(new java.math.BigDecimal(\"1.005\"), usd)"));
         var bytes = loaded.codec().encode(loaded.sample());
 
-        assertThatThrownBy(() -> loaded.codec().decode(bytes)).isInstanceOf(IllegalArgumentException.class)
-                                                              .hasMessageContaining("more fraction digits");
+        assertThatThrownBy(() -> loaded.codec()
+                                       .decode(bytes)).isInstanceOf(IllegalArgumentException.class)
+                          .hasMessageContaining("more fraction digits");
     }
 
     @Test
     void encode_coreMoneyBySliceAndNodeCodec_writesEqualBytes() {
         var loaded = load(moneyHolder("null"));
-        var money = Money.money(new BigDecimal("10.50"), Currency.currency("USD").unwrap()).unwrap();
+        var money = Money.money(new BigDecimal("10.50"),
+                                Currency.currency("USD").unwrap()).unwrap();
 
-        assertThat(loaded.codec().encode(money)).isEqualTo(NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs())
-                                                                     .encode(money));
+        assertThat(loaded.codec().encode(money)).isEqualTo(NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()).encode(money));
     }
 
     private static String moneyHolder(String component) {
         return "import org.pragmatica.lang.vo.Currency;\n"
-              + "import org.pragmatica.lang.vo.Money;\n"
-              + "public record Holder(Money v) { public static Object sample() {"
-              + " var usd = Currency.currency(\"USD\").unwrap(); return new Holder(" + component + "); } }";
+             + "import org.pragmatica.lang.vo.Money;\n"
+             + "public record Holder(Money v) { public static Object sample() {"
+             + " var usd = Currency.currency(\"USD\").unwrap(); return new Holder(" + component
+             + "); } }";
     }
 
     static Stream<String> componentTypes() {
