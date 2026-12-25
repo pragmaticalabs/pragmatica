@@ -1592,7 +1592,9 @@ final class CtmTenureWorld implements AutoCloseable {
 
         reapGivenUp(node);
         await("the first tenure's mark committed").atMost(Duration.ofSeconds(10)).until(() -> !storedMarkOf(node).isEmpty());
+        endTheTenureWithItsRecheckHeld();
         committedValues.remove(new AetherKey.UnconfirmedTerminationKey(node));
+        recheckParked.set(false);
         parkTheNextRecheck();
 
         return raisedRefusedThen(node, () -> firstAnswer.succeed(Unit.unit()));
@@ -1623,6 +1625,15 @@ final class CtmTenureWorld implements AutoCloseable {
         awaitAnswered(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true));
 
         return raisedRefusedThen(node, () -> firstAnswer.succeed(Unit.unit()));
+    }
+
+    /// Ends the tenure while its re-check is held before it reads the tenure, so that no re-check of it writes afterwards: released later, it finds the tenure
+    /// gone. Its mark is not known stored yet, so a re-check that still ran would write back a mark removed meanwhile.
+    @Contract
+    private void endTheTenureWithItsRecheckHeld() {
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        await("a re-check of the ending tenure parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        ctm.deactivate();
     }
 
     /// Begins a tenure whose first re-check waits until the test releases it.
