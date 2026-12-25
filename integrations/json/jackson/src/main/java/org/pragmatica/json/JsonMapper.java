@@ -173,6 +173,15 @@ public interface JsonMapper {
         return this;
     }
 
+    /// This mapper as the reader of a route request body (#4613): a `null` or absent member is refused unless its
+    /// component is an `Option` or a `Patch`, and so is a `null` element or map value. Every other setting is kept; the
+    /// mapper this was derived from is unchanged. A mapper that is not backed by Jackson here answers itself.
+    ///
+    /// @return A mapper that reads request bodies
+    default JsonMapper requestReading() {
+        return this;
+    }
+
     /// Creates a new JsonMapper builder.
     ///
     /// @return Builder instance
@@ -275,6 +284,11 @@ public interface JsonMapper {
         @Override
         public JsonMapper clientFacing() {
             return new JsonMapperImpl(mapper.rebuild().addModule(new ClientFacingModule()).build());
+        }
+
+        @Override
+        public JsonMapper requestReading() {
+            return new JsonMapperImpl(mapper.rebuild().addModule(new RequestBodyModule()).build());
         }
 
         @Override
