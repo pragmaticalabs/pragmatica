@@ -266,9 +266,14 @@ class LeaderOwnRowTest {
     /// Target 1, its only instance on core-2; core-2 and core-3 were removed, and core-3 is the active leader. It joined itself and is `ready`
     /// for the slice, while core-2, whose row is still ACTIVE, is listed and did not answer yet.
     private static MbWorld leaderBesideAPendingHost(Set<NodeId> ready) {
+        return leaderBesideAPendingHost(ready, SliceObservedState.ACTIVE);
+    }
+
+    /// The same, with the row of core-2 in `state`.
+    private static MbWorld leaderBesideAPendingHost(Set<NodeId> ready, SliceObservedState state) {
         var w = electedWithoutARow(earlierLeaderRemoves(1, Set.of(CORE_2), Set.of(CORE_2, CORE_3), CORE_2, CORE_3), TOKEN_3);
 
-        w.h.seedQuietly(PEER_ROW, row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_2)));
+        w.h.seedQuietly(PEER_ROW, row(state, 2L, gen(1), process(TOKEN_2)));
         w.seams(s -> s.withReady(ready));
         activated(w);
         assertThat(w.counts(CORE_3)).as("precondition: the leader joined itself").isTrue();
@@ -353,5 +358,62 @@ class LeaderOwnRowTest {
         assertThat(goalOf(w, CORE_3)).as("precondition: the share is held").isEqualTo(Option.none());
         w.h.deliver(new ClusterInput.NodeRemoved(CORE_2));
         assertThat(goalOf(w, CORE_3)).as("placed with no time elapsed").isEqualTo(Option.some(SliceGoal.LOADED));
+    }
+
+    // Red when: a draining leader, which does not join itself, holds the share of its own instance, so no peer takes it over.
+    @Test
+    void theInstanceOfADrainingLeader_isPlacedOnAReadyPeerAtOnce() {
+        var w = elected(earlierLeaderRemoves(1, Set.of(CORE_3), Set.of(CORE_3), CORE_3), TOKEN_3);
+
+        w.seams(s -> s.withDraining(Set.of(CORE_3)));
+        activated(w);
+        assertThat(w.counts(CORE_3)).as("precondition: the draining leader did not join itself").isFalse();
+        assertThat(Set.of(CORE_1, CORE_2)).as("one ready peer takes the instance with no time elapsed")
+                                          .filteredOn(node -> goalOf(w, node).equals(Option.some(SliceGoal.LOADED)))
+                                          .hasSize(1);
+    }
+
+    // Red when: a pending core that starts to drain keeps its share until its window ends.
+    @Test
+    void theInstanceOfADrainingPendingCore_isPlacedOnAReadyPeerAtOnce() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        assertThat(goalOf(w, CORE_3)).as("precondition: the share is held").isEqualTo(Option.none());
+        w.refreshSeams(s -> s.withDraining(Set.of(CORE_2)));
+        assertThat(w.counts(CORE_2)).as("precondition: core-2 is not joined").isFalse();
+        assertThat(goalOf(w, CORE_3)).as("placed with no time elapsed").isEqualTo(Option.some(SliceGoal.LOADED));
+    }
+
+    // Red when: a drain that was cancelled while the join is still open leaves the share of the core free for a replacement.
+    @Test
+    void aPendingCore_whoseDrainIsCancelled_holdsItsShareAgain() {
+        var w = leaderBesideAPendingHost(Set.of());
+
+        w.refreshSeams(s -> s.withDraining(Set.of(CORE_2)));
+        assertThat(goalOf(w, CORE_3)).as("precondition: no core was ready to take the instance").isEqualTo(Option.none());
+        w.refreshSeams(s -> s.withDraining(Set.of()).withReady(Set.of(CORE_3)));
+        assertThat(w.counts(CORE_2)).as("precondition: core-2 is still pending").isFalse();
+        assertThat(goalOf(w, CORE_3)).as("no replacement").isEqualTo(Option.none());
+        answers(w, CORE_2, TOKEN_2);
+        assertKeptAndNoneCondemned(w);
+    }
+
+    // Red when: an answer that arrives behind the removal of its core, while the view still lists the core, joins it again.
+    @Test
+    void anAnswerBehindTheRemovalOfAStillListedCore_joinsNothing() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3));
+
+        w.h.deliver(new ClusterInput.NodeRemoved(CORE_2));
+        assertThat(w.h.seams.coreView()).as("precondition: core-2 is still listed").isEqualTo(Option.some(ALL_CORES));
+        answers(w, CORE_2, TOKEN_2);
+        assertThat(w.counts(CORE_2)).as("the removal stands").isFalse();
+    }
+
+    // Red when: a row that is not live holds a share, so the instance it does not serve is missing until the window ends.
+    @Test
+    void aFailedRowOfAPendingCore_holdsNoShare() {
+        var w = leaderBesideAPendingHost(Set.of(CORE_3), SliceObservedState.FAILED);
+
+        assertThat(goalOf(w, CORE_3)).as("placed at the activation").isEqualTo(Option.some(SliceGoal.LOADED));
     }
 }
