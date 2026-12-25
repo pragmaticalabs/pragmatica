@@ -58,8 +58,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///     both funnel through `performExit()`'s `DRAINING → EXITED` CAS. The tracker-quiesced fork
 ///     additionally waits on the graceful-departure push (issue #427) via a two-flag gate; the
 ///     grace-deadline fork ignores both flags, so the push can never gate the halt beyond grace.
-///     The push gets a [DrainWindow] whose deadline is the drain start plus the grace, less a halt
-///     slack (#2034), so it resolves, and reports its [DepartureOutcome], before the grace fork fires.
+///     The push gets a [DrainWindow] whose deadline is the end of the drain as known when the push starts, less a
+///     halt slack (#2034), so it resolves, and reports its [DepartureOutcome], before the grace fork fires. That end is
+///     the drain start plus the grace, or the end core absence set if that is earlier (#3374). A core absence that
+///     arrives while the push runs ends the drain before the push's deadline: no outcome is reported then.
 ///   - No KV / consensus dependency. A partition victim cannot rely on consensus to drain
 ///     itself; the procedure runs purely off node-local state.
 ///   - The SWIM `LEAVE` emit is wrapped in a no-throw guard at the caller (`Runnable`).
@@ -337,8 +339,9 @@ public final class DrainProcedure {
     }
 
     /// Adds a second grace timer and leaves the first one running, so the drain ends at the earlier of the two and is never lengthened,
-    /// also when this races the start of the drain. The later timer finds the drain `EXITED` and does nothing. A departure push already
-    /// running is cut at the new end: its own window was longer, and the exit does not wait for it.
+    /// also when this races the start of the drain. The later timer finds the drain `EXITED` and does nothing. A departure push that
+    /// starts later gets the time that is left ([#departureWindow]). One already running is cut at the new end: its own window was
+    /// longer, and the exit does not wait for it.
     private void endWithinCoreAbsenceGrace() {
         var grace = ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE;
 
@@ -348,22 +351,37 @@ public final class DrainProcedure {
         }
 
         log.warn("DrainProcedure: core absent — the drain ends in {}ms at the latest", grace.millis());
+        warnIfPushIsCut();
         SharedScheduler.schedule(this::onGraceExpired, grace);
     }
 
-    /// The latest moment this drain can end: the configured grace, or the core-absence grace if that ends earlier.
-    private long drainEndNanos() {
+    /// A push cut by the exit never settles, so [#onPushSettled] cannot warn of the data it leaves at risk. The core-absence end is set
+    /// before `trackerDrained` is read here, and [#onTrackerDrained] sets `trackerDrained` before the push reads that end, so a push
+    /// with the longer window is always seen. A push that starts at the same moment may be warned about although it got the shorter one.
+    private void warnIfPushIsCut() {
+        if (trackerDrained.get() && !pushSettled.get()) {
+            log.warn("DrainProcedure: the departure push is still running and is cut when the drain ends — sole-copy DHT chunk(s) it has not "
+                    + "confirmed by then may be lost, with no further at-risk warning");
+        }
+    }
+
+    /// The window of a push that starts now. It ends [#HALT_SLACK] before the drain does: at the configured grace, or at the
+    /// core-absence grace if that ends earlier. The core-absence end is read once, so the deadline and its cause always agree.
+    private DrainWindow departureWindow() {
         var configuredEnd = drainStartNanos + drainTimeout.nanos();
 
         return coreAbsenceEndNanos.get()
-                                  .map(end -> earlier(end, configuredEnd))
-                                  .or(configuredEnd);
+                                  .filter(end -> end - configuredEnd < 0)
+                                  .map(end -> DrainWindow.coreAbsenceWindow(end - HALT_SLACK.nanos(),
+                                                                            drainStartMillis,
+                                                                            this::hasExited))
+                                  .or(() -> DrainWindow.drainWindow(configuredEnd - HALT_SLACK.nanos(),
+                                                                    drainStartMillis,
+                                                                    this::hasExited));
     }
 
-    private static long earlier(long first, long second) {
-        return first - second < 0
-               ? first
-               : second;
+    private boolean hasExited() {
+        return state.get() == DrainState.EXITED;
     }
 
     /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain, where the committed authority
@@ -388,9 +406,7 @@ public final class DrainProcedure {
     }
 
     private Promise<DepartureOutcome> runDeparturePushSafely() {
-        var window = DrainWindow.drainWindow(drainEndNanos() - HALT_SLACK.nanos(),
-                                             drainStartMillis,
-                                             () -> state.get() == DrainState.EXITED);
+        var window = departureWindow();
 
         return Result.lift(Causes::fromThrowable,
                            () -> episodePush.get()
