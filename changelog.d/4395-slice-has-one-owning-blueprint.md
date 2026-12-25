@@ -9,14 +9,15 @@
 - `POST /api/v1/scale` of a slice that is not deployed is refused with 409 and names the way out: deploy the blueprint that declares the slice.
   An automatic rollback of such a slice writes nothing. Before, both created a target. [verified: SliceRoutesScaleFloorTest,
   RollbackManagerAutoRollbackSafetyTest]
-- Two publishes at the same moment can both pass the check and both be stored; the cluster then deploys only the first and raises
-  `blueprint-rejected` for the other. [verified: CrossBlueprintDependencyTest]
+- A publish of another blueprint that arrives before the first one's slice targets are committed can also pass the check and be stored; the
+  cluster then deploys only the first, raises `blueprint-rejected` for the other and rolls it back.
+  [verified: CrossBlueprintDependencyTest, SecondPublishTest]
 - A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is none, the blueprint
   whose deployment opened first is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
   blueprint deploys nothing and declares no route, and removing it changes nothing of the owner's. Before, two blueprints that declared the same slice
   both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
-- A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of the same blueprint version
-  is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
+- A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of any version of the blueprint
+  is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest, SecondPublishTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.
   [verified: CrossBlueprintDependencyTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
