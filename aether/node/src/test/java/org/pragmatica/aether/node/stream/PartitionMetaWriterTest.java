@@ -80,6 +80,8 @@ class PartitionMetaWriterTest {
     private KVStore<AetherKey, AetherValue> kvStore;
     private long view;
     private int sequence;
+    /// Runs inside the next pass, after it read the rows.
+    private Runnable duringThePass = () -> {};
 
     @BeforeEach
     void setUp() {
@@ -283,6 +285,71 @@ class PartitionMetaWriterTest {
         assertThat(submitted).isEmpty();
     }
 
+    /// The rows are read, then the term changes and its notice arrives, all inside one pass that finds nothing to do.
+    @Test
+    void noticeDuringAPassThatSettles_isNotLost() {
+        var writer = writerOverAWrittenPartition();
+
+        duringThePass = () -> {
+            process(new KVCommand.Put<>(ClusterIncarnationKey.clusterIncarnationKey(), SECOND));
+            writer.onInputChange();
+        };
+        writer.onInputChange();
+
+        assertThat(row(FIRST).epoch()).as("the notice got a pass of its own").isEqualTo(epoch(SECOND, 1L));
+    }
+
+    @Test
+    void failedPass_isRunAgainOnARetry() {
+        commitDefinition(1);
+        commitLeader(OTHER);
+        lead(writer());
+        assertThat(submitted).as("precondition: the pass failed").isEmpty();
+        assertThat(scheduled).as("a retry is armed").hasSize(1);
+        commitLeader(SELF);
+        scheduled.getFirst().run();
+
+        assertThat(row(FIRST).owner()).isEqualTo(A);
+    }
+
+    /// Bounded: the applier gives in at the sixth submission, so a writer that repeats at once ends.
+    @Test
+    void refusedStepOverUnchangedRows_waitsForTheBackoff() {
+        commitDefinition(1);
+        lead(writer(commands -> {
+            if (submitted.size() >= 5) {
+                return applyToStore(commands);
+            }
+            submitted.addAll(commands);
+
+            return Promise.success(List.of());
+        }));
+
+        assertThat(submitted).as("no repeat without a wait").hasSize(1);
+        assertThat(scheduled).as("a retry is armed").hasSize(1);
+    }
+
+    /// Only the row goes away; the definition stays. The refused bump must leave the key absent; the next pass may write a first row.
+    @Test
+    void rowAloneRemovedBeforeTheBump_isNotBroughtBackByTheBump() {
+        writerOverAWrittenPartition();
+        process(new KVCommand.Put<>(ClusterIncarnationKey.clusterIncarnationKey(), SECOND));
+        var after = new ArrayList<Option<AetherValue>>();
+
+        lead(writer(commands -> {
+            if (submitted.isEmpty()) {
+                commit(new KVCommand.Mutation<>(FIRST, Option.some(row(FIRST)), Option.none()));
+            }
+            var result = applyToStore(commands);
+
+            after.add(kvStore.get(FIRST));
+
+            return result;
+        }));
+
+        assertThat(after.getFirst()).as("right after the refused bump").isEqualTo(Option.none());
+    }
+
     private PartitionMetaWriter writerOverAWrittenPartition() {
         commitDefinition(1);
         var writer = writer();
@@ -303,6 +370,10 @@ class PartitionMetaWriterTest {
     }
 
     private StorageView storages() {
+        var hook = duringThePass;
+
+        duringThePass = () -> {};
+        hook.run();
         var now = Map.copyOf(verdicts);
 
         return new StorageView() {
