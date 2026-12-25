@@ -139,8 +139,6 @@ public final class DelegatedStorageAdapter {
     public synchronized Promise<Unit> activate() {
         wantActive = true;
         retriesLeft = MAX_RETRIES;
-        degrade.recovered(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
-                          "Leader-pinned storage maintenance runs on the leader again");
 
         return Promise.success(attemptActivation());
     }
@@ -196,7 +194,7 @@ public final class DelegatedStorageAdapter {
         degrade.degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
                          "Leader-pinned storage maintenance (demotion, garbage collection) could not be started: {}; "
                         + "it is retried on the next maintenance ticks and on the next leader election",
-                         cause.message());
+                         cause);
     }
 
     /// Stops what this activation started, and after an earlier failed stop both managers, since either may still be running.
@@ -228,7 +226,7 @@ public final class DelegatedStorageAdapter {
                          "Leader-pinned storage maintenance (demotion, garbage collection) could not be stopped after a failed start: "
                         + "{}; part of it may still be running and is retried on the next maintenance ticks and on the next leader "
                         + "election",
-                         cause.message());
+                         cause);
     }
 
     /// #804 — mirror of `activate()`: the adapter reports inactive only once BOTH managers deactivated.
@@ -271,7 +269,7 @@ public final class DelegatedStorageAdapter {
         degrade.degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
                          "Leader-pinned storage maintenance (demotion, garbage collection) could not be stopped: {}; it keeps "
                         + "running on a node that is not the leader and is retried on the next maintenance ticks",
-                         cause.message());
+                         cause);
     }
 
     public boolean isActive() {

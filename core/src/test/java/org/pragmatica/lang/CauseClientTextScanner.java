@@ -20,6 +20,7 @@ import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.pragmatica.testlogging.ParallelScan;
 import org.pragmatica.testlogging.SourceWalk;
 
 /// Source scanner behind [CauseClientTextGuardTest] (#2108). It finds every Cause type whose `message()` embeds another
@@ -44,6 +45,11 @@ import org.pragmatica.testlogging.SourceWalk;
 /// One hop is followed where the text is not passed to a Cause directly (#4081): to the `.apply(..)` of a field or local built
 /// from `Causes.forXValues(template)`, to a call of a same-file method whose String parameter lands in a Cause's text, and, in
 /// a `message()` body, to a same-file helper that formats Throwable text. A second hop is not followed.
+///
+/// The sink form (#4109): an operator warning's event is served by `GET /api/events`, so an argument of a sink call must not
+/// read a failure's text (`message()`, `getMessage()`, a failure turned into a String); the sink takes the Cause or Throwable
+/// itself and renders each side. A bare local is read through to its initializer, and a same-file method that forwards a
+/// parameter into a sink call is judged at its callers, one hop.
 ///
 /// The scan works on source text only: comments and string/character literals are blanked first, types are found by
 /// keyword and brace matching, and supertypes are resolved by simple name. A simple name that several types share is
@@ -88,6 +94,11 @@ final class CauseClientTextScanner {
     private static final Set<String> JAVA_ERRORS = Set.of("StackOverflowError", "OutOfMemoryError", "AssertionError", "LinkageError",
                                                           "VirtualMachineError", "NoClassDefFoundError", "ExceptionInInitializerError",
                                                           "UnsatisfiedLinkError", "IOError");
+    private static final Pattern SINK_CALL = Pattern.compile("\\b(?:OperatorWarnings\\s*\\.\\s*raise|OperatorWarning\\s*\\.\\s*operatorWarning|BackupWarning\\s*\\.\\s*backupWarning|(?:ClusterEffect|NodeFsmEffect)\\s*\\.\\s*Warn(?:Resolved)?|\\bctx\\s*\\.\\s*warn)\\s*\\(|\\.\\s*emit\\s*\\((?=\\s*OperatorWarningCode\\b)|\\.\\s*(?:degraded|degradedFor|recovered|recoveredFor)\\s*\\(");
+    private static final Pattern SPLIT_TEXT_CALL = Pattern.compile("\\bSplitText\\s*\\.\\s*splitText\\s*\\(");
+    private static final String FAILURE_NAME = "(?:cause|failure|error|thrown|throwable|t|e|ex)";
+    private static final Pattern FAILURE_AS_STRING = Pattern.compile("(?<![\\w$.])" + FAILURE_NAME + "\\s*\\.\\s*toString\\s*\\(|\\bString\\s*\\.\\s*valueOf\\s*\\(\\s*" + FAILURE_NAME + "\\s*\\)|\\+\\s*" + FAILURE_NAME + "\\b(?!\\s*[.(])|(?<![\\w$.])" + FAILURE_NAME + "\\s*\\+(?!\\+)");
+    private static final Pattern BARE_NAME = Pattern.compile("[a-z][\\w$]*");
     private static final String CAUSE = "Cause";
     private static final String WRAPPED = "Wrapped";
     private static final String HOLDS_THROWABLE = "HoldsThrowable";
@@ -110,7 +121,7 @@ final class CauseClientTextScanner {
     record Hit(String qualifiedName, String file, String form, String evidence) {}
 
     /// The result of one scan: the violations and the numbers that show the scan reached something.
-    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount, int oneHopSiteCount) {}
+    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount, int oneHopSiteCount, int sinkCallCount) {}
 
     /// Every `.java` file under `root` that is main source (a `src/main/java` path), keyed by path relative to `root`.
     static Map<String, String> readMainSources(Path root) throws IOException {
@@ -132,10 +143,20 @@ final class CauseClientTextScanner {
         var stripped = new LinkedHashMap<String, String>();
         var types = new ArrayList<TypeDecl>();
 
-        sources.forEach((file, text) -> stripped.put(file, strip(text)));
-        stripped.forEach((file, text) -> parseRegion(file, text, 0, text.length(), "", types));
+        // The per-file work runs on all threads (#4507); every list is concatenated in file order, so the findings are those of one thread.
+        var files = List.copyOf(sources.entrySet());
+        var texts = ParallelScan.map(files, entry -> strip(entry.getValue()));
+
+        for (var i = 0; i < files.size(); i++) {
+            stripped.put(files.get(i).getKey(), texts.get(i));
+        }
+
+        ParallelScan.map(List.copyOf(stripped.entrySet()), CauseClientTextScanner::typesOf).forEach(types::addAll);
 
         var index = new Index(stripped, types);
+        // Index memoises with plain maps, so what the parallel steps below ask it must be answered here first: isCause for every
+        // type (this filter), isCompliant and declaresClientText for every Cause type (the loop). Those steps only ask about Cause
+        // types, so they only read.
         var causeTypes = types.stream().filter(index::isCause).toList();
         var hits = new ArrayList<Hit>();
         var messageBodies = 0;
@@ -158,14 +179,44 @@ final class CauseClientTextScanner {
         var causeCalls = causeCallForm(stripped, hits);
         var writerFiles = writerForm(stripped, index, hits);
         var oneHopSites = oneHopForm(stripped, index, hits);
+        var sinkCalls = sinkForm(stripped, index, hits);
 
-        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles, oneHopSites);
+        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles, oneHopSites, sinkCalls);
+    }
+
+    /// One form's step over one file: it adds its hits to `found` and returns how many sites it judged.
+    private interface FileForm {
+        int judge(String file, String text, List<Hit> found);
+    }
+
+    private record Judged(int sites, List<Hit> found) {}
+
+    /// Runs `form` over every file on all threads, then appends the hits in file order and sums the counts.
+    private static int perFile(Map<String, String> stripped, List<Hit> hits, FileForm form) {
+        var judged = ParallelScan.map(List.copyOf(stripped.entrySet()), entry -> {
+            var found = new ArrayList<Hit>();
+            var sites = form.judge(entry.getKey(), entry.getValue(), found);
+
+            return new Judged(sites, found);
+        });
+
+        judged.forEach(file -> hits.addAll(file.found()));
+
+        return judged.stream().mapToInt(Judged::sites).sum();
+    }
+
+    private static List<TypeDecl> typesOf(Map.Entry<String, String> file) {
+        var types = new ArrayList<TypeDecl>();
+
+        parseRegion(file.getKey(), file.getValue(), 0, file.getValue().length(), "", types);
+
+        return types;
     }
 
     private static List<Hit> deduplicate(List<Hit> hits) {
         var unique = new LinkedHashMap<String, Hit>();
 
-        hits.forEach(hit -> unique.putIfAbsent(hit.qualifiedName() + "|" + hit.file() + "|" + hit.form() + "|" + (hit.form().equals("W") || hit.form().equals("S") ? hit.evidence() : ""), hit));
+        hits.forEach(hit -> unique.putIfAbsent(hit.qualifiedName() + "|" + hit.file() + "|" + hit.form() + "|" + (Set.of("W", "S", "E").contains(hit.form()) ? hit.evidence() : ""), hit));
 
         return List.copyOf(unique.values());
     }
@@ -248,23 +299,22 @@ final class CauseClientTextScanner {
     // text IS the throwable text; the fix is a fixed text, or fromThrowable (hidden client text), at the construction site.
 
     private static int causeCallForm(Map<String, String> stripped, List<Hit> hits) {
-        var calls = 0;
-
-        for (var entry : stripped.entrySet()) {
-            var matcher = CAUSE_CALL.matcher(entry.getValue());
+        return perFile(stripped, hits, (file, text, found) -> {
+            var matcher = CAUSE_CALL.matcher(text);
+            var calls = 0;
 
             while (matcher.find()) {
                 calls++;
 
-                var arguments = balancedParentheses(entry.getValue(), matcher.end() - 1);
+                var arguments = balancedParentheses(text, matcher.end() - 1);
 
                 if (THROWABLE_TEXT.matcher(arguments).find()) {
-                    hits.add(new Hit(entry.getKey(), entry.getKey(), "S", lineOf(entry.getValue(), matcher.start()) + ": " + squeeze(arguments)));
+                    found.add(new Hit(file, file, "S", lineOf(text, matcher.start()) + ": " + squeeze(arguments)));
                 }
             }
-        }
 
-        return calls;
+            return calls;
+        });
     }
 
     // ---- one-hop form (#4081): text that reaches a Cause's client text through a Fn field or a helper parameter. The blind spot of
@@ -279,18 +329,12 @@ final class CauseClientTextScanner {
     private record MethodDecl(String name, int start, List<String> parameters, String body) {}
 
     private static int oneHopForm(Map<String, String> stripped, Index index, List<Hit> hits) {
-        var sites = 0;
-
-        for (var entry : stripped.entrySet()) {
-            var text = entry.getValue();
+        return perFile(stripped, hits, (file, text, found) -> {
             var methods = methodDeclarations(text);
             var fields = fnFactoryFields(text);
 
-            sites += fnApplySites(entry.getKey(), text, fields, index, hits);
-            sites += helperSites(entry.getKey(), text, methods, fields, index, hits);
-        }
-
-        return sites;
+            return fnApplySites(file, text, fields, index, found) + helperSites(file, text, methods, fields, index, found);
+        });
     }
 
     /// The names of the fields and locals initialised from a `Causes.forXValues(template)` factory (the template only: that factory's
@@ -506,21 +550,17 @@ final class CauseClientTextScanner {
     // ---- writer form (throwable text): a class in a client-response package reads a Cause's message(), or Throwable text, outside a log call
 
     private static int writerForm(Map<String, String> stripped, Index index, List<Hit> hits) {
-        var files = 0;
-
-        for (var entry : stripped.entrySet()) {
-            if (WRITER_SCOPE.matcher(entry.getKey()).find()) {
-                files++;
-
-                if (index.fileDecidesClientText(entry.getKey())) {
-                    continue;
-                }
-
-                writerHits(entry.getKey(), entry.getValue(), causeBodiesBlanked(entry.getKey(), entry.getValue(), index), index, hits);
+        return perFile(stripped, hits, (file, text, found) -> {
+            if (!WRITER_SCOPE.matcher(file).find()) {
+                return 0;
             }
-        }
 
-        return files;
+            if (!index.fileDecidesClientText(file)) {
+                writerHits(file, text, causeBodiesBlanked(file, text, index), index, found);
+            }
+
+            return 1;
+        });
     }
 
     /// A Cause type's own `message()` body is the A-form's business (and a type with a client text may format its own message()),
@@ -638,6 +678,126 @@ final class CauseClientTextScanner {
         return line;
     }
 
+    // ---- sink form (#4109): a failure enters the operator-warning sink as itself, never as its text
+
+    private static int sinkForm(Map<String, String> stripped, Index index, List<Hit> hits) {
+        var calls = 0;
+
+        for (var entry : stripped.entrySet()) {
+            var file = entry.getKey();
+            var text = entry.getValue();
+            var sink = SINK_CALL.matcher(text);
+
+            while (sink.find()) {
+                calls++;
+                var open = sink.end() - 1;
+
+                splitArguments(balancedParentheses(text, open)).forEach(argument -> addSinkHit(file, text, open, argument, index, hits));
+            }
+
+            var split = SPLIT_TEXT_CALL.matcher(text);
+
+            while (split.find()) {
+                var open = split.end() - 1;
+                var arguments = splitArguments(balancedParentheses(text, open));
+
+                // Of the two-text form only the second reaches the event; the first is the log's.
+                arguments.subList(arguments.size() == 2 ? 1 : 0, arguments.size())
+                         .forEach(argument -> addSinkHit(file, text, open, argument, index, hits));
+            }
+
+            sinkHelperSites(file, text, index, hits);
+        }
+
+        return calls;
+    }
+
+    private static void sinkHelperSites(String file, String text, Index index, List<Hit> hits) {
+        for (var method : methodDeclarations(text)) {
+            for (var position = 0; position < method.parameters().size(); position++) {
+                if (!reachesSink(method, parameterName(method.parameters().get(position)))) {
+                    continue;
+                }
+
+                var call = Pattern.compile("(?<![\\w$.])" + Pattern.quote(method.name()) + "\\s*\\(").matcher(text);
+
+                while (call.find()) {
+                    var open = call.end() - 1;
+                    var arguments = splitArguments(balancedParentheses(text, open));
+
+                    if (arguments.size() == method.parameters().size()) {
+                        addSinkHit(file, text, open, arguments.get(position), index, hits);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The parameter is used as itself (not as a receiver) in the arguments of a sink call inside the method.
+    private static boolean reachesSink(MethodDecl method, String parameter) {
+        if (parameter.isEmpty()) {
+            return false;
+        }
+
+        var use = Pattern.compile("(?<![\\w$.])" + Pattern.quote(parameter) + "(?![\\w$])(?!\\s*[.(])");
+        var sink = SINK_CALL.matcher(method.body());
+
+        while (sink.find()) {
+            if (use.matcher(balancedParentheses(method.body(), sink.end() - 1)).find()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void addSinkHit(String file, String text, int callStart, String argument, Index index, List<Hit> hits) {
+        var read = BARE_NAME.matcher(argument.trim()).matches() ? initializer(text, argument.trim(), callStart) : argument;
+        var visible = blankSplitTexts(read);
+
+        if (readsFailureText(visible, text, file, index)) {
+            hits.add(new Hit(file, file, "E", lineOf(text, callStart) + ": " + squeeze(read)));
+        }
+    }
+
+    /// The nearest `var name = ..;` or `String name = ..;` before the call; the name itself when there is none.
+    private static String initializer(String text, String name, int before) {
+        var declaration = Pattern.compile("\\b(?:var|String)\\s+" + Pattern.quote(name) + "\\s*=\\s*([^;]*);").matcher(text.substring(0, before));
+        var found = name;
+
+        while (declaration.find()) {
+            found = declaration.group(1);
+        }
+
+        return found;
+    }
+
+    /// A nested two-text argument is judged by its own call: its first text is the log's.
+    private static String blankSplitTexts(String argument) {
+        var out = argument.toCharArray();
+        var matcher = SPLIT_TEXT_CALL.matcher(argument);
+
+        while (matcher.find()) {
+            var open = matcher.end() - 1;
+
+            blankTo(out, open, matching(argument, open, argument.length(), '(', ')'));
+        }
+
+        return new String(out);
+    }
+
+    private static boolean readsFailureText(String argument, String scope, String file, Index index) {
+        var embed = EMBED_TEXT.matcher(argument);
+
+        while (embed.find()) {
+            if (!isSelfOrValue(argument, embed.start(), embed.end(), scope, file, index)) {
+                return true;
+            }
+        }
+
+        return THROWABLE_TEXT.matcher(argument).find() || FAILURE_AS_STRING.matcher(argument).find();
+    }
+
     // ---- value receivers: `.message()` that is not a Cause's text
 
     /// Drops the `.message()` calls and `Type::message` references whose static type is a value, not a Cause (a server
@@ -700,17 +860,9 @@ final class CauseClientTextScanner {
     // ---- B-form
 
     private static int bForm(Map<String, String> stripped, Index index, List<Hit> hits) {
-        var sites = 0;
-
-        for (var entry : stripped.entrySet()) {
-            var text = entry.getValue();
-
-            sites += siteHits(entry.getKey(), text, NEW_SITE, 1, -1, index, hits);
-            sites += siteHits(entry.getKey(), text, FACTORY_SITE, 1, -1, index, hits);
-            sites += siteHits(entry.getKey(), text, STATIC_SITE, 1, 2, index, hits);
-        }
-
-        return sites;
+        return perFile(stripped, hits, (file, text, found) -> siteHits(file, text, NEW_SITE, 1, -1, index, found)
+                                                              + siteHits(file, text, FACTORY_SITE, 1, -1, index, found)
+                                                              + siteHits(file, text, STATIC_SITE, 1, 2, index, found));
     }
 
     /// A construction site names its type by a (possibly dotted) path; the site counts when the path resolves to Cause types.

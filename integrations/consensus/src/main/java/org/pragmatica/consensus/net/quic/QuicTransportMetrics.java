@@ -22,6 +22,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.IntSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.messaging.StreamType;
@@ -33,6 +35,10 @@ import org.pragmatica.messaging.StreamType;
 /// for the QUIC cluster network. Counters use [LongAdder] for
 /// high-throughput, low-contention accumulation.
 public final class QuicTransportMetrics {
+    /// #3154: exported family names; the lane (and site) is a key suffix in [#snapshot] and a tag on Prometheus.
+    public static final String REFUSED_METRIC = "quic_refused_total";
+    public static final String DROPPED_AFTER_SENT_METRIC = "quic_dropped_after_sent_total";
+
     private final AtomicInteger activeConnections = new AtomicInteger(0);
     private final LongAdder handshakeTotal = new LongAdder();
     private final LongAdder handshakeFailures = new LongAdder();
@@ -112,8 +118,8 @@ public final class QuicTransportMetrics {
     private final LongAdder loserDrainsBoundHit = new LongAdder();
     /// #2583 P0: frames reported `Sent` (accepted locally) that this node then dropped, one counter per (lane, site) --
     /// `droppedAfterSent.<lane>.<site>`, sites D1-D9 of [DropSite]. Kept apart from [#backpressureDrops] and
-    /// [#writeFailures], which a refusal (a frame NOT reported Sent) also moves. Deliberately outside [#snapshot]: the
-    /// key set is lane x site, and the Prometheus surface registers a fixed list (TransportMetricsExposureTripwireTest).
+    /// [#writeFailures], which a refusal (a frame NOT reported Sent) also moves. [#snapshot] exports every (lane, site)
+    /// under [#droppedAfterSentExportKey], 0 included, so its key set stays fixed (#3154).
     private final Map<String, LongAdder> droppedAfterSent = new ConcurrentHashMap<>();
     /// #2583 P0: sends refused with `BackpressureRefused` (never written), per lane. Counts every refusal, including
     /// the ones whose WARN the rate limit suppressed.
@@ -410,8 +416,38 @@ public final class QuicTransportMetrics {
         metrics.put("quic_superseded_lane_streams_at_risk_total", supersededLaneStreamsAtRisk.sum());
         metrics.put("quic_loser_drains_flushed_total", loserDrainsFlushed.sum());
         metrics.put("quic_loser_drains_bound_hit_total", loserDrainsBoundHit.sum());
+        metrics.putAll(refusedByLaneExport());
+        metrics.putAll(droppedAfterSentExport());
 
         return Map.copyOf(metrics);
+    }
+
+    /// #3154: the [#snapshot] key of the sends refused on `lane`: `quic_refused_total.<lane>`.
+    public static String refusedExportKey(StreamType lane) {
+        return REFUSED_METRIC + "." + lane;
+    }
+
+    /// #3154: the [#snapshot] key of the frames dropped after `Sent`: `quic_dropped_after_sent_total.<lane>.<site>`.
+    public static String droppedAfterSentExportKey(StreamType lane, DropSite site) {
+        return DROPPED_AFTER_SENT_METRIC + "." + lane + "." + site.token();
+    }
+
+    /// Every lane, including the ones that refused nothing: a missing key would read as "not measured".
+    private Map<String, Long> refusedByLaneExport() {
+        return Stream.of(StreamType.values()).collect(Collectors.toMap(QuicTransportMetrics::refusedExportKey,
+                                                                       this::refusedCount));
+    }
+
+    /// Every (lane, site), including the ones that dropped nothing.
+    private Map<String, Long> droppedAfterSentExport() {
+        return Stream.of(StreamType.values())
+                     .flatMap(this::droppedAfterSentExport)
+                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    private Stream<Map.Entry<String, Long>> droppedAfterSentExport(StreamType lane) {
+        return Stream.of(DropSite.values()).map(site -> Map.entry(droppedAfterSentExportKey(lane, site),
+                                                                  droppedAfterSentCount(lane, site)));
     }
 
     public int activeConnectionCount() {

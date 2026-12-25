@@ -48,6 +48,9 @@ final class RuntimeFixtures {
 
     interface PlainSlice extends Slice {}
 
+    /// Its `META-INF/slice` manifest is a test resource that does not parse.
+    interface UnreadableManifestSlice extends Slice {}
+
     /// A slice with two endpoints; the marker interface it implements picks the manifest.
     static class MarkedSlice implements WiringTopicSlice, WiringStreamSlice, WiringScheduledSlice, WiringMixedSlice, WiringStreamRoleSlice, WiringConfigSlice, PlainSlice {
         @Override
@@ -105,6 +108,13 @@ final class RuntimeFixtures {
         @Override
         public List<SliceMethod<?, ?>> methods() {
             return List.of(MarkedSlice.method("execute"), MarkedSlice.method("handle"));
+        }
+    }
+
+    static final class BrokenManifestSlice implements UnreadableManifestSlice {
+        @Override
+        public List<SliceMethod<?, ?>> methods() {
+            return List.of();
         }
     }
 

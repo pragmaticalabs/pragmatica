@@ -341,7 +341,6 @@ version = "1.0.0"
 [cluster.core]
 min = 3
 max = 5
-max_unavailable = 1
 [source.static]
 type = "ssh"
 user = "armxk-no-login"

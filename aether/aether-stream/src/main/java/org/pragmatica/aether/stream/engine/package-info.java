@@ -539,44 +539,6 @@
 ///                  servedAfterCut, crashes>>
 /// ```
 ///
-/// FetchRange: PENDING-CODE Wave 2: the follower catch-up fetch and its alignment to the committed history.
-///
-/// ```tla StreamPartition:FetchRange
-/// \* FetchRange is the single follower committed-history alignment site.
-/// \* Aligns local log to AgreedPrefixLen(log[q], View(o).epochStarts) before fetching.
-/// FetchRange(q, o) ==
-///   /\ up[q] /\ up[o]
-///   /\ role[o] = "Owner" /\ role[q] \in {"FollowerCatchup", "FollowerInSync"}
-///   /\ localUid[q] = localUid[o] /\ localEp[q] = localEp[o]
-///   /\ KnowsEpochStart(q)
-///   /\ LET es         == IF OwnHistory THEN View(q).epochStarts ELSE View(o).epochStarts
-///          agreedLen  == IF Mut = "resume_from_durable" THEN Len(log[q])
-///                        ELSE AgreedPrefixLen(log[q], es)
-///          alignedLog == TruncateTo(log[q], agreedLen)
-///          alignedDur == Min2(durable[q], agreedLen)
-///          alignedHw  == Min2(hw[q], alignedDur)
-///          truncated  == agreedLen < Len(log[q])
-///      IN /\ alignedDur < durable[o]
-///         /\ LET nextOff     == alignedDur + 1
-///                rec         == log[o][nextOff]
-///                sameAlready == IF Len(alignedLog) >= nextOff THEN alignedLog[nextOff].ep = rec.ep ELSE FALSE
-///                conflict    == truncated \/ (IF Len(alignedLog) >= nextOff THEN alignedLog[nextOff].ep # rec.ep ELSE FALSE)
-///                nextLog     == IF sameAlready THEN alignedLog
-///                               ELSE Append(TruncateTo(alignedLog, alignedDur), rec)
-///                nextDur     == Max2(alignedDur, nextOff)
-///            IN /\ log' = [log EXCEPT ![q] = nextLog]
-///               /\ durable' = [durable EXCEPT ![q] = nextDur]
-///               /\ hw' = [hw EXCEPT ![q] = Max2(alignedHw, Min2(hw[o], nextDur))]
-///               /\ cutGen' = IF conflict THEN [cutGen EXCEPT ![q] = @ + 1] ELSE cutGen
-///               /\ prom' = Promised(q, localEp[q], nextDur, es)
-///               /\ role' = [role EXCEPT ![q] = IF nextDur >= hw[o] THEN "FollowerInSync" ELSE "FollowerCatchup"]
-///               /\ msgs' = msgs \cup { [type |-> "ReplicateAck", uid |-> localUid[q], ep |-> localEp[q],
-///                                       from |-> q, to |-> o, off |-> nextDur] }
-///   /\ UNCHANGED <<fins, damaged, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr, pendingFrom,
-///                  promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend,
-///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
 /// DestroyAndRecreate: PENDING-CODE Wave 2: stream deletion and recreation under a new stream life.
 ///
 /// ```tla StreamPartition:DestroyAndRecreate
@@ -598,8 +560,8 @@
 /// ```
 ///
 /// ApplyMeta: PENDING-CODE Wave 2: the transition function on applied partition metadata. [PartitionEngine] has the part of an owner in the same
-/// stream life: a newer in-sync set or `cf`, and the end of its ownership, to `Unproven`. The roles a replica takes from there, the lost copy
-/// and the new stream life are not built.
+/// stream life: a newer in-sync set or `cf`, and the end of its ownership, to `Unproven`. [FollowerStep] has the part of a follower: a new epoch,
+/// the lost check, and leaving. What `Unproven` and `Promoting` do with it, the new stream life and the discard of a lost copy are not built.
 ///
 /// ```tla StreamPartition:ApplyMeta
 /// ApplyMeta(n) ==
@@ -712,51 +674,6 @@
 ///                  readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// FollowerReceiveAppend: PENDING-CODE Wave 2: the follower side of a replicated append.
-///
-/// ```tla StreamPartition:FollowerReceiveAppend
-/// FollowerReceiveAppend(q, msg) ==
-///   /\ up[q]
-///   /\ msg \in msgs /\ msg.type = "ReplicateAppend" /\ msg.to = q
-///   /\ role[q] \in {"FollowerCatchup", "FollowerInSync"}
-///   /\ (Mut = "no_uid" \/ msg.uid = localUid[q])
-///   /\ msg.ep = localEp[q]
-///   /\ msg.ep >= fencedAt[q] \* refuse appends older than probe fence floor
-///   /\ KnowsEpochStart(q)
-///   /\ IF Mut = "stale_append" THEN
-///        /\ log' = [log EXCEPT ![q] = msg.prefix]
-///        /\ durable' = [durable EXCEPT ![q] = Len(msg.prefix)]
-///        /\ prom' = prom
-///        /\ hw' = [hw EXCEPT ![q] = Min2(@, Len(msg.prefix))]
-///        /\ cutGen' = [cutGen EXCEPT ![q] = @ + 1]
-///        /\ role' = [role EXCEPT ![q] = "FollowerInSync"]
-///        /\ msgs' = msgs \cup { [type |-> "ReplicateAck", uid |-> msg.uid, ep |-> msg.ep,
-///                                from |-> q, to |-> msg.from, off |-> Len(msg.prefix)] }
-///      ELSE
-///        /\ Len(log[q]) >= msg.prevOff
-///        /\ IF msg.prevOff = 0 THEN TRUE ELSE log[q][msg.prevOff].ep = msg.prevEp
-///        /\ LET sameAlready == IF Len(log[q]) >= msg.off THEN log[q][msg.off].ep = msg.ep ELSE FALSE
-///               conflict    == IF Len(log[q]) >= msg.off THEN log[q][msg.off].ep # msg.ep ELSE FALSE
-///               nextLog     == IF sameAlready THEN log[q]
-///                              ELSE Append(TruncateTo(log[q], msg.prevOff), msg.rec)
-///               nextDur     == IF conflict THEN Len(nextLog)
-///                              ELSE Max2(durable[q], Len(nextLog))
-///               baseHw      == IF conflict THEN Min2(hw[q], msg.prevOff) ELSE hw[q]
-///               nextHw      == Max2(baseHw, Min2(msg.leaderHw, nextDur))
-///           IN /\ log' = [log EXCEPT ![q] = nextLog]
-///              /\ durable' = [durable EXCEPT ![q] = nextDur]
-///              \* the message carries the epoch starts its sender had: those up to msg.ep
-///              /\ prom' = Promised(q, msg.ep, nextDur, SelectSeq(LastMeta.epochStarts, LAMBDA s : s.ep <= msg.ep))
-///              /\ hw' = [hw EXCEPT ![q] = nextHw]
-///              /\ cutGen' = IF conflict THEN [cutGen EXCEPT ![q] = @ + 1] ELSE cutGen
-///              /\ role' = [role EXCEPT ![q] = "FollowerInSync"]
-///              /\ msgs' = msgs \cup { [type |-> "ReplicateAck", uid |-> msg.uid, ep |-> msg.ep,
-///                                      from |-> q, to |-> msg.from, off |-> nextDur] }
-///   /\ UNCHANGED <<fins, damaged, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr, pendingFrom,
-///                  promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, acked,
-///                  readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
 /// StartRead: PENDING-CODE Wave 2: the bounded read that takes its snapshot.
 ///
 /// ```tla StreamPartition:StartRead
@@ -861,6 +778,7 @@
 /// ```
 ///
 /// DamageCopy: PENDING-CODE Wave 2: the damage is the environment; the code is the refusal to serve from such a copy and its report ([PartitionEffect.ReportCopyLost]).
+/// [FollowerStep] has both for a follower; those of an owner are not built.
 ///
 /// ```tla StreamPartition:DamageCopy
 /// \* The copy's WAL ends below its own promise: durable records are gone and the reader
@@ -924,30 +842,6 @@
 ///   /\ role' = [role EXCEPT ![n] = "Unproven"]
 ///   /\ UNCHANGED <<fins, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr,
 ///                  pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, msgs,
-///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
-/// AlignAndAck: PENDING-CODE Wave 2: the follower cuts its log by its own applied epoch starts and acknowledges what is left. [AckTracker#acked] takes the offset it sends.
-///
-/// ```tla StreamPartition:AlignAndAck
-/// \* The copy cuts its log by its own applied history and acknowledges what is left, also when there is nothing to fetch
-/// AlignAndAck(q) ==
-///   /\ OwnHistory /\ Mut # "no_empty_ack"
-///   /\ up[q] /\ role[q] \in {"FollowerCatchup", "FollowerInSync"}
-///   /\ View(q).owner # q
-///   /\ KnowsEpochStart(q)
-///   /\ LET es         == View(q).epochStarts
-///          agreedLen  == AgreedPrefixLen(log[q], es)
-///          alignedDur == Min2(durable[q], agreedLen)
-///      IN /\ log' = [log EXCEPT ![q] = TruncateTo(@, agreedLen)]
-///         /\ durable' = [durable EXCEPT ![q] = alignedDur]
-///         /\ hw' = [hw EXCEPT ![q] = Min2(@, alignedDur)]
-///         /\ cutGen' = IF agreedLen < Len(log[q]) THEN [cutGen EXCEPT ![q] = @ + 1] ELSE cutGen
-///         /\ prom' = Promised(q, localEp[q], alignedDur, es)
-///         /\ msgs' = msgs \cup { [type |-> "ReplicateAck", uid |-> localUid[q], ep |-> localEp[q],
-///                                 from |-> q, to |-> View(q).owner, off |-> alignedDur] }
-///   /\ UNCHANGED <<fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, pendingIsr, pendingFrom,
-///                  promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend,
 ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///

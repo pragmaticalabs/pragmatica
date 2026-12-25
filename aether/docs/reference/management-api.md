@@ -695,8 +695,8 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `rollback-record-reconcile-exhausted` (CRITICAL — the leader could not bring an artifact's rollback record up to its SliceTarget: its guarded write was refused three times in a row because the target or the record kept changing. The record still names an older version until a later SliceTarget update or the next leader activation re-derives it; subject is the artifact base)
 - `schema-migration-fence-held` (WARNING — a schema migration was fenced in the database for the 3rd consecutive time or more: another database session holds the migration fence. The attempt is not consumed; the schema stays PENDING and retries every 45 s at most. The message names the holder; subject is the datasource)
 - `schema-migration-unfenced` (WARNING — a schema operation runs without a database fence: the datasource is configured as PostgreSQL but the server is CockroachDB, which has no tier-1 fence until FDB-2b; subject is the datasource)
-- `schema-migration-fence-released` (INFO — the recovery, same subject: a later migration attempt on the datasource acquired the fence and completed; published only after a published `schema-migration-fence-held` for the datasource, once per such warning. It is tracked in the memory of the node that raised the warning, so a leadership change leaves the warning open)
-- `schema-migration-fenced` (INFO — the recovery, same subject: a later schema operation on the datasource ran fenced after a published `schema-migration-unfenced`; published once per such warning, tracked in the raising node's memory)
+- `schema-migration-fence-released` (INFO — the recovery, same subject: a later migration attempt on the datasource acquired the fence and completed; published only after a published `schema-migration-fence-held` for the datasource, once per such warning. It is tracked in the memory of the node that raised the warning, so a leadership change leaves the warning open. After a leader change the `schema-migration-fence-held` warning can stay open although the migration went on: check `aether schema status <datasource>`, where `COMPLETED` means the migration finished and the open warning needs no action)
+- `schema-migration-fenced` (INFO — the recovery, same subject: a later schema operation on the datasource ran fenced after a published `schema-migration-unfenced`; published once per such warning, tracked in the raising node's memory. After a leader change the `schema-migration-unfenced` warning can stay open although later schema operations ran fenced: check `aether schema status <datasource>` and the current leader's log, where a schema operation on the datasource that logs no missing-fence warning ran fenced)
 - `schema-migration-stalled` (WARNING — a schema record has been PENDING or MIGRATING with no live migration lock and no write or leader dispatch for longer than the orchestrator's longest retry backoff (45 s) plus two reconcile ticks (105 s with the default 30 s tick), so nothing re-dispatches it in this term (a failed migration-lock write abandons the attempt without a retry). The message names the status, the slices the record holds and the lever: `aether schema retry <datasource>` for PENDING; for MIGRATING the retry route refuses, and the message names the current leader and tells the operator to stop or restart that node's process at the host or container level (no CLI command: `aether nodes drain` and `aether nodes shutdown` both deliver a DRAIN on the leader's broadcast, which skips the leader): the next leader's rebuild resets the record to PENDING and re-runs it. That re-run is unfenced for a datasource reported `schema-migration-unfenced`, where a migration still running can run twice. Raised by the cluster FSM's leader, once per episode; subject is the datasource. A write that dispatches nothing and takes no lock (`POST /schema/migrate` on MIGRATING) does not close an open report)
 - `schema-migration-progressed` (INFO — the recovery, same subject: the record has a live lock, was dispatched or reset by the leader, left PENDING or MIGRATING, or was removed. The open set is committed (`FsmWarningKey`), so a successor leader inherits the warning, does not raise it again and closes it when the condition ends; its own rebuild dispatches or resets the record, which closes an inherited report, and a record that is still stuck 105 s later is reported again as a new episode)
 - `rollback-record-reconciled` (INFO — the recovery, same subject: the rollback record names its SliceTarget version again)
@@ -1670,13 +1670,13 @@ Get Prometheus-format metrics for scraping.
 
 **Content-Type**: `text/plain; version=0.0.4; charset=utf-8`
 
-Includes the consensus-load gauges (#674): `consensus_decisions_total`, `consensus_proposals_total`,
-`consensus_vote_round1_total`, `consensus_vote_round2_total`,
-`consensus_sync_success_total`, `consensus_sync_failure_total`, `consensus_apply_timeouts_total` (monotonic
-totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same names
-and values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
+Includes the consensus-load gauges (#674): `consensus_decisions`, `consensus_proposals`,
+`consensus_vote_round1`, `consensus_vote_round2`,
+`consensus_sync_success`, `consensus_sync_failure`, `consensus_apply_timeouts` (monotonic
+totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same
+values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
 The age is 0 when no batch is pending (#1117): a value that keeps growing is a submission the cluster has not
-decided, and `consensus_apply_timeouts_total` counts the applies that were never answered within the apply
+decided, and `consensus_apply_timeouts` counts the applies that were never answered within the apply
 timeout (30 s by default). The engine also logs `SLOW-APPLY-RUNNING` with the worker's stack once a consensus
 task has run longer than one second.
 
@@ -1685,6 +1685,17 @@ Includes the streams gauges: `aether_streams_memory_used_bytes`, `aether_streams
 `aether_streams_wal_failstopped` (#2201 D-01): the number of partitions materialized on this node whose WAL fail-stopped, 0 from
 boot and at least 1 while a partition refuses every publish (`storage-wal-fail-stopped`, `wal.failStopped`). Each sample line ends in its
 value; the registry writes no timestamp.
+
+Includes the transport loss gauges (#3154), one series per lane (`CONSENSUS`, `KV`, `METRICS`, `INVOKE`, `FORWARD`, `DHT`,
+`CONTROL`, `SYNC`), every series present from boot and 0 until its first event. Both are cumulative since the node started:
+- `quic_refused_total` (tag `lane`): sends refused because the lane was not writable; the sender was told, nothing was written;
+- `quic_dropped_after_sent_total` (tags `lane`, `site`): frames dropped on this node after the send was reported successful.
+  `site` is one of `drain`, `pendingLaneWrite`, `retryGaveUp`, `writeFailed`, `offlineOldest`, `laneOpenOldest`,
+  `replacedConnection`, `backstopEviction`, `removedAtRetry`.
+
+Both are registered as gauges, and the Prometheus client drops the `_total` suffix from a gauge's name: the scrape shows
+`quic_refused{lane="KV"}` and `quic_dropped_after_sent{lane="KV",site="drain"}`. `GET /api/v1/metrics/transport` carries the
+same values under the full names.
 
 Includes the storage maintenance gauges (#800): `aether_storage_maintenance_consecutive_failed_ticks` (maintenance ticks
 in a row with a failed pass, 0 after a tick with none), `aether_storage_maintenance_seconds_since_last_pass` (seconds since
@@ -1708,6 +1719,16 @@ Get transport-layer metrics. **Scope: node-local** — a flat map of **node-leve
 failures, backpressure and write-failure indicators, stream-zombie heal counters. All counters are
 monotonic; consumers difference them over their own window.
 
+**Also on Prometheus, without `_total`.** Every `quic_*` counter of this endpoint and `boot_token_refusals_total` is also in
+the scrape of `GET /api/v1/metrics/prometheus`, as a gauge without the `_total` suffix: `quic_offline_expired`,
+`quic_backpressure_queued`, `quic_backpressure_retries`, `quic_backpressure_queue_depth`, `quic_stream_zombie_lazy_opens`,
+`quic_stream_zombie_evictions`, `quic_stream_zombie_lazy_open_coalesced`, `quic_stream_zombie_lazy_open_drops`,
+`quic_drop_to_unknown_peer`, `quic_unknown_type_tag_drops`, `quic_boot_token_drops`, `quic_inbound_unbound_drops`,
+`quic_inbound_policy_drops`, `quic_inbound_fault_filter_drops`, `quic_superseded_closes`,
+`quic_superseded_lane_streams_at_risk`, `quic_loser_drains_flushed`, `quic_loser_drains_bound_hit`, `boot_token_refusals`,
+and the message, byte, handshake, dial, write-failure and backpressure-drop counters named here.
+`membership_process_evidence_refusals_total` is on this endpoint only.
+
 **`quic_handshake_failures_total` / `quic_dial_failures_total` (#1489).** `quic_handshake_failures_total`
 counts only outbound QUIC connects that failed in their TLS handshake. `quic_dial_failures_total` counts
 every failed outbound dial, whatever the stage: unreachable, refused, timed out, identity or boot-token
@@ -1721,6 +1742,10 @@ boundary — the serialized frame handed to the channel on send, and the frame d
 buffer on receive — after the pipeline has already stripped QUIC framing, TLS encryption overhead,
 and retransmits. This is **not a wire-byte or bandwidth figure**; do not treat it as one.
 
+**Refusals and drops per lane (#3154).** `quic_refused_total.<lane>` and `quic_dropped_after_sent_total.<lane>.<site>`, for
+example `quic_refused_total.FORWARD` and `quic_dropped_after_sent_total.KV.writeFailed`: the counters described under
+`GET /api/v1/metrics/prometheus`, with the same lanes and sites. Every key is present, 0 until its first event.
+
 **Boot-token refusals (#1528, terminal removal).** Non-zero means a process tried to use a NodeId
 that belongs to a different (dead or retired) process:
 - `boot_token_refusals_total` — admissions the node's shared boot-token registry refused (SWIM
@@ -1730,11 +1755,14 @@ that belongs to a different (dead or retired) process:
 - `quic_inbound_unbound_drops_total`, `quic_inbound_policy_drops_total` and `quic_inbound_fault_filter_drops_total` —
   inbound messages refused after they were counted in `quic_messages_received_total`: the claimed origin is not
   the authenticated peer, the installed inbound message policy refused it, or the fault filter dropped it. The
-  first two also log a WARN on the first and every power-of-two occurrence. These three are on this endpoint only, not on the Prometheus transport surface;
+  first two also log a WARN on the first and every power-of-two occurrence;
 - `quic_superseded_closes_total` and `quic_superseded_lane_streams_at_risk_total` — connections closed at once
   because a fresh handshake superseded them, and the lane streams (writes not yet accepted by quiche, or
   written within the last 2 s) that close put at risk of discarding writes; unacked writes themselves are not
   observable. An INFO line names the peer and the shape (same-direction re-dial or dual-dial loser);
+- `quic_loser_drains_flushed_total` and `quic_loser_drains_bound_hit_total` (#2030) — how the drain of a dual-dial
+  loser ended: every lane stream closed within the 2 s bound, or the bound passed with lanes still open. "Flushed" is
+  not a delivery guarantee: it does not show that the peer received every frame;
 - `membership_process_evidence_refusals_total` — governor/worker-admission evidence the membership
   FSM refused (different token, or a DEAD/DEPARTING identity).
 
@@ -4057,13 +4085,33 @@ A `config` record's `keyId` is synthetic (`config:<declared name>`) and never th
 timestamps are `-1` because a file declaration has no creation, expiry or revocation event. It is
 reported `ACTIVE` because the node does accept it.
 
+#### When no stored ADMIN key is valid
+
+The leader creates the bootstrap admin key only when it finds no record of it and no ADMIN key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. After a whole-cluster restart that brings no record back, **the same key is created again,
+valid as `ADMIN`**, unless the cluster secret was changed. A restore of a backup taken before the revocation brings
+the key back as valid too. When the stored records include no valid ADMIN key, a node logs one `WARN`, the first time
+it becomes leader after its start, that names the way back: a key with role ADMIN in the configuration file of
+**every node**, brought in by replacing the nodes one at a time (call with a `replacement` id and start each new node
+yourself) or by a whole-cluster restart with a restore. The steps, and what happens while only some nodes have the
+entry, are in
+[backup-recovery.md](../operators/runbooks/backup-recovery.md#when-no-stored-admin-key-is-valid).
+
+`[verified: EmberConfigAdminKeyRecoveryTest, for new nodes that have the entry and for the whole-cluster restart;
+the replacement id call: read from the code]`
+
 **Clients that act on this listing must filter on `source`.** `aether cluster rotate-key` does:
 it considers only `cluster` records, because a `config` record cannot be retired here. A record
 with no `source` field comes from an older node and is treated as `cluster`.
 
 ### POST /api/v1/cluster/keys/revoke/{id}
 
-Revoke an API key. The key remains valid during its grace period.
+Revoke an API key. The key remains valid during its grace period, but never past its `expiresAt`. Validity is computed
+from the stored record, and a revocation takes the earlier of the end in the record it reads and the requested end. A
+revocation decided on a copy that is behind can replace a newer record. A repeated revocation keeps the first
+`revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so it can differ from the grace period
+the request asked for.
 
 **RBAC:** ADMIN
 
@@ -4801,10 +4849,10 @@ Which guard applied — and why — is always visible in `message`, both on succ
 }
 ```
 
-**Response (core target — budget exceeded, 409 Conflict):**
+**Response (core target — budget exceeded, 409 Conflict):** the `type` is part of the contract: `aether cluster destroy` recognises this refusal by it, while the wording of `detail` may change.
 ```json
 {
-  "type": "about:blank",
+  "type": "urn:pragmatica:problem:refusal.budget-not-held",
   "title": "Conflict",
   "status": 409,
   "detail": "Disruption budget exceeded: draining node-3 would leave less than a voter majority of cores (role=core; worker drains bypass this guard)"
@@ -6780,7 +6828,8 @@ Reuses the same `api-keys` configuration as the management API. Requests must in
 `X-API-Key` header. `security_mode` defaults to `api-key` when omitted (issue #290). If no key is
 provisioned, the first elected leader generates one random ADMIN key on first startup and prints
 it once, prominently, to its log -- capture it, since it is not retrievable afterward except by
-rotating it via `/api/v1/cluster/keys`.
+rotating it via `/api/v1/cluster/keys`. It is not created again while the cluster has an ADMIN key record, see
+[When no stored ADMIN key is valid](#when-no-stored-admin-key-is-valid).
 
 ```toml
 [app-http]

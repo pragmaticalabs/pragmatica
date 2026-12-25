@@ -363,7 +363,7 @@ class DelegatedStorageAdapterTest {
     }
 
     /// #1736: a partial activation whose rollback fails leaves a manager running; that is an open NOT_STOPPED warning, worded for
-    /// a failed start, which the activation that succeeds later closes.
+    /// a failed start, which only the activation that succeeds later closes: another one that fails the same way leaves it open.
     @Test
     void activate_rollbackFails_raisesNotStoppedUntilAnActivationSucceeds() throws InterruptedException {
         var raised = new java.util.concurrent.CopyOnWriteArrayList<org.pragmatica.utility.warning.OperatorWarning>();
@@ -377,12 +377,16 @@ class DelegatedStorageAdapterTest {
         assertThat(raised.getLast().code()).isEqualTo(org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED);
         assertThat(raised.getLast().message()).contains("failed start");
 
+        adapter.activate().await();
         gc.failActivate.set(false);
         adapter.retryPending();
         awaitRaised(raised, 4);
 
         assertThat(raised).extracting(org.pragmatica.utility.warning.OperatorWarning::code)
-                          .contains(org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_STOPPED);
+                          .containsExactly(org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
+                                           org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
+                                           org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_STOPPED,
+                                           org.pragmatica.utility.warning.OperatorWarningCode.STORAGE_MAINTENANCE_STARTED);
         assertThat(adapter.isActive()).isTrue();
     }
 

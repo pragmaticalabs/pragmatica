@@ -314,7 +314,7 @@ class EntityCommittedReadTest {
         var candidate = fold.checkpointCandidate(0, -1L).unwrap();
 
         assertThat(candidate.lineage().isPresent()).as("control: the lineage of the record at the claim is recorded").isTrue();
-        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await();
+        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await();
 
         substrate.cutTo(0L);
         substrate.appendRaw(EntityLogRecord.upsert("z", "9".getBytes(StandardCharsets.UTF_8)).encode());
@@ -513,7 +513,7 @@ class EntityCommittedReadTest {
 
         append("j", 2);
         substrate.commitThrough(1L);
-        substrate.saveCheckpoint(KEYSPACE, 0, 1L, withoutJ.snapshot(), substrate.lineageAt(KEYSPACE, 0, 1L)).await();
+        substrate.saveCheckpoint(KEYSPACE, 0, 1L, withoutJ.snapshot(), substrate.lineageAt(KEYSPACE, 0, 1L), substrate.cutGeneration(KEYSPACE, 0)).await();
         substrate.unvouched = true;
         substrate.cutGeneration += 2;
 
@@ -531,7 +531,7 @@ class EntityCommittedReadTest {
         substrate.commitThrough(2L);
         var through = fold.checkpointCandidate(0, -1L).unwrap();
 
-        substrate.saveCheckpoint(KEYSPACE, 0, 1L, through.snapshot(), substrate.lineageAt(KEYSPACE, 0, 1L)).await();
+        substrate.saveCheckpoint(KEYSPACE, 0, 1L, through.snapshot(), substrate.lineageAt(KEYSPACE, 0, 1L), substrate.cutGeneration(KEYSPACE, 0)).await();
         substrate.earliestRetained = 2L;
         substrate.sealedBelow = 2L;
         substrate.cutGeneration += 2;
@@ -600,7 +600,7 @@ class EntityCommittedReadTest {
         var candidate = fold.checkpointCandidate(0, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is below the uncommitted record").isEqualTo(0L);
-        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await();
+        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await();
     }
 
     /// The failover: the uncommitted record at offset 1 is gone, the successor's own record takes the offset and commits, and a fresh fold (another
@@ -771,11 +771,11 @@ class EntityCommittedReadTest {
 
         @Override
         public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot) {
-            return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none());
+            return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none(), cutGeneration(keyspace, partition));
         }
 
         @Override
-        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage) {
+        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage, long generation) {
             saved = Option.some(EntityCheckpoint.entityCheckpoint(throughOffset, snapshot, lineage));
 
             return Promise.unitPromise();

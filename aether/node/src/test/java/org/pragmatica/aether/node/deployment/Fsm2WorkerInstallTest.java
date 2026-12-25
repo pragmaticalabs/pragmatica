@@ -67,7 +67,7 @@ class Fsm2WorkerInstallTest {
                          new AetherValue.DeploymentEngineValue(DeploymentEngine.FSM2, Fsm2Harness.SELF, 1L));
         worker.awaitThat(worker.guard::isOpen);
         target(worker, 1);
-        worker.wiring.passiveClientSwitch(() -> {}).run();
+        worker.wiring.passiveClientSwitch().run();
         worker.awaitThat(() -> activeNode(worker));
 
         return worker;

@@ -15,10 +15,15 @@
  */
 package org.pragmatica.utility.warning;
 
+import java.util.Arrays;
+import java.util.function.UnaryOperator;
+
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.helpers.MessageFormatter;
 
 import static org.pragmatica.lang.Result.lift;
@@ -34,6 +39,11 @@ import static org.pragmatica.lang.Unit.unit;
 /// the line.
 public sealed interface OperatorWarnings {
     /// Logs the warning at the level its code declares, then offers it to `sink`.
+    ///
+    /// **The two sides read a failure differently (#4109).** The sink's event is served by `GET /api/events`, so pass
+    /// the [Cause] or [Throwable] itself, never its text: the log line gets [Cause#message()] (a throwable's
+    /// `toString()`), the event gets [Cause#clientMessage()] (a throwable's fixed client text). Every other argument
+    /// reads the same on both sides.
     ///
     /// **It does not block on emission.** Every [OperatorWarningSink] either discards the warning or
     /// enqueues it onto a bounded hand-off queue and returns (#1617 R2), so the caller's thread never runs
@@ -52,13 +62,67 @@ public sealed interface OperatorWarnings {
                       String subject,
                       String template,
                       Object... args) {
-        var warning = OperatorWarning.operatorWarning(code,
-                                                      subject,
-                                                      MessageFormatter.arrayFormat(template, args).getMessage());
+        logWarning(log, warning(code, subject, template, args, OperatorWarnings::logText));
 
-        logWarning(log, warning);
+        return emit(log, sink, event(code, subject, template, args));
+    }
 
-        return emit(log, sink, warning);
+    /// The warning as [#raise] hands it to the sink, for a caller that also keeps it.
+    static OperatorWarning event(OperatorWarningCode code, String subject, String template, Object... args) {
+        return warning(code, subject, template, args, OperatorWarnings::clientText);
+    }
+
+    /// For a failure's text that is stored and raised later from the stored string (#4109). The raise no longer holds the
+    /// cause, so what the client text leaves out is written to the node log here; nothing is logged when it leaves nothing out.
+    static String recordedText(Cause cause) {
+        var text = cause.clientMessage();
+
+        if (!text.equals(cause.message())) {
+            LoggerFactory.getLogger(OperatorWarnings.class).warn("Recorded as '{}': {}", text, cause.message());
+        }
+
+        return text;
+    }
+
+    private static OperatorWarning warning(OperatorWarningCode code,
+                                           String subject,
+                                           String template,
+                                           Object[] args,
+                                           UnaryOperator<Object> rendering) {
+        var rendered = Arrays.stream(args).map(rendering).toArray();
+
+        return OperatorWarning.operatorWarning(code,
+                                               subject,
+                                               MessageFormatter.arrayFormat(template, rendered).getMessage());
+    }
+
+    private static Object logText(Object argument) {
+        return switch (argument) {
+            case Cause cause -> cause.message();
+            case Throwable thrown -> thrown.toString();
+            case null, default -> argument;
+        };
+    }
+
+    private static Object clientText(Object argument) {
+        return switch (argument) {
+            case Cause cause -> cause.clientMessage();
+            case Throwable thrown -> Causes.fromThrowable(thrown).clientMessage();
+            case null, default -> argument;
+        };
+    }
+
+    /// An argument for [#raise] whose two readings are composed by the caller: `message` for the log, `clientMessage`
+    /// for the event.
+    record SplitText(String message, String clientMessage) implements Cause {
+        public static SplitText splitText(String message, String clientMessage) {
+            return new SplitText(message, clientMessage);
+        }
+
+        /// Fixed text around a cause: the log reads the cause's message, the event its client text.
+        public static SplitText splitText(String before, Cause cause, String after) {
+            return splitText(before + cause.message() + after, before + cause.clientMessage() + after);
+        }
     }
 
     private static Unit emit(Logger log, OperatorWarningSink sink, OperatorWarning warning) {

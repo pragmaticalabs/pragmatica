@@ -138,6 +138,24 @@ class SecurityValidatorAuthorityTest {
                                                    .isTrue();
     }
 
+    /// The stored expiry ends the key by itself, whether or not the leader's sweep has marked the record EXPIRED yet.
+    @Test
+    void kvStoredKey_activeAdminKeyPastItsExpiry_isRefused() {
+        var pastExpiry = ApiKeyValue.apiKeyValue(KV_KEY_ID, KvStoreApiKeyValidator.hashKey(KV_PLAINTEXT), 1L, 2L, "ACTIVE", -1L, 0L, AuthorizationRole.ADMIN.name());
+
+        assertThat(kvValidate(pastExpiry).isFailure()).as("an ADMIN key past its expiry authenticates nothing")
+                                                      .isTrue();
+    }
+
+    /// Revoking a key that has already ended leaves it ended, whatever grace the revocation asks for.
+    @Test
+    void kvStoredKey_revokedWithGraceAfterItsExpiry_isRefused() {
+        var ended = ApiKeyValue.apiKeyValue(KV_KEY_ID, KvStoreApiKeyValidator.hashKey(KV_PLAINTEXT), 1L, 2L, "ACTIVE", -1L, 0L, AuthorizationRole.ADMIN.name());
+
+        assertThat(kvValidate(ended.withRevoked(3_600_000L)).isFailure()).as("a revocation does not extend a key past its expiry")
+                                                                         .isTrue();
+    }
+
     private static Result<Authenticated> kvValidate(ApiKeyValue keyValue) {
         var kvStore = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
 

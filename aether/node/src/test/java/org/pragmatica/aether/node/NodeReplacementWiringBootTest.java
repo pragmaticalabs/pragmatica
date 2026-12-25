@@ -177,8 +177,8 @@ class NodeReplacementWiringBootTest {
 
         store.process(store.createBatch(List.of(new KVCommand.Put(LeaderKey.INSTANCE, leader))));
         store.process(store.createBatch(List.of(markTransaction(key, leader, Option.none(), Option.some(mark)))));
-        // The adoption a new leader runs at activation, driven here on the committed marks; epoch -1 is held by no tenure, so its re-check stays idle.
-        invoked(manager, "adoptPersistedMarks", new Class<?>[] {long.class}, -1L);
+        // The adoption a new leader runs at activation, driven here on the committed marks; no tenure holds Long.MAX_VALUE, so its re-check stays idle.
+        invoked(manager, "adoptPersistedMarks", new Class<?>[] {long.class}, Long.MAX_VALUE);
 
         assertThat(adoptedEntries(manager)).as("precondition: the manager adopted the committed mark").contains(FRESH);
 
