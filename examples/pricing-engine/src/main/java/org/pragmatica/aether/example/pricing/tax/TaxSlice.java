@@ -1,6 +1,5 @@
 package org.pragmatica.aether.example.pricing.tax;
 
-import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.Sql;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.aether.slice.annotation.Slice;
@@ -24,17 +23,25 @@ public interface TaxSlice {
 
     Promise<TaxResponse> calculateTax(TaxRequest request);
 
-    static TaxSlice taxSlice(@Sql SqlConnector db) {
-        record taxSlice(SqlConnector db) implements TaxSlice {
-            private static final String SELECT_TAX_RATE = "SELECT rate_bps FROM tax_rates WHERE region_code = ?";
-            private static final RowMapper<Integer> RATE_BPS_MAPPER = row -> row.getInt("rate_bps");
+    @FunctionalInterface
+    interface LoadTaxRate {
+        Promise<Option<Integer>> rateBps(String regionCode);
 
+        static LoadTaxRate loadTaxRate(@Sql SqlConnector db) {
+            return regionCode -> db.queryOptional("SELECT rate_bps FROM tax_rates WHERE region_code = ?",
+                                                  row -> row.getInt("rate_bps"),
+                                                  regionCode);
+        }
+    }
+
+    static TaxSlice taxSlice(LoadTaxRate loadTaxRate) {
+        record taxSlice(LoadTaxRate loadTaxRate) implements TaxSlice {
             @Override
             public Promise<TaxResponse> calculateTax(TaxRequest request) {
                 var regionCode = request.regionCode();
 
-                return db.queryOptional(SELECT_TAX_RATE, RATE_BPS_MAPPER, regionCode)
-                         .map(maybeRate -> resolveTax(request, maybeRate));
+                return loadTaxRate.rateBps(regionCode)
+                                  .map(maybeRate -> resolveTax(request, maybeRate));
             }
 
             private static TaxResponse resolveTax(TaxRequest request, Option<Integer> maybeRate) {
@@ -51,6 +58,6 @@ public interface TaxSlice {
             }
         }
 
-        return new taxSlice(db);
+        return new taxSlice(loadTaxRate);
     }
 }
