@@ -857,7 +857,8 @@ public final class MembershipFsm {
     /// OBSERVED/MEMBER/SUSPECT → DEPARTING: the target stops counting toward effective and the
     /// DEPARTING timeout (H2) terminalizes it if it goes silent; a `SwimHealthy` does not take it back,
     /// whatever its incarnation (#4648). When the timeout finds the DRAIN unacknowledged and no
-    /// death evidence, it withdraws the drain back to MEMBER instead (#1054). Ignored in DEPARTING/DEAD.
+    /// death evidence, it withdraws the drain back to MEMBER instead (#1054). In a departure from silence it marks the
+    /// departure as ordered and restarts the timeout, once. Ignored in an ordered departure and in DEAD.
     @Contract
     public void onDrainRequested(NodeId id) {
         withMember(id, tracking -> tracking.dispatch(new DrainRequested()));
@@ -1889,7 +1890,8 @@ public final class MembershipFsm {
         /// ([`#dispatch`]).
         private Option<ScheduledFuture<?>> evictionBackstopHandle = Option.none();
         /// Pending DEPARTING timeout (H2, Wave 7). `Some(future)` while the member is in DEPARTING;
-        /// armed on the fresh edge INTO `Departing`, cancelled on any edge OUT of it (recovery or
+        /// armed on the fresh edge INTO `Departing`, restarted once by a drain ordered during a departure from
+        /// silence, cancelled on any edge OUT of it (recovery or
         /// death via another path). The firing task re-checks the state under this monitor
         /// ([`#terminalizeIfStillDeparting`]) so a recovery racing the fired-but-not-yet-run task
         /// can never be killed. Mutated only under the per-member monitor.
@@ -2002,8 +2004,8 @@ public final class MembershipFsm {
         ///   UpHysteresisMet recovery, H2 DEPARTING→MEMBER recovery) runs [`#clearConfirmedDeath`]
         ///   — a recovered member's next death needs FRESH co-confirmation evidence, never stale
         ///   `swimFaultySeen`/`livenessGoneSeen` flags — and cancels the join-grace reaper.
-        /// - H2 DEPARTING timeout: armed on the fresh edge INTO `Departing`, cancelled on any edge
-        ///   OUT of it.
+        /// - H2 DEPARTING timeout: armed on the fresh edge INTO `Departing`, restarted once when a drain is
+        ///   ordered during a departure from silence (#4648), cancelled on any edge OUT of it.
         /// - M10 join-grace re-arm: a fenced rejoin (was DEAD, now OBSERVED) re-arms the reaper for
         ///   the new tenure; death cancels it.
         @Contract
@@ -2048,6 +2050,7 @@ public final class MembershipFsm {
             trackReachabilityEvidence(event);
             var wasDead = isDead();
             var wasDeparting = isDeparting();
+            var wasUnordered = isDepartingUnordered();
             var from = stateName();
 
             fsm.dispatch(event);
@@ -2078,6 +2081,10 @@ public final class MembershipFsm {
 
             if (!wasDeparting && isDeparting()) {
                 enteredDeparting(emissions);
+            }
+
+            if (wasUnordered && isDeparting() && !isDepartingUnordered()) {
+                armDepartureTimeout();
             }
 
             if (wasDeparting && !isDeparting()) {
@@ -2296,6 +2303,11 @@ public final class MembershipFsm {
             return fsm.current() instanceof MembershipState.Departing;
         }
 
+        private synchronized boolean isDepartingUnordered() {
+            return fsm.current() instanceof MembershipState.Departing departing
+                   && departing.departure() == MembershipState.Departure.UNORDERED;
+        }
+
         /// Seed-promotion guard: dispatch [`UpHysteresisMet`] (OBSERVED→MEMBER) only when the FSM is
         /// still in OBSERVED. An id already past OBSERVED (MEMBER / SUSPECT / DEPARTING / DEAD) is left
         /// untouched, so the live-snapshot seed never resurrects a dead/suspect node. Guard + dispatch
@@ -2447,8 +2459,9 @@ public final class MembershipFsm {
         /// Arm the DEPARTING timeout (H2, Wave 7): after [`#departureTimeout`] of remaining in
         /// DEPARTING the member terminalizes to DEAD via a delayed `Stopped` — a drainer that went
         /// silent must not wedge in DEPARTING forever (the pre-Wave-7 inescapable trap). Replaces
-        /// any stale handle defensively; armed only from the fresh-edge-into-DEPARTING branch of
-        /// [`#dispatch`], so no double-arm occurs in practice.
+        /// a pending handle. Armed by [`#dispatch`] on the fresh edge into DEPARTING, and once more when a
+        /// drain is ordered during a departure from silence (#4648): the target gets the whole window to
+        /// acknowledge. A repeated order does not extend it.
         private synchronized void armDepartureTimeout() {
             cancelDepartureTimeout();
             if (!retired) {

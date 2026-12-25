@@ -170,7 +170,8 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
     /// are absorbed.
     ///
     /// #4648: a sign of life never undoes an ORDERED departure, whatever its incarnation ([`#aliveWhileDeparting`]). The
-    /// withdrawal at expiry is its only way back, and an acknowledged one has none.
+    /// withdrawal at expiry is its only way back, and an acknowledged one has none. An order that finds a departure from silence
+    /// makes it an ordered one, once; a repeated order changes nothing.
     record Departing(MembershipContext ctx, Departure departure) implements MembershipState {
         @Override
         public boolean countsTowardEffective() {
@@ -182,6 +183,7 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
         public void handle(MembershipEvent event, TransitionRequest<MembershipState, MembershipEvent> tx) {
             switch (event) {
                 case Stopped _ -> tx.transitionTo(departure == Departure.ACKNOWLEDGED ? ctx.drainedDead() : ctx.dead());
+                case DrainRequested _ -> orderWhileDeparting(ctx, departure, tx);
                 case DrainAcknowledged _ -> acknowledgeDrain(ctx, departure, tx);
                 case DrainUnacknowledged _ -> withdrawDrain(ctx, tx);
                 case SwimDeparted e -> tx.handle(() -> ctx.observeIncarnation(e.incarnation()));
@@ -190,7 +192,7 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                 // Process evidence never cancels a departure: a departing identity only goes forward.
                 case MembershipEvent.GovernorHealthy _ -> tx.ignore();
                 case MembershipEvent.WorkerAdmissionHealthy _ -> tx.ignore();
-                case PeerConnected _, UpHysteresisMet _, SwimSuspect _, PeerDisconnected _, LivenessGone _, DownHysteresisMet _, SwimUnknown _, DrainRequested _, JoinGraceExpiredNeverHealthy _ -> tx.ignore();
+                case PeerConnected _, UpHysteresisMet _, SwimSuspect _, PeerDisconnected _, LivenessGone _, DownHysteresisMet _, SwimUnknown _, JoinGraceExpiredNeverHealthy _ -> tx.ignore();
             }
         }
     }
@@ -269,6 +271,18 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                                       TransitionRequest<MembershipState, MembershipEvent> tx) {
         ctx.observeIncarnation(event.incarnation());
         tx.transitionTo(ctx.departing());
+    }
+
+    /// A drain was ordered for a member that already departs from silence (#4648): from here the rules of an ordered departure
+    /// apply. The manager restarts the DEPARTING timeout on this transition, so a repeated order must not make it again.
+    private static void orderWhileDeparting(MembershipContext ctx,
+                                            Departure departure,
+                                            TransitionRequest<MembershipState, MembershipEvent> tx) {
+        if (departure == Departure.UNORDERED) {
+            tx.transitionTo(ctx.orderedDeparting());
+        } else {
+            tx.ignore();
+        }
     }
 
     /// The member acknowledged its drain. What it announced before is recorded: from here the departure only goes forward.

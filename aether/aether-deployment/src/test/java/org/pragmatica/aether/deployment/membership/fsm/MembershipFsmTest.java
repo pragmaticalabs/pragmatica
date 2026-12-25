@@ -19,9 +19,12 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.statemachine.FsmObserver;
+import org.pragmatica.testing.ControlledTime;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -569,6 +572,77 @@ class MembershipFsmTest {
             return deltas.stream()
                          .filter(edge -> edge.kind() == MembershipDeltaEdge.Kind.REMOVED)
                          .toList();
+        }
+    }
+
+    /// #4648: a drain ordered while the member already departs from silence, on a clock the test owns.
+    @Nested
+    class OrderDuringSilentDeparture {
+        private static final TimeSpan DEPARTURE_TIMEOUT = TimeSpan.timeSpan(1000).millis();
+        private static final TimeSpan LONG = TimeSpan.timeSpan(1).hours();
+
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
+        private MembershipFsm manager;
+
+        @BeforeEach
+        void departFromSilence() {
+            manager = MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                                  System::currentTimeMillis,
+                                                  NO_HINT_DECAY,
+                                                  LONG,
+                                                  DEPARTURE_TIMEOUT,
+                                                  LONG);
+            promoteCoreMember(manager, A);
+            manager.onSwimSuspect(A, 1L);
+            manager.onDownHysteresisMet(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+        }
+
+        @Test
+        void silenceThenOrder_newerIncarnation_staysDeparting() {
+            manager.onDrainRequested(A);
+            manager.onSwimHealthy(A, 2L);
+
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+        }
+
+        @Test
+        void silenceThenOrder_restartsTheDepartingTimeout() {
+            time.advance(TimeSpan.timeSpan(600).millis());
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(900).millis());
+            assertThat(manager.memberStates()).as("past the deadline of the silence, before the one of the order")
+                                              .containsEntry(A, "Departing");
+            time.advance(TimeSpan.timeSpan(200).millis());
+
+            assertThat(manager.memberStates()).as("unacknowledged and without death evidence: withdrawn")
+                                              .containsEntry(A, "Member");
+        }
+
+        @Test
+        void silenceThenRepeatedOrder_doesNotMoveTheDeadline() {
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(600).millis());
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(300).millis());
+            manager.onDrainRequested(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            time.advance(TimeSpan.timeSpan(200).millis());
+
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+        }
+
+        @Test
+        void silenceThenAcknowledgedOrder_isFinal() {
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(1100).millis());
+            manager.onSwimHealthy(A, 2L);
+
+            assertThat(manager.memberStates()).containsEntry(A, "Dead");
         }
     }
 

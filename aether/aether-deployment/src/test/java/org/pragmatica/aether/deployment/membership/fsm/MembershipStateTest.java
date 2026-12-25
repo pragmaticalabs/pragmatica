@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DownHysteresisMet;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainAcknowledged;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainRequested;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainUnacknowledged;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.JoinGraceExpiredNeverHealthy;
@@ -370,6 +371,60 @@ class MembershipStateTest {
                                                              .isEqualTo(51);
         }
 
+        /// #4648: an order that finds a departure from silence makes it an ordered one, so a newer incarnation no longer
+        /// takes the member back. A repeated order changes nothing: the state object, which the timeout follows, is the same.
+        @Test
+        void silentDeparture_drainRequested_becomesOrderedOnce() {
+            var h = silentlyDepartingHarness(50);
+
+            h.dispatch(new DrainRequested());
+            assertThat(departureOf(h)).isEqualTo(MembershipState.Departure.ORDERED);
+            h.dispatch(new SwimHealthy(51));
+            assertThat(departureOf(h)).isEqualTo(MembershipState.Departure.ORDERED);
+            var ordered = h.state();
+
+            h.dispatch(new DrainRequested());
+
+            assertThat(h.state()).isSameAs(ordered);
+        }
+
+        /// #4648: the acknowledgement makes an ordered departure final. The incarnation learned before it is recorded, a repeated
+        /// order does not take the acknowledgement back, and no incarnation reopens the DEAD record.
+        @Test
+        void acknowledgedDeparture_endsInADeadRecordThatNoIncarnationReopens() {
+            var h = departingHarness();
+
+            h.dispatch(new SwimHealthy(51));
+            h.dispatch(new DrainAcknowledged());
+            assertThat(departureOf(h)).isEqualTo(MembershipState.Departure.ACKNOWLEDGED);
+            assertThat(h.state().ctx().lastSeenIncarnation()).isEqualTo(51);
+            h.dispatch(new DrainRequested());
+            h.dispatch(new SwimHealthy(52));
+            assertThat(departureOf(h)).isEqualTo(MembershipState.Departure.ACKNOWLEDGED);
+            h.dispatch(new Stopped());
+            assertThat(((MembershipState.Dead) h.state()).terminalIncarnation()).isEqualTo(52);
+            h.dispatch(new SwimHealthy(53));
+
+            assertThat(h.state()).isInstanceOf(MembershipState.Dead.class);
+        }
+
+        /// #4648: an acknowledgement means something only in an ordered departure. Everywhere else it is absorbed, so it can
+        /// neither start a departure nor make one from silence final.
+        @Test
+        void drainAcknowledged_outsideAnOrderedDeparture_changesNothing() {
+            for (var h : List.of(observedHarness(), harnessInMember(), suspectHarness(), silentlyDepartingHarness(50), harnessInDead(1))) {
+                var before = h.state();
+
+                h.dispatch(new DrainAcknowledged());
+
+                assertThat(h.state()).isSameAs(before);
+            }
+        }
+
+        private static MembershipState.Departure departureOf(FsmTestHarness<MembershipState, MembershipEvent> harness) {
+            return ((MembershipState.Departing) harness.state()).departure();
+        }
+
         /// H2 fence: a LOWER-incarnation `SwimHealthy` (stale gossip echo) never recovers DEPARTING.
         @Test
         void departing_swimHealthyLowerIncarnation_staysDeparting() {
@@ -509,6 +564,7 @@ class MembershipStateTest {
                        new DownHysteresisMet(),
                        new DrainRequested(),
                        new Stopped(),
+                       new DrainAcknowledged(),
                        new DrainUnacknowledged(),
                        new JoinGraceExpiredNeverHealthy());
     }

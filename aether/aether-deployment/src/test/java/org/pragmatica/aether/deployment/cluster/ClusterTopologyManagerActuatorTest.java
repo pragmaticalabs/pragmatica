@@ -58,7 +58,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -78,7 +77,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.membership.fsm.MembershipDeltaProjector.membershipDeltaProjector;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 import static org.pragmatica.consensus.NodeId.nodeId;
@@ -1678,8 +1676,7 @@ class ClusterTopologyManagerActuatorTest {
             return ctmWithDrainGrace(timeSpan(150).millis(), fsmRoutedDrainSink(), fsmLiveness());
         }
 
-        /// An FSM that withdraws an undelivered drain at once. Its timer runs on the real clock, and the grace on the controlled one,
-        /// which stands still until the withdrawal is seen.
+        /// An FSM that withdraws an undelivered drain before the drain grace of [#issuerCtm] expires.
         private MembershipFsm withdrawingFsm() {
             return MembershipFsm.membershipFsm(FsmObserver.noop(),
                                                System::currentTimeMillis,
@@ -1690,8 +1687,7 @@ class ClusterTopologyManagerActuatorTest {
         }
 
         private void awaitWithdrawn(NodeId target) {
-            await().atMost(5, TimeUnit.SECONDS)
-                   .untilAsserted(() -> assertThat(fsm.memberStates()).containsEntry(target, "Member"));
+            time.until(() -> "Member".equals(fsm.memberStates().get(target)), PATIENCE);
         }
 
         private MembershipLiveness fsmLiveness() {
