@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -2172,12 +2171,12 @@ final class CtmTenureWorld implements AutoCloseable {
                                              () -> delete.succeed(Unit.unit()));
     }
 
-    private Cause answerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
+    private Cause answerOfTheReplacedClear(NodeId node, BooleanSupplier issued, Runnable answer) {
         return wholeAnswerOfTheReplacedClear(node, issued, answer).fold(cause -> cause,
                                                                         _ -> Causes.cause("the clear answered with success"));
     }
 
-    private Result<Unit> wholeAnswerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
+    private Result<Unit> wholeAnswerOfTheReplacedClear(NodeId node, BooleanSupplier issued, Runnable answer) {
         var clear = clearIssuedAndTenureReplaced(node, issued);
 
         answer.run();
@@ -2186,7 +2185,7 @@ final class CtmTenureWorld implements AutoCloseable {
         return clear.await();
     }
 
-    private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, Callable<Boolean> issued) {
+    private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, BooleanSupplier issued) {
         var clear = new AtomicReference<Promise<Unit>>();
 
         replaceTenureWhilePending(() -> clear.set(clearOnTheLoan(node)),
@@ -2376,7 +2375,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// A fence that is missing leaves the chain acting, so the row fails on the count it read, not on a timeout; a fence that is there ends the chain at
     /// its drop line, after which nothing of it runs.
     private long effectsAfterReplacement(Runnable trigger,
-                                         Callable<Boolean> issued,
+                                         BooleanSupplier issued,
                                          Runnable answer,
                                          String dropText,
                                          LongSupplier effects) {
@@ -2552,7 +2551,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// Runs `trigger`, waits until `issued` (the async step is in flight under tenure e), and replaces the tenure. Asserts the tenure was replaced.
-    private void replaceTenureWhilePending(Runnable trigger, Callable<Boolean> issued) {
+    private void replaceTenureWhilePending(Runnable trigger, BooleanSupplier issued) {
         var tenureBefore = ctm.drainTenure();
 
         trigger.run();
