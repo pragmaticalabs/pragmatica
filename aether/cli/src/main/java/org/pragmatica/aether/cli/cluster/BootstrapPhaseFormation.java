@@ -41,8 +41,7 @@ sealed interface BootstrapPhaseFormation {
         ClusterBootstrapOrchestrator.logPhase(CLUSTER_FORMATION, "Establishing cluster quorum");
         var apiKey = ClusterBootstrapOrchestrator.generateApiKey();
 
-        System.out.printf("  API key generated (%d bytes, Base64 URL-encoded)%n",
-                          ClusterBootstrapOrchestrator.API_KEY_BYTES);
+        System.out.printf("  API key generated (%d bytes, Base64 URL-encoded)%n", RandomToken.BYTES);
         var managementPort = ctx.config().operations().ports().management();
         var scheme = managementScheme(ctx);
         var waits = formationWaits(ctx.config());

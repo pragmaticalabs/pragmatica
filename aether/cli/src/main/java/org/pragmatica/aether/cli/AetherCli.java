@@ -92,8 +92,12 @@ public class AetherCli implements Runnable {
     @CommandLine.Option(names = {"--config"}, converter = NonBlankTarget.class, description = "Path to aether.toml config file")
     private String configPath;
 
-    @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure)")
+    @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure). A key that begins with '-' can be read as an option here; AETHER_API_KEY takes any key.")
     private String apiKey;
+
+    /// The `--api-key` a session was started with. It stays out of a REPL line's arguments, where picocli would read a
+    /// value such as `-k...` as an option (#4734).
+    private Option<String> sessionKey = Option.empty();
 
     /// The explicit default is what `-k` is the opposite of. Without it picocli takes the field's value at its first parse,
     /// which [#start] has already set to `true`, so `-k` would turn TLS off and send the key over plain http (#2745).
@@ -147,6 +151,7 @@ public class AetherCli implements Runnable {
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
+        cmd.setParameterExceptionHandler(UsageErrors.withoutKey(cmd.getParameterExceptionHandler()));
         // Before picocli executes: a usage error is printed by `execute` too.
         var parsed = parseArguments(args);
 
@@ -211,7 +216,7 @@ public class AetherCli implements Runnable {
 
         installSessionEndpoint();
         // The session's key: what every REPL line without its own is sent with.
-        processKey.onPresent(key -> apiKey = key);
+        sessionKey = processKey;
         processKey.orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
                   .onPresent(ClusterHttpClient::setExplicitApiKey);
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
@@ -479,15 +484,15 @@ public class AetherCli implements Runnable {
     }
 
     /// Whatever a line installs is that line's alone, on both request paths: [#apiKey] and [#tlsSkipVerify], which the
-    /// next line's arguments are assembled from, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
+    /// next line would otherwise inherit, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
     @Contract
     private void runIsolatedLine(CommandLine cmd, String[] replArgs) {
-        var sessionKey = apiKey;
+        var previousKey = apiKey;
         var sessionTlsSkipVerify = tlsSkipVerify;
         var sessionHttpOps = httpOps;
 
         ClusterHttpClient.restoringConnectionState(() -> runWithLineKey(cmd, replArgs));
-        apiKey = sessionKey;
+        apiKey = previousKey;
         tlsSkipVerify = sessionTlsSkipVerify;
         httpOps = sessionHttpOps;
     }
@@ -570,12 +575,7 @@ public class AetherCli implements Runnable {
 
         args.add("--connect");
         args.add(nodeAddress);
-        // A broken key file is reported by the command the line runs, not while assembling it. A line that carries its own
-        // key gets no other: picocli refuses the option twice.
-        if (lineApiKey(replArgs).isEmpty()) {
-            resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
-        }
-        // As with the key: picocli refuses the option twice.
+        // picocli refuses the option twice.
         if (tlsSkipVerify && !lineSkipsTlsVerification(replArgs)) {
             args.add("--tls-skip-verify");
         }
@@ -589,10 +589,6 @@ public class AetherCli implements Runnable {
         }
 
         return args.toArray(String[]::new);
-    }
-
-    private static void addApiKeyArg(List<String> args, Option<String> key) {
-        key.onPresent(value -> args.addAll(List.of("--api-key", value)));
     }
 
     private URI resolveNodeUri(String path) {
@@ -779,6 +775,7 @@ public class AetherCli implements Runnable {
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
     private Result<Option<String>> resolveApiKey() {
         return option(apiKey).filter(k -> !k.isBlank())
+                     .orElse(() -> sessionKey.filter(k -> !k.isBlank()))
                      .orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
                      .fold(this::contextApiKey,
                            key -> Result.success(some(key)));

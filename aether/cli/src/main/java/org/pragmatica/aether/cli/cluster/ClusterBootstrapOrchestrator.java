@@ -3,8 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
-import java.security.SecureRandom;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +33,6 @@ import static org.pragmatica.lang.Result.success;
 public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrchestrator.unused {
     record unused() implements ClusterBootstrapOrchestrator {}
 
-    int API_KEY_BYTES = 32;
     int POLL_INTERVAL_MS = 5000;
     long DEFAULT_TIMEOUT_MS = 300_000;
 
@@ -510,23 +507,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
     }
 
     static String generateApiKey() {
-        var bytes = new byte[API_KEY_BYTES];
-
-        new SecureRandom().nextBytes(bytes);
-
-        return Base64.getUrlEncoder()
-                     .withoutPadding()
-                     .encodeToString(bytes);
+        return RandomToken.randomToken();
     }
 
     static String generateClusterSecret() {
-        var bytes = new byte[API_KEY_BYTES];
-
-        new SecureRandom().nextBytes(bytes);
-
-        return Base64.getUrlEncoder()
-                     .withoutPadding()
-                     .encodeToString(bytes);
+        return RandomToken.randomToken();
     }
 
     static String deriveApiKeyEnvName(ClusterName clusterName) {
