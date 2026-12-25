@@ -269,6 +269,43 @@ class EmberTestPortsTest {
         assertThat((System.nanoTime() - startedAt) / 1_000_000).isGreaterThanOrEqualTo(3_000);
     }
 
+    /// #4727: a full pool says which bases were busy and what held each: another claimant of the lock directory, a bound
+    /// port that no claim covers, or this test's own exclusion after a lost bind.
+    @Test
+    @Timeout(60)
+    void freeBase_fullPool_namesTheBusyBasesAndWhatHoldsThem() {
+        var one = EmberTestPorts.hold(BLOCK, new HashSet<>(), everyPortOfTheBlock());
+
+        heldBlocks.add(one);
+        var other = EmberTestPorts.hold(BLOCK, new HashSet<>(), everyPortOfTheBlock());
+
+        heldBlocks.add(other);
+        var claimed = one.base() < other.base()
+                      ? one
+                      : other;
+        var bound = one.base() < other.base()
+                    ? other
+                    : one;
+        var pool = new EmberTestPorts.Block(claimed.base(),
+                                            bound.base(),
+                                            bound.base() - claimed.base(),
+                                            BLOCK.slots(),
+                                            BLOCK.mgmtOffset(),
+                                            BLOCK.appOffset());
+        // The sockets stay bound, so only the bind probe can refuse this base.
+        bound.claim().close();
+        assertThatThrownBy(() -> EmberTestPorts.freeBase(pool,
+                                                         Set.of(),
+                                                         0)).hasMessageContaining("no free port block between " + claimed.base()
+                                                                                 + " and " + bound.base())
+                          .hasMessageContaining("held by a claim: [" + claimed.base() + "]")
+                          .hasMessageContaining("found busy by the bind probe: [" + bound.base() + "]");
+        assertThatThrownBy(() -> EmberTestPorts.freeBase(pool,
+                                                         Set.of(claimed.base()),
+                                                         0)).hasMessageContaining("excluded after a lost bind: [" + claimed.base()
+                                                                                 + "]");
+    }
+
     /// The back-off is one budget per test: once it is spent, a further probe fails at once with the named message
     /// instead of waiting again, so a test never waits past the budget in total.
     @Test
