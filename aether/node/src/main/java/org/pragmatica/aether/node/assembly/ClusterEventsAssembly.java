@@ -293,14 +293,19 @@ public sealed interface ClusterEventsAssembly {
         // with no error anywhere. resolveAlertConfig(config) carries the operator's own section.
         // The rc4 merge produced NO conflict marker here; both sides compiled.
         alertManager.withAlertForwarder(resolveAlertConfig(config));
-        traceStore.bindTraceEventSink((operation, requestId, depth, durationMs, metadata) -> eventAggregator.emit(new ClusterEvent.TraceInjected(clusterEventsHlcClock.now(),
-                                                                                                                                                 ClusterEvent.Severity.INFO,
-                                                                                                                                                 "Injected trace: " + operation,
-                                                                                                                                                 injectedTraceDetails(metadata))));
+        traceStore.bindTraceEventSink(injectedTraceSink(eventAggregator::emit, clusterEventsHlcClock));
         traceStore.bindClusterEventsSource(() -> eventAggregator.events()
                                                                 .map(ClusterEventsAssembly::projectClusterTraceInjections));
 
         return Unit.unit();
+    }
+
+    /// The sink behind `POST /api/v1/traces/inject`: one cluster event per injected trace.
+    static InvocationTraceStore.TraceEventSink injectedTraceSink(Consumer<ClusterEvent> emit, HlcClock clock) {
+        return (operation, requestId, depth, durationMs, metadata) -> emit.accept(new ClusterEvent.TraceInjected(clock.now(),
+                                                                                                                 ClusterEvent.Severity.INFO,
+                                                                                                                 "Injected trace: " + operation,
+                                                                                                                 injectedTraceDetails(metadata)));
     }
 
     /// The sink runs on the injecting request's thread. `requestId` in these details is the injected trace's own id,

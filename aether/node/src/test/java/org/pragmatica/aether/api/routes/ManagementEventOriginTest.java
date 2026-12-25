@@ -13,6 +13,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.node.assembly.ClusterEventsAssembly;
+import org.pragmatica.aether.api.ObservabilityConfigRegistry;
+import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.DynamicConfigManager;
@@ -259,6 +262,23 @@ class ManagementEventOriginTest {
 
         assertThat(events.getFirst().details()).containsEntry("requestedBy", "system:retention-watch");
         assertThat(events.getFirst().details().get("requestId")).isNotBlank();
+    }
+
+    @Test
+    void traceInject_namesPrincipalAndRequest() {
+        var traces = InvocationTraceStore.invocationTraceStore();
+        var events = new ArrayList<ClusterEvent>();
+
+        traces.bindTraceEventSink(ClusterEventsAssembly.injectedTraceSink(events::add,
+                                                                          HlcClock.hlcClock(NodeId.nodeId("node-1").unwrap())));
+        asAlice(() -> handle(ObservabilityRoutes.observabilityRoutes(Mockito.mock(ObservabilityConfigRegistry.class),
+                                                                     traces).routes().toList(),
+                             ManagementRoute.TRACES_INJECT,
+                             "{\"operation\":\"drill\",\"requestId\":\"trace-1\"}")).await();
+
+        assertThat(events).hasSize(1);
+        assertThat(events.getFirst().details()).containsEntry("requestedBy", ACTOR)
+                                               .containsEntry("managementRequestId", REQUEST);
     }
 
     private static PublishedBlueprint published() {
