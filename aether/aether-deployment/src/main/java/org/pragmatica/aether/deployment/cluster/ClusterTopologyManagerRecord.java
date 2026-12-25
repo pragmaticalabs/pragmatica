@@ -3038,7 +3038,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// #1111: an in-flight replacement the leader dropped is looked up by its node-id label and reaped. What was known of its instance decides what
     /// an EMPTY lookup means: [DroppedInstance#LISTED] and [DroppedInstance#CREATED] are handed to the confirmed reap (an instance the provider
     /// never listed stays unconfirmed, as for a retirement), [DroppedInstance#MAYBE] (a create that failed, so the instance may never have
-    /// existed) is confirmed absent only by [#ABSENT_LISTINGS_TO_CONFIRM] consecutive successful empty listings, and then quietly: no mark, no event.
+    /// existed) is confirmed absent only by [#ABSENT_LISTINGS_TO_CONFIRM] consecutive successful empty listings with no instance recorded for the node, and
+    /// then quietly: no mark, no event.
     /// A listing that fails goes to the confirmed reap, whose bounded retries end in the unconfirmed event, so a lookup that cannot be answered is
     /// never read as "absent".
     @Override
@@ -3234,15 +3235,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int absentListings,
                                 Runnable start) {
         if (absentListings >= ABSENT_LISTINGS_TO_CONFIRM) {
-            replacementSources.remove(node);
-            log.info("CTM: in-flight replacement {} dropped ({}): {} consecutive listings of source={}, {} ms apart, show no instance of it; treated as absent, nothing to terminate (an instance that appears later is left to the next activation's orphan replay)",
-                     node,
-                     reason,
-                     absentListings,
-                     source,
-                     failedReapInterval().millis());
-
-            return unit();
+            return lifecycleManager.recordedInstance(node)
+                                   .fold(() -> absenceConfirmed(node, source, reason, absentListings),
+                                         recorded -> recordedNotAbsent(node, source, reason, recorded, start));
         }
 
         SharedScheduler.schedule(() -> recheckAbsence(node,
@@ -3254,6 +3249,35 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                       0,
                                                       start),
                                  failedReapInterval());
+
+        return unit();
+    }
+
+    private Unit absenceConfirmed(NodeId node, SourceName source, String reason, int absentListings) {
+        replacementSources.remove(node);
+        log.info("CTM: in-flight replacement {} dropped ({}): {} consecutive listings of source={}, {} ms apart, show no instance of it; treated as absent, nothing to terminate (an instance that appears later is left to the next activation's orphan replay)",
+                 node,
+                 reason,
+                 absentListings,
+                 source,
+                 failedReapInterval().millis());
+
+        return unit();
+    }
+
+    /// C-2146-ID for a dropped replacement: a reservation that still records an instance was not released on a proof by any of the listings, so they do not
+    /// say it is absent. The confirmed reap decides, as for a lookup that found the instance; its bounded retries end in the unconfirmed event.
+    private static Unit recordedNotAbsent(NodeId node,
+                                          SourceName source,
+                                          String reason,
+                                          NodeLifecycleManager.RecordedInstance recorded,
+                                          Runnable start) {
+        log.warn("CTM: in-flight replacement {} dropped ({}); source={}, the provider lists no instance of it, but the instance recorded for it, {}, was not shown to be gone: not confirmed absent, the confirmed reap decides",
+                 node,
+                 reason,
+                 source,
+                 recorded.id());
+        start.run();
 
         return unit();
     }
