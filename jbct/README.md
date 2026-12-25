@@ -249,7 +249,8 @@ type carrying an anchor, or one with the use-case shape.
   another `lift` or a call on an injected dependency after a `flatMap`, `andThen` or `flatMapWith`, or a fork-join.
   One operation is a leaf, with its transforms and with the parsing of its own raw result
   (`lift(..).flatMap(this::parse)`). A record component, field or factory parameter typed as data (primitive, array,
-  JDK value type, container, `Option`) is not a dependency.
+  JDK value type, container, `Option`) is not a dependency. Beyond the `java.lang`, common `java.time`, `java.math` and
+  collection names, a JDK type counts as data only where the file imports it or writes it qualified.
 - `JBCT-IO-04`: a use case or value object names an `io` type but never calls its factories: no static call,
   constructor or method reference on it.
 
@@ -265,7 +266,8 @@ an early `if` or inside a `switch` arm is not flagged. A held codec, mapper or p
 dependency, so a later step calling it is flagged. `JBCT-IO-01` does not judge a statically imported name that the file
 also declares (as a method for a call, as a variable otherwise), nor a qualified name without a capitalised type
 segment. `JBCT-IO-04` does not see a type bound by an on-demand import, a
-static on-demand import, or a call with explicit type arguments.
+static on-demand import, or a call with explicit type arguments. `JBCT-IO-03` takes a project type of the same package
+named like a common one (`Path`, `Period`, `Currency`) as data.
 
 ### Architecture / layering rules
 
