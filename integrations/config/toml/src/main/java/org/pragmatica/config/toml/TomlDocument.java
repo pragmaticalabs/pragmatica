@@ -84,9 +84,17 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     /// One read that found `section.key` present but not of the type the reader asked for.
     public record TypeMismatch(String section, String key, String expected, String raw) {
         public String describe() {
-            return (section.isEmpty()
-                    ? key
-                    : section + "." + key) + ": expected " + expected + ", got \"" + raw + "\"";
+            return printedPath() + ": expected " + expected + ", got \"" + raw + "\"";
+        }
+
+        /// Names the key in its printed form, as [#describe] does.
+        @Override
+        public String toString() {
+            return "TypeMismatch[" + describe() + "]";
+        }
+
+        private String printedPath() {
+            return PrintedKey.printedKey(UnreadNames.path(section, key));
         }
     }
 
@@ -99,7 +107,13 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
 
     /// A key or table of the document that no accessor asked for. `nearest` is the closest name that was asked
     /// for, written the same way as `name`.
-    public record Unread(String table, String name, Option<String> nearest) {}
+    public record Unread(String table, String name, Option<String> nearest) {
+        /// `table` is the table as written, so it is printed in its printed form; the other two already are.
+        @Override
+        public String toString() {
+            return "Unread[table=" + PrintedKey.printedKey(table) + ", name=" + name + ", nearest=" + nearest + "]";
+        }
+    }
 
     /// Append-only, thread-safe (a document may be read from several threads); equality is by the
     /// recorded mismatches so two untouched ledgers compare equal.

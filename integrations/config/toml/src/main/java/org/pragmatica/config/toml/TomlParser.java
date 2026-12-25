@@ -315,7 +315,9 @@ public final class TomlParser {
                 }
                 // Check for duplicate key
                 if (isDuplicateKey(sections, arrayTables, arrayTableContext, effectiveSection, effectiveKey)) {
-                    return TomlError.duplicateKey(currentLineNumber, effectiveKey).result();
+                    return TomlError.duplicateKey(currentLineNumber,
+                                                  PrintedKey.printedKey(effectiveSection, effectiveKey))
+                                    .result();
                 }
                 // Check for multiline string start
                 if (rawValue.startsWith("\"\"\"")) {
@@ -386,6 +388,11 @@ public final class TomlParser {
                 var parseResult = parseValue(rawValue, currentLineNumber);
 
                 if (parseResult.isFailure()) {
+                    // The refusal of an inline table quotes its entries, whose names are secret segments here
+                    if (PrintedKey.holdsSecretNames(UnreadNames.path(effectiveSection, effectiveKey))) {
+                        return TomlError.syntaxError(currentLineNumber, "invalid value of '" + effectiveKey + "'").result();
+                    }
+
                     return parseResult.map(_ -> null);
                 }
 
@@ -396,7 +403,9 @@ public final class TomlParser {
                 continue;
             }
 
-            return TomlError.syntaxError(currentLineNumber, line).result();
+            return TomlError.syntaxError(currentLineNumber,
+                                         PrintedKey.printedKey(currentSection, line))
+                            .result();
         }
         // Check for unterminated multiline constructs
         if (multiline.isPresent()) {
@@ -449,7 +458,10 @@ public final class TomlParser {
                                        .isPresent();
 
             if (isConflict) {
-                return TomlError.dottedKeyConflict(lineNumber, targetSection, pathStr).result();
+                return TomlError.dottedKeyConflict(lineNumber,
+                                                   PrintedKey.printedKey(currentSection, targetSection),
+                                                   pathStr)
+                                .result();
             }
         }
 

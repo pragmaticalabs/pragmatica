@@ -21,8 +21,11 @@ import java.util.stream.Collectors;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
-/// Typed errors for TOML parsing operations.
+
+/// Typed errors for TOML parsing operations. The factories take names as written and keep their printed form
+/// ([PrintedKey]).
 public sealed interface TomlError extends Cause {
     record SyntaxError(int line, String details) implements TomlError {
         @Override
@@ -100,7 +103,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError syntaxError(int line, String details) {
-        return new SyntaxError(line, details);
+        return new SyntaxError(line, printedKey(details));
     }
 
     static TomlError invalidValue(int line, String value, String expectedType) {
@@ -124,7 +127,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError duplicateKey(int line, String key) {
-        return new DuplicateKey(line, key);
+        return new DuplicateKey(line, printedKey(key));
     }
 
     static TomlError invalidEscapeSequence(int line, String sequence) {
@@ -132,7 +135,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError tableTypeMismatch(int line, String name, String existingType) {
-        return new TableTypeMismatch(line, name, existingType);
+        return new TableTypeMismatch(line, printedKey(name), existingType);
     }
 
     record DuplicateSection(int line, String name) implements TomlError {
@@ -143,7 +146,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError duplicateSection(int line, String name) {
-        return new DuplicateSection(line, name);
+        return new DuplicateSection(line, printedKey(name));
     }
 
     record UnsupportedFeature(int line, String feature) implements TomlError {
@@ -179,7 +182,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError dottedKeyConflict(int line, String key, String existingPath) {
-        return new DottedKeyConflict(line, key, existingPath);
+        return new DottedKeyConflict(line, printedKey(key), printedKey(existingPath));
     }
 
     default <T> Result<T> result() {

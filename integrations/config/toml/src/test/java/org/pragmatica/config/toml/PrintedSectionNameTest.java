@@ -3,8 +3,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.config.toml;
 
+import java.util.List;
 import java.util.stream.Collectors;
 
+import org.pragmatica.config.toml.layer.LayerError;
 import org.pragmatica.lang.Cause;
 
 import org.junit.jupiter.api.Test;
@@ -53,6 +55,35 @@ class PrintedSectionNameTest {
     @Test
     void malformedHeader_isQuotedMasked() {
         assertThat(refusal("[app-http.api-keys." + SEGMENT + "\n")).contains("line 1").doesNotContain(SEGMENT);
+    }
+
+    @Test
+    void keyOfTheSection_isPrintedMasked_inEveryRefusalOfItsLine() {
+        var header = "[app-http.api-keys]\n";
+
+        assertThat(refusal(header + SEGMENT + " = 1\n" + SEGMENT + " = 2\n")).contains("Duplicate key at line 3")
+                                                                               .doesNotContain(SEGMENT);
+        assertThat(refusal(header + SEGMENT + "\n")).contains("line 2").doesNotContain(SEGMENT);
+        assertThat(refusal(header + SEGMENT + " = 1\n" + SEGMENT + ".a.b = 2\n")).contains("line 3").doesNotContain(SEGMENT);
+        assertThat(refusal("[app-http]\napi-keys = { " + SEGMENT + " }\n")).contains("line 2").doesNotContain(SEGMENT);
+    }
+
+    @Test
+    void unreadKeyOfTheSection_isNamedMasked() {
+        var document = parsed("[app-http.api-keys]\n" + SEGMENT + " = \"a\"\n");
+
+        document.getString("app-http.api-keys", "other");
+
+        assertThat(unreadText(document)).contains("[app-http.api-keys] <redacted>").doesNotContain(SEGMENT);
+    }
+
+    @Test
+    void nonScalarKeyOfAFreeMap_isNamedMasked() {
+        assertThat(LayerError.notScalar("app-http.api-keys", List.of(SEGMENT)).message()).contains("<redacted>")
+                                                                                        .doesNotContain(SEGMENT);
+        assertThat(LayerError.notScalar("app-http.api-keys." + SEGMENT, List.of("roles")).message()).contains("[" + MASKED + "]")
+                                                                                                    .contains("roles")
+                                                                                                    .doesNotContain(SEGMENT);
     }
 
     @Test
