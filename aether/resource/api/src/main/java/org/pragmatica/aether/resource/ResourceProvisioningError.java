@@ -4,7 +4,9 @@
 package org.pragmatica.aether.resource;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.lang.Option.some;
 
@@ -102,6 +104,26 @@ public sealed interface ResourceProvisioningError extends Cause {
         @Override
         public String message() {
             return "The node's resource provider is closed - shared resources are no longer provisioned";
+        }
+    }
+
+    /// The key `health` in a resource's own section has a value that is neither "warn" nor "required".
+    record InvalidHealthValue(String configSection, String value, String message) implements ResourceProvisioningError {
+        private static final Fn2<InvalidHealthValue, String, String> FACTORY = Causes.forTwoValues("Config key `%s.health` is '%s'; it must be 'warn' or 'required'",
+                                                                                                   InvalidHealthValue::new);
+
+        public static InvalidHealthValue invalidHealthValue(String configSection, String value) {
+            return FACTORY.apply(configSection, value);
+        }
+    }
+
+    /// A section says `health = "required"` for a resource type that has no health check: nobody could keep that promise.
+    record HealthNotChecked(String configSection, String resourceType, String message) implements ResourceProvisioningError {
+        private static final Fn2<HealthNotChecked, String, String> FACTORY = Causes.forTwoValues("Config key `%s.health` is 'required', but %s has no health check; remove the key or set it to 'warn'",
+                                                                                                 HealthNotChecked::new);
+
+        public static HealthNotChecked healthNotChecked(Class<?> resourceType, String configSection) {
+            return FACTORY.apply(configSection, resourceType.getSimpleName());
         }
     }
 

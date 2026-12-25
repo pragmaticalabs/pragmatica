@@ -26,6 +26,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -122,7 +123,7 @@ class DepartureDrainUnderWritesTest {
         var task = writer.scheduleAtFixedRate(this::writeNext, 0, WRITE_PERIOD_MS, TimeUnit.MILLISECONDS);
         pause(300);
         var before = writes.size();
-        var start = System.nanoTime();
+        var start = Time.nanos();
         var window = DepartureWindow.departureWindow(start + WINDOW.nanos());
         var push = members.get(DRAINER).rebalancer()
                           .pushOnDeparture(window, DeparturePushTuning.DEFAULT, () -> Set.of(DRAINER), (_, _) -> {});
@@ -130,7 +131,7 @@ class DepartureDrainUnderWritesTest {
         var report = push.await(WINDOW.plus(timeSpan(10).seconds())).unwrap();
         var late = storedOnTheDrainer();
         late.removeAll(atStart);
-        var drain = new Drain(report, (System.nanoTime() - start) / 1_000_000, writes.size() - before, late.size());
+        var drain = new Drain(report, (Time.nanos() - start) / 1_000_000, writes.size() - before, late.size());
         task.cancel(false);
         List.copyOf(writes).forEach(write -> write.await(timeSpan(10).seconds()));
         System.out.printf("DRAIN-UNDER-WRITES one-way %d ms: %s, seeded on the drainer %d%n", oneWay.millis(), drain, seededOn(DRAINER));

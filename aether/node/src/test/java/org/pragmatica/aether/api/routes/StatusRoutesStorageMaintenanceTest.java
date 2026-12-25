@@ -91,6 +91,7 @@ class StatusRoutesStorageMaintenanceTest {
                                                            case "isReady" -> true;
                                                            case "quorumLossSnapshot" -> Option.some(new QuorumLossSnapshot(1, 1, false, false));
                                                            case "storageSetups" -> Map.of();
+                                                           case "resourceHealth" -> List.of();
                                                            case "dhtNode" -> Option.none();
                                                            case "connectedNodeCount" -> 0;
                                                            case "metricsCollector" -> stub(ClusterSyncCollector.class, "allMetrics", Map.of());

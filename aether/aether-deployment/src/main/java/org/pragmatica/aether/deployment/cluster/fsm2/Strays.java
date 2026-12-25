@@ -45,6 +45,10 @@ public sealed interface Strays {
             return m;
         }
 
+        if (isWaitingForHeld(m, ctx, pair, row)) {
+            return m;
+        }
+
         if (adoptable(m, pair, row)) {
             ctx.metric("aether_deployment_fsm_stray_total", Map.of("fsm", "cluster", "action", "adopt"));
         }
@@ -57,6 +61,15 @@ public sealed interface Strays {
                              Option.some(row.forGeneration()),
                              "adopt")
                : condemn(m, ctx, pair);
+    }
+
+    /// The slot this stray would be adopted into is held (#3374): it is neither adopted, which would fill the slot, nor condemned, which would
+    /// stop an instance that is wanted once the hold is over. The pass at the end of the hold decides. The old version of a rollout is adopted
+    /// whatever the count, so it fills no slot and does not wait.
+    private static boolean isWaitingForHeld(ClusterModel m, Ctx ctx, SlicePair pair, SliceObservedValue row) {
+        return ! Drains.routedOld(m, pair.artifact())
+               && adoptable(m, pair, row)
+               && Rows.placed(m, pair.artifact()) + Holds.heldSlots(m, ctx, pair.artifact()) >= desiredCount(m, pair);
     }
 
     private static boolean adoptable(ClusterModel m, SlicePair pair, SliceObservedValue row) {

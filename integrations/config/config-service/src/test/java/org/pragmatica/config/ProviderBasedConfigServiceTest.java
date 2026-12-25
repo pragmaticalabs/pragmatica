@@ -3,6 +3,7 @@ package org.pragmatica.config;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.config.source.MapConfigSource;
+import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
@@ -15,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.config.ProviderBasedConfigService.providerBasedConfigService;
 import static org.pragmatica.config.ProviderBasedConfigService.toSnakeCase;
 
@@ -26,9 +28,18 @@ class ProviderBasedConfigServiceTest {
         return providerBasedConfigService(provider);
     }
 
+    /// The strict check reads only the keys of a file-backed source, so a map source would accept every key.
+    private static ConfigService serviceFromToml(String toml) {
+        return providerBasedConfigService(ConfigurationProvider.configurationProvider(TomlConfigSource.tomlConfigSource(toml)
+                                                                                                      .unwrap()));
+    }
+
     // --- Test records ---
 
     record SimpleConfig(String name, int port, boolean enabled) {}
+
+    @StrictKeys(foreignKeys = "health")
+    record ForeignKeyConfig(String name) {}
 
     record TimeoutConfig(Duration connectionTimeout, Duration idleTimeout) {}
 
@@ -156,6 +167,21 @@ class ProviderBasedConfigServiceTest {
             assertThat(config.name()).isEqualTo("myapp");
             assertThat(config.port()).isEqualTo(8080);
             assertThat(config.enabled()).isTrue();
+        }
+
+        @Test
+        void config_strictRecord_acceptsForeignKey_refusesItsMisspelling() {
+            assertThat(bindWith("health").isSuccess()).isTrue();
+            bindWith("healht").onSuccess(_ -> fail("healht must be refused"))
+                              .onFailure(cause -> assertThat(cause).isInstanceOf(ConfigError.UnknownKey.class));
+        }
+
+        private static Result<ForeignKeyConfig> bindWith(String key) {
+            return serviceFromToml("""
+                                   [test]
+                                   name = "myapp"
+                                   %s = "warn"
+                                   """.formatted(key)).config("test", ForeignKeyConfig.class);
         }
     }
 

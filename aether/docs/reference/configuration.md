@@ -409,7 +409,8 @@ See [`node-operations.md`](node-operations.md#exit-codes) for the full table. If
 complete (a marker read or write timing out after 30 s, the restore decision still pending, or no
 consensus quorum yet),
 that is not an answer. The node stays in the cluster and retries with exponential backoff: 1 s,
-doubling to a 30 s cap, jittered, with no give-up bound. Each attempt that fails logs one WARN line
+doubling to a 5 s cap, jittered, with no give-up bound. The first attempt that fails logs a WARN line, and
+after it every twelfth one does (the others log at DEBUG),
 naming the instance and the attempt number (`DHT encryption-marker check attempt 3 for instance
 'content' did not complete: ...`). [mechanism: only `EncryptedTierRequiresKeyring` is a `Cause.Terminal`, and the retry loop stops only on
 a terminal cause.] Until the check completes:
