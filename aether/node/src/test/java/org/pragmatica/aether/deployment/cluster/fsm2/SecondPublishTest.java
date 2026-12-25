@@ -284,6 +284,122 @@ class SecondPublishTest {
         assertThat(targetOf(BILLING)).as("target of billing, #4505 changes it").isEqualTo(Option.none());
     }
 
+    // -- the running version published again without the slices it runs ------------------------------------------------------
+    /// 1.0.0 runs orders and is published again declaring only stock, so no target of a declared slice names a predecessor. Red when: the
+    /// failure of stock takes the running orders away, or 1.0.0 comes back with other content than it had.
+    @Test
+    void runningVersionPublishedAgain_withoutItsSlice_thatFails_keepsRunning() {
+        runs(SHOP, ORDERS);
+        var before = storedBlueprint(SHOP);
+
+        publish(SHOP, STOCK);
+        fail(STOCK);
+        assertTheFirstVersionRunsAgain(before);
+    }
+
+    /// Red when: the deadline of the publish takes the running orders away.
+    @Test
+    void runningVersionPublishedAgain_withoutItsSlice_pastItsDeadline_keepsRunning() {
+        runs(SHOP, ORDERS);
+        var before = storedBlueprint(SHOP);
+
+        publish(SHOP, STOCK);
+        assertOpen(SHOP);
+        h.advanceBySeconds(16 * 60);
+        nodesFollowTheirGoals();
+        assertTheFirstVersionRunsAgain(before);
+    }
+
+    /// Red when: the version a rollback put back is no predecessor of the next publish.
+    @Test
+    void runningVersionPublishedAgain_afterARolledBackAttempt_keepsRunning() {
+        runs(SHOP, ORDERS);
+        var before = storedBlueprint(SHOP);
+
+        publish(SHOP, STOCK);
+        fail(STOCK);
+        assertTheFirstVersionRunsAgain(before);
+        publish(SHOP, STOCK);
+        assertOpen(SHOP);
+        fail(STOCK);
+        assertTheFirstVersionRunsAgain(before);
+    }
+
+    /// The rollback of the refused publish is lost with its leader. Red when: the next leader does not know the version that ran, or removes
+    /// the target no stored blueprint declares.
+    @Test
+    void runningVersionPublishedAgain_refusedByTheEngine_theNextLeaderRollsBack() {
+        runs(SHOP, ORDERS);
+        var before = storedBlueprint(SHOP);
+
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        publishRefusedByTheEngine(SHOP, STOCK, STOCK);
+        assertOpen(SHOP);
+        assertThat(storedSlices(SHOP)).as("control: the refused content is stored").containsExactly(STOCK);
+        h.deliver(new ClusterInput.Deactivate());
+        h.loseKinds = Set.of();
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        h.advanceBySeconds(10);
+        nodesFollowTheirGoals();
+        assertRolledBackAsRefused(SHOP);
+        assertTheContentIs(before);
+        assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(ownerOf(STOCK)).as("the slice of payments").isEqualTo(Option.some(blueprintId(PAYMENTS_BEFORE)));
+    }
+
+    /// Orders declares 3 instances and the autoscaler set 2. Red when: the rollback puts the declared count back.
+    @ParameterizedTest(name = "published again with orders: {0}")
+    @ValueSource(booleans = {false, true})
+    void runningVersionPublishedAgain_thatFails_keepsTheScaledCount(boolean withOrders) {
+        runs(SHOP, ORDERS);
+        h.seed(new SliceTargetKey(ORDERS.base()),
+               target(ORDERS).unwrap().withInstances(2));
+        h.drain();
+        nodesFollowTheirGoals();
+        assertThat(runningOrders()).as("control: scaled down").isEqualTo("1.0.0 of " + SHOP + " on 2 nodes");
+        publish(SHOP,
+                withOrders
+                ? new Artifact[]{ORDERS, STOCK}
+                : new Artifact[]{STOCK});
+        fail(STOCK);
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        assertThat(target(ORDERS).map(SliceTargetValue::targetInstances)).as("scaled count").isEqualTo(Option.some(2));
+        assertThat(runningOrders()).as("orders after the failure").isEqualTo("1.0.0 of " + SHOP + " on 2 nodes");
+    }
+
+    /// 1.0.0 completed with billing, whose target is gone, and 2.0.0 runs orders. Red when: the failure of 1.0.0, published again with other
+    /// content, puts billing back beside 2.0.0.
+    @Test
+    void replacedVersionPublishedAgain_withOtherContent_thatFails_doesNotComeBack() {
+        theFirstVersionIsReplaced();
+        publish(SHOP, STOCK);
+        fail(STOCK);
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        assertThat(targetOf(BILLING)).as("target of the slice 1.0.0 ran once").isEqualTo(Option.none());
+        assertThat(targetOf(STOCK)).as("target of the slice that failed").isEqualTo(Option.none());
+        assertThat(storedBlueprint(SHOP)).as("1.0.0 is gone").isEqualTo(Option.none());
+        assertThat(runningOrders()).as("orders of 2.0.0").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+    }
+
+    /// The publish reads that no target names 1.0.0, and commits after the target of billing names it. Red when: the commit does not check the
+    /// target the predecessor was decided from, so the failure removes 1.0.0 as if it did not run.
+    @Test
+    void targetOfTheSameVersionCommitted_betweenTheReadAndTheWriteOfAPublish_thatVersionComesBack() {
+        runs(SHOP, BILLING);
+        var before = storedBlueprint(SHOP);
+        var running = target(BILLING).unwrap();
+
+        h.seedRemove(new SliceTargetKey(BILLING.base()));
+        beforeTheNextWrite = () -> h.seed(new SliceTargetKey(BILLING.base()), running);
+        publish(SHOP, STOCK);
+        fail(STOCK);
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        assertTheContentIs(before);
+        assertThat(ownerOf(BILLING)).as("owner of the slice that ran").isEqualTo(Option.some(blueprintId(SHOP)));
+    }
+
     // -- a publish the engine refuses after its commit ------------------------------------------------------------------------
     /// Payments deploys STOCK while its target is not committed yet, so the publish of 2.0.0 is accepted and only the engine refuses it. Red
     /// when: that ends 2.0.0 in another way than a rollback, or its blueprint stays stored.
@@ -391,6 +507,32 @@ class SecondPublishTest {
         runs(SHOP, ORDERS);
         publish(SHOP_V2, ORDERS_V2);
         assertOpen(SHOP_V2);
+    }
+
+    /// 1.0.0 has completed with billing, 2.0.0 runs orders, and no target names 1.0.0.
+    private void theFirstVersionIsReplaced() {
+        runs(SHOP, BILLING);
+        runs(SHOP_V2, ORDERS_V2);
+        h.seedRemove(new SliceTargetKey(BILLING.base()));
+        h.drain();
+        nodesFollowTheirGoals();
+        assertThat(targetOf(BILLING)).as("control: no target of billing").isEqualTo(Option.none());
+        assertThat(storedSlices(SHOP)).as("control: 1.0.0 is stored").containsExactly(BILLING);
+    }
+
+    private void assertTheFirstVersionRunsAgain(Option<AppBlueprintValue> before) {
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        assertTheContentIs(before);
+        assertThat(targetOf(STOCK)).as("target of the slice that failed").isEqualTo(Option.none());
+        assertThat(runningOrders()).as("orders after the failure").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// A rollback puts the content back under the attempt it rolls back.
+    private void assertTheContentIs(Option<AppBlueprintValue> before) {
+        assertThat(storedBlueprint(SHOP).unwrap()).as("content of 1.0.0")
+                  .usingRecursiveComparison()
+                  .ignoringFields("attemptId")
+                  .isEqualTo(before.unwrap());
     }
 
     private void runs(String id, Artifact... slices) {
