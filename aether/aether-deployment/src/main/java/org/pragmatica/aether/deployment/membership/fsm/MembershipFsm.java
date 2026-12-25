@@ -2304,8 +2304,7 @@ public final class MembershipFsm {
         }
 
         private synchronized boolean isDepartingUnordered() {
-            return fsm.current() instanceof MembershipState.Departing departing
-                   && departing.departure() == MembershipState.Departure.UNORDERED;
+            return fsm.current() instanceof MembershipState.Departing departing && departing.departure() == MembershipState.Departure.UNORDERED;
         }
 
         /// Seed-promotion guard: dispatch [`UpHysteresisMet`] (OBSERVED→MEMBER) only when the FSM is
@@ -2523,7 +2522,8 @@ public final class MembershipFsm {
         private synchronized boolean isWithdrawableDrain() {
             return fsm.current() instanceof MembershipState.Departing departing
                    && departing.departure() == MembershipState.Departure.ORDERED
-                   && (everJoined || departing.ctx().aliveSinceOrder())
+                   && (everJoined || departing.ctx()
+                                              .aliveSinceOrder())
                    && !swimFaultySeen
                    && (!livenessGoneSeen || transportConnected);
         }

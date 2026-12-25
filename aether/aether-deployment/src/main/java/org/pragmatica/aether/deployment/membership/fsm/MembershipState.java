@@ -182,7 +182,9 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
         @Override
         public void handle(MembershipEvent event, TransitionRequest<MembershipState, MembershipEvent> tx) {
             switch (event) {
-                case Stopped _ -> tx.transitionTo(departure == Departure.ACKNOWLEDGED ? ctx.drainedDead() : ctx.dead());
+                case Stopped _ -> tx.transitionTo(departure == Departure.ACKNOWLEDGED
+                                                  ? ctx.drainedDead()
+                                                  : ctx.dead());
                 case DrainRequested _ -> orderWhileDeparting(ctx, departure, tx);
                 case DrainAcknowledged _ -> acknowledgeDrain(ctx, departure, tx);
                 case DrainUnacknowledged _ -> withdrawDrain(ctx, tx);
