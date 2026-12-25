@@ -14,13 +14,19 @@ import org.pragmatica.aether.api.routes.ApiKeyRoutes.RevokeKeyRequest;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Result;
+import org.pragmatica.messaging.Message;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /// #4334: a revocation that arrives late is refused, and nothing of it is applied. Red when the refusal is the answer although the key can still
 /// be revoked, or when the answer is a success the committed row does not show.
@@ -92,6 +98,37 @@ class ApiKeyRevokeLateSubmissionTest {
         assertThat(message(result)).contains("NOT revoked").contains("changed nothing");
         result.onFailure(cause -> assertThat(((HttpStatusAware) cause).httpStatus()).isEqualTo(HttpStatus.CONFLICT));
         assertThat(held().isActive()).isTrue();
+    }
+
+    @Test
+    void aRevocationThatCommittedNothing_emitsNoEvent() {
+        cluster.alwaysOvertaken();
+        var node = cluster.node();
+
+        ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).handleRevokeKey(KEY_ID, NOW).await().onSuccess(response -> fail("answered as done: " + response));
+
+        verify(node, after(500).never()).route(any(Message.class));
+        assertThat(cluster.writes).as("one retry authority").hasSize(DecidedWrite.MAX_SUBMISSIONS);
+    }
+
+    @Test
+    void aRevocationSomebodyElseCommitted_emitsNoSecondEvent() {
+        cluster.overtakenBy(put(ACTIVE.withRevoked(0L)));
+        var node = cluster.node();
+
+        ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).handleRevokeKey(KEY_ID, NOW).await().onFailure(cause -> fail(cause.message()));
+
+        verify(node, after(500).never()).route(any(Message.class));
+    }
+
+    @Test
+    void aRevocationCommittedOnTheSecondSubmission_emitsOneEvent() {
+        cluster.overtakenBy(put(ROTATED));
+        var node = cluster.node();
+
+        ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).handleRevokeKey(KEY_ID, NOW).await().onFailure(cause -> fail(cause.message()));
+
+        verify(node, after(500).times(1)).route(any(Message.class));
     }
 
     private Result<Object> revoke(RevokeKeyRequest request) {
