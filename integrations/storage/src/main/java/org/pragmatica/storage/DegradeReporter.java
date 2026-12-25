@@ -14,7 +14,6 @@ import org.pragmatica.utility.warning.OperatorWarnings;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.helpers.MessageFormatter;
 
 import static org.pragmatica.lang.Unit.unit;
 
@@ -74,15 +73,13 @@ public final class DegradeReporter {
     /// the event feed throttles and pairs each part on its own. Returns true when this call was the transition.
     /// [#recoveredFor] closes it.
     public synchronized boolean degradedFor(OperatorWarningCode code, String part, String template, Object... args) {
-        var warning = OperatorWarning.operatorWarning(code,
-                                                      subjectOf(part),
-                                                      MessageFormatter.arrayFormat(template, args).getMessage());
+        var warning = OperatorWarnings.event(code, subjectOf(part), template, args);
 
         if (open.putIfAbsent(new Condition(code, part), warning) != null) {
             return false;
         }
 
-        OperatorWarnings.raise(log, sink.get(), code, warning.subject(), "{}", warning.message());
+        OperatorWarnings.raise(log, sink.get(), code, warning.subject(), template, args);
 
         return true;
     }

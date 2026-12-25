@@ -11,8 +11,9 @@ import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// The global engine selector (FSM plan F1 item 7; default FSM2 since F6, #2767). A LEGACY run is only evidence if a typo cannot run the
-/// default: an unknown value fails, and a cluster built under it refuses to start.
+/// The global engine selector (FSM plan F1 item 7; default FSM2 since F6, #2767; LEGACY removed, #2768). A run is only evidence of the engine it
+/// names if a typo cannot run the default: an unknown value fails, `legacy` fails with its own message naming the removal (never the generic
+/// unknown-engine text, never a silent FSM2), and a cluster built under either refuses to start.
 class EngineSelectorTest {
     @Test
     void engine_isFsm2_whenThePropertyIsAbsentOrBlank() {
@@ -21,10 +22,22 @@ class EngineSelectorTest {
     }
 
     @Test
-    void engine_namesEachEngine_inAnyCase() {
+    void engine_namesFsm2_inAnyCase() {
         assertThat(EngineSelector.engine(Option.some("fsm2")).unwrap()).isEqualTo(DeploymentEngine.FSM2);
         assertThat(EngineSelector.engine(Option.some(" FSM2 ")).unwrap()).isEqualTo(DeploymentEngine.FSM2);
-        assertThat(EngineSelector.engine(Option.some("Legacy")).unwrap()).isEqualTo(DeploymentEngine.LEGACY);
+    }
+
+    @Test
+    void engine_refusesLegacy_namingTheRemoval_inAnyCase() {
+        for (var raw : new String[] {"legacy", " Legacy ", "LEGACY"}) {
+            var selected = EngineSelector.engine(Option.some(raw));
+
+            assertThat(selected.isFailure()).as("'%s' must not select an engine", raw).isTrue();
+            selected.onFailure(cause -> assertThat(cause.message()).contains("removed")
+                                                                   .contains("legacy")
+                                                                   .contains(EngineSelector.PROPERTY)
+                                                                   .doesNotContain("names no deployment engine"));
+        }
     }
 
     @Test
@@ -38,9 +51,18 @@ class EngineSelectorTest {
 
     @Test
     void cluster_refusesToStart_whenThePropertyNamesNoEngine() {
+        assertClusterRefusesToStart("fms2");
+    }
+
+    @Test
+    void cluster_refusesToStart_whenThePropertyIsLegacy() {
+        assertClusterRefusesToStart("legacy");
+    }
+
+    private static void assertClusterRefusesToStart(String propertyValue) {
         var previous = System.getProperty(EngineSelector.PROPERTY);
 
-        System.setProperty(EngineSelector.PROPERTY, "fms2");
+        System.setProperty(EngineSelector.PROPERTY, propertyValue);
         try {
             var cluster = EmberCluster.emberCluster(3);
 

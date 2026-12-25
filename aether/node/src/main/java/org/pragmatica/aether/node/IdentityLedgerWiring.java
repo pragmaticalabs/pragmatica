@@ -165,7 +165,7 @@ public sealed interface IdentityLedgerWiring {
                                                            + " restart protection for retired NodeIds, as before the ledger existed."
                                                            + " Put the data path on a writable durable volume.",
                                                             location.file(),
-                                                            cause.message()));
+                                                            cause));
     }
 
     private static Unit raiseTransition(OperatorWarningSink sink, String subject, Option<Cause> change) {
@@ -179,7 +179,7 @@ public sealed interface IdentityLedgerWiring {
                                                            OperatorWarningCode.IDENTITY_LEDGER_NOT_DURABLE,
                                                            subject,
                                                            "The identity ledger or its offers journal failed ({}): retirements from now on will not survive a restart until a write succeeds.",
-                                                           cause.message()));
+                                                           cause));
     }
 
     record unused() implements IdentityLedgerWiring {}

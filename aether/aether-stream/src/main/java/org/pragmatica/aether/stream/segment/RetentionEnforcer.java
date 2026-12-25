@@ -904,7 +904,7 @@ public final class RetentionEnforcer implements AutoCloseable {
                                pending.ref().startOffset(),
                                pending.ref().endOffset(),
                                nodeId,
-                               cause.message());
+                               cause);
     }
 
     /// The oldest segments the policy expires, a prefix only ([SealedRetentionRule]). The floor can only ever withhold a

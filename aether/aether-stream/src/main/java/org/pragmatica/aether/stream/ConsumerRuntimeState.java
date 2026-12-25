@@ -868,7 +868,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
                                key.groupId(),
                                key.streamName(),
                                key.partition(),
-                               cause.message());
+                               cause);
     }
 
     @Contract
@@ -1499,7 +1499,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
                                    key.streamName(),
                                    key.partition(),
                                    escapes,
-                                   escape.thrown(),
+                                   escape.thrownText(),
                                    clockMs.getAsLong() - state.escapeRunStartMs(),
                                    ESCAPE_BACKOFF_CAP_MS,
                                    escape.framesText());

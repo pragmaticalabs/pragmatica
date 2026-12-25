@@ -1025,7 +1025,7 @@ public sealed interface Warnings {
     /// R-4.1.7: the blueprint's outcome is still a deadline terminal; the hold takes its attempt.
     private static Verdict deadlineTest(ClusterModel m, String subject) {
         return blueprintOf(subject).flatMap(m.outcomes::get)
-                          .filter(outcome -> Deadlines.EXCEEDED.equals(outcome.cause()))
+                          .filter(Deadlines::isDeadlineTerminal)
                           .map(outcome -> (Verdict) Verdict.Admitted.admitted(outcome.attemptId()))
                           .or(() -> gone(subject, "its deadline terminal was replaced or removed between leaders"));
     }

@@ -49,7 +49,7 @@ class JooqR2dbcTransactionalOrderingTest {
         assertThat(returned.isResolved()).as("pending while the rollback is held").isFalse();
         assertThat(events).as("the close must wait for the rollback").containsExactly("begin", "rollback");
 
-        held.get().release();
+        awaitHeld().release();
 
         assertThat(returned.await().isFailure()).isTrue();
         assertThat(events).containsExactly("begin", "rollback", "close");
@@ -63,7 +63,7 @@ class JooqR2dbcTransactionalOrderingTest {
         assertThat(returned.isResolved()).as("pending until the connection is closed").isFalse();
         assertThat(events).containsExactly("begin", "commit", "close");
 
-        held.get().release();
+        awaitHeld().release();
 
         assertThat(returned.await().isSuccess()).isTrue();
     }
@@ -138,6 +138,19 @@ class JooqR2dbcTransactionalOrderingTest {
         }
 
         assertThat(events).as("the step must have started").contains(name);
+    }
+
+    /// The event is recorded on subscribe and the step is held only on `request`, so the event alone does not mean `held` is set.
+    private Held awaitHeld() {
+        var deadline = System.currentTimeMillis() + 5_000;
+
+        while (held.get() == null && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
+        }
+
+        assertThat(held.get()).as("the step must be held").isNotNull();
+
+        return held.get();
     }
 
     private Promise<String> run(Promise<String> operation, Behaviour behaviour) {

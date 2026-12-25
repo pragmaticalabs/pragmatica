@@ -22,6 +22,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.dht.holder.HolderError.CheckpointDamaged.checkpointDamaged;
 import static org.pragmatica.dht.holder.HolderError.JournalDamaged.journalDamaged;
+import static org.pragmatica.dht.holder.HolderError.JournalOlderFormat.journalOlderFormat;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -36,7 +37,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// again, after the frame that may have landed (G11; map section 2 step 6).
 ///
 /// Opening cuts a torn tail and refuses damage ([HolderError.JournalDamaged]), leaving a damaged file as it is, so no
-/// later acknowledged record is cut. The file name carries the partition and the generation (C-D9-LAYOUT-1, C-D9B-2 G2).
+/// later acknowledged record is cut. A file in the layout without header checksums is refused by name
+/// ([HolderError.JournalOlderFormat]) and left as it is. The file name carries the partition and the generation (C-D9-LAYOUT-1, C-D9B-2 G2).
 ///
 /// Opening makes what it replays durable. A record can be whole in the file and yet not on the device: the process died
 /// before the force, or the force failed. The holder may answer from the replayed state without appending anything, so the
@@ -155,12 +157,17 @@ final class StampJournal {
     /// Damage is refused before anything is written. The channel is then abandoned; a failed close is absorbed (design-out:
     /// nothing reads the channel again, and the refusal is the outcome whatever the close does).
     private static Result<Scan> intact(Path file, FileChannel channel, Scan scan) {
-        return scan.ending() == Ending.DAMAGED
-               ? journalDamaged(file.toString(),
-                                scan.validEnd(),
-                                scan.size()).<Scan> result()
-                               .onFailure(_ -> abandoned(channel))
-               : Result.success(scan);
+        return switch (scan.ending()) {
+            case DAMAGED -> refused(channel,
+                                    journalDamaged(file.toString(), scan.validEnd(), scan.size()));
+            case OLDER_FORMAT -> refused(channel, journalOlderFormat(file.toString()));
+            case CLEAN, TORN_TAIL -> Result.success(scan);
+        };
+    }
+
+    private static Result<Scan> refused(FileChannel channel, Cause cause) {
+        return cause.<Scan> result()
+                    .onFailure(_ -> abandoned(channel));
     }
 
     /// The snapshot check precedes [#cutTail]: a snapshot cut short reads like a torn tail, but it was forced before its

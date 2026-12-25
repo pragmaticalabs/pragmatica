@@ -111,7 +111,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant NDM as NodeDeploymentManager
+    participant NDM as NodeFsm
     participant DHT as DHTNode
     participant Peers as Peer DHT Nodes
 

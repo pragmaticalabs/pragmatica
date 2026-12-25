@@ -22,6 +22,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarnings;
 
 
 /// The interpreter of the cluster (leader) FSM (phase-3 design 2, 3, 5): the same mailbox discipline as the node's, with the cluster FSM's
@@ -146,7 +147,7 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
              .accept(new ClusterEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
                                             FSM,
                                             "the " + input
-                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + OperatorWarnings.recordedText(cause)));
 
         return Unit.unit();
     }
@@ -213,8 +214,13 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
                       cut.revision());
     }
 
-    /// One `apply` for the whole step, after the self-check.
+    /// One `apply` for the whole step, after the self-check. Nothing leaves once a close was requested: what is still stepped, the closing
+    /// `Deactivate` included, has its writes dropped.
     private void submit(List<ClusterEffect.Submit> submits) {
+        if (closeRequested()) {
+            return;
+        }
+
         switch (parts.submitter().submitTransactions(submits)) {
             case Submitter.Dispatch.Nothing _ -> {}
             case Submitter.Dispatch.Withheld withheld -> withheld(withheld);
