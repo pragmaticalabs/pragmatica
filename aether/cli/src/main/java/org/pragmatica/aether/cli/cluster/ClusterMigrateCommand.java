@@ -80,7 +80,7 @@ class ClusterMigrateCommand implements Callable<Integer> {
         if (!confirmMigration()) {
             System.out.println("Aborted.");
 
-            return ExitCode.SUCCESS;
+            return ExitCode.CANCELLED;
         }
 
         return validateStrategy().flatMap(this::sendMigrateRequest)

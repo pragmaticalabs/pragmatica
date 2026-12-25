@@ -272,6 +272,15 @@ public sealed interface ClusterInitError extends Cause {
         }
     }
 
+    /// The merge into an existing file was offered and refused; the file is as it was.
+    enum EditsDeclined implements ClusterInitError {
+        INSTANCE;
+        @Override
+        public String message() {
+            return "Edits declined; the file was left untouched.";
+        }
+    }
+
     enum Aborted implements ClusterInitError {
         INSTANCE;
         @Override

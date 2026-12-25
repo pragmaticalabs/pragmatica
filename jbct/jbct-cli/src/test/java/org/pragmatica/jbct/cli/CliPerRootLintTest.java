@@ -130,14 +130,14 @@ class CliPerRootLintTest {
         var exit = execute(new LintCommand(), "--format", "json", business.toString(), infrastructure.toString());
 
         assertThat(exit).isEqualTo(1);
-        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz", RET_03 + "@infra");
+        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", "JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz", RET_03 + "@infra");
     }
 
     @Test
     void lint_reversedArgumentOrder_givesTheSameFindings() {
         execute(new LintCommand(), "--format", "json", infrastructure.toString(), business.toString());
 
-        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz", RET_03 + "@infra");
+        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", "JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz", RET_03 + "@infra");
     }
 
     @Test
@@ -153,7 +153,7 @@ class CliPerRootLintTest {
     @Test
     void lint_singleRoot_keepsItsExitCode() {
         assertThat(execute(new LintCommand(), "--format", "json", business.toString())).isEqualTo(1);
-        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
+        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", "JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz");
         assertThat(execute(new LintCommand(), "--format", "json", infrastructure.toString())).isEqualTo(1);
         assertThat(findings(out.toString())).containsExactly(RET_03 + "@infra");
     }
@@ -164,7 +164,7 @@ class CliPerRootLintTest {
 
         execute(new LintCommand(), "--format", "json", business.toString(), infrastructure.toString());
 
-        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
+        assertThat(findings(out.toString())).containsExactlyInAnyOrder(ARCH_02 + "@biz", "JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz");
         assertThat(err.toString()).contains(rootOf(infrastructure).toString());
         assertThat(run.result().examined()).isOne();
         assertThat(run.result().skippedByMode()).isOne();
