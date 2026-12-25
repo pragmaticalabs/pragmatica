@@ -5255,7 +5255,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return;
         }
-
         // The timer outlives the tenure that armed it, and until a new tenure touches the record the attempt still matches.
         if (!tenure.holds(epoch)) {
             log.debug("CTM: reap retry of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
