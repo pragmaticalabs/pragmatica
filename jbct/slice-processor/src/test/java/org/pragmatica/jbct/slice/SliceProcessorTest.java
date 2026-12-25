@@ -686,10 +686,10 @@ class SliceProcessorTest {
                                             "record Quote(Money price) {}\n\n    Promise<String> upload(Quote request);",
                                             List.of(money));
 
-        assertThat(diagnostics).contains("Value object 'upload.Money' bound to path/query parameter 'price'")
-                               .contains("is stored in several columns (its ValueMapping maps to the record 'upload.Money.Columns')")
-                               .contains("Declare each part as its own parameter and build the value object in the slice.")
-                               .doesNotContain("Supported primitives");
+        assertThat(diagnostics).contains("Value object 'upload.Money' bound to path/query parameter 'price'");
+        assertThat(diagnostics).contains("is stored in several columns (its ValueMapping maps to the record 'upload.Money.Columns')");
+        assertThat(diagnostics).contains("Declare each part as its own parameter and build the value object in the slice.");
+        assertThat(diagnostics).doesNotContain("Supported primitives");
     }
 
     /// #2805 (owner ruling 2026-11-08): `status = 204` on a result that is not `Unit` fails the build; a 204 response
