@@ -25,11 +25,6 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 /// R5 (invariant S) and R3's cluster analogue are the first two groups; the rest are PINS of behaviour that planted bugs (a02, a03, b03, b08, b10 of
 /// the v3886b matrix) survived.
 class ClusterFsmRecoveryReplayWatermarkTest {
-    /// The waits of these rigs look as late as they did before the module's waits looked at once. NOT awaited by [ClusterRig#settle()], and
-    /// relied on by these tests: the outcome of each answered submission has been delivered and stepped, so a planted fault lands on the step
-    /// it is planted for.
-    private static final Duration LATE_LOOK = Duration.ofMillis(100);
-
     /// Lane L7h: the leader heartbeat timer (1 s) is a step of its own; this test's controls count steps and injected failures under the
     /// manual clock, so its heartbeat interval lies far beyond every advance it makes.
     private static final Timing QUIET_HEARTBEAT = Timing.DEFAULT.withHeartbeatInterval(3_600_000L);
@@ -66,7 +61,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
     /// Returns the model's target right after the recovery's Rebuild step (what the store holds is 3). The model that results later heals through the
     /// write fence (Outbox.java:712-722), so the read is taken at the Rebuild step itself.
     private static int targetAfterTheRecoverysRebuild() throws Exception {
-        try (var rig = new ClusterRig().lookingLate(LATE_LOOK)) {
+        try (var rig = new ClusterRig()) {
             rig.failNextSnapshot = true;
             rig.activate();
 
@@ -107,7 +102,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
 
     /// A step fails, the FSM is deactivated (Dormant), then the recovery period passes. Returns the rig's counts as [Rebuilds, RECOVERED events].
     private static long[] aRecoveryOverADormantFsm() {
-        try (var rig = new ClusterRig().lookingLate(LATE_LOOK)) {
+        try (var rig = new ClusterRig()) {
             rig.activate();
             rig.failNextSink();
             rig.target(ORDERS, 1);
@@ -149,7 +144,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
     /// a02 and a03 at the cluster: two failed steps inside one recovery period give ONE recovery: one `Rebuild` beyond the activation's.
     @Test
     void twoFailuresInOnePeriod_giveOneRecovery() {
-        try (var rig = new ClusterRig(QUIET_HEARTBEAT).lookingLate(LATE_LOOK)) {
+        try (var rig = new ClusterRig(QUIET_HEARTBEAT)) {
             rig.activate();
 
             assertThat(rig.countOf("Rebuild")).as("control: the activation's Rebuild").isEqualTo(1);
@@ -179,7 +174,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
     void aFailedStep_armsTheClustersRecoveryOneConfiguredTickOut_andNothingIsReadEarlier() {
         var tick = 12_345L;
 
-        try (var rig = new ClusterRig(Timing.DEFAULT.withTick(tick)).lookingLate(LATE_LOOK)) {
+        try (var rig = new ClusterRig(Timing.DEFAULT.withTick(tick))) {
             rig.activate();
 
             assertThat(rig.countOf("Rebuild")).as("control: the activation's Rebuild").isEqualTo(1);

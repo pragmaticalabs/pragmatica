@@ -68,8 +68,6 @@ final class ClusterRig implements AutoCloseable {
     final AtomicInteger snapshots = new AtomicInteger();
     final ClusterFsmInterpreter interpreter;
     private final AtomicInteger barrier = new AtomicInteger();
-    /// Zero: the waits of this rig look as every other wait does.
-    private Duration latePoll = Duration.ZERO;
     private volatile java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(0);
     private volatile String gatedInput = "";
     /// The committed leader changes without the FSM hearing of it yet: the window the pre-submit self-check exists for.
@@ -400,20 +398,14 @@ final class ClusterRig implements AutoCloseable {
         interpreter.deliver(new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + barrier.incrementAndGet()).unwrap(), 0L));
     }
 
-    /// The waits of this rig first look after `pause` and then every `pause`, for a test that relies on time passing around a
-    /// settle: a mailbox barrier does not await the outcome of a submission, which is delivered from another thread.
-    ClusterRig lookingLate(Duration pause) {
-        latePoll = pause;
-
-        return this;
-    }
+    /// settle() waits for the mailbox only, the outcome of an answered submission arrives from another thread (#4655), so the waits
+    /// of this rig first look after this pause and then every such pause.
+    private static final Duration LATE_LOOK = Duration.ofMillis(100);
 
     private ConditionFactory waiting() {
-        var factory = await().atMost(Duration.ofSeconds(10));
-
-        return latePoll.isZero()
-               ? factory
-               : factory.pollDelay(latePoll).pollInterval(latePoll);
+        return await().atMost(Duration.ofSeconds(10))
+                      .pollDelay(LATE_LOOK)
+                      .pollInterval(LATE_LOOK);
     }
 
     private ClusterRig awaitBarrier(long before) {

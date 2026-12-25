@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -48,13 +47,6 @@ class ClusterFsmFailedStepLatchTest {
         return batch.stream()
                     .anyMatch(command -> command instanceof KVCommand.LeaderTransaction<?, ?> tx
                                          && tx.mutations().stream().anyMatch(mutation -> mutation.key() instanceof AetherKey.SliceDesiredKey));
-    }
-
-    /// The waits here look as late as they did before the module's waits looked at once. NOT awaited by [ClusterRig#settle()], and relied on
-    /// by these tests: the outcome of each answered submission has been delivered and stepped, so the planted fault has fired before the
-    /// clock is moved.
-    private static ClusterRig rig() {
-        return new ClusterRig().lookingLate(Duration.ofMillis(100));
     }
 
     private static long goalBatches(ClusterRig rig) {
@@ -103,7 +95,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aPassStepThrows_thenATick_aPassRunsOnTheTick() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             assertThat(aPassStepThrows_thenATick(rig, logs)).as("a pass runs after a pass step failed").isGreaterThanOrEqualTo(1);
         }
     }
@@ -134,7 +126,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aDispatchThrowsAfterTheCommit_thenATick_aPassRunsOnTheTick() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             assertThat(aDispatchThrowsAfterTheCommit_thenATick(rig, logs)).as("a pass runs after a step's dispatch failed").isGreaterThanOrEqualTo(1);
         }
     }
@@ -163,7 +155,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aFlushStepThrows_thenTheTimers_theIntentsAreWritten() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             assertThat(aFlushStepThrows_thenTheTimers(rig, logs, r -> r.target(ORDERS, 2).settle())).as("the goal intents are written by a later flush")
                                                                                                     .isGreaterThanOrEqualTo(1);
         }
@@ -174,7 +166,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aBarrierDeliveredInsideThePass_doesNotAbsorbTheFlushFault() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             assertThat(aFlushStepThrows_thenTheTimers(rig, logs, r -> r.targetSettledFromInsideThePass(ORDERS, 2))).as("the goal intents are written by a later flush")
                                                                                                                     .isGreaterThanOrEqualTo(1);
         }
@@ -202,7 +194,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aPassDispatchThrowsOnItsSecondEffect_thenTheTimers_theLostFlushIsRederived() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             assertThat(aPassDispatchThrowsOnItsSecondEffect_thenTheTimers(rig, logs)).as("the intents whose Enqueue(Flush) was dropped are written").isGreaterThanOrEqualTo(1);
         }
     }
@@ -245,7 +237,7 @@ class ClusterFsmFailedStepLatchTest {
 
     @Test
     void aSnapshotReadThrowsOnActivation_thenATickPeriod_theFsmIsActive() {
-        try (var rig = rig()) {
+        try (var rig = new ClusterRig()) {
             rig.failNextSnapshot = true;
             rig.activate();
 
@@ -264,7 +256,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void theRecoverysOwnSnapshotReadThrowsWhileRebuilding_thenTwoTickPeriods_theFsmIsActive() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             rig.failNextSnapshot = true;
             rig.failMoreSnapshots = 1;
             rig.activate();
@@ -300,7 +292,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aPassFails_theOperatorGetsAnEvent() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             assertThat(aFailedPass_warnings(rig, logs)).as("a failed pass emits an operator-visible event, not only a log line").isEqualTo(1);
             assertThat(warnings(rig, RECOVERED)).as("the event stays open until a successful step closes it").isZero();
 
@@ -321,7 +313,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aPoisonPassThrowsOnEveryTick_theFsmKeepsTrying_andRunsAPassOnceTheCauseIsGone() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = rig()) {
+             var rig = new ClusterRig()) {
             rig.activate();
             var passesBefore = (long) rig.counter(PASSES);
 
