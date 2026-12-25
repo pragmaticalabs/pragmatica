@@ -33,6 +33,7 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -55,6 +56,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityPlacementOperationKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
@@ -1663,6 +1665,69 @@ class RebuildEquivalenceTest {
         passDeadline(h, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// #4534: 0.9.0 is published again under the same version (content B) and overtaken by 1.0.0 while that rollout is open, so 1.0.0 records
+    /// content B as its previous one. B is rolled back to content A first; the rollback of 1.0.0 then deploys A, what 0.9.0 holds, and not B.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_recordedPreviousWasRolledBackItself_deploysWhatTheVersionHolds(boolean takeover) {
+        var h = world();
+        var first = withListRoute(h, "a0", ORDERS_OLD);
+
+        publish(h, first, Option.none());
+        play(h, SETTLED);
+        var second = withListRoute(h, "b0", ORDERS_V3, BILLING);
+
+        publish(h, second, Option.some(first));
+        play(h, 3, List.of(ORDERS_OLD));
+        publishNext(h, "1.0.0", "a1", Option.some(second), ORDERS);
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, "0.9.0").status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing()
+                                                                                                                                                                              .tick()) {
+            play(h, 1, List.of(ORDERS_OLD));
+        }
+
+        assertThat(contentOf(h, "0.9.0")).as("control: the rollback of B put A back").isEqualTo(first.blueprint());
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is still open")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        passDeadline(h, List.of(ORDERS_OLD, ORDERS_V3, BILLING));
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is rolled back")
+                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(contentOf(h, "0.9.0")).as("the stored content of 0.9.0").isEqualTo(first.blueprint());
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertThat(versionOf(h, BILLING)).as("a slice only the failed content B declared").isEqualTo(Option.none());
+        assertThat(declaredRouteArtifacts(h)).as("the slices whose routes are declared").isEqualTo(Set.of(ORDERS_OLD));
+    }
+
+    /// Version 0.9.0 with `artifacts`, the first of which declares one route.
+    private static AppBlueprintValue withListRoute(FsmHarness h, String attempt, Artifact... artifacts) {
+        var slices = Stream.of(artifacts).map(artifact -> slice(artifact, 1, 1, Set.of())).toArray(ResolvedSlice[]::new);
+        var value = blueprint("org.example:app:0.9.0", false, attempt, slices);
+
+        return publishedNow(h,
+                            AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                                false,
+                                                                attempt,
+                                                                Map.of(artifacts[0], List.of(RouteFixtures.LIST)),
+                                                                1L));
+    }
+
+    private static ExpandedBlueprint contentOf(FsmHarness h, String version) {
+        return ((AppBlueprintValue) h.store.get(new AppBlueprintKey(app(version))).unwrap()).blueprint();
+    }
+
+    private static Set<Artifact> declaredRouteArtifacts(FsmHarness h) {
+        return h.snapshot()
+                .entries()
+                .stream()
+                .map(ClusterInput.KvPut::key)
+                .filter(DeclaredRouteKey.class::isInstance)
+                .map(key -> ((DeclaredRouteKey) key).artifact())
+                .collect(Collectors.toSet());
     }
 
     /// The leader is lost after its rollback was refused and before it decides again: the new leader rolls back for the mark of the failure, long
