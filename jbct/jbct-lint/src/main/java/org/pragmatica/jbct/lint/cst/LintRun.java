@@ -72,6 +72,7 @@ import static org.pragmatica.lang.Result.success;
 /// [Cursor].
 public final class LintRun {
     private static final String ANNOTATION_DECLARATION = "@interface";
+
     static final String FORMAT_ONLY_NOTE = "format only, no rule run";
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
@@ -141,8 +142,8 @@ public final class LintRun {
         return new LintRun(ordered(plan.roots()
                                        .stream()
                                        .map(root -> root.withContext(root.context()
-                                                                             .withResourceQualifiers(qualifiers)
-                                                                             .withDeclaredAnnotations(annotations)))
+                                                                         .withResourceQualifiers(qualifiers)
+                                                                         .withDeclaredAnnotations(annotations)))
                                        .map(root -> Group.group(root,
                                                                 Detail.detail(root, plan),
                                                                 extraRules))),
@@ -169,8 +170,9 @@ public final class LintRun {
     }
 
     private static boolean mayDeclareAnnotations(SourceFile file) {
-        return file.content().contains(ANNOTATION_DECLARATION) || file.content()
-                                                                      .contains(ResourceQualifiers.MARKER);
+        return file.content()
+                   .contains(ANNOTATION_DECLARATION) || file.content()
+                                                            .contains(ResourceQualifiers.MARKER);
     }
 
     /// The names those sources declare, as `declaration` reads them (C-2527-SLICE).

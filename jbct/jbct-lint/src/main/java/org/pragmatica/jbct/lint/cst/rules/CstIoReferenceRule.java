@@ -95,7 +95,11 @@ public class CstIoReferenceRule implements CstLintRule {
         return ctx.tree()
                   .flatMap(tree -> IoCode.judged(root, source, ctx)
                                          .filter(code -> !code.wholeFile())
-                                         .map(code -> diagnosticsOf(root, source, code, tree.root(), ctx)))
+                                         .map(code -> diagnosticsOf(root,
+                                                                    source,
+                                                                    code,
+                                                                    tree.root(),
+                                                                    ctx)))
                   .or(Stream.<Diagnostic> empty());
     }
 

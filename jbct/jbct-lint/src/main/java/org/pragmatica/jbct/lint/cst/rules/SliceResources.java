@@ -147,7 +147,10 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
         var unchecked = parameters.stream()
                                   .filter(resource -> !resources.contains(resource))
                                   .filter(resource -> isIoTyped(resource, imported, code))
-                                  .flatMap(resource -> uncheckedOf(root, resource, imported, ctx.declaredAnnotations()))
+                                  .flatMap(resource -> uncheckedOf(root,
+                                                                   resource,
+                                                                   imported,
+                                                                   ctx.declaredAnnotations()))
                                   .toList();
         var declarations = Stream.of(resources.stream().map(SliceResources::spanOf),
                                      unchecked.stream().map(Unchecked::span),
@@ -278,15 +281,13 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
 
     private static Stream<String> declaredOrImportedOnDemand(Cursor root, String first, String rest) {
         var declared = findAll(root, RuleKind.TYPE_KIND).stream()
-                              .filter(type -> FileTypeClassifier.declaredName(type)
-                                                                .equals(first))
+                              .filter(type -> FileTypeClassifier.declaredName(type).equals(first))
                               .map(type -> qualifiedName(root, type) + rest)
                               .toList();
 
         return declared.isEmpty()
                ? Stream.concat(Stream.of(packageName(root)),
-                               onDemandImports(root).stream()
-                                              .map(OnDemand::owner))
+                               onDemandImports(root).stream().map(OnDemand::owner))
                        .map(owner -> owner + "." + first + rest)
                : declared.stream();
     }
@@ -297,13 +298,14 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
                                .flatMap(List::stream)
                                .filter(node -> node.kindIs(RuleKind.TYPE_KIND))
                                .map(FileTypeClassifier::declaredName)
-                               .collect(Collectors.joining(".", packageName(root) + ".", ""));
+                               .collect(Collectors.joining(".",
+                                                           packageName(root) + ".",
+                                                           ""));
     }
 
     private static List<OnDemand> onDemandImports(Cursor root) {
         return findAll(root, RuleKind.IMPORT_DECL).stream()
-                      .filter(declaration -> ArchSupport.importBody(text(declaration))
-                                                        .endsWith(ON_DEMAND))
+                      .filter(declaration -> ArchSupport.importBody(text(declaration)).endsWith(ON_DEMAND))
                       .map(SliceResources::onDemandImport)
                       .toList();
     }
@@ -311,7 +313,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
     private static OnDemand onDemandImport(Cursor declaration) {
         var body = ArchSupport.importBody(text(declaration));
 
-        return OnDemand.onDemand(body.substring(0, body.length() - ON_DEMAND.length()),
+        return OnDemand.onDemand(body.substring(0,
+                                                body.length() - ON_DEMAND.length()),
                                  tokenText(declaration).startsWith(ImportedNames.STATIC_DECLARATION));
     }
 
@@ -346,8 +349,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
                         .filter(index -> span.covers(code.offset(index)))
                         .filter(index -> code.isHead(index) && !code.is(index - 1, "@"))
                         .mapToObj(index -> boundName(index, imported, code))
-                        .anyMatch(name -> CstIoReferenceRule.usedIoPackage(name)
-                                                            .isPresent());
+                        .anyMatch(name -> CstIoReferenceRule.usedIoPackage(name).isPresent());
     }
 
     /// The name at `index` as its import binds it, else as written.
@@ -390,22 +392,21 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
 
     /// Whether the name at `index` is a whole argument of a factory call.
     private static boolean isHandedOn(Calls calls, List<Cursor> argumentLists, int index, Factory factory) {
-        var offset = calls.code()
-                          .offset(index);
-        var name = calls.code()
-                        .text(index);
+        var offset = calls.code().offset(index);
+        var name = calls.code().text(index);
 
         return argumentLists.stream()
                             .filter(arguments -> isArgument(arguments, offset, name))
                             .anyMatch(arguments -> isFactoryCall(calls,
-                                                                 calls.code()
-                                                                      .indexAt(arguments.spanStart()) - 1,
+                                                                 calls.code().indexAt(arguments.spanStart()) - 1,
                                                                  factory));
     }
 
     private static boolean isArgument(Cursor arguments, int offset, String name) {
         return children(arguments).stream()
-                       .anyMatch(argument -> argument.spanStart() <= offset && offset < argument.spanEnd() && tokenText(argument).equals(name));
+                       .anyMatch(argument -> argument.spanStart() <= offset
+                                             && offset < argument.spanEnd()
+                                             && tokenText(argument).equals(name));
     }
 
     /// Whether the argument list opened at `opening` belongs to a call of a factory.
@@ -439,7 +440,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
 
     /// `x` of the type `X` that `qualifier` names, `X` being of the project.
     private static boolean isTypeFactory(Calls calls, Option<String> qualifier, String called) {
-        return qualifier.filter(written -> isNamedAfter(called, lastSegment(written)))
+        return qualifier.filter(written -> isNamedAfter(called,
+                                                        lastSegment(written)))
                         .flatMap(written -> resolved(calls, written))
                         .filter(type -> isUnderBasePackage(calls, type))
                         .isPresent();
@@ -452,10 +454,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
                           .filter(ImportedNames.Binding::staticMember)
                           .map(binding -> binding.qualifiedName()
                                                  .substring(0,
-                                                            binding.qualifiedName()
-                                                                   .lastIndexOf('.')));
-        var owners = single.map(owner -> Stream.of(owner))
-                           .or(() -> onDemandOwners(calls, called));
+                                                            binding.qualifiedName().lastIndexOf('.')));
+        var owners = single.map(owner -> Stream.of(owner)).or(() -> onDemandOwners(calls, called));
 
         return owners.anyMatch(owner -> isNamedAfter(called, lastSegment(owner)) && isUnderBasePackage(calls, owner));
     }
@@ -489,11 +489,10 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
     }
 
     private static Option<String> inThisPackage(Calls calls, String first, String written) {
-        var open = !calls.imported()
-                         .types()
-                         .contains(first) && calls.onDemand()
-                                                  .stream()
-                                                  .anyMatch(imported -> isForeignPackage(calls, imported));
+        var open = !calls.imported().types().contains(first) && calls.onDemand()
+                                                                     .stream()
+                                                                     .anyMatch(imported -> isForeignPackage(calls,
+                                                                                                            imported));
 
         return open
                ? Option.none()
@@ -501,9 +500,12 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
     }
 
     private static boolean isForeignPackage(Calls calls, OnDemand imported) {
-        return ! imported.staticMember() && !isUnderBasePackage(calls, imported.owner() + ".Any") && !imported.owner()
-                                                                                                              .startsWith(JDK) && !imported.owner()
-                                                                                                                                           .startsWith(JDK_EXTENSIONS);
+        return ! imported.staticMember()
+               && !isUnderBasePackage(calls, imported.owner() + ".Any")
+               && !imported.owner()
+                           .startsWith(JDK)
+               && !imported.owner()
+                           .startsWith(JDK_EXTENSIONS);
     }
 
     private static boolean isUnderBasePackage(Calls calls, String qualifiedType) {

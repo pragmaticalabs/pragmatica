@@ -121,7 +121,13 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
     public LintContext withExcludePackages(List<String> patterns) {
         var compiledPatterns = patterns.stream().map(PackageGlob::compile).toList();
 
-        return new LintContext(compiledPatterns, config, fileName, layers, mode, basePackage, tree,
+        return new LintContext(compiledPatterns,
+                               config,
+                               fileName,
+                               layers,
+                               mode,
+                               basePackage,
+                               tree,
                                resourceQualifiers,
                                declaredAnnotations);
     }

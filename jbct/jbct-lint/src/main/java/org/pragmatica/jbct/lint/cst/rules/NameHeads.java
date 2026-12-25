@@ -110,7 +110,8 @@ sealed interface NameHeads permits NameHeads.unused {
 
         boolean isName(int index) {
             return index >= 0
-                   && index < size() && Character.isJavaIdentifierStart(text(index).charAt(0));
+                   && index < size()
+                   && Character.isJavaIdentifierStart(text(index).charAt(0));
         }
 
         /// An identifier that starts a name.
