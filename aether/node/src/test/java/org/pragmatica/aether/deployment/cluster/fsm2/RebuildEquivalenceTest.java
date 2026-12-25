@@ -4,8 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -18,13 +21,20 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -52,6 +62,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
@@ -77,15 +88,25 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.TopicTier;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
+import org.pragmatica.aether.slice.repository.Location;
+import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -105,6 +126,19 @@ class RebuildEquivalenceTest {
     private static final List<NodeId> CORES = List.of(CORE_1, CORE_2, CORE_3);
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact ORDERS_OLD = artifact("org.example:orders:0.9.0");
+    private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
+    private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
+    private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
+    private static final long ONE_HOUR_MS = 3_600_000L;
+    private static final String BILLING_NEXT_DSL = """
+            id = "org.example:app:1.0.0"
+
+            [[slices]]
+            artifact = "org.example:billing:7.0.0"
+            instances = 3
+            """;
+    /// Only OTHER declares it.
+    private static final Artifact UNSHARED = artifact("org.example:unshared:1.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
     private static final BlueprintId FOREIGN = BlueprintId.blueprintId("org.example:other:1.0.0").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
@@ -183,7 +217,9 @@ class RebuildEquivalenceTest {
                                                                       Map.entry("schemaDispatchedAt",
                                                                                 "the successor dispatches a pending migration again and stamps it (#2773); read only at Schemas.java:206, the start of the quiet time"),
                                                                       Map.entry("drainReplacements",
-                                                                                "leader memory; decides only the count held for the old version of a rollout (Drains.heldOld): a takeover before the replacement is ACTIVE holds one more old instance for each waiting original, never one fewer; pinned by GapDrainTest.rollout_leaderChangesBeforeTheReplacementIsActive_oneMoreOldInstanceIsKept_untilTheRolloutEnds"));
+                                                                                "leader memory; decides only the count held for the old version of a rollout (Drains.heldOld): a takeover before the replacement is ACTIVE holds one more old instance for each waiting original, never one fewer; pinned by GapDrainTest.rollout_leaderChangesBeforeTheReplacementIsActive_oneMoreOldInstanceIsKept_untilTheRolloutEnds"),
+                                                                      Map.entry("drainStarted",
+                                                                                "when this leader started the loop of a draining node; read only at Drains.overdue: a takeover counts the drain's deadline again, so a held drain ends later, never earlier"));
 
     /// The fields of which only a part may differ: what is compared of them.
     private static final Map<String, UnaryOperator<Object>> COMPARED_PART = Map.of("leader",
@@ -1399,17 +1435,859 @@ class RebuildEquivalenceTest {
         assertThat(versionOf(h, BILLING)).as("0.9.0 has its slice back").isEqualTo(Option.some(BILLING.version()));
     }
 
-    /// 0.9.0 was deleted while 1.0.0 was open: the restore brings its row back, not its target.
+    /// 0.9.0 was deleted while 1.0.0 was open: the restore brings its row back, not its target. `BlueprintService.delete` removes the outcome in
+    /// the batch that removes the blueprint.
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void rollback_restoredVersionWasDeleted_keepsTheNewer(boolean takeover) {
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void rollback_restoredVersionWasDeleted_keepsTheNewer(boolean takeover, boolean outcomeDeleted) {
         var h = world();
         var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
 
         play(h, SETTLED);
         h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        if (outcomeDeleted) {
+            h.seedRemove(new DeploymentOutcomeKey(app("0.9.0")));
+        }
+
         overtake(h, old, takeover, ORDERS);
         assertOvertakenApplyEnded(h);
+        assertTarget(h, ORDERS_V2, 1, Option.some(app("2.0.0")));
+    }
+
+    /// 0.9.0 is deleted with its outcome after 1.0.0 replaced it, and 2.0.0 overtakes 1.0.0.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_previousDeletedAfterTheOverwrite_keepsTheNewer(boolean takeover) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        var first = publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+
+        play(h, 2, othersThanOrdersV1());
+        h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        h.seedRemove(new DeploymentOutcomeKey(app("0.9.0")));
+        h.drain();
+        assertThat(versionOf(h, ORDERS)).as("control: the delete leaves 1.0.0's target")
+                  .isEqualTo(Option.some(ORDERS.version()));
+        publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
+        playWhileOrdersV1DoesNotStart(h);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is open")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        passDeadline(h, SLICES);
+        assertOvertakenApplyEnded(h);
+        assertTarget(h, ORDERS_V2, 1, Option.some(app("2.0.0")));
+    }
+
+    /// The rollback commits and the leader is lost before it writes anything else: the targets of the restored version, with the count the
+    /// slice runs at, are in the rollback.
+    @Test
+    void rollback_leaderLostRightAfterIt_restoresThePreviousTargets() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+
+        play(h, SETTLED);
+        h.seed(new SliceTargetKey(ORDERS.base()), targetOf(h, ORDERS).withInstances(2));
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS, BILLING);
+        playWhileOrdersV1DoesNotStart(h);
+        assertTarget(h, ORDERS, 2, Option.some(app("1.0.0")));
+        rollBackAndLoseTheLeader(h);
+        assertTarget(h, ORDERS_OLD, 2, Option.some(app("0.9.0")));
+        assertTarget(h, BILLING, 1, Option.some(app("0.9.0")));
+    }
+
+    /// The same, where 1.0.0 was published again under its own id: the first content comes back.
+    @Test
+    void rollback_sameIdLeaderLostRightAfterIt_restoresTheFirstTargets() {
+        var h = world();
+        var old = publishNext(h, "1.0.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        assertTarget(h, ORDERS, 1, Option.some(app("1.0.0")));
+        rollBackAndLoseTheLeader(h);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("1.0.0")));
+    }
+
+    /// 2.0.0 overtook 1.0.0 and is deleted while the rollback that left its slice alone is in flight: that rollback is refused, and the next one
+    /// puts the target of 0.9.0.
+    @Test
+    void rollback_overtakerDeletedBeforeItCommits_restoresThePreviousTargets() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        var first = publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+
+        publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
+        playWhileOrdersV1DoesNotStart(h);
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && h.held.isEmpty(); waited += h.settings.timing()
+                                                                                                                         .tick()) {
+            play(h, 1, othersThanOrdersV1());
+        }
+
+        assertThat(h.held).as("control: the rollback is in flight").hasSize(1);
+        var rollback = h.held.keySet().iterator().next();
+
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        h.seedRemove(new AppBlueprintKey(app("2.0.0")));
+        h.seedRemove(new DeploymentOutcomeKey(app("2.0.0")));
+        h.drain();
+        assertThat(versionOf(h, ORDERS)).as("control: 2.0.0's target went with it").isEqualTo(Option.none());
+        h.applyHeld(rollback);
+        h.drain();
+        rollBackAndLoseTheLeader(h);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// A scale moves the target while the first rollback is in flight and again while the second is: each is refused and decided again at once from
+    /// the mark of the failure, and the third commits with the last count.
+    @Test
+    void rollback_targetMovesTwiceMeanwhile_theThirdCommits() {
+        var h = failedWithItsRollbackHeld();
+
+        settleRefused(h, scaleWhileHeld(h, 2));
+        settleRefused(h, scaleWhileHeld(h, 3));
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        var third = heldRollback(h);
+
+        h.settleHeld(third,
+                     h.applyHeld(third.correlationId()));
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
+        assertThat(outcomeOf(h, "1.0.0").failingSlices()).isEqualTo(List.of(ORDERS.asString()));
+        assertTarget(h, ORDERS_OLD, 3, Option.some(app("0.9.0")));
+    }
+
+    /// BILLING, which 0.9.0 declares and 1.0.0 does not, was free when the rollback was drafted. Another blueprint takes it before the rollback
+    /// commits: the rollback expected no target, so it is refused; the next one leaves the slice to its new owner and says so. `slowClock`: the
+    /// other blueprint is published with a time before 0.9.0, so by publish order it overtakes nothing.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_anotherBlueprintTookTheFreeSlice_leavesItAndReports(boolean slowClock) {
+        var h = rolledBackAfterTheFreeSliceWasTaken(slowClock);
+
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertThat(h.warns("rollback-slice-taken")).hasSize(1)
+                  .allSatisfy(warn -> assertThat(warn.subject()).isEqualTo(BILLING.base().asString()))
+                  .allSatisfy(warn -> assertThat(warn.message()).contains(OTHER.asString()));
+        play(h, LONG_ENOUGH);
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+    }
+
+    /// The same, for the rest of the restored version: it runs, and the leader knows it.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_anotherBlueprintTookTheFreeSlice_restoresTheOthers(boolean slowClock) {
+        var h = rolledBackAfterTheFreeSliceWasTaken(slowClock);
+
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertThat(h.model().blueprints.containsKey(app("0.9.0"))).as("the leader knows the restored version").isTrue();
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        play(h, LONG_ENOUGH);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// The other blueprint is deleted while the rollback that left it the slice is in flight: that rollback is refused, and the next one puts the
+    /// target.
+    @Test
+    void rollback_theOtherBlueprintIsDeletedMeanwhile_createsTheTarget() {
+        var h = refusedAfterTheFreeSliceWasTaken(true);
+        var rollback = heldRollback(h);
+
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        h.seedRemove(new AppBlueprintKey(OTHER));
+        h.seedRemove(new DeploymentOutcomeKey(OTHER));
+        h.drain();
+        assertThat(versionOf(h, BILLING)).as("control: BILLING is free again").isEqualTo(Option.none());
+        settleRefused(h, refusedHeld(h, rollback));
+        changeLeader(h, Order.SORTED);
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertTarget(h, BILLING, 1, Option.some(app("0.9.0")));
+    }
+
+    /// 1.0.0 is published again while the rollback of its failed attempt is in flight: the refused rollback does not turn on the new attempt.
+    @Test
+    void rollback_publishedAgainMeanwhile_leavesTheNewAttempt() {
+        var h = failedWithItsRollbackHeld();
+        var rollback = heldRollback(h);
+        var failed = (AppBlueprintValue) h.store.get(new AppBlueprintKey(app("1.0.0"))).unwrap();
+
+        publishNext(h, "1.0.0", "a2", Option.some(failed), ORDERS_V3);
+        h.drain();
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the blueprint moved")
+                  .isInstanceOf(Settlement.Refused.class);
+        settleRefused(h, rollback);
+        assertThat(h.held.values()).as("no rollback of the new attempt").isEmpty();
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        assertThat(outcomeOf(h, "1.0.0").attemptId()).isEqualTo("a2");
+        assertTarget(h, ORDERS_V3, 1, Option.some(app("1.0.0")));
+    }
+
+    /// #4395: 0.9.0 is published again while the rollback of 1.0.0 to its old value is in flight: the row keeps the newer publish.
+    @Test
+    void rollback_restoredVersionPublishedAgainMeanwhile_keepsTheNewerPublish() {
+        var h = rolledBackBesideANewerPublish();
+
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId())).as("the attempt of the row of 0.9.0")
+                  .isEqualTo(Option.some("a9"));
+        assertThat(h.store.get(new AppBlueprintKey(app("1.0.0"))).isPresent()).as("1.0.0 is published").isFalse();
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
+                  .isFalse();
+        assertTarget(h, ORDERS_V3, 1, Option.some(app("0.9.0")));
+        assertThat(versionOf(h, BILLING)).as("a slice only the older publish of 0.9.0 declared")
+                  .isEqualTo(Option.none());
+    }
+
+    /// #4395: the slice of the newer publish never starts; its apply ends at the deadline, also under a new leader.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_restoredVersionPublishedAgainMeanwhile_theNewerApplyIsDecided(boolean takeover) {
+        var h = rolledBackBesideANewerPublish();
+
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        passDeadline(h, List.of(ORDERS_OLD, BILLING));
+        passDeadline(h, List.of(ORDERS_OLD, BILLING));
+        assertThat(h.store.get(new DeploymentApplyKey(app("0.9.0"))).isPresent()).as("the apply a9 is open").isFalse();
+        assertThat(outcomeOf(h, "0.9.0").attemptId()).isEqualTo("a9");
+    }
+
+    /// #4395: the newer publish is deleted while the rollback that left it in place is in flight: that rollback is refused, and the next one puts
+    /// the old value back.
+    @Test
+    void rollback_theNewerPublishIsDeletedMeanwhile_restoresTheOldValue() {
+        var h = refusedAfterTheRestoredVersionWasPublishedAgain();
+        var rollback = heldRollback(h);
+
+        h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        h.seedRemove(new DeploymentOutcomeKey(app("0.9.0")));
+        h.drain();
+        h.holdKinds = Set.of();
+        settleRefused(h, refusedHeld(h, rollback));
+        play(h, SETTLED, othersThanOrdersV1());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId())).isEqualTo(Option.some("a0"));
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// #4395: the second publish of 0.9.0 was itself rolled back before 1.0.0 is: its row is the old publish under another attempt, so the
+    /// rollback of 1.0.0 still puts the targets of 0.9.0 back.
+    @Test
+    void rollback_restoredVersionRepublishedAndRolledBack_restoresItsTargets() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        h.seed(new AppBlueprintKey(app("0.9.0")),
+               AppBlueprintValue.appBlueprintValue(old.blueprint(),
+                                                   old.registerOnly(),
+                                                   "a9",
+                                                   old.declaredRoutes(),
+                                                   old.publishedAt()));
+        h.drain();
+        passDeadline(h, othersThanOrdersV1());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// The leader is lost after its rollback was refused and before it decides again: the new leader rolls back for the mark of the failure, long
+    /// before the apply deadline.
+    @Test
+    void rollback_leaderLostAfterTheRefusal_theNextOneRollsBack() {
+        var h = failedWithItsRollbackHeld();
+
+        scaleWhileHeld(h, 2);
+        h.holdKinds = Set.of();
+        changeLeader(h, Order.SORTED);
+        play(h, 2, othersThanOrdersV1());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
+        assertTarget(h, ORDERS_OLD, 2, Option.some(app("0.9.0")));
+    }
+
+    /// C-4395-OWNER am6: a target without an owner that runs the failed version gets the version back and no owner; the operator is told.
+    @Test
+    void rollback_ownerlessTargetRunsTheFailedVersion_setsTheVersionBackAndWarns() {
+        var h = failingOverOwnerless(ORDERS.version());
+
+        assertTarget(h, ORDERS_OLD, 1, Option.none());
+        assertThat(h.warns("rollback-ownerless-target")).anyMatch(warn -> warn.message()
+                                                                              .contains("org.example:orders back from version 1.0.0 to 0.9.0"));
+    }
+
+    /// C-4395-OWNER am6: a target without an owner that runs a version the rolled-back blueprint does not declare stays as it is.
+    @Test
+    void rollback_ownerlessTargetRunsAnotherVersion_leavesIt() {
+        var h = failingOverOwnerless(ORDERS_V3.version());
+
+        assertTarget(h, ORDERS_V3, 1, Option.none());
+        assertThat(h.warns("rollback-ownerless-target")).isEmpty();
+    }
+
+    /// A target without an owner that was removed is an absent target like any other: the restored version declares the slice, so it owns the new one.
+    @Test
+    void rollback_ownerlessTargetRemoved_isCreatedOwnedByTheRestoredVersion() {
+        var h = overOwnerless(ORDERS.version());
+
+        h.seedRemove(new SliceTargetKey(ORDERS.base()));
+        passDeadline(h, othersThanOrdersV1());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertThat(h.warns("rollback-ownerless-target")).isEmpty();
+    }
+
+    /// C-4395-OWNER am8: OTHER declares BILLING and its target has no owner. 1.0.0 declares BILLING too and fails: the target stays. `held`: no put
+    /// of 1.0.0 commits before its deadline. The leader changes, because only a new leader indexes a refused blueprint and ends its apply.
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void failedApply_ownerlessTargetAnotherBlueprintDeclares_keepsTheTarget(boolean withPrevious, boolean held) {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var previous = withPrevious
+                       ? Option.some(publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD))
+                       : Option.<AppBlueprintValue>none();
+
+        play(h, SETTLED);
+        h.holdKinds = held
+                      ? Set.of(SubmitKind.TARGETS)
+                      : Set.of();
+        publishNext(h, "1.0.0", "a1", previous, ORDERS, BILLING);
+        changeLeader(h, Order.SORTED);
+        passDeadline(h, othersThanOrdersV1());
+        h.holdKinds = Set.of();
+        play(h, LONG_ENOUGH, othersThanOrdersV1());
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 has ended")
+                  .isFalse();
+        assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: OTHER is published").isTrue();
+        assertThat(versionOf(h, BILLING)).as("the target OTHER declares").isEqualTo(Option.some(BILLING.version()));
+    }
+
+    /// C-4395-OWNER am8: the refusal names the slice and the blueprint that declares it.
+    @Test
+    void publish_ownerlessTargetAnotherBlueprintDeclares_isRefused() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var published = publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+
+        play(h, 1, othersThanOrdersV1());
+        assertTarget(h, BILLING, 1, Option.none());
+        assertThat(h.warns("blueprint-rejected")).singleElement()
+                  .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
+                                                                         OTHER.asString()));
+        assertThat(Blueprints.conflictingOwner(h.model(), published))
+                  .isEqualTo(Option.some(Blueprints.SliceHeld.sliceHeld(BILLING.base(), OTHER)));
+    }
+
+    @Test
+    void publish_ownerlessTargetNobodyElseDeclares_takesIt() {
+        var h = otherIsGoneFromAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        play(h, 1, othersThanOrdersV1());
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING, 1, Option.some(app("1.0.0")));
+    }
+
+    @Test
+    void publish_ownerlessTargetOnlyARegistrationDeclares_takesIt() {
+        var h = otherIsGoneFromAnOwnerlessTarget();
+
+        publish(h, publishedNow(h, blueprint(OTHER_NEXT.asString(), true, "o2", slice(BILLING, 1, 1, Set.of()))));
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        play(h, 1, othersThanOrdersV1());
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING, 1, Option.some(app("1.0.0")));
+    }
+
+    @Test
+    void publish_nextVersionOfTheApplicationThatDeclaresTheOwnerlessTarget_takesIt() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishOtherNext(h);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
+    /// A new leader indexes the refused 1.0.0 like any other blueprint. OTHER declared BILLING first, so 1.0.0 holds nothing against it.
+    @Test
+    void publish_nextVersionAfterALeaderChange_isNotRefusedForTheRefusedBlueprint() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        changeLeader(h, Order.SORTED);
+        h.clearLog();
+        publishOtherNext(h);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
+    /// C-4395-OWNER am9: the place of OTHER is that of its first version, so its next version is held by nobody, also when a new leader judges it.
+    @Test
+    void publish_nextVersionOfTheFirstDeclarerJudgedByANewLeader_takesTheOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        holding(h, SubmitKind.TARGETS, held -> publishOther(held, OTHER_NEXT, "o2", Option.none(), BILLING_NEXT));
+        assertTarget(h, BILLING, 1, Option.none());
+        changeLeader(h, Order.SORTED);
+        play(h, 1, othersThanOrdersV1());
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
+    /// C-4395-OWNER am9: the same version published again replaces its record; what it replaced is in its open apply, and that keeps the place.
+    @Test
+    void publish_firstDeclarerPublishesItsVersionAgainJudgedByANewLeader_takesTheOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var first = h.store.get(new AppBlueprintKey(OTHER)).map(AppBlueprintValue.class::cast);
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        holding(h, SubmitKind.TARGETS, held -> publishOther(held, OTHER, "o2", first, BILLING_NEXT));
+        assertTarget(h, BILLING, 1, Option.none());
+        changeLeader(h, Order.SORTED);
+        play(h, 1, othersThanOrdersV1());
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER));
+    }
+
+    /// C-4395-OWNER am9: 1.0.0 was refused for OTHER, and so is the version after it.
+    @Test
+    void publish_nextVersionOfTheSecondDeclarer_isRefusedByName() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
+        changeLeader(h, Order.SORTED);
+        h.clearLog();
+        publishNext(h, "1.1.0", "a2", Option.none(), BILLING_NEXT);
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: the last version of OTHER does not declare BILLING, so OTHER holds it no longer, although its first version is still stored.
+    @Test
+    void publish_nextVersionOfTheSecondDeclarerAfterTheFirstDroppedTheSlice_takesTheOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), ORDERS_V2);
+        assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: the first version of OTHER is stored").isTrue();
+        assertTarget(h, BILLING, 1, Option.none());
+        h.clearLog();
+        publishNext(h, "1.1.0", "a2", Option.none(), BILLING_NEXT);
+        play(h, 1, othersThanOrdersV1());
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING_NEXT, 1, Option.some(app("1.1.0")));
+    }
+
+    /// C-4395-OWNER am9: 0.9.0 declared BILLING and 1.0.0 dropped it, so 2.0.0 declares it newly and does not get the place of 0.9.0 back.
+    @Test
+    void publish_applicationDeclaresTheOwnerlessTargetAgainAfterDroppingIt_isRefused() {
+        var h = world();
+
+        publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS_V2);
+        play(h, SETTLED);
+        disown(h, BILLING);
+        publishOther(h, OTHER, "o1", Option.none(), BILLING);
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        disown(h, BILLING);
+        h.clearLog();
+        publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V3, BILLING_NEXT);
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: OTHER dropped BILLING after 1.0.0 was published, so 1.0.0 stays refused when a new leader judges it again.
+    @Test
+    void redrive_refusedBlueprintAfterTheFirstDeclarerDroppedTheSlice_staysRefused() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), UNSHARED);
+        changeLeader(h, Order.SORTED);
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
+        assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0").isEqualTo(Option.none());
+        play(h, SETTLED, List.of(ORDERS, BILLING, UNSHARED));
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: 1.0.0 declares BILLING newly while OTHER holds it. The clock of its node is behind the clock that stamped OTHER.
+    @Test
+    void publish_newlyDeclaringApplicationWithASlowClock_isRefusedByName() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var newcomer = blueprint("org.example:app:1.0.0", false, "a1", slice(BILLING_NEXT, 1, 1, Set.of()));
+
+        publish(h, AppBlueprintValue.appBlueprintValue(newcomer.blueprint(), false, newcomer.attemptId(), newcomer.declaredRoutes(), 1L));
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am10: the clock that stamped OTHER is an hour ahead of the node that publishes 1.0.0. The new leader judges by the stored
+    /// times alone, so they must say what the live judgement said.
+    @Test
+    void publish_refusedByAnOwnerStampedAheadOfTheClock_staysRefusedByANewLeader(@TempDir Path dir) throws IOException {
+        var h = otherRunsOnAnOwnerlessTarget(world(), System.currentTimeMillis() + ONE_HOUR_MS);
+
+        publishThroughTheService(h, sliceJar(dir));
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        changeLeader(h, Order.SORTED);
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
+        play(h, SETTLED, List.of(BILLING, BILLING_NEXT));
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    private static void publishThroughTheService(FsmHarness h, Path jar) {
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL())
+                                                  .flatMap(url -> Location.location(artifact, url))
+                                                  .async();
+
+        BlueprintService.blueprintService(new PublishingNode(h), h.store, repository, true)
+                        .publish(BILLING_NEXT_DSL)
+                        .await()
+                        .onFailure(cause -> assertThat(cause.message()).isNull());
+        h.drain();
+    }
+
+    private static Path sliceJar(Path dir) throws IOException {
+        var manifest = new Manifest();
+        var attributes = manifest.getMainAttributes();
+
+        attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, BILLING_NEXT.asString());
+        attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, "org.example.billing.BillingSlice");
+        attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
+
+        var jar = dir.resolve("billing.jar");
+
+        try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            out.putNextEntry(new ZipEntry("org/example/billing/"));
+            out.closeEntry();
+        }
+
+        return jar;
+    }
+
+    /// Commits what the service publishes into the store of the harness.
+    private record PublishingNode(FsmHarness h) implements ClusterNode<KVCommand<AetherKey>> {
+        @Override
+        public NodeId self() {
+            return CORE_1;
+        }
+
+        @Override
+        public TopologyManager topologyManager() {
+            return null;
+        }
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
+            batch.forEach(this::commit);
+
+            return Promise.success(List.of());
+        }
+
+        private void commit(KVCommand<AetherKey> command) {
+            if (command instanceof KVCommand.Put<AetherKey, ?> put) {
+                h.seed(put.key(), (AetherValue) put.value());
+            }
+        }
+    }
+
+    private static void assertRefusedForOther(FsmHarness h) {
+        assertThat(h.warns("blueprint-rejected")).singleElement()
+                  .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
+                                                                         OTHER.asString()));
+    }
+
+    /// 1.0.0 over 0.9.0 failed for good and its rollback has not committed.
+    private static FsmHarness failedWithItsRollbackHeld() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        failOrdersHoldingTheRollback(h);
+
+        return h;
+    }
+
+    private static void failOrdersHoldingTheRollback(FsmHarness h) {
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        CORES.stream()
+             .filter(core -> h.store.get(new SliceDesiredKey(core, ORDERS))
+                                    .isPresent())
+             .limit(1)
+             .forEach(core -> node(h,
+                                   core,
+                                   h.admissions.get(core).token()).fails(ORDERS, true));
+        h.drain();
+        assertThat(h.model().judgments.get(ORDERS).isPresent()).as("control: the judgment of the failure is committed")
+                  .isTrue();
+    }
+
+    private static FsmHarness rolledBackAfterTheFreeSliceWasTaken(boolean slowClock) {
+        var h = refusedAfterTheFreeSliceWasTaken(slowClock);
+        var next = heldRollback(h);
+
+        h.holdKinds = Set.of();
+        assertThat(h.applyHeld(next.correlationId())).as("control: the next rollback commits")
+                  .isInstanceOf(Settlement.Accepted.class);
+        h.settleHeld(next, new Settlement.Accepted());
+
+        return h;
+    }
+
+    /// The first rollback is refused, the next one is in flight.
+    private static FsmHarness refusedAfterTheFreeSliceWasTaken(boolean slowClock) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        h.seedRemove(new DeploymentOutcomeKey(app("0.9.0")));
+        h.drain();
+        playWhileOrdersV1DoesNotStart(h);
+        assertThat(versionOf(h, BILLING)).as("control: BILLING is free").isEqualTo(Option.none());
+        failOrdersHoldingTheRollback(h);
+        var rollback = heldRollback(h);
+        var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
+
+        publish(h,
+                slowClock
+                ? AppBlueprintValue.appBlueprintValue(other.blueprint(),
+                                                      false,
+                                                      other.attemptId(),
+                                                      other.declaredRoutes(),
+                                                      1L)
+                : publishedNow(h, other));
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback expected no target of BILLING")
+                  .isInstanceOf(Settlement.Refused.class);
+        settleRefused(h, rollback);
+
+        return h;
+    }
+
+    /// 1.0.0 is rolled back, and 0.9.0 was published again (a9, with a slice that never starts) before its rollback committed.
+    private static FsmHarness rolledBackBesideANewerPublish() {
+        var h = refusedAfterTheRestoredVersionWasPublishedAgain();
+        var next = heldRollback(h);
+
+        h.holdKinds = Set.of();
+        assertThat(h.applyHeld(next.correlationId())).as("control: the next rollback commits")
+                  .isInstanceOf(Settlement.Accepted.class);
+        h.settleHeld(next, new Settlement.Accepted());
+        play(h, SETTLED, List.of(ORDERS_OLD, BILLING));
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is rolled back")
+                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+
+        return h;
+    }
+
+    /// The first rollback of 1.0.0 is refused because 0.9.0 was published again without BILLING; the next one is in flight.
+    private static FsmHarness refusedAfterTheRestoredVersionWasPublishedAgain() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        failOrdersHoldingTheRollback(h);
+        var rollback = heldRollback(h);
+
+        publishNext(h, "0.9.0", "a9", Option.some(old), ORDERS_V3);
+        h.seedRemove(new SliceTargetKey(BILLING.base()));
+        h.drain();
+        settleRefused(h, refusedHeld(h, rollback));
+
+        return h;
+    }
+
+    private static ClusterEffect.Submit heldRollback(FsmHarness h) {
+        assertThat(h.held.values()).as("control: one rollback is in flight").hasSize(1);
+
+        return h.held.values()
+                     .iterator()
+                     .next();
+    }
+
+    /// The target moves to `instances` while the rollback is in flight, so the applier refuses the rollback; its leader has not heard of it.
+    private static ClusterEffect.Submit scaleWhileHeld(FsmHarness h, int instances) {
+        var rollback = heldRollback(h);
+
+        h.seed(new SliceTargetKey(ORDERS.base()), targetOf(h, ORDERS).withInstances(instances));
+        h.drain();
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the target moved")
+                  .isInstanceOf(Settlement.Refused.class);
+
+        return rollback;
+    }
+
+    private static ClusterEffect.Submit refusedHeld(FsmHarness h, ClusterEffect.Submit rollback) {
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback is refused")
+                  .isInstanceOf(Settlement.Refused.class);
+
+        return rollback;
+    }
+
+    private static void settleRefused(FsmHarness h, ClusterEffect.Submit rollback) {
+        h.settleHeld(rollback, h.refused(rollback));
+    }
+
+    private static FsmHarness failingOverOwnerless(Version running) {
+        var h = overOwnerless(running);
+
+        rollBackHoldingTargets(h);
+        play(h, LONG_ENOUGH, othersThanOrdersV1());
+
+        return h;
+    }
+
+    /// 1.0.0 is open over 0.9.0 and its target has lost its owner; it runs `running`.
+    private static FsmHarness overOwnerless(Version running) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        var target = targetOf(h, ORDERS);
+
+        h.seed(new SliceTargetKey(ORDERS.base()),
+               new SliceTargetValue(running,
+                                    target.targetInstances(),
+                                    target.minInstances(),
+                                    Option.none(),
+                                    target.placement(),
+                                    target.updatedAt(),
+                                    target.maxInstances(),
+                                    target.scaleUpThreshold(),
+                                    target.scaleDownThreshold()));
+
+        return h;
+    }
+
+    /// OTHER runs BILLING and its apply has ended; the target has lost its owner.
+    private static FsmHarness otherRunsOnAnOwnerlessTarget() {
+        var h = world();
+
+        return otherRunsOnAnOwnerlessTarget(h, ++h.wallMs);
+    }
+
+    private static FsmHarness otherRunsOnAnOwnerlessTarget(FsmHarness h, long publishedAt) {
+        var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
+
+        publish(h, AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), publishedAt));
+        play(h, SETTLED);
+        assertThat(h.store.get(new DeploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
+        disown(h, BILLING);
+        assertTarget(h, BILLING, 1, Option.none());
+
+        return h;
+    }
+
+    private static FsmHarness otherIsGoneFromAnOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        h.seedRemove(new AppBlueprintKey(OTHER));
+        h.drain();
+        assertTarget(h, BILLING, 1, Option.none());
+
+        return h;
+    }
+
+    private static void publishOtherNext(FsmHarness h) {
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), BILLING_NEXT);
+    }
+
+    private static void publishOther(FsmHarness h,
+                                     BlueprintId id,
+                                     String attempt,
+                                     Option<AppBlueprintValue> previous,
+                                     Artifact artifact) {
+        publish(h, publishedNow(h, blueprint(id.asString(), false, attempt, slice(artifact, 1, 1, Set.of()))), previous);
+        play(h, 1, othersThanOrdersV1());
+    }
+
+    private static void disown(FsmHarness h, Artifact artifact) {
+        var target = targetOf(h, artifact);
+
+        h.seed(new SliceTargetKey(artifact.base()),
+               new SliceTargetValue(target.currentVersion(),
+                                    target.targetInstances(),
+                                    target.minInstances(),
+                                    Option.none(),
+                                    target.placement(),
+                                    target.updatedAt(),
+                                    target.maxInstances(),
+                                    target.scaleUpThreshold(),
+                                    target.scaleDownThreshold()));
+        h.drain();
+    }
+
+    /// The deadline of 1.0.0 passes and no target batch commits after the rollback; then a new leader takes over.
+    private static void rollBackAndLoseTheLeader(FsmHarness h) {
+        rollBackHoldingTargets(h);
+        changeLeader(h, Order.SORTED);
+        play(h, LONG_ENOUGH, othersThanOrdersV1());
+    }
+
+    /// The deadline of 1.0.0 passes and no target batch commits meanwhile, the re-drive of its open apply included.
+    private static void rollBackHoldingTargets(FsmHarness h) {
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, "1.0.0").status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing()
+                                                                                                                                                                              .tick()) {
+            play(h, 1, othersThanOrdersV1());
+        }
+
+        h.holdKinds = Set.of();
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: rolled back")
+                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+    }
+
+    private static List<Artifact> othersThanOrdersV1() {
+        return SLICES.stream()
+                     .filter(slice -> !slice.equals(ORDERS))
+                     .toList();
+    }
+
+    private static void assertTarget(FsmHarness h, Artifact artifact, int instances, Option<BlueprintId> owner) {
+        assertThat(versionOf(h, artifact)).as("the version of %s",
+                                              artifact.base())
+                  .isEqualTo(Option.some(artifact.version()));
+        assertThat(targetOf(h, artifact).targetInstances()).as("the count of %s", artifact.base()).isEqualTo(instances);
+        assertThat(targetOf(h, artifact).owningBlueprint()).as("the owner of %s", artifact.base()).isEqualTo(owner);
+    }
+
+    private static SliceTargetValue targetOf(FsmHarness h, Artifact artifact) {
+        return (SliceTargetValue) h.store.get(new SliceTargetKey(artifact.base()))
+                                         .unwrap();
     }
 
     private static FsmHarness world() {

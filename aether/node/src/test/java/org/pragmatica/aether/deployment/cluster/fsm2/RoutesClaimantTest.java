@@ -15,13 +15,16 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.lang.Option;
 
@@ -329,7 +332,8 @@ class RoutesClaimantTest {
 
     /// The rows attempt-2 (LIST and GET_ONE, over attempt-1's LIST) was failed at, under ALL_OR_NOTHING: the mirror learned attempt-2 from a refusal
     /// reindex, its fatal failure failed both rows, then attempt-2's own records arrived in commit order, after the failure observation the harness
-    /// delivers early. The rollback is submitted and held.
+    /// delivers early. The rollback is submitted and held; the first one expires within the ticks, and the mark, which the late put of attempt-2 kept,
+    /// derives the next one (#4049).
     private static FsmHarness failedAttemptWithItsRollbackHeld() {
         var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5, CORE_1);
 
@@ -365,8 +369,16 @@ class RoutesClaimantTest {
         h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
-        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 is submitted and has not committed").hasSize(1);
+        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 expired and was decided again; none has committed").hasSize(2);
         return h;
+    }
+
+    /// The attempts the permanent mark of ORDERS judged, `none` without a mark.
+    private static Option<Set<String>> judged(FsmHarness h) {
+        return h.store.get(new ArtifactJudgmentKey(ORDERS))
+                      .map(ArtifactJudgmentValue.class::cast)
+                      .filter(ArtifactJudgmentValue::permanentFailure)
+                      .map(ArtifactJudgmentValue::judgedAttempts);
     }
 
     private static List<ClusterEffect.Submit> heldRollbacks(FsmHarness h) {
@@ -385,20 +397,35 @@ class RoutesClaimantTest {
                                          .isEqualTo(Option.some(failed("attempt-2", "boom")));
     }
 
+    /// Red when (#4049): the late first put of a failed attempt removes the mark that judged it. The rollback is derived from that mark, so one that
+    /// is refused or expires after the put would never be decided again.
+    @Test
+    void put_aFirstTimePutOfAFailedAttemptKeepsTheMarkThatJudgedIt() {
+        var h = failedAttemptWithItsRollbackHeld();
+
+        assertThat(judged(h)).as("the mark of attempt-2 stands").isEqualTo(Option.some(Set.of("attempt-2")));
+    }
+
     /// Red when (#972): a committed rollback leaves the previous blueprint's row `Failed`, or publishes the failed attempt's content (GET_ONE,
-    /// which only attempt-2 declares). The restore carries the rolled-back attemptId, so the reopened row is at attempt-2.
+    /// which only attempt-2 declares). The restore carries the rolled-back attemptId, so the reopened row is at attempt-2. The first rollback is
+    /// refused: attempt-2's own target committed after it was drafted, and it carries the target of attempt-1 (#4049). The next one commits, and
+    /// the restore removes the mark, although the restored value carries the attempt it judged.
     @Test
     void restore_aCommittedRollbackPublishesThePreviousBlueprintNotTheFailedOne() {
         var h = failedAttemptWithItsRollbackHeld();
         var rollback = heldRollbacks(h).getFirst();
 
         h.holdKinds = Set.of();
-        var committedRollback = h.applyHeld(rollback.correlationId());
+        var refusedRollback = h.applyHeld(rollback.correlationId());
 
-        assertThat(committedRollback).as("control: the rollback commits").isInstanceOf(Settlement.Accepted.class);
-        h.settle(rollback, committedRollback);
+        assertThat(refusedRollback).as("control: the target moved").isInstanceOf(Settlement.Refused.class);
+        h.settle(rollback, refusedRollback);
         h.drain();
         ticks(h, 2);
+        assertThat(h.store.get(new DeploymentOutcomeKey(APP_ID))
+                          .map(stored -> ((DeploymentOutcomeValue) stored).status())).as("control: the next rollback commits")
+                  .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(judged(h)).as("the restore removes the mark").isEqualTo(Option.none());
         assertThat(committed(h, LIST)).as("the previous blueprint's row is Published")
                                       .isEqualTo(Option.some(published("attempt-2")));
         assertThat(committed(h, GET_ONE)).as("the route only the failed attempt declared has no row").isEqualTo(Option.none());

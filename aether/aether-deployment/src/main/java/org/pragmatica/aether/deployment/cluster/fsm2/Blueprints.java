@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -39,7 +40,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 
 /// Blueprint, target and routing intake (spec C2 to C9), the committed-target predicate (R-3.3.5, `CommittedSliceTarget`),
@@ -48,6 +52,8 @@ import org.pragmatica.lang.Option;
 public sealed interface Blueprints {
     String PLACEMENT_DEFAULT = "CORE_ONLY";
     String AWAITING_TARGET = "slice-start-awaiting-target";
+    String OWNERLESS_ROLLBACK = "rollback-ownerless-target";
+    String TAKEN_ROLLBACK = "rollback-slice-taken";
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
     /// The warning code of a refused blueprint and the cause its deployment is closed with.
     String REJECTED = "blueprint-rejected";
@@ -91,13 +97,14 @@ public sealed interface Blueprints {
     // -- C2, C3, C4: AppBlueprintPut -------------------------------------------------------------------------------
     static ClusterModel onBlueprintPut(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         var expanded = value.blueprint();
-
-        if (!foreignOwners(m, expanded).isEmpty()) {
+        var put = Routes.classify(m, id, value);
+        var restored = restored(m, id, value, put);
+        // A restored version lost no more than the slices another blueprint took meanwhile: `restoredSlices` leaves those out.
+        if (!restored && conflictingOwner(m, value).isPresent()) {
             return rejected(m, ctx, id, value);
         }
 
-        var put = Routes.classify(m, id, value);
-        var slices = restored(m, id, value, put)
+        var slices = restored
                      ? restoredSlices(m, value)
                      : declared(expanded);
 
@@ -112,20 +119,23 @@ public sealed interface Blueprints {
         // against; a restore (the rollback re-using the rolled-back attemptId) opens the rows that failure left `Failed`.
         Routes.reconcile(m, ctx, id, put);
 
-        return declare(m, ctx, id, declarable(m, id, slices), true);
+        return restored
+               ? declareRestored(m, ctx, id, slices)
+               : declare(m, ctx, id, slices, true);
     }
 
-    /// The put is a rollback's restore, also of a blueprint deleted meanwhile: its attempt has ended, and a publish brings a new one.
+    /// The put is a rollback's restore, also of a blueprint deleted meanwhile: its attempt has ended, and a publish brings a new one. A delete
+    /// that took the outcome along leaves the apply that recorded the value as its previous one; the rollback removes that apply after this put.
     private static boolean restored(ClusterModel m, BlueprintId id, AppBlueprintValue value, Routes.Put put) {
-        return put == Routes.Put.RESTORED || m.outcomes.get(id)
-                                                       .filter(outcome -> outcome.describesAttempt(value.attemptId()))
-                                                       .filter(outcome -> outcome.status() != DeploymentOutcomeStatus.IN_PROGRESS)
-                                                       .isPresent();
+        return put == Routes.Put.RESTORED || Outcomes.isPreviousOfAnApply(m, value) || m.outcomes.get(id)
+                                                                                                 .filter(outcome -> outcome.describesAttempt(value.attemptId()))
+                                                                                                 .filter(outcome -> outcome.status() != DeploymentOutcomeStatus.IN_PROGRESS)
+                                                                                                 .isPresent();
     }
 
     /// #4049: the published blueprint that overtook `value` on `base`: the last one published after it that declares the base. The re-drive and
-    /// the rollback leave such a base alone; a publish does not ask, or a node with a slow clock could not publish. A refused blueprint
-    /// ([#isRefused]) deploys nothing, so it overtakes nothing.
+    /// the rollback leave such a base alone; a publish does not ask, or one stamped before it saw another could not take effect. A refused
+    /// blueprint ([#isRefused]) deploys nothing, so it overtakes nothing.
     static Option<BlueprintId> overtaker(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
         return overtaker(m, value, base, _ -> true);
     }
@@ -142,6 +152,7 @@ public sealed interface Blueprints {
                                                                  base))
                                        .filter(other -> !isRefused(m,
                                                                    other.blueprint().id()))
+                                       .filter(other -> !heldAgainst(m, other, base))
                                        .filter(other -> standing.test(other.blueprint().id()))
                                        .max(PUBLISH_ORDER)).map(other -> other.blueprint()
                                                                               .id());
@@ -151,6 +162,9 @@ public sealed interface Blueprints {
     /// The draft is still in flight: the store completes an apply after it delivered the notifications of its batch.
     private static List<ResolvedSlice> restoredSlices(ClusterModel m, AppBlueprintValue value) {
         return declared(value.blueprint()).stream()
+                       .filter(slice -> heldByAnother(m,
+                                                      value,
+                                                      slice.artifact().base()).isEmpty())
                        .filter(slice -> overtaker(m,
                                                   value,
                                                   slice.artifact().base(),
@@ -166,46 +180,280 @@ public sealed interface Blueprints {
                        .toList();
     }
 
-    /// C2: the slices of `expanded` that a blueprint of another base owns, each with its owner. The same rule as a publish and a rollout start
-    /// ([SliceOwnership]), so they and a rebuild agree.
-    static Map<ArtifactBase, BlueprintId> foreignOwners(ClusterModel m, ExpandedBlueprint expanded) {
-        return SliceOwnership.foreignOwners(expanded, base -> ownerOf(m, base));
+    /// #4049: the targets a rollback puts back in its own transaction, so a leader lost right after the commit leaves every restored slice its
+    /// target. A slice a later publish overtook keeps the target of that publish, and one another blueprint took keeps its owner. Every put
+    /// expects the committed value, an absent target included, so a target that moved refuses the rollback, and it is decided anew.
+    static List<KVCommand.Mutation<AetherKey, AetherValue>> rollbackTargets(ClusterModel m,
+                                                                            Ctx ctx,
+                                                                            AppBlueprintValue rolledBack,
+                                                                            AppBlueprintValue restored) {
+        return restored.registerOnly()
+               ? List.of()
+               : declared(restored.blueprint()).stream()
+                         .filter(slice -> !reportedTaken(m, ctx, restored, slice))
+                         .filter(slice -> rollbackOvertaker(m, rolledBack, restored, slice).isEmpty())
+                         .flatMap(slice -> rollbackTarget(m, ctx, rolledBack, restored, slice).stream())
+                         .toList();
     }
 
-    /// The owner the committed target names; without a target, the blueprint whose declaration the mirror holds. A target that names no owner
-    /// answers none: nobody knows whose it is, so it refuses no blueprint.
-    private static Option<BlueprintId> ownerOf(ClusterModel m, ArtifactBase base) {
+    /// What `rollbackTargets` left a slice for, at the values it saw: a holder gone before the rollback commits refuses the rollback.
+    static List<KVCommand.ReadWitness<AetherKey>> rollbackWitnesses(ClusterModel m,
+                                                                    AppBlueprintValue rolledBack,
+                                                                    AppBlueprintValue restored) {
+        return declared(restored.blueprint()).stream()
+                       .flatMap(slice -> keeperWitness(m, rolledBack, restored, slice).stream())
+                       .distinct()
+                       .toList();
+    }
+
+    /// Another blueprint took a slice the restored version declares: the operator is told, and the target stays as it is.
+    private static boolean reportedTaken(ClusterModel m, Ctx ctx, AppBlueprintValue restored, ResolvedSlice slice) {
+        var base = slice.artifact().base();
+        var id = restored.blueprint().id();
+        var held = heldByAnother(m, restored, base);
+
+        held.onPresent(taken -> ctx.warn(TAKEN_ROLLBACK,
+                                         base.asString(),
+                                         "The rollback to " + id.asString()
+                                        + " leaves " + base.asString()
+                                        + " as it is: blueprint " + taken.owner()
+                                                                         .asString()
+                                        + " holds it now"));
+
+        return held.isPresent();
+    }
+
+    private static Option<KVCommand.ReadWitness<AetherKey>> keeperWitness(ClusterModel m,
+                                                                          AppBlueprintValue rolledBack,
+                                                                          AppBlueprintValue restored,
+                                                                          ResolvedSlice slice) {
+        return heldByAnother(m,
+                             restored,
+                             slice.artifact().base()).map(held -> holderWitness(m, held))
+                            .orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice).map(overtaker -> ownerWitness(m,
+                                                                                                                          overtaker)));
+    }
+
+    /// What `heldByAnother` answered from: the target that names the holder, or, where none does, the holder's blueprint.
+    private static KVCommand.ReadWitness<AetherKey> holderWitness(ClusterModel m, SliceHeld held) {
+        return m.targets.get(held.slice())
+                        .filter(target -> target.owningBlueprint()
+                                                .isPresent())
+                        .map(target -> new KVCommand.ReadWitness<AetherKey>(new SliceTargetKey(held.slice()),
+                                                                            Option.some((Object) target)))
+                        .or(() -> ownerWitness(m,
+                                               held.owner()));
+    }
+
+    private static Option<BlueprintId> rollbackOvertaker(ClusterModel m,
+                                                         AppBlueprintValue rolledBack,
+                                                         AppBlueprintValue restored,
+                                                         ResolvedSlice slice) {
+        return overtaker(m,
+                         restored,
+                         slice.artifact().base(),
+                         id -> !id.equals(rolledBack.blueprint().id()));
+    }
+
+    /// C-4395-OWNER am6: a committed target without an owner gets no owner here, only its version back, and only while it runs what the
+    /// rolled-back blueprint declares. An absent target is put with the restored blueprint as its owner.
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> rollbackTarget(ClusterModel m,
+                                                                                     Ctx ctx,
+                                                                                     AppBlueprintValue rolledBack,
+                                                                                     AppBlueprintValue restored,
+                                                                                     ResolvedSlice slice) {
+        var base = slice.artifact().base();
+
+        return ownerless(m, base).fold(() -> Option.some(targetPut(m,
+                                                                   base,
+                                                                   declaredTarget(m,
+                                                                                  ctx,
+                                                                                  restored.blueprint().id(),
+                                                                                  slice))),
+                                       target -> Option.some(target)
+                                                       .filter(running -> runsRolledBack(running, rolledBack, slice))
+                                                       .map(running -> versionBack(m, ctx, running, slice)));
+    }
+
+    private static Option<SliceTargetValue> ownerless(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
-                        .map(SliceTargetValue::owningBlueprint)
-                        .or(() -> deployingOwner(m, base));
+                        .filter(target -> target.owningBlueprint()
+                                                .isEmpty());
     }
 
-    /// `ownerByBase` holds the blueprint that last indexed the base. A `registerOnly` blueprint deploys nothing, so it owns nothing: behind it
-    /// stands any other blueprint that declares the base and deploys it (all of them are versions of one blueprint, C2).
-    private static Option<BlueprintId> deployingOwner(ClusterModel m, ArtifactBase base) {
-        return m.ownerByBase.get(base)
-                            .flatMap(last -> deploys(m, last, base)
-                                             ? Option.some(last)
-                                             : otherDeployer(m, base));
+    private static boolean runsRolledBack(SliceTargetValue target,
+                                          AppBlueprintValue rolledBack,
+                                          ResolvedSlice restored) {
+        var running = restored.artifact().base().withVersion(target.currentVersion());
+
+        return ! running.equals(restored.artifact()) && declared(rolledBack.blueprint()).stream()
+                                                                .anyMatch(slice -> slice.artifact()
+                                                                                        .equals(running));
     }
 
-    private static Option<BlueprintId> otherDeployer(ClusterModel m, ArtifactBase base) {
-        return Option.from(m.blueprints.keys()
-                                       .stream()
-                                       .filter(id -> deploys(m, id, base))
-                                       .min(Comparator.comparing(BlueprintId::asString)));
+    private static KVCommand.Mutation<AetherKey, AetherValue> versionBack(ClusterModel m,
+                                                                          Ctx ctx,
+                                                                          SliceTargetValue target,
+                                                                          ResolvedSlice slice) {
+        var artifact = slice.artifact();
+
+        ctx.warn(OWNERLESS_ROLLBACK,
+                 artifact.base().asString(),
+                 "The rollback sets the SliceTarget of " + artifact.base().asString()
+                + " back from version " + target.currentVersion().withQualifier()
+                + " to " + artifact.version().withQualifier()
+                + "; no blueprint owns this target");
+
+        return targetPut(m,
+                         artifact.base(),
+                         new SliceTargetValue(artifact.version(),
+                                              target.targetInstances(),
+                                              target.minInstances(),
+                                              Option.none(),
+                                              target.placement(),
+                                              ctx.nowMs(),
+                                              target.maxInstances(),
+                                              target.scaleUpThreshold(),
+                                              target.scaleDownThreshold()));
     }
 
-    private static boolean deploys(ClusterModel m, BlueprintId id, ArtifactBase base) {
-        return m.blueprints.get(id)
-                           .filter(value -> !value.registerOnly())
-                           .map(value -> value.blueprint()
-                                              .loadOrder()
+    /// Why C2 refuses a blueprint: a slice it declares, the blueprint that holds the slice, and the way out.
+    record SliceHeld(ArtifactBase slice, BlueprintId owner, String message) implements Cause {
+        private static final Fn2<SliceHeld, ArtifactBase, BlueprintId> FACTORY = Causes.forTwoValues("slice '%s' is held by blueprint '%s': delete that blueprint version, then publish this one again once it no longer holds the slice",
+                                                                                                     SliceHeld::new);
+
+        static SliceHeld sliceHeld(ArtifactBase slice, BlueprintId owner) {
+            return FACTORY.apply(slice, owner);
+        }
+    }
+
+    /// C2: another blueprint (of a different base) already holds a slice of this one.
+    static Option<SliceHeld> conflictingOwner(ClusterModel m, AppBlueprintValue value) {
+        var counted = storedBeforePublish(m, value);
+
+        return declared(value.blueprint()).stream()
+                       .map(slice -> slice.artifact()
+                                          .base())
+                       .flatMap(base -> heldByAnother(m, value, base, counted).stream())
+                       .findFirst()
+                       .map(Option::some)
+                       .orElse(Option.none());
+    }
+
+    private static Option<SliceHeld> heldByAnother(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        return heldByAnother(m, value, base, publishedBefore(value));
+    }
+
+    /// The holder of a committed target; without a target only a declaration in progress holds the slice.
+    private static Option<SliceHeld> heldByAnother(ClusterModel m,
+                                                   AppBlueprintValue value,
+                                                   ArtifactBase base,
+                                                   Predicate<AppBlueprintValue> counted) {
+        return targetHolder(m, base, counted).orElse(() -> claimant(m, base).filter(_ -> !m.targets.containsKey(base)))
+                           .filter(owner -> !owner.base()
+                                                  .equals(value.blueprint().id().base()))
+                           .map(owner -> SliceHeld.sliceHeld(base, owner));
+    }
+
+    /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice or is
+    /// still published. A committed target without an owner is held by the first application that declares the slice (C-4395-OWNER am9), read from
+    /// the `counted` records: those stored before the judged one.
+    private static Option<BlueprintId> targetHolder(ClusterModel m,
+                                                    ArtifactBase base,
+                                                    Predicate<AppBlueprintValue> counted) {
+        return m.targets.get(base)
+                        .flatMap(target -> target.owningBlueprint()
+                                                 .orElse(() -> firstDeclarer(m, base, counted)));
+    }
+
+    private static Option<BlueprintId> firstDeclarer(ClusterModel m,
+                                                     ArtifactBase base,
+                                                     Predicate<AppBlueprintValue> counted) {
+        return Option.from(storedRecords(m).filter(counted)
+                                        .sorted(PUBLISH_ORDER.reversed())
+                                        .collect(Collectors.groupingBy(other -> other.blueprint()
+                                                                                     .id()
+                                                                                     .base()))
+                                        .values()
+                                        .stream()
+                                        .flatMap(newestFirst -> declaringSince(newestFirst, base))
+                                        .min(PUBLISH_ORDER)).map(first -> first.blueprint()
+                                                                               .id());
+    }
+
+    /// The version since which an application declares `base` without a break; none when its last version does not declare it.
+    private static Stream<AppBlueprintValue> declaringSince(List<AppBlueprintValue> newestFirst, ArtifactBase base) {
+        return newestFirst.stream()
+                          .takeWhile(version -> declares(version, base))
+                          .reduce((_, older) -> older)
+                          .stream();
+    }
+
+    /// A version published again replaced its record; the apply it opened still has the replaced one.
+    private static Stream<AppBlueprintValue> storedRecords(ClusterModel m) {
+        var replaced = m.applies.keys()
+                                .stream()
+                                .filter(m.blueprints::containsKey)
+                                .flatMap(id -> m.applies.get(id)
+                                                        .flatMap(DeploymentApplyValue::previous)
+                                                        .stream());
+
+        return Stream.concat(m.blueprints.values().stream(),
+                             replaced)
+                     .filter(other -> !other.registerOnly());
+    }
+
+    /// While a publish is judged live its record is not in the model, so every record there was stored before it, whatever the clock of its node
+    /// said. A reindex can put the record there ahead of its notification (#3864); then only the publish order tells.
+    private static Predicate<AppBlueprintValue> storedBeforePublish(ClusterModel m, AppBlueprintValue value) {
+        return m.blueprints.get(value.blueprint().id())
+                           .filter(value::equals)
+                           .map(Blueprints::publishedBefore)
+                           .or(_ -> true);
+    }
+
+    private static Predicate<AppBlueprintValue> publishedBefore(AppBlueprintValue value) {
+        return other -> PUBLISH_ORDER.compare(other, value) < 0;
+    }
+
+    /// #4049: C2 refused `value`. No record says so, and a new leader indexes a refused blueprint like any other, so C2 is judged again from the
+    /// committed state. A blueprint is refused whole.
+    private static boolean refused(ClusterModel m, AppBlueprintValue value) {
+        return declared(value.blueprint()).stream()
+                       .anyMatch(slice -> heldAgainst(m,
+                                                      value,
+                                                      slice.artifact().base()));
+    }
+
+    /// Another application holds `base`: it holds the committed target ([#targetHolder]) or, without a target, it published first and is still
+    /// deploying the slice.
+    static boolean heldAgainst(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        var application = value.blueprint().id().base();
+
+        return targetHolder(m,
+                            base,
+                            publishedBefore(value)).map(owner -> !owner.base()
+                                                                       .equals(application))
+                           .or(() -> m.applies.keys()
                                               .stream()
-                                              .map(ResolvedSlice::artifact)
-                                              .anyMatch(artifact -> artifact.base()
-                                                                            .equals(base) && indexed(m, artifact, id)))
-                           .or(false);
+                                              .filter(id -> !id.base()
+                                                               .equals(application))
+                                              .filter(id -> !m.targets.containsKey(base)
+                                                            && declares(m, id, base)
+                                                            && hasOpenApply(m, id))
+                                              .flatMap(id -> m.blueprints.get(id)
+                                                                         .stream())
+                                              .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other,
+                                                                                                              value) < 0)
+                                              .anyMatch(other -> !refused(m, other)));
+    }
+
+    /// C2: the slices of `value` that another application holds, each with its holder ([#heldByAnother]).
+    static Map<ArtifactBase, BlueprintId> foreignOwners(ClusterModel m, AppBlueprintValue value) {
+        var counted = storedBeforePublish(m, value);
+
+        return SliceOwnership.foreignOwners(value.blueprint(),
+                                            base -> heldByAnother(m, value, base, counted).map(SliceHeld::owner));
     }
 
     private static boolean indexed(ClusterModel m, Artifact artifact, BlueprintId id) {
@@ -245,7 +493,7 @@ public sealed interface Blueprints {
         ctx.warn(REJECTED,
                  id.asString(),
                  "Blueprint '" + id.asString()
-                + "' rejected: slices already owned by another blueprint: " + foreignOwners(m, value.blueprint()));
+                + "' rejected: " + conflictingOwner(m, value).map(SliceHeld::clientMessage).or(""));
 
         return m;
     }
@@ -254,7 +502,7 @@ public sealed interface Blueprints {
     /// The rule of C2 for a blueprint read from the committed state. A refusal that is already closed is read from its outcome record: with the
     /// apply record gone, nothing else tells it from a blueprint that deployed long ago.
     static ClusterModel admit(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        return refusalCommitted(m, id, value) || !foreignOwners(m, value.blueprint()).isEmpty()
+        return refusalCommitted(m, id, value) || refused(m, value)
                ? Indexer.indexRefused(m, id, value)
                : Indexer.indexBlueprint(m, id, value);
     }
@@ -272,19 +520,6 @@ public sealed interface Blueprints {
                        .anyMatch(slice -> m.targets.get(slice.artifact().base())
                                                    .map(target -> SliceOwnership.mayRemove(target, id))
                                                    .or(false));
-    }
-
-    /// The order in which a rebuild admits the blueprints: by the time their apply opened, then by id, never the order they are read in. A
-    /// blueprint without an apply record comes last: the targets it committed name it, and a slice without a target belongs to the blueprint
-    /// that is deploying it.
-    static Comparator<BlueprintId> admissionOrder(ClusterModel m) {
-        return Comparator.comparingLong((BlueprintId id) -> openedAt(m, id)).thenComparing(BlueprintId::asString);
-    }
-
-    private static long openedAt(ClusterModel m, BlueprintId id) {
-        return m.applies.get(id)
-                        .map(DeploymentApplyValue::openedAt)
-                        .or(Long.MAX_VALUE);
     }
 
     /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
@@ -335,8 +570,7 @@ public sealed interface Blueprints {
     }
 
     private static List<String> foreignSlices(ClusterModel m, Option<AppBlueprintValue> refused) {
-        return refused.map(value -> foreignOwners(m,
-                                                  value.blueprint()))
+        return refused.map(value -> foreignOwners(m, value))
                       .or(Map.of())
                       .keySet()
                       .stream()
@@ -367,9 +601,8 @@ public sealed interface Blueprints {
         return List.copyOf(lastByBase.values());
     }
 
-    /// C4: the target of each of `slices`, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
-    /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it. The callers leave out
-    /// the slices whose target `id` may not write ([#declarable], [#redeclarable]).
+    /// C4: the target of each of `slices`, in one transaction, plus the judgment removes of a republish (NT-27, [#supersededJudgment]). A
+    /// re-drive (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it.
     private static ClusterModel declare(ClusterModel m,
                                         Ctx ctx,
                                         BlueprintId id,
@@ -377,33 +610,66 @@ public sealed interface Blueprints {
                                         boolean republish) {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
 
-        slices.forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
+        slices.forEach(slice -> mutations.addAll(declareSlice(m,
+                                                              ctx,
+                                                              id,
+                                                              slice,
+                                                              supersededJudgment(m, id, slice.artifact(), republish))));
 
         return submitTargets(m, id, mutations);
     }
 
-    /// The `slices` whose target `id` may write: there is none, or it names a version of the same blueprint. A target that names no owner is
-    /// never claimed by a declaration, whatever version it runs.
-    private static List<ResolvedSlice> declarable(ClusterModel m, BlueprintId id, List<ResolvedSlice> slices) {
-        return slices.stream()
-                     .filter(slice -> mayWriteTarget(m,
-                                                     id,
-                                                     slice.artifact().base()))
-                     .toList();
+    /// The removal of the artifact's judgment by a republish of `id`, unless its permanent mark judged the attempt being put (#4049): a late put of a
+    /// failed attempt does not take back that failure, and the rollback is derived from the mark until it commits (`Outcomes.rollbackMarked`).
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> supersededJudgment(ClusterModel m,
+                                                                                         BlueprintId id,
+                                                                                         Artifact artifact,
+                                                                                         boolean republish) {
+        return republish && !Outcomes.judgedAttempt(m, artifact, Outcomes.attemptOf(m, id))
+               ? judgmentRemoval(m, artifact)
+               : Option.none();
+    }
+
+    /// The slices of a restored blueprint. The rollback put their targets itself ([#rollbackTargets]), so only a slice that still lacks its
+    /// target is declared. The judgments go either way, also one of the attempt the restored value carries: that is the rolled-back attempt, and
+    /// a mark can commit after the rollback was drafted.
+    private static ClusterModel declareRestored(ClusterModel m, Ctx ctx, BlueprintId id, List<ResolvedSlice> slices) {
+        var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
+
+        slices.forEach(slice -> mutations.addAll(targetRestored(m, id, slice)
+                                                 ? judgmentOnly(m, slice)
+                                                 : declareSlice(m, ctx, id, slice, judgmentRemoval(m, slice.artifact()))));
+
+        return submitTargets(m, id, mutations);
     }
 
     /// The slices a re-drive may repeat: a rollout decides the target of its slice, and the open apply of the replaced version would put that
     /// version back.
     private static List<ResolvedSlice> redeclarable(ClusterModel m, AppBlueprintValue value) {
-        return declarable(m,
-                          value.blueprint().id(),
-                          notOvertaken(m, value)).stream()
-                         .filter(slice -> !m.routings.containsKey(slice.artifact().base()))
-                         .toList();
+        return notOvertaken(m, value).stream()
+                           .filter(slice -> !m.routings.containsKey(slice.artifact().base()))
+                           .toList();
     }
 
-    private static boolean mayWriteTarget(ClusterModel m, BlueprintId id, ArtifactBase base) {
-        return SliceOwnership.mayWriteTarget(m.targets.get(base), id);
+    /// The committed target runs the slice for `id`, or has no owner and is not taken over (C-4395-OWNER am6).
+    private static boolean targetRestored(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
+        var base = slice.artifact().base();
+
+        return ownerless(m, base).isPresent() || m.targets.get(base)
+                                                          .filter(target -> target.owningBlueprint()
+                                                                                  .equals(Option.some(id)))
+                                                          .filter(target -> target.currentVersion()
+                                                                                  .equals(slice.artifact().version()))
+                                                          .isPresent();
+    }
+
+    /// The put in flight, if any, is the rolled-back version's.
+    private static List<KVCommand.Mutation<AetherKey, AetherValue>> judgmentOnly(ClusterModel m, ResolvedSlice slice) {
+        m.pendingTargetPuts = m.pendingTargetPuts.remove(slice.artifact().base());
+
+        return judgmentRemoval(m,
+                               slice.artifact()).stream()
+                              .toList();
     }
 
     /// CF-5 (#2759): a target batch commits only while its owner blueprint is still the value the mirror held when the batch was sent. The
@@ -430,24 +696,21 @@ public sealed interface Blueprints {
                                            m.blueprints.get(owner).map(value -> (Object) value));
     }
 
-    /// One declared slice: its target is recorded as in flight and put; a republish drops the artifact's judgment in the same
-    /// transaction (G-R.1: one batch), so a refused batch cannot leave the mark erased without the republish.
+    /// One declared slice: its target is recorded as in flight and put; `judgment`, the removal of the artifact's judgment if the caller drops
+    /// it, goes in the same transaction (G-R.1: one batch), so a refused batch cannot leave the mark erased without the put.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> declareSlice(ClusterModel m,
                                                                                  Ctx ctx,
                                                                                  BlueprintId id,
                                                                                  ResolvedSlice slice,
-                                                                                 boolean republish) {
+                                                                                 Option<KVCommand.Mutation<AetherKey, AetherValue>> judgment) {
         var target = declaredTarget(m, ctx, id, slice);
         var base = slice.artifact().base();
 
         m.pendingTargetPuts = m.pendingTargetPuts.put(base, target);
 
-        return republish
-               ? Stream.concat(Stream.of(targetPut(m, base, target)),
-                               judgmentRemoval(m,
-                                               slice.artifact()).stream())
-                       .toList()
-               : List.of(targetPut(m, base, target));
+        return Stream.concat(Stream.of(targetPut(m, base, target)),
+                             judgment.stream())
+                     .toList();
     }
 
     /// #4049: a removal batch commits only while its blueprint is still absent, as the mirror holds it when the batch is built: a republish
@@ -603,13 +866,15 @@ public sealed interface Blueprints {
 
     private static boolean declares(ClusterModel m, BlueprintId id, ArtifactBase base) {
         return m.blueprints.get(id)
-                           .filter(value -> value.blueprint()
-                                                 .loadOrder()
-                                                 .stream()
-                                                 .anyMatch(slice -> slice.artifact()
-                                                                         .base()
-                                                                         .equals(base)))
+                           .filter(value -> declares(value, base))
                            .isPresent();
+    }
+
+    private static boolean declares(AppBlueprintValue value, ArtifactBase base) {
+        return declared(value.blueprint()).stream()
+                       .anyMatch(slice -> slice.artifact()
+                                               .base()
+                                               .equals(base));
     }
 
     /// A completed rollout moves the target's version and leaves the replaced blueprint recorded as its owner: the slice belongs to the
@@ -993,7 +1258,7 @@ public sealed interface Blueprints {
         if (!throttled) {
             m.blueprints.get(id)
                         .filter(value -> !value.registerOnly())
-                        .filter(value -> hasUncommittedTarget(m, ctx, value))
+                        .filter(value -> hasUncommittedTarget(m, ctx, value) && !refused(m, value))
                         .onPresent(value -> redeclare(m, ctx, id, value));
         }
 

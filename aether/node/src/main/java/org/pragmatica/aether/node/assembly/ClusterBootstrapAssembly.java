@@ -35,6 +35,7 @@ import org.pragmatica.aether.node.backup.BackupRestoreCoordinator;
 import org.pragmatica.aether.node.backup.BackupWarning;
 import org.pragmatica.aether.node.backup.GitBackupRepository;
 import org.pragmatica.aether.node.backup.KvBackupService;
+import org.pragmatica.aether.node.backup.LandingMarkWriter;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
@@ -336,7 +337,10 @@ public sealed interface ClusterBootstrapAssembly {
                                                                                    BackupEntryCodec.backupEntryCodec(nodeCodec),
                                                                                    kvBackupRepository(backup),
                                                                                    warnings,
-                                                                                   markerCoverageAttestor(clusterCommandApplier)));
+                                                                                   markerCoverageAttestor(clusterCommandApplier),
+                                                                                   LandingMarkWriter.landingMarkWriter(config.self(),
+                                                                                                                       kvStore,
+                                                                                                                       clusterCommandApplier)::commit));
     }
 
     /// O-1219-ENC-B: the backup worker's attestation, submitted through consensus as a plain Put of the unit value (not

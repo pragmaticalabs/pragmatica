@@ -3,11 +3,13 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.zip.CRC32;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.DelSeq;
 import org.pragmatica.dht.api.GcStamp;
@@ -145,5 +147,16 @@ final class HolderFixtures {
         return assertTimeoutPreemptively(Duration.ofSeconds(5),
                                          () -> Promise.promise(timeSpan(10).millis(), call)
                                                       .await());
+    }
+
+    /// The sound header of a journal frame whose body is `length` bytes: the length and its CRC32.
+    static byte[] frameHeader(int length) {
+        var header = ByteBuffer.allocate(8).putInt(length);
+        var crc = new CRC32();
+
+        crc.update(header.array(), 0, 4);
+
+        return header.putInt((int) crc.getValue())
+                     .array();
     }
 }

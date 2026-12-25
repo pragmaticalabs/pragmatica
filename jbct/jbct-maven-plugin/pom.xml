@@ -136,9 +136,10 @@
                     <goalPrefix>jbct</goalPrefix>
                 </configuration>
                 <executions>
+                    <!-- compile, not the default process-classes: the reactor runs this plugin, so a bare `mvn compile` needs plugin.xml (#827) -->
                     <execution>
                         <id>default-descriptor</id>
-                        <phase>process-classes</phase>
+                        <phase>compile</phase>
                     </execution>
                 </executions>
             </plugin>

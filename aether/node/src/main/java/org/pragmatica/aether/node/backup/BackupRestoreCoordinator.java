@@ -742,6 +742,9 @@ public final class BackupRestoreCoordinator {
     ///   checkpoints below it (the value is monotonic-fenced) and, once the new log passed it, seed the fold
     ///   from the OLD state and skip the new records. It stays in the backup document; [#entityCheckpointsNotRestored]
     ///   names what was withheld.
+    /// - [Streams.EntityCheckpointValue] → withheld. It carries its owner epoch, but a restore cannot judge it: whether it belongs to the
+    ///   log the fresh cluster runs is known only once the first epoch start of the present term is committed, which is after the restore
+    ///   (`StoredPosition#judge` answers "not judged" until then). It is named with the ones above.
     /// - [Streams.ConsumerGroupValue] at generation G → G+1 with every assignment removed (#4246). The assignments name
     ///   the old cluster's consumers, which a fresh cluster cannot vouch for (no member record covers a worker consumer),
     ///   and G is the token a client of the old cluster still holds: installed above G, the applier's token-equality arm
@@ -762,7 +765,7 @@ public final class BackupRestoreCoordinator {
             case DeploymentOutcomeValue outcome when outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS -> Option.none();
             case SchemaVersionValue schema when schema.status() == SchemaStatus.MIGRATING -> Option.some(Map.entry(entry.getKey(),
                                                                                                                    schema.withStatus(SchemaStatus.PENDING)));
-            case EntityFoldCheckpointValue _ -> Option.none();
+            case EntityFoldCheckpointValue _, Streams.EntityCheckpointValue _ -> Option.none();
             case Streams.ConsumerGroupValue group -> Option.some(Map.entry(entry.getKey(), installed(group)));
             case Streams.CursorValue cursor when entry.getKey() instanceof AetherKey.Streams.CursorKey key -> underInstalledGroup(key,
                                                                                                                                   cursor,
@@ -805,10 +808,14 @@ public final class BackupRestoreCoordinator {
         return document.entries()
                        .keySet()
                        .stream()
-                       .filter(EntityCheckpointKey.class::isInstance)
+                       .filter(BackupRestoreCoordinator::isEntityCheckpoint)
                        .map(AetherKey::asString)
                        .sorted()
                        .toList();
+    }
+
+    private static boolean isEntityCheckpoint(AetherKey key) {
+        return key instanceof EntityCheckpointKey || key instanceof AetherKey.Streams.EntityCheckpointKey;
     }
 
     /// The cursors a restore of `document` withholds because the document holds no group for them (see [#normalised]), by key.
@@ -1144,8 +1151,9 @@ public final class BackupRestoreCoordinator {
         if (cause instanceof RestoreError.Blocked blockedCause && !settled(decision) && announce(blockedCause, decision)) {
             // Also an OperatorWarning cluster event through the node's sink ([BackupWarning.Sink#operatorWarnings]).
             warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_BLOCKED,
-                                                      cause.message()
-                                                     + "; this cluster will not start fresh on its own, and writes to cluster state"
+                                                      "",
+                                                      cause,
+                                                      "; this cluster will not start fresh on its own, and writes to cluster state"
                                                      + " stay refused while the restore is blocked. " + incompatibleReleaseNote(blockedCause) + blockedAdvice(decision)));
         } else {
             LOG.debug("Backup restore: transient failure: {} — will retry", cause.message());
@@ -1156,7 +1164,7 @@ public final class BackupRestoreCoordinator {
 
     @Contract
     private void warnThenRetry(Cause cause) {
-        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, cause.message()));
+        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, "", cause, ""));
         scheduleRetry();
     }
 
@@ -1221,8 +1229,9 @@ public final class BackupRestoreCoordinator {
     private void warnRejected(Cause cause, boolean recorded) {
         closeBlocked("the backup restore is no longer blocked: the backup was read, and its restore stopped on a refusal (see backup-restore-rejected)");
         warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED,
-                                                  cause.message()
-                                                 + "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
+                                                  "",
+                                                  cause,
+                                                  "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
                                                  + " and is not retried, and writes to cluster state stay refused. " + markerNote(recorded)));
     }
 

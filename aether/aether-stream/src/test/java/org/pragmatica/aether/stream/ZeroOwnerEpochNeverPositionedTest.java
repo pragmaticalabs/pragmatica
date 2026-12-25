@@ -6,11 +6,16 @@ package org.pragmatica.aether.stream;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.slice.ConsumerConfig;
 import org.pragmatica.aether.slice.RetentionPolicy;
@@ -65,6 +70,15 @@ class ZeroOwnerEpochNeverPositionedTest {
     private final List<Epoch> committedOwnerEpochs = new CopyOnWriteArrayList<>();
     private final AtomicBoolean recordAppearsAfterAdmission = new AtomicBoolean();
     private final AtomicReference<Promise<Unit>> readGate = new AtomicReference<>(Promise.unitPromise());
+    /// #4497 failure text only: how each consumer read went, and which one consumed the armed flag.
+    private static final int NOT_CONSUMED = 0;
+    private static final int CONSUMED_OUTSIDE_A_READ = -1;
+    private final AtomicInteger readsSent = new AtomicInteger();
+    private final Map<Integer, String> readEndings = new ConcurrentHashMap<>();
+    private final ThreadLocal<Integer> servingRead = new ThreadLocal<>();
+    private final AtomicInteger armedRead = new AtomicInteger(NOT_CONSUMED);
+    private final AtomicReference<String> armedOutsideRead = new AtomicReference<>("");
+    private int readsSentBeforeArming;
     private List<Epoch> phaseOneEpochs = List.of();
     private List<String> phaseOneDelivered = List.of();
     private StreamPartitionManager owner;
@@ -105,6 +119,7 @@ class ZeroOwnerEpochNeverPositionedTest {
     @Test
     void neverPositioned_recordAppearsBetweenAdmissionAndRead_deliversR7BeforeTheRedeliveredOffset3() {
         runUntilPhaseOneDelivered(Option.none());
+        readsSentBeforeArming = readsSent.get();
         recordAppearsAfterAdmission.set(true);
         keepWaking("race: r-7 delivered under the read admitted before the record appeared", () -> delivered.contains("7:r-7"));
 
@@ -185,12 +200,24 @@ class ZeroOwnerEpochNeverPositionedTest {
         var seen = record.get();
 
         if (recordAppearsAfterAdmission.compareAndSet(true, false)) {
+            noteArmedConsumer();
             readGate.set(Promise.promise());
             record.set(Option.some(RECORD));
             publish(5, 8);
         }
 
         return seen;
+    }
+
+    private void noteArmedConsumer() {
+        var read = servingRead.get();
+
+        if (read == null) {
+            armedRead.set(CONSUMED_OUTSIDE_A_READ);
+            armedOutsideRead.set(Thread.currentThread().getName() + " " + List.of(Thread.currentThread().getStackTrace()));
+        } else {
+            armedRead.set(read);
+        }
     }
 
     private void runUntilPhaseOneDelivered(Option<ConsumerCursorStore.Cursor> cursor) {
@@ -223,7 +250,58 @@ class ZeroOwnerEpochNeverPositionedTest {
         PollUntil.pollUntil(() -> {
             wakeChannel.publishLocal(STREAM, PARTITION, ("wake-" + tick.incrementAndGet()).getBytes(UTF_8), tick.get());
             return done.getAsBoolean();
-        }, Boolean::booleanValue, Duration.ofSeconds(10)).assertMet(what + " delivered=" + delivered);
+        }, Boolean::booleanValue, Duration.ofSeconds(10)).assertMet(what + " delivered=" + delivered + readReport());
+    }
+
+    /// Whether the armed flag was consumed, how many reads the consumer sent, how the armed read ended, and how the reads from
+    /// the last one before arming onwards ended. A read with no ending is still waiting at the gate.
+    private String readReport() {
+        var armed = armedRead.get();
+        var sent = readsSent.get();
+        var flag = switch (armed) {
+            case NOT_CONSUMED -> recordAppearsAfterAdmission.get() ? "NOT consumed" : "never armed";
+            case CONSUMED_OUTSIDE_A_READ -> "consumed OUTSIDE a consumer read, by " + armedOutsideRead.get();
+            default -> "consumed by read #" + armed + ", which ended: " + endingOf(armed);
+        };
+        var reads = IntStream.rangeClosed(Math.max(1, readsSentBeforeArming), Math.min(sent, readsSentBeforeArming + 8))
+                             .mapToObj(number -> "#" + number + " " + endingOf(number))
+                             .collect(Collectors.joining("; "));
+
+        return " | armed flag " + flag + " | reads sent=" + sent + ", before arming=" + readsSentBeforeArming + " | reads: " + reads
+               + " | consumer=" + consumer.subscriptions();
+    }
+
+    private String endingOf(int number) {
+        return readEndings.getOrDefault(number, "still pending at the gate");
+    }
+
+    /// The owner's answer to read `number`, recorded where it is produced: no promise continuation is added to the read.
+    private Promise<StreamPartitionManager.EpochRead> serveRecorded(int number,
+                                                                    String stream,
+                                                                    int partition,
+                                                                    long from,
+                                                                    int max,
+                                                                    Epoch consumerEpoch) {
+        var request = "from " + from + " under " + consumerEpoch + ": ";
+
+        servingRead.set(number);
+        readEndings.put(number, request + "still pending inside the owner");
+        try {
+            var answer = owner.readServing(stream, partition, from, max, consumerEpoch);
+            readEndings.put(number,
+                            request + answer.fold(cause -> "failed with " + cause.getClass().getSimpleName() + " " + cause.message(),
+                                                  read -> "served offsets "
+                                                          + read.events().stream().map(OffHeapRingBuffer.RawEvent::offset).toList()
+                                                          + " under " + read.ownerEpoch()));
+
+            return answer.async();
+        } catch (Throwable thrown) {
+            readEndings.put(number, request + "threw " + thrown);
+
+            throw thrown;
+        } finally {
+            servingRead.remove();
+        }
     }
 
     private record RecordingCursorStore(Option<ConsumerCursorStore.Cursor> cursor, List<Epoch> committedOwnerEpochs) implements ConsumerCursorStore {
@@ -266,9 +344,9 @@ class ZeroOwnerEpochNeverPositionedTest {
             @Override
             public Promise<StreamPartitionManager.EpochRead> readFrom(String stream, int partition, long from, int max, Epoch consumerEpoch) {
                 sentEpochs.add(consumerEpoch);
+                var number = readsSent.incrementAndGet();
                 return readGate.get()
-                               .flatMap(() -> owner.readServing(stream, partition, from, max, consumerEpoch)
-                                                   .async());
+                               .flatMap(() -> serveRecorded(number, stream, partition, from, max, consumerEpoch));
             }
         };
     }

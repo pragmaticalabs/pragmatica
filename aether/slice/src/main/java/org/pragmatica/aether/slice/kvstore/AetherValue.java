@@ -50,7 +50,6 @@ import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
-import org.pragmatica.cluster.state.kvstore.MonotonicFenced;
 import org.pragmatica.cluster.state.kvstore.EpochBearing;
 import org.pragmatica.cluster.state.kvstore.GrowOnlyMergeable;
 import org.pragmatica.cluster.state.kvstore.HolderBound;
@@ -524,8 +523,9 @@ public sealed interface AetherValue {
     /// preflight; the leader declares them in the route table ([DeclaredRouteValue]). The convenience forms leave it empty. It
     /// is a wire field with no compatibility shim: pre-GA, a mixed-version cluster is not supported.
     ///
-    /// `publishedAt` (#4049) is the wall time of the publish, taken anew at every publish, also of the same version. It orders the publishes of
-    /// a base and nothing else, so every factory asks for it. A rollback's restore keeps the time of the publish it restores.
+    /// `publishedAt` (#4049) orders the publishes of a base and nothing else, so every factory asks for it. Every publish, also of the same
+    /// version, takes it anew: the clock of the publishing node, or the newest stored one + 1 when that is later. It can run ahead of the
+    /// clock, so it is no time to measure with. A rollback's restore keeps the one of the publish it restores.
     record AppBlueprintValue(ExpandedBlueprint blueprint,
                              boolean registerOnly,
                              String attemptId,
@@ -4402,14 +4402,36 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The capacity one node holds. `instanceId` is the provider's id of the machine observed for the node (#2146), present from the first
+    /// observation on: an OBSERVED reservation is released only when the provider's read of that id says the machine is gone. Absent while
+    /// the create is unconfirmed, and for a node the operator started.
     record CapacityReservationValue(String sourceName,
                                     String sourceBinding,
                                     String intendedRole,
-                                    CapacityReservationPhase phase) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {}
+                                    CapacityReservationPhase phase,
+                                    Option<String> instanceId) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {
+        /// A reservation with no observed instance.
+        public CapacityReservationValue(String sourceName,
+                                        String sourceBinding,
+                                        String intendedRole,
+                                        CapacityReservationPhase phase) {
+            this(sourceName, sourceBinding, intendedRole, phase, Option.none());
+        }
+
+        /// The same reservation in another phase; the recorded instance is kept.
+        public CapacityReservationValue withPhase(CapacityReservationPhase next) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, next, instanceId);
+        }
+
+        /// The same reservation with the provider's instance recorded.
+        public CapacityReservationValue withInstanceId(String id) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, phase, Option.some(id));
+        }
+    }
 
     /// #2062: the admission marker of an EXTERNAL node's capacity reservation. A node that joins while its reservation is present bumps the marker; a release of
     /// the reservation is committed only against the marker value it read (a read witness), so a release that began before the join cannot commit after it.
-    /// It is a separate value, so [CapacityReservationValue] keeps its wire shape and an older writer's bytes still decode (a rolling upgrade is mixed-version).
+    /// It is a separate value because it outlives the reservation: a release deletes the reservation, and a join after it still reads the marker.
     /// `released` is the EXTERNAL reservation the last release of the node deleted, written by the release itself in the same transaction: a node that joins
     /// when its reservation is already gone (whichever leader released it, however long before) is admitted again from it.
     /// `supersededBy` is the retirement tombstone: the node was retired by a replacement (the id of the node that replaced it), so its identity is SUPERSEDED. A
@@ -6196,19 +6218,35 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). [MonotonicFenced]: `throughOffset` never
-        /// regresses, because the retention floor reclaims the log below it. `blockId` is the SHA-256 of the checkpoint block as a parsed
+        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). `throughOffset` is the LAST offset folded into the
+        /// block, `ownerEpoch` the epoch of that LAST FOLDED record, which need not be the writing owner's: the log can be lost and begun again under
+        /// the same uid, and an offset alone does not say which of the two logs it counts. It is an [OwnerEpoch], as in [PartitionEpochStart], so the
+        /// two compare directly.
+        ///
+        /// [ScopedMonotonic] in the order `(ownerEpoch, throughOffset)`: within one epoch the claim never regresses, because the retention floor
+        /// reclaims the log below it; a later epoch may claim less, because its log may hold less; an earlier epoch is refused at any offset.
+        ///
+        /// `blockId` is the SHA-256 of the checkpoint block as a parsed
         /// [CheckpointBlockId], where the legacy [EntityFoldCheckpointValue] carries the hex text: a decoded value is therefore always a
         /// well-formed id.
-        record EntityCheckpointValue(long throughOffset, CheckpointBlockId blockId, long timestampMs) implements AetherValue, MonotonicFenced {
+        record EntityCheckpointValue(long throughOffset,
+                                     OwnerEpoch ownerEpoch,
+                                     CheckpointBlockId blockId,
+                                     long timestampMs) implements AetherValue, ScopedMonotonic<OwnerEpoch> {
             public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
+                                                                      OwnerEpoch ownerEpoch,
                                                                       CheckpointBlockId blockId,
                                                                       long timestampMs) {
-                return new EntityCheckpointValue(throughOffset, blockId, timestampMs);
+                return new EntityCheckpointValue(throughOffset, ownerEpoch, blockId, timestampMs);
             }
 
             @Override
-            public long fenceWatermark() {
+            public OwnerEpoch scope() {
+                return ownerEpoch;
+            }
+
+            @Override
+            public long watermark() {
                 return throughOffset;
             }
         }

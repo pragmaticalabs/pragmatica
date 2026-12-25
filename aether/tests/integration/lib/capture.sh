@@ -311,7 +311,7 @@ _capture_at_demotion_body() {
             _failcap_note "[WARN]  capture_at_demotion: no voter left the electorate within ${budget}s — nothing captured"
             return 0
         fi
-        sleep "${DEMOTION_CAPTURE_POLL_INTERVAL_S:-0.5}"
+        sleep "${DEMOTION_CAPTURE_POLL_INTERVAL_S:-0.5}"  # sleep-ok: poll interval of a loop with a deadline, waiting for a voter to leave the electorate
     done
     local dir since="${SUITE_START_EPOCH:-$(( $(date +%s) - 3600 ))}" remote_cmd pids="" bound="${FAILCAP_SSH_TIMEOUT_S:-30}"
     dir="$(_failcap_root)/${SUITE_TAG:-no-suite}/${TEST_TAG:-outside-a-test}/$(date -u '+%Y%m%dT%H%M%SZ')-demotion"

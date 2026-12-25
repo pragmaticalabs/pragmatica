@@ -109,8 +109,9 @@ public sealed interface Outcomes {
     }
 
     /// CF-8 (G2 P2 `newLeader_rollbackIntent_rollbackCompleted`): under ALL_OR_NOTHING the decision to roll back is the durable permanent-failure
-    /// mark of a declared artifact of an open apply, not the failure event that wrote it. A rollback lost with its term, or never sent
-    /// because the failure was committed by another leader, is derived again on every tick, until the apply is gone. The mark is scoped to
+    /// mark of a declared artifact of an open apply, not the failure event that wrote it. A rollback lost with its term, refused, expired, or never
+    /// sent because the failure was committed by another leader, is derived again on every reconcile, until the apply is gone. A put of the judged
+    /// attempt keeps the mark (#4049, `Blueprints.supersededJudgment`). The mark is scoped to
     /// the attempts it judged ([ArtifactJudgmentValue#judgedAttempts]): an apply of any other attempt (a republish) is never rolled back
     /// by it, whichever of the publish batch and the judgment removal commits first. A rollback in flight or a rolling update (B-055) is
     /// respected by [#rollback].
@@ -205,7 +206,8 @@ public sealed interface Outcomes {
                           .or(false);
     }
 
-    private static boolean judgedAttempt(ClusterModel m, Artifact artifact, String attempt) {
+    /// The permanent mark of `artifact`, if any, judged `attempt`.
+    static boolean judgedAttempt(ClusterModel m, Artifact artifact, String attempt) {
         return m.judgments.get(artifact)
                           .filter(ArtifactJudgmentValue::permanentFailure)
                           .map(judgment -> judgment.judgedAttempts()
@@ -352,8 +354,12 @@ public sealed interface Outcomes {
                                                         attempt);
         var outcomeKey = new DeploymentOutcomeKey(id);
         var previous = apply.flatMap(DeploymentApplyValue::previous);
+        var newer = previous.flatMap(restored -> newerPublish(m, id, restored));
+        var putBack = previous.filter(_ -> newer.isEmpty());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
-
+        // The targets go first: the notifications follow the order of the mutations, and the removal of the rolled-back version reads the owner a
+        // target names.
+        mutations.addAll(restoredTargets(m, ctx, blueprint, putBack));
         mutations.addAll(restoration(m, id, blueprint, previous, attempt));
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
@@ -361,7 +367,12 @@ public sealed interface Outcomes {
         apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
-        Outbox.direct(m, TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations));
+        var witnesses = newer.map(value -> List.of(Blueprints.ownerWitness(m,
+                                                                           value.blueprint().id())))
+                             .or(() -> overtakerWitnesses(m, blueprint, putBack));
+
+        Outbox.direct(m,
+                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 
         return m;
     }
@@ -370,10 +381,58 @@ public sealed interface Outcomes {
         return declaredArtifacts(m, id).anyMatch(artifact -> m.routings.containsKey(artifact.base()));
     }
 
+    /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
+    /// The rollback leaves that publish its row and its targets, and witnesses the row, so a publish deleted meanwhile refuses the rollback.
+    /// The row a rolled-back publish left is `restored` under the attempt of that publish: it is no newer publish.
+    private static Option<AppBlueprintValue> newerPublish(ClusterModel m, BlueprintId id, AppBlueprintValue restored) {
+        var restoredId = restored.blueprint().id();
+
+        return m.blueprints.get(restoredId)
+                           .filter(_ -> !restoredId.equals(id))
+                           .filter(committed -> !committed.attemptId()
+                                                          .equals(restored.attemptId()))
+                           .filter(committed -> !committed.equals(underAttempt(restored,
+                                                                               committed.attemptId())));
+    }
+
+    private static AppBlueprintValue underAttempt(AppBlueprintValue value, String attempt) {
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                   value.registerOnly(),
+                                                   attempt,
+                                                   value.declaredRoutes(),
+                                                   value.publishedAt());
+    }
+
+    private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,
+                                                                                    Ctx ctx,
+                                                                                    Option<AppBlueprintValue> rolledBack,
+                                                                                    Option<AppBlueprintValue> previous) {
+        return Option.all(rolledBack, previous)
+                     .map((rolled, restored) -> Blueprints.rollbackTargets(m, ctx, rolled, restored))
+                     .or(List.of());
+    }
+
+    private static List<KVCommand.ReadWitness<AetherKey>> overtakerWitnesses(ClusterModel m,
+                                                                             Option<AppBlueprintValue> rolledBack,
+                                                                             Option<AppBlueprintValue> previous) {
+        return Option.all(rolledBack, previous)
+                     .map((rolled, restored) -> Blueprints.rollbackWitnesses(m, rolled, restored))
+                     .or(List.of());
+    }
+
+    /// `value` is what an apply overwrote, so a put of exactly this value is the rollback of that apply: a publish is stamped anew.
+    static boolean isPreviousOfAnApply(ClusterModel m, AppBlueprintValue value) {
+        return m.applies.values()
+                        .stream()
+                        .anyMatch(apply -> apply.previous()
+                                                .equals(Option.some(value)));
+    }
+
     /// R-4.1.2: `previous` is the same-id value the attempt overwrote, or the blueprint of the prior committed version
     /// (a different id), or none, which means delete. A same-id restore carries the rolled-back attempt's id so the
     /// ROLLED_BACK terminal attributes to the committed blueprint and closes it (#972); a different-id restore keeps its own
-    /// committed attempt id and the rolled-back blueprint is removed. Targets of slices the attempt added go with it.
+    /// committed attempt id and the rolled-back blueprint is removed, unless a newer publish of that id stands ([#newerPublish]). Targets of
+    /// slices the attempt added go with it.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoration(ClusterModel m,
                                                                                 BlueprintId id,
                                                                                 Option<AppBlueprintValue> rolledBack,
@@ -397,34 +456,32 @@ public sealed interface Outcomes {
                                    String attempt,
                                    List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         var restoredId = restored.blueprint().id();
+        var newer = newerPublish(m, id, restored);
 
         if (restoredId.equals(id)) {
-            var value = AppBlueprintValue.appBlueprintValue(restored.blueprint(),
-                                                            restored.registerOnly(),
-                                                            attempt,
-                                                            restored.declaredRoutes(),
-                                                            restored.publishedAt());
-
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
-                                                   Option.some((AetherValue) value)));
+                                                   Option.some((AetherValue) underAttempt(restored, attempt))));
         } else {
-            mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(restoredId),
-                                                   m.blueprints.get(restoredId).map(v -> (AetherValue) v),
-                                                   Option.some((AetherValue) restored)));
+            if (newer.isEmpty()) {
+                mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(restoredId),
+                                                       m.blueprints.get(restoredId).map(v -> (AetherValue) v),
+                                                       Option.some((AetherValue) restored)));
+            }
+
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
                                                    Option.none()));
         }
 
-        rolledBack.onPresent(rolled -> mutations.addAll(removedTargets(m, rolled, restored)));
+        rolledBack.onPresent(rolled -> mutations.addAll(removedTargets(m, rolled, newer.or(restored))));
 
         return true;
     }
 
     /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go, where they name the
-    /// rolled-back blueprint and no later publish overtook the base (#4049). A target that names another blueprint was never this attempt's to
-    /// remove.
+    /// rolled-back blueprint and no later publish overtook the base and no other application holds it (#4049). A target that names another
+    /// blueprint was never this attempt's to remove.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
                                                                                    AppBlueprintValue rolledBack,
                                                                                    AppBlueprintValue restored) {
@@ -437,6 +494,7 @@ public sealed interface Outcomes {
                          .map(slice -> slice.artifact()
                                             .base())
                          .filter(base -> !kept.contains(base) && Blueprints.overtaker(m, rolledBack, base).isEmpty())
+                         .filter(base -> !Blueprints.heldAgainst(m, rolledBack, base))
                          .distinct()
                          .flatMap(base -> m.targets.get(base)
                                                    .filter(target -> SliceOwnership.mayRemove(target,

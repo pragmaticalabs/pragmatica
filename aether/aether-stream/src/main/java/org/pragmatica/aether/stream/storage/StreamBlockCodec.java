@@ -94,14 +94,40 @@ public final class StreamBlockCodec {
         return entries;
     }
 
+    /// How many of `records`, from the first, one encoded block of at most `maxBytes` holds: all of them, a shorter prefix,
+    /// or 0 when the first one alone does not fit. Never more than [#encode] accepts, whatever `maxBytes` is.
+    static int fittingRecords(List<StoredRecord> records, int stride, long maxBytes) {
+        var limit = Math.min(maxBytes, MAX_BLOCK_BYTES);
+        var recordBytes = 0L;
+
+        for (var index = 0; index < records.size(); index++) {
+            recordBytes += frameBytes(records.get(index));
+            if (blockBytes(index + 1, recordBytes, stride) > limit) {
+                return index;
+            }
+        }
+
+        return records.size();
+    }
+
+    /// The size of the encoded block that holds `record` alone.
+    static long singleRecordBytes(StoredRecord record, int stride) {
+        return blockBytes(1, frameBytes(record), stride);
+    }
+
     // ---- encode
     private static long sizeOf(StreamBlock block) {
-        var stride = block.header().miniIndexStride();
-        var indexEntries = (block.records().size() + (long) stride - 1) / stride;
-        var recordBytes = block.records()
-                               .stream()
-                               .mapToLong(record -> RECORD_FIXED_BYTES + (long) record.payloadLength())
-                               .sum();
+        return blockBytes(block.records().size(),
+                          block.records().stream().mapToLong(StreamBlockCodec::frameBytes).sum(),
+                          block.header().miniIndexStride());
+    }
+
+    private static long frameBytes(StoredRecord record) {
+        return RECORD_FIXED_BYTES + (long) record.payloadLength();
+    }
+
+    private static long blockBytes(int records, long recordBytes, int stride) {
+        var indexEntries = (records + (long) stride - 1) / stride;
 
         return HEADER_BYTES + recordBytes + COUNT_BYTES + indexEntries * MINI_INDEX_ENTRY_BYTES + CRC_BYTES;
     }

@@ -8,7 +8,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
@@ -17,6 +16,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.consensus.NodeId;
@@ -109,8 +109,9 @@ public sealed interface Lifecycle {
         return Warnings.clean(m, ctx);
     }
 
-    /// The blueprints come last, in [Blueprints#admissionOrder]: whether one may own its slices is read from the targets, the applies and the
-    /// outcomes.
+    /// The blueprints come last: whether one may own its slices is read from the targets, the applies and the outcomes. All their records are
+    /// indexed before the first is admitted, and they are admitted in the order they were published, so the answer is that of the live publish
+    /// and not of the order they are read in.
     private static ClusterModel index(ClusterModel m, Ctx ctx, List<KvPut> entries) {
         entries.stream()
                .filter(entry -> !(entry.key() instanceof AppBlueprintKey))
@@ -119,17 +120,18 @@ public sealed interface Lifecycle {
                                                   entry.key(),
                                                   entry.value()));
         var blueprints = entries.stream()
-                                .filter(entry -> entry.key() instanceof AppBlueprintKey)
-                                .collect(Collectors.toMap(entry -> ((AppBlueprintKey) entry.key()).blueprintId(),
-                                                          KvPut::value));
+                                .map(KvPut::value)
+                                .filter(AppBlueprintValue.class::isInstance)
+                                .map(AppBlueprintValue.class::cast)
+                                .sorted(Blueprints.PUBLISH_ORDER)
+                                .toList();
 
-        blueprints.keySet()
-                  .stream()
-                  .sorted(Blueprints.admissionOrder(m))
-                  .forEach(id -> Indexer.indexPut(m,
-                                                  ctx,
-                                                  new AppBlueprintKey(id),
-                                                  blueprints.get(id)));
+        blueprints.forEach(value -> Indexer.indexRefused(m,
+                                                         value.blueprint().id(),
+                                                         value));
+        blueprints.forEach(value -> Blueprints.admit(m,
+                                                     value.blueprint().id(),
+                                                     value));
 
         return m;
     }

@@ -246,6 +246,15 @@ class SchemaRouteStatusTest {
             assertThat(successResponseFor(ManagementRoute.SCHEMA_STATUS_ONE).heldSlices()).isEmpty();
         }
 
+        /// #3429: a failed migration keeps holding its owner's slices, and the route's own status filter must say so.
+        @Test
+        void statusRoute_listsOwnedSlice_whenMigrationFailed() {
+            seed(SchemaStatus.FAILED);
+            seedSliceTarget(HELD_SLICE, OWNER);
+
+            assertThat(successResponseFor(ManagementRoute.SCHEMA_STATUS_ONE).heldSlices()).containsExactly(HELD_SLICE);
+        }
+
         @Test
         void statusRoute_reportsNoHeldSlices_whenSchemaIsNotBlocking() {
             seed(SchemaStatus.COMPLETED);
