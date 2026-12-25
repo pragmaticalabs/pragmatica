@@ -132,7 +132,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case ConfigKey _ -> lastWriterWins(key, "operator setting: the latest one applies", ConfigValue.class);
             case ActivationDirectiveKey _ -> fenced(key, ActivationDirectiveValue.class);
             case SchemaVersionKey _ -> lastWriterWins(key,
-                                                      "latest schema status of a datasource; no store-side fence",
+                                                      "a publish arms the record together with its blueprint; every other writer replaces only the record it read",
                                                       SchemaVersionValue.class);
             case SchemaMigrationLockKey _ -> fenced(key, SchemaMigrationLockValue.class);
             case GossipKeyRotationKey _ -> fenced(key, GossipKeyRotationValue.class);
