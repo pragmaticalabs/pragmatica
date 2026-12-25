@@ -52,8 +52,9 @@ class EmberServingGateOutageTest {
     /// Three suspicion holds, plus the time a report counts, so a report sent at the end of the third hold is evaluated inside the window.
     private static final Duration HEAL_WINDOW = HOLD.multipliedBy(3).plusMillis(Timing.DEFAULT.suspicionExpiry());
 
-    /// Bound on a core's gate reopening, measured from the heal of the all-core outage. Provisional, for measurement.
-    private static final Duration REOPEN_BOUND = Duration.ofSeconds(30);
+    /// Bound on every core's gate reopening, measured from the heal of the all-core outage (#4317). Measured: 5.3 to 5.4 s
+    /// on all five cores (five cores in one JVM, temper ticket 41tbeuprpgbj); the bound is about three times that.
+    private static final Duration REOPEN_BOUND = Duration.ofSeconds(15);
 
     private static final Duration REPLACED_DEADLINE = Duration.ofSeconds(180);
     /// The split timeout after which a core without an armed gate drains on quorum loss.
