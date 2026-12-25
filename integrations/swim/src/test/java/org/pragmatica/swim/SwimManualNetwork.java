@@ -17,6 +17,7 @@ package org.pragmatica.swim;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -25,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
+import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -37,6 +39,7 @@ import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.swim.SwimClockStepTest.ManualTime;
 import org.pragmatica.swim.SwimMember.MemberState;
+import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 import org.pragmatica.swim.SwimSelfIsolationLatchAtomicityTest.SilentListener;
 import org.pragmatica.swim.SwimStopLifetimeTest.FakeFuture;
 
@@ -56,6 +59,18 @@ public final class SwimManualNetwork {
     private final List<Datagram> unclaimed = new CopyOnWriteArrayList<>();
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
+
+    private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
+    private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
+    private final List<Event> history = new CopyOnWriteArrayList<>();
+    private long passedMs;
+
+    /// What one node told another about `subject`, whatever message carried it.
+    private record Claim(NodeId speaker, NodeId listener, NodeId subject, MemberState state, long incarnation) {}
+
+    private record View(NodeId observer, NodeId peer) {}
+
+    private record Event(long atMs, NodeId subject, String text) {}
 
     private record Timer(Runnable wrapper, long dueNanos, Option<TimeSpan> period, FakeFuture future) {}
 
@@ -92,6 +107,7 @@ public final class SwimManualNetwork {
                                         .unwrap();
 
         nodes.put(self, protocol);
+        names.put(self, id);
         protocol.announceJoin(NodeInfo.nodeInfo(id,
                                                 NodeAddress.nodeAddress("127.0.0.1", port).unwrap(),
                                                 Map.of(NodeInfo.LABEL_ROLE, "core")),
@@ -131,6 +147,7 @@ public final class SwimManualNetwork {
     public void run(long millis) {
         for (long passed = 0; passed < millis; passed += STEP_MS) {
             time.pass(STEP_MS);
+            passedMs += STEP_MS;
             timers.stream()
                   .filter(timer -> timer.dueNanos() <= time.nanoTime())
                   .forEach(this::fire);
@@ -156,6 +173,19 @@ public final class SwimManualNetwork {
                                     .reduce((_, later) -> later));
     }
 
+    public long passedMs() {
+        return passedMs;
+    }
+
+    /// Since `sinceMs`: each claim about `subject` at its first arrival per pair of nodes, and each change of what a node
+    /// holds about it, with the message or timer that caused the change.
+    public String historyOf(NodeId subject, long sinceMs) {
+        return history.stream()
+                      .filter(event -> event.atMs() >= sinceMs && event.subject().equals(subject))
+                      .map(event -> "+" + (event.atMs() - sinceMs) + " " + event.text())
+                      .collect(Collectors.joining("\n"));
+    }
+
     /// What `observer` holds about `peer`: the state name, or `ABSENT`.
     public static String stateOf(SwimProtocol observer, NodeId peer) {
         return Option.option(observer.members().get(peer))
@@ -176,7 +206,7 @@ public final class SwimManualNetwork {
                                                        timer.dueNanos() + period.nanos(),
                                                        timer.period(),
                                                        timer.future())));
-        timer.wrapper().run();
+        noteChanges("its own timer", timer.wrapper());
     }
 
     private void deliver(Datagram datagram) {
@@ -185,8 +215,58 @@ public final class SwimManualNetwork {
         }
 
         Option.option(nodes.get(datagram.to()))
-              .onPresent(node -> node.onMessage(datagram.from(), datagram.message()))
+              .onPresent(node -> handOver(node, datagram))
               .onEmpty(() -> unclaimed.add(datagram));
+    }
+
+    private void handOver(SwimProtocol node, Datagram datagram) {
+        var kind = datagram.message()
+                           .getClass()
+                           .getSimpleName();
+
+        claimsOf(datagram.message()).forEach(update -> noteClaim(datagram, kind, update));
+        noteChanges(kind + " from " + names.get(datagram.from()).id(), () -> node.onMessage(datagram.from(), datagram.message()));
+    }
+
+    private static List<MembershipUpdate> claimsOf(SwimMessage message) {
+        return switch (message) {
+            case SwimMessage.Ping ping -> ping.piggyback();
+            case SwimMessage.Ack ack -> ack.piggyback();
+            default -> List.of();
+        };
+    }
+
+    private void noteClaim(Datagram datagram, String kind, MembershipUpdate update) {
+        var claim = new Claim(names.get(datagram.from()), names.get(datagram.to()), update.nodeId(), update.state(), update.incarnation());
+
+        if (claimsHeard.add(claim)) {
+            history.add(new Event(passedMs,
+                                  claim.subject(),
+                                  claim.speaker().id() + " tells " + claim.listener().id() + " " + claim.state() + "@" + claim.incarnation() + " (" + kind + ")"));
+        }
+    }
+
+    private void noteChanges(String trigger, Runnable step) {
+        var before = views();
+
+        step.run();
+        views().forEach((view, held) -> noteChange(view, before.getOrDefault(view, "ABSENT"), held, trigger));
+    }
+
+    private void noteChange(View view, String before, String held, String trigger) {
+        if (!before.equals(held)) {
+            history.add(new Event(passedMs, view.peer(), view.observer().id() + " holds " + before + " -> " + held + " on " + trigger));
+        }
+    }
+
+    private Map<View, String> views() {
+        var views = new HashMap<View, String>();
+
+        nodes.forEach((address, node) -> node.members()
+                                             .forEach((peer, member) -> views.put(new View(names.get(address), peer),
+                                                                                  member.state() + "@" + member.incarnation())));
+
+        return views;
     }
 
     private boolean isLinked(InetSocketAddress from, InetSocketAddress to) {

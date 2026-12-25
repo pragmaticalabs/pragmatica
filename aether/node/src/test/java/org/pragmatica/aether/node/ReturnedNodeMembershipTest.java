@@ -111,6 +111,7 @@ class ReturnedNodeMembershipTest {
         assertThat(List.of(stateOf(helper, LEADER), stateOf(helper, RETURNED))).as("precondition: the helper only suspects both")
                   .containsOnly("SUSPECT");
 
+        var healedAt = network.passedMs();
         network.healAll();
         SwimManualNetwork.reportReconnected(leader, RETURNED, RETURNED_PORT);
         SwimManualNetwork.reportReconnected(returned, LEADER, LEADER_PORT);
@@ -122,7 +123,11 @@ class ReturnedNodeMembershipTest {
         assertThat(List.of(stateOf(helper, LEADER), stateOf(helper, RETURNED), stateOf(leader, HELPER), stateOf(returned, HELPER)))
                   .as("control: the links carry again, both nodes and the helper hold each other alive").containsOnly("ALIVE");
         assertThat(stateOf(leader, RETURNED)).as("control: the leader's entry was not swept yet").isNotEqualTo("ABSENT");
-        assertThat(recordOf(RETURNED)).as("the node is connected and answers: its record must reopen").isNotEqualTo(DEAD);
+        assertThat(recordOf(RETURNED)).as("the node is connected and answers: its record must reopen; the leader holds it %s, it holds the leader %s; since the heal:\n%s",
+                                          stateOf(leader, RETURNED),
+                                          stateOf(returned, LEADER),
+                                          network.historyOf(RETURNED, healedAt))
+                  .isNotEqualTo(DEAD);
     }
 
     private static Stream<Arguments> tickPhases() {
