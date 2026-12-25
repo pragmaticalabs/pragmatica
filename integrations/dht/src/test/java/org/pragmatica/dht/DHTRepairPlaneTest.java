@@ -15,6 +15,7 @@
  */
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -46,7 +47,7 @@ class DHTRepairPlaneTest {
     private static final PageBudget SMALL_BUDGET = PageBudget.pageBudget(512 * 1024).unwrap();
 
     private static DHTMessage.KeyValue entry(byte[] key, byte[] value, long version) {
-        return new DHTMessage.KeyValue(key, value, version, 0L, 0L, 0L);
+        return new DHTMessage.KeyValue(key, value, writeVersionAt(version), 0L, 0L, 0L);
     }
 
     private static void store(RepairCluster.Member member, DHTMessage.KeyValue entry) {
@@ -139,8 +140,8 @@ class DHTRepairPlaneTest {
             var ring = ConsistentHashRing.<NodeId>consistentHashRing();
 
             ring.addNode(new NodeId("n"));
-            engine.putVersioned(bytes("live"), bytes("payload"), 5L).await();
-            engine.removeVersioned(bytes("gone"), 6L, 0L, 0L, 0L).await();
+            engine.putVersioned(bytes("live"), bytes("payload"), writeVersionAt(5L)).await();
+            engine.removeVersioned(bytes("gone"), writeVersionAt(6L), 0L, 0L, 0L).await();
 
             var stamps = engine.stamps().await().unwrap();
             var live = stamps.stream().filter(stamp -> Arrays.equals(stamp.key(), bytes("live"))).findFirst().orElseThrow();
@@ -148,7 +149,7 @@ class DHTRepairPlaneTest {
 
             assertThat(live.valueCrc()).isEqualTo(KeyStamp.crcOf(bytes("payload")));
             assertThat(live.valueLength()).isEqualTo(7);
-            assertThat(live.version()).isEqualTo(5L);
+            assertThat(live.version()).isEqualTo(writeVersionAt(5L));
             assertThat(gone.tombstone()).isTrue();
             assertThat(gone.valueLength()).isZero();
             assertThat(engine.stampsForPartition(ring, ring.partitionFor(bytes("live"))).await().unwrap())

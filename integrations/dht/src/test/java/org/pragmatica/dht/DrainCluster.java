@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.OwnerEpochGate;
@@ -88,7 +89,7 @@ final class DrainCluster {
 
     void put(byte[] key, String... holders) {
         for (var holder : holders) {
-            members.get(id(holder)).node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await();
+            members.get(id(holder)).node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await();
         }
     }
 

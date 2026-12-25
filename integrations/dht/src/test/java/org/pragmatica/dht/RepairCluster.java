@@ -16,6 +16,7 @@
 package org.pragmatica.dht;
 
 import io.netty.buffer.Unpooled;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -352,7 +353,7 @@ final class RepairCluster {
         }
 
         @Override
-        public Promise<Boolean> removeVersioned(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> removeVersioned(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.removeVersioned(key, version, epochIncarnation, epochTerm, epochCounter);
         }
 
@@ -372,12 +373,12 @@ final class RepairCluster {
         }
 
         @Override
-        public Promise<Boolean> putVersioned(byte[] key, byte[] value, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> putVersioned(byte[] key, byte[] value, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.putVersioned(key, value, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Boolean> putReplica(byte[] key, byte[] value, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> putReplica(byte[] key, byte[] value, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.putReplica(key, value, version, epochIncarnation, epochTerm, epochCounter);
         }
 
@@ -406,22 +407,22 @@ final class RepairCluster {
         }
 
         @Override
-        public Promise<Boolean> removeIfExactly(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> removeIfExactly(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.removeIfExactly(key, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Displaced> putVersionedDisplacing(byte[] key, byte[] value, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Displaced> putVersionedDisplacing(byte[] key, byte[] value, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.putVersionedDisplacing(key, value, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Displaced> removeVersionedDisplacing(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Displaced> removeVersionedDisplacing(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.removeVersionedDisplacing(key, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Boolean> restoreIfExactly(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter,
+        public Promise<Boolean> restoreIfExactly(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter,
                                                  Option<DHTMessage.KeyValue> prior) {
             return inner.restoreIfExactly(key, version, epochIncarnation, epochTerm, epochCounter, prior);
         }

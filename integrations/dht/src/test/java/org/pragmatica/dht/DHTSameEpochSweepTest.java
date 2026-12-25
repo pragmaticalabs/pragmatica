@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
@@ -165,9 +166,9 @@ class DHTSameEpochSweepTest {
         }
 
         // X's version is its write stamp, read from the held request: X may be superseded (legitimately) everywhere
-        var xVersion = ((DHTMessage.PutRequest) byRole.get(0)).version();
+        var xVersion = readingOf(((DHTMessage.PutRequest) byRole.get(0)).version());
 
-        var atOrAbove = ALL.stream().filter(id -> cluster.entryOf(id).map(e -> e.version() >= xVersion).orElse(false)).count();
+        var atOrAbove = ALL.stream().filter(id -> cluster.entryOf(id).map(e -> readingOf(e.version()) >= xVersion).orElse(false)).count();
 
         return new Outcome(true, atOrAbove >= 2
                                  ? null
