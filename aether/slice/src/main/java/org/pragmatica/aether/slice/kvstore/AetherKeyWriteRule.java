@@ -171,7 +171,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
                                                       StorageStatusValue.class);
             case ClusterConfigKey _ -> fenced(key, ClusterConfigValue.class);
             case StreamConfigKey _ -> fenced(key, StreamConfigValue.class);
-            case ApiKeyKey _ -> lastWriterWins(key, "latest state of an API key; no store-side fence", ApiKeyValue.class);
+            case ApiKeyKey _ -> fenced(key, ApiKeyValue.class);
             case ApiKeyAuditKey _ -> lastWriterWins(key,
                                                     "each audit entry is written under its own id",
                                                     ApiKeyAuditValue.class);

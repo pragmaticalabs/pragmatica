@@ -195,6 +195,94 @@ class DrainWaitCallSitesTest {
         assertThat(http.lifecycleGets()).isZero();
     }
 
+    /// A 200 `success:false` rejection as already draining. With `--wait` it is the same wait as an accepted drain, so a
+    /// departure that never commits ends in the timeout code, never 0.
+    @Test
+    void drainCommandWait_rejectedAsAlreadyDraining_withoutDeparture_timesOut() {
+        var http = scripted(rejectedAsDraining(), lifecycle(NODE, "DRAINING"));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--wait", "--yes", "--timeout", "1");
+
+        assertThat(exit).isEqualTo(ExitCode.TIMEOUT);
+        assertThat(http.lifecycleGets()).isPositive();
+    }
+
+    @Test
+    void drainCommandWait_rejectedAsAlreadyDraining_exitsZeroOnceTheDepartureCommits() {
+        var http = scripted(rejectedAsDraining(), lifecycle(NODE, "DRAINING"), notFound(NODE));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--wait", "--yes", "--timeout", "30");
+
+        assertThat(exit).isEqualTo(ExitCode.SUCCESS);
+        assertThat(http.lifecycleGets()).isEqualTo(2);
+    }
+
+    @Test
+    void drainCommandWithoutWait_rejectedAsAlreadyDraining_exitsZeroWithoutPolling() {
+        var http = scripted(rejectedAsDraining(), lifecycle(NODE, "DRAINING"));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--yes");
+
+        assertThat(exit).isEqualTo(ExitCode.SUCCESS);
+        assertThat(http.lifecycleGets()).isZero();
+    }
+
+    /// The refusal the routes send today for a node that is not READY: a 409 (`NodeLifecycleRoutes.requireReadyState`).
+    @Test
+    void drainCommandWait_refused409OfADrainingNode_withoutDeparture_timesOut() {
+        var http = scripted(refusedNotReady("DRAINING"), lifecycle(NODE, "DRAINING"));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--wait", "--yes", "--timeout", "1");
+
+        assertThat(exit).isEqualTo(ExitCode.TIMEOUT);
+    }
+
+    @Test
+    void drainCommandWait_refused409OfASettledNode_exitsZeroOnceTheDepartureCommits() {
+        var http = scripted(refusedNotReady("SETTLED"), lifecycle(NODE, "SETTLED"), notFound(NODE));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--wait", "--yes", "--timeout", "30");
+
+        assertThat(exit).isEqualTo(ExitCode.SUCCESS);
+        assertThat(http.lifecycleGets()).as("one state read, then one poll").isEqualTo(2);
+    }
+
+    @Test
+    void drainCommandWait_refused409OfANodeThatIsNotDraining_isAnError() {
+        var http = scripted(refusedNotReady("SYNCING"), lifecycle(NODE, "SYNCING"), notFound(NODE));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--wait", "--yes", "--timeout", "30");
+
+        assertThat(exit).isEqualTo(ExitCode.ERROR);
+        assertThat(http.lifecycleGets()).isEqualTo(1);
+    }
+
+    @Test
+    void drainCommandWithoutWait_refused409OfADrainingNode_isAnError() {
+        var http = scripted(refusedNotReady("DRAINING"), lifecycle(NODE, "DRAINING"));
+        var exit = new CommandLine(new ClusterDrainCommand()).execute(NODE, "--yes");
+
+        assertThat(exit).isEqualTo(ExitCode.ERROR);
+        assertThat(http.lifecycleGets()).isZero();
+    }
+
+    private static ScriptedDrainHttp scripted(ScriptedDrainHttp.Step drainResponse,
+                                              ScriptedDrainHttp.Step... lifecycleScript) {
+        var http = new ScriptedDrainHttp(drainResponse, lifecycleScript);
+
+        ClusterHttpClient.HTTP_OPS_REF.set(http);
+        ClusterHttpClient.setEndpointOverride("http://10.255.255.1:8080");
+
+        return http;
+    }
+
+    private static ScriptedDrainHttp.Step rejectedAsDraining() {
+        return new ScriptedDrainHttp.Step.Reply(200,
+                                                "{\"success\":false,\"nodeId\":\"" + NODE
+                                               + "\",\"state\":\"DRAINING\",\"message\":\"Already draining\"}");
+    }
+
+    private static ScriptedDrainHttp.Step refusedNotReady(String state) {
+        return new ScriptedDrainHttp.Step.Reply(409,
+                                                "{\"status\":409,\"detail\":\"Cannot drain node " + NODE
+                                               + " from " + state
+                                               + " (must be READY)\"}");
+    }
+
     private static String failureText(Result<?> result) {
         return result.fold(cause -> cause.message(), _ -> "");
     }

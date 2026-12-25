@@ -19,12 +19,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Code whose tests hold the clock must read time, arm timers and start threads only through
 /// `org.pragmatica.lang.utils.Time` and what is built on it. One direct read is worse than none: half of the code then
 /// sees 30 s pass and the other half does not. This refuses such reads in every entry of [#CONVERTED]; a module, or one
-/// package of it, joins the list in the change that converts it.
+/// package or file of it, joins the list in the change that converts it.
 class ConvertedModuleClockTest {
-    /// Relative to the repository root: a module directory (its `src/main/java` is read), or a source directory under
-    /// some `src/main/java`, for a module that is only partly converted.
+    /// Relative to the repository root: a module directory (its `src/main/java` is read), or a source directory or
+    /// single source file under some `src/main/java`, for a module or package that is only partly converted.
     private static final List<String> CONVERTED =
-        List.of("integrations/swim", "integrations/consensus/src/main/java/org/pragmatica/consensus/leader");
+        List.of("integrations/swim",
+                "integrations/consensus/src/main/java/org/pragmatica/consensus/leader",
+                "integrations/dht/src/main/java/org/pragmatica/dht/holder",
+                "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/CronExpression.java",
+                "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskClaims.java",
+                "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskManager.java",
+                "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskRegistry.java");
 
     private static final Pattern DIRECT = Pattern.compile(String.join("|",
                                                                       "System\\s*(\\.|::)\\s*(nanoTime|currentTimeMillis)",
@@ -108,6 +114,24 @@ class ConvertedModuleClockTest {
                                                                     .contains("no such source directory");
     }
 
+    @Test
+    void violations_sourceFileEntry_readsThatFileOnly(@TempDir Path module) throws IOException {
+        write(module, "class Direct {\n    long a = System.nanoTime();\n}\n");
+        Files.writeString(module.resolve("src/main/java/Fine.java"), "class Fine {}\n");
+
+        assertThat(violations(module.resolve("src/main/java/Sample.java"))).singleElement()
+                                                                           .asString()
+                                                                           .endsWith("Sample.java:2: System.nanoTime");
+        assertThat(violations(module.resolve("src/main/java/Fine.java"))).isEmpty();
+    }
+
+    @Test
+    void violations_missingSourceFileEntry_isReported(@TempDir Path module) {
+        assertThat(violations(module.resolve("src/main/java/Gone.java"))).singleElement()
+                                                                         .asString()
+                                                                         .contains("no such source file");
+    }
+
     private static void write(Path module, String source) throws IOException {
         var dir = Files.createDirectories(module.resolve("src/main/java"));
 
@@ -119,6 +143,10 @@ class ConvertedModuleClockTest {
                                      .replace('\\', '/')
                                      .contains("src/main/java");
         var sources = isSourceDirectory ? entry : entry.resolve("src/main/java");
+
+        if (entry.toString().endsWith(".java")) {
+            return Files.isRegularFile(entry) ? violationsIn(entry) : List.of(entry + ": no such source file");
+        }
 
         if (!Files.isDirectory(sources)) {
             return List.of(entry + (isSourceDirectory ? ": no such source directory" : ": no src/main/java"));

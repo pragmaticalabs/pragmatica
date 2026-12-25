@@ -10,14 +10,19 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.Pause;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -98,6 +103,228 @@ class DrainProcedureTest {
                 procedure.initiate(reason);
                 assertThat(procedure.isCoreAbsenceDrain()).as("reason %s", reason).isFalse();
             }
+        }
+
+        /// #3374: a core absence that ends a drain already running for another reason makes it a self-fence too. The tracker holds work,
+        /// so the drain is still running when it arrives.
+        @Test
+        void coreAbsenceDuringADrainOfAnotherReason_isCoreAbsence() {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+            var procedure = DrainProcedure.drainProcedure(tracker, () -> {}, () -> {}, timeSpan(5).seconds());
+
+            tracker.enter();
+            procedure.initiate(DrainReason.COMMANDED);
+            assertThat(procedure.isCoreAbsenceDrain()).as("control: commanded only").isFalse();
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+
+            assertThat(procedure.isCoreAbsenceDrain()).isTrue();
+        }
+    }
+
+    /// #3374: a worker cut off from the core must stop soon even when a request never ends, because the core may already be
+    /// re-placing its slices. The factory gets the 30 s default, so the reason alone decides which grace runs.
+    @Nested
+    class GraceByReason {
+        private static final TimeSpan DEFAULT_GRACE = timeSpan(30).seconds();
+
+        @Test
+        @Timeout(20)
+        void coreAbsence_withWorkThatNeverEnds_exitsAtTheShortGrace_notBefore() {
+            var exits = new AtomicInteger(0);
+            var procedure = procedureWithWorkInFlight(exits, DEFAULT_GRACE);
+            var start = System.nanoTime();
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exits within the short grace").isEqualTo(1));
+
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).as("the grace is given in full").isGreaterThanOrEqualTo(5_000L);
+        }
+
+        @Test
+        @Timeout(20)
+        void everyOtherReason_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() {
+            var exits = new AtomicInteger(0);
+            var others = Arrays.stream(DrainReason.values())
+                               .filter(reason -> reason != DrainReason.CORE_ABSENCE)
+                               .toList();
+
+            others.forEach(reason -> startedWithWorkInFlight(reason, exits, DEFAULT_GRACE));
+            Pause.pause(Duration.ofSeconds(8));
+
+            assertThat(others).isNotEmpty();
+            assertThat(exits.get()).as("exits of %s", others).isZero();
+        }
+
+        /// The drain is single-shot, so a drain that started first for another reason would otherwise keep its own 30 s.
+        @Test
+        @Timeout(20)
+        void coreAbsenceDuringARunningDrainOfAnyReason_endsItWithinTheShortGrace() {
+            var exits = new AtomicInteger(0);
+            var running = Arrays.stream(DrainReason.values())
+                                .filter(reason -> reason != DrainReason.CORE_ABSENCE)
+                                .map(reason -> startedWithWorkInFlight(reason, exits, DEFAULT_GRACE))
+                                .toList();
+
+            assertThat(running).isNotEmpty();
+            running.forEach(procedure -> procedure.initiate(DrainReason.CORE_ABSENCE));
+            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(running.size()));
+        }
+
+        /// The reference drain gets its core absence first, so if the shorter drain were lengthened, the reference would exit first.
+        @Test
+        @Timeout(30)
+        void coreAbsenceDuringADrainWithTwoSecondsLeft_doesNotLengthenIt_andExitsOnce() {
+            var exits = new AtomicInteger(0);
+            var referenceExits = new AtomicInteger(0);
+
+            startedWithWorkInFlight(DrainReason.CORE_ABSENCE, referenceExits, DEFAULT_GRACE);
+            var procedure = startedWithWorkInFlight(DrainReason.COMMANDED, exits, timeSpan(2).seconds());
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            assertThat(referenceExits.get()).as("exits at its own earlier end, before the short grace of the reference").isZero();
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            Pause.pause(Duration.ofSeconds(6));
+
+            assertThat(exits.get()).as("a grace that ends after the exit changes nothing").isEqualTo(1);
+        }
+
+        /// The end of the drain is read through the window of a push that starts after both events.
+        @Test
+        @Timeout(20)
+        void secondCoreAbsence_changesNothing_andALaterPushSeesTheShortenedEnd() {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+            var seen = new AtomicReference<DrainWindow>();
+            var procedure = DrainProcedure.drainProcedure(tracker,
+                                                          () -> {},
+                                                          reason -> {},
+                                                          window -> neverSettled(seen, window),
+                                                          () -> {},
+                                                          DEFAULT_GRACE);
+
+            tracker.enter();
+            procedure.initiate(DrainReason.COMMANDED);
+            var before = System.nanoTime();
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            var after = System.nanoTime();
+
+            Pause.pause(Duration.ofMillis(1_500));
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            tracker.exit();
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+
+            var slack = timeSpan(5).seconds().nanos() - DrainProcedure.HALT_SLACK.nanos();
+
+            assertThat(seen.get().legsDeadlineNanos()).isBetween(before + slack, after + slack);
+            assertThat(seen.get().endSetByCoreAbsence()).isTrue();
+        }
+
+        /// The drain ends at its own grace, so a push that starts after the core absence must not plan up to the later core-absence end.
+        @Test
+        @Timeout(10)
+        void coreAbsenceNearTheEndOfADrain_aLaterPushKeepsTheDrainsOwnEnd() {
+            var grace = timeSpan(2).seconds();
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+            var seen = new AtomicReference<DrainWindow>();
+            var procedure = procedureWithPendingPush(tracker, seen, new AtomicInteger(), grace);
+
+            tracker.enter();
+            procedure.initiate(DrainReason.COMMANDED);
+            var after = System.nanoTime();
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            tracker.exit();
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+
+            assertThat(seen.get().legsDeadlineNanos()).isLessThanOrEqualTo(after + grace.nanos() - DrainProcedure.HALT_SLACK.nanos());
+            assertThat(seen.get().endSetByCoreAbsence()).as("the drain's own grace set the end").isFalse();
+        }
+
+        /// The push keeps the longer window it was given, so the exit comes first and no outcome is ever reported: the log says so.
+        @Test
+        @Timeout(20)
+        void coreAbsenceDuringARunningPush_exitsAtTheShortGrace_warns_andReportsNoOutcome() {
+            var exits = new AtomicInteger(0);
+            var seen = new AtomicReference<DrainWindow>();
+            var procedure = procedureWithPendingPush(InFlightRequestTracker.inFlightRequestTracker(), seen, exits, DEFAULT_GRACE);
+
+            procedure.initiate(DrainReason.COMMANDED);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+
+            assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isEqualTo(1L);
+            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            assertThat(procedure.departureOutcome()).as("never reported, so never as completed").isEqualTo(Option.none());
+        }
+
+        /// The drain's own grace ends before the core-absence grace, so the exit does not move and core absence cuts nothing.
+        @Test
+        @Timeout(10)
+        void coreAbsenceNearTheEndOfADrain_duringARunningPush_doesNotWarnOfACutPush() {
+            var seen = new AtomicReference<DrainWindow>();
+            var procedure = procedureWithPendingPush(InFlightRequestTracker.inFlightRequestTracker(),
+                                                     seen,
+                                                     new AtomicInteger(),
+                                                     timeSpan(2).seconds());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+
+            assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isZero();
+        }
+
+        @Test
+        void coreAbsenceBeforeThePushStarts_doesNotWarnOfACutPush() {
+            var procedure = procedureWithWorkInFlight(new AtomicInteger(0), DEFAULT_GRACE);
+
+            procedure.initiate(DrainReason.COMMANDED);
+
+            assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isZero();
+        }
+
+        private static long pushCutWarnings(Runnable action) {
+            try (var capture = LogCapture.capture(DrainProcedure.class, Level.WARN, false)) {
+                action.run();
+
+                return capture.messages(Level.WARN)
+                              .stream()
+                              .filter(message -> message.contains("departure is still running"))
+                              .count();
+            }
+        }
+
+        private static DrainProcedure procedureWithPendingPush(InFlightRequestTracker tracker,
+                                                               AtomicReference<DrainWindow> seen,
+                                                               AtomicInteger exits,
+                                                               TimeSpan grace) {
+            return DrainProcedure.drainProcedure(tracker,
+                                                 () -> {},
+                                                 reason -> {},
+                                                 window -> neverSettled(seen, window),
+                                                 exits::incrementAndGet,
+                                                 grace);
+        }
+
+        private static Promise<DepartureOutcome> neverSettled(AtomicReference<DrainWindow> seen, DrainWindow window) {
+            seen.set(window);
+
+            return Promise.promise();
+        }
+
+        private static DrainProcedure startedWithWorkInFlight(DrainReason reason, AtomicInteger exits, TimeSpan grace) {
+            var procedure = procedureWithWorkInFlight(exits, grace);
+
+            procedure.initiate(reason);
+
+            return procedure;
+        }
+
+        private static DrainProcedure procedureWithWorkInFlight(AtomicInteger exits, TimeSpan grace) {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+
+            tracker.enter();
+
+            return DrainProcedure.drainProcedure(tracker, () -> {}, exits::incrementAndGet, grace);
         }
     }
 
