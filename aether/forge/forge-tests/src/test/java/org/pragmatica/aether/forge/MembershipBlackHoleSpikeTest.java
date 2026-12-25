@@ -58,9 +58,9 @@ import static org.awaitility.Awaitility.await;
 class MembershipBlackHoleSpikeTest {
     private static final Logger log = LoggerFactory.getLogger(MembershipBlackHoleSpikeTest.class);
     private static final int SIZE = 5;
-    private static final int BASE_PORT = 5360;
-    private static final int BASE_MGMT_PORT = 5460;
-    private static final int BASE_APP_HTTP_PORT = 5560;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL = Duration.ofMillis(500);
     private static final Duration SETTLE = Duration.ofSeconds(20);  // clear 15s auto-heal cooldown
@@ -77,7 +77,7 @@ class MembershipBlackHoleSpikeTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(SIZE, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "bh");
+        cluster = emberCluster(SIZE, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "bh");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

@@ -54,21 +54,6 @@ class MultiPartitionStreamTest extends AbstractMultiPartitionStream {
     private static final int READ_PATH_PARTITION = 0;
 
     @Override
-    int basePort() {
-        return 16000;
-    }
-
-    @Override
-    int baseMgmtPort() {
-        return 16100;
-    }
-
-    @Override
-    int baseAppHttpPort() {
-        return 16200;
-    }
-
-    @Override
     String nodePrefix() {
         return "mps";
     }

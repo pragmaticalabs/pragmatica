@@ -65,6 +65,7 @@ class StopSequencePinTest {
                                                                ".withResult(_ -> closeKvStore())",
                                                                "reactors::markStopping,",
                                                                "periodicTasks::cancel,",
+                                                               "bootstrapStop,",
                                                                "backupCoordinatorStop,",
                                                                "() -> startBackupFlush(backupFlushed)",
                                                                "deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),",
@@ -181,6 +182,12 @@ class StopSequencePinTest {
         assertThat(teardownStatements(source)).as("the components' statements were derived (positive control)").hasSizeGreaterThan(20);
         assertThat(outOfOrder(source)).as("route(passive) -> drained -> quiesce -> FSM2 close -> teardown -> flushes -> NodeStopSequence: missing or out of order").isEmpty();
         assertThat(misplaced(source)).as("no teardown statement in stop() itself: all of them run after the quiesce, in stopNodeComponents").isEmpty();
+    }
+
+    /// #4585: the prologue's `bootstrapStop` is the bootstrap module's own stop, which cancels its pending retry.
+    @Test
+    void theBootstrapStopOfThePrologue_isTheModulesStop() {
+        assertThat(read(NODE_SOURCE)).containsOnlyOnce("bootstrapModule::stop,");
     }
 
     /// A6: the FSM2 interpreters close in `stop()`, between the quiesce and the components. `Fsm2SystemTest.Stop` pins what `DeploymentWiring.stop()` closes; this
