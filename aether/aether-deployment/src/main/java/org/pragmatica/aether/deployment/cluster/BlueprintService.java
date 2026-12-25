@@ -65,6 +65,7 @@ import org.pragmatica.aether.slice.ReplicationContext;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.CommittedReads;
 import org.pragmatica.aether.slice.kvstore.OpenApply;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.deployment.validation.StreamValidationFailure;
 import org.pragmatica.aether.deployment.validation.StreamValidationFailures;
 import org.pragmatica.aether.slice.repository.Location;
@@ -81,7 +82,6 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -663,49 +663,47 @@ class BlueprintServiceInstance implements BlueprintService {
     private Option<Put<AetherKey, AetherValue>> applyRecord(ExpandedBlueprint expanded,
                                                             boolean registerOnly,
                                                             String attemptId,
-                                                            Fn1<Option<AetherValue>, AetherKey> read) {
+                                                            CommittedReads reads) {
         return recordsApply && !registerOnly
-               ? Option.some(applyRecordPut(expanded, attemptId, read))
+               ? Option.some(applyRecordPut(expanded, attemptId, reads))
                : Option.none();
     }
 
     private static Put<AetherKey, AetherValue> applyRecordPut(ExpandedBlueprint expanded,
                                                               String attemptId,
-                                                              Fn1<Option<AetherValue>, AetherKey> read) {
+                                                              CommittedReads reads) {
         return new Put<>(AetherKey.DeploymentApplyKey.deploymentApplyKey(expanded.id()),
                          AetherValue.DeploymentApplyValue.deploymentApplyValue(expanded.id(),
                                                                                attemptId,
-                                                                               previousBlueprint(expanded, read),
+                                                                               predecessor(expanded, reads),
                                                                                System.currentTimeMillis()));
     }
 
-    /// R-4.1.2: what a rollback restores: the same-id overwritten value; otherwise the blueprint of the committed target's prior version;
-    /// otherwise none (delete).
-    private static Option<AppBlueprintValue> previousBlueprint(ExpandedBlueprint expanded,
-                                                               Fn1<Option<AetherValue>, AetherKey> read) {
-        return committedBlueprint(expanded.id(), read).orElse(() -> priorActiveBlueprint(expanded, read));
+    /// R-4.1.2: what a rollback restores: the version that runs, as the targets of the declared slices name it. When they name none, the
+    /// committed value of the same id if it is only registered, otherwise none (the rollback deletes the blueprint).
+    ///
+    /// Every target and blueprint is read through `reads`, so the commit is refused when one of them changed since (#4534).
+    private static Option<AppBlueprintValue> predecessor(ExpandedBlueprint expanded, CommittedReads reads) {
+        return newestOwner(expanded, reads).orElse(() -> committedBlueprint(expanded.id(), reads).filter(AppBlueprintValue::registerOnly));
     }
 
-    private static Option<AppBlueprintValue> committedBlueprint(BlueprintId id,
-                                                                Fn1<Option<AetherValue>, AetherKey> read) {
-        return read.apply(AetherKey.AppBlueprintKey.appBlueprintKey(id))
-                   .filter(AppBlueprintValue.class::isInstance)
-                   .map(AppBlueprintValue.class::cast);
+    /// The targets may name several versions, when a later one declared fewer slices: the one published last. They name no other application,
+    /// the publish was refused otherwise ([BlueprintPublish], over the same reads).
+    private static Option<AppBlueprintValue> newestOwner(ExpandedBlueprint expanded, CommittedReads reads) {
+        return Option.from(expanded.loadOrder()
+                                   .stream()
+                                   .map(slice -> slice.artifact()
+                                                      .base())
+                                   .flatMap(base -> reads.target(base)
+                                                         .stream())
+                                   .map(AetherValue.SliceTargetValue::owningBlueprint)
+                                   .flatMap(owner -> committedBlueprint(owner, reads).stream())
+                                   .filter(owner -> !owner.registerOnly())
+                                   .max(SliceOwnership.PUBLISH_ORDER));
     }
 
-    private static Option<AppBlueprintValue> priorActiveBlueprint(ExpandedBlueprint expanded,
-                                                                  Fn1<Option<AetherValue>, AetherKey> read) {
-        return Option.from(expanded.loadOrder().stream().findFirst())
-                     .map(slice -> slice.artifact()
-                                        .base())
-                     .flatMap(base -> read.apply(AetherKey.SliceTargetKey.sliceTargetKey(base)))
-                     .filter(AetherValue.SliceTargetValue.class::isInstance)
-                     .map(AetherValue.SliceTargetValue.class::cast)
-                     .map(AetherValue.SliceTargetValue::currentVersion)
-                     .flatMap(prior -> committedBlueprint(BlueprintId.blueprintId(expanded.id()
-                                                                                          .base()
-                                                                                          .withVersion(prior)),
-                                                          read));
+    private static Option<AppBlueprintValue> committedBlueprint(BlueprintId id, CommittedReads reads) {
+        return reads.get(AppBlueprintKey.appBlueprintKey(id), AppBlueprintValue.class);
     }
 
     /// Deploy-time single-migrator gate. Every datasource this artifact declares migrations for must
@@ -826,7 +824,7 @@ class BlueprintServiceInstance implements BlueprintService {
             commands.add(new Put<>(outcomeKey, startedOutcome(committed, attemptId)));
         }
         // Q8 (FSM2 only): the open apply, and what a rollback restores, ride the same batch.
-        applyRecord(expanded, registerOnly, attemptId, reads::get).onPresent(commands::add);
+        applyRecord(expanded, registerOnly, attemptId, reads).onPresent(commands::add);
         // Slice META-INF/resources.toml is intentionally NOT published to KV — it is local to
         // each node and applied via the per-slice intrinsic config layer at slice load
         // (see SliceStore.loadSlice). The resourcesConfig parameter is kept here because the

@@ -159,7 +159,13 @@ class BlueprintApplyRecordTest {
     }
 
     /// The committed attempt succeeds: a publish over an open deployment is refused.
+    /// The deployment completes as the engine leaves it: the target of the slice names the version, and the outcome is terminal.
     private void endTheDeployment() {
+        put(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()), SliceTargetValue.sliceTargetValue(SLICE.version(), 2, ID));
+        endTheAttempt();
+    }
+
+    private void endTheAttempt() {
         put(OUTCOME, DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), committedAttempt()));
     }
 
@@ -300,7 +306,7 @@ class BlueprintApplyRecordTest {
     }
 
     // -- R-4.1.2: previous ---------------------------------------------------------------------------------------------------
-    /// The same-id overwritten value is what a rollback restores.
+    /// The target names the same version, so its overwritten value is what a rollback restores.
     @Test
     void aRepublishOfTheSameId_capturesTheOverwrittenBlueprint() {
         var node = new Node();
@@ -315,7 +321,19 @@ class BlueprintApplyRecordTest {
         assertThat(apply().map(DeploymentApplyValue::previous)).as("NT-86: a same-id previous is wrong").isEqualTo(Option.some(Option.some(first)));
     }
 
-    /// Otherwise the blueprint of the committed target's prior version.
+    /// Red when: a version that was deployed once, and that no target names any more, is recorded as the one that runs.
+    @Test
+    void aRepublishOfTheSameId_thatNoTargetNames_restoresNothing() {
+        var service = BlueprintService.blueprintService(new Node(), store, repository, true);
+
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
+        endTheAttempt();
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
+
+        assertThat(apply().map(DeploymentApplyValue::previous)).isEqualTo(Option.some(Option.none()));
+    }
+
+    /// The blueprint the committed target names as its owner.
     @Test
     void aNewVersion_capturesTheBlueprintOfTheCommittedTargetsPriorVersion() {
         var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()), 1L);
