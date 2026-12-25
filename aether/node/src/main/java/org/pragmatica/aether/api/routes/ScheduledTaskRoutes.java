@@ -350,15 +350,16 @@ public final class ScheduledTaskRoutes implements RouteSource {
 
     private Promise<ScheduledTaskInjectResponse> injectUnderClaim(ScheduledTask task, ScheduledTaskInjectRequest req) {
         var stateKey = injectStateKeyFor(task);
-        var priorState = stateRegistry.stateFor(stateKey);
-        var previousExecutionMs = priorState.map(ScheduledTaskStateValue::lastExecutionAt).or(0L);
+        var previousExecutionMs = stateRegistry.stateFor(stateKey)
+                                               .map(ScheduledTaskStateValue::lastExecutionAt)
+                                               .or(0L);
         var firedAt = System.currentTimeMillis();
 
         return invoker.invokeAwaitingCompletion(task.artifact(),
                                                 task.methodName(),
                                                 Unit.unit())
-                      .onFailure(cause -> writeFailureBestEffort(stateKey, priorState, cause, firedAt))
-                      .flatMap(_ -> writeSuccessAndRespond(stateKey, priorState, req, previousExecutionMs, firedAt));
+                      .onFailure(cause -> writeFailureBestEffort(stateKey, cause, firedAt))
+                      .flatMap(_ -> writeSuccessAndRespond(stateKey, req, previousExecutionMs, firedAt));
     }
 
     /// Mirrors `ScheduledTaskManager.TaskOps#stateKeyFor` so `/inject` writes land on the same
@@ -377,12 +378,13 @@ public final class ScheduledTaskRoutes implements RouteSource {
                : ScheduledTaskStateKey.scheduledTaskStateKey(task.configSection(), task.artifact(), task.methodName());
     }
 
+    /// The row is built on the one committed when the run ends, not when it started: a late answer of an earlier fire can
+    /// be committed during the invocation, and the whole-row write must keep it.
     private Promise<ScheduledTaskInjectResponse> writeSuccessAndRespond(ScheduledTaskStateKey stateKey,
-                                                                        Option<ScheduledTaskStateValue> priorState,
                                                                         ScheduledTaskInjectRequest req,
                                                                         long previousExecutionMs,
                                                                         long firedAt) {
-        var value = ScheduledTaskStateValue.successState(priorState, 0, firedAt);
+        var value = ScheduledTaskStateValue.successState(stateRegistry.stateFor(stateKey), 0, firedAt);
         KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
 
         return nodeSupplier.get()
@@ -413,10 +415,8 @@ public final class ScheduledTaskRoutes implements RouteSource {
 
     /// A fire that ended without a success. A timeout of a REMOTE fire says nothing about the callee, so its outcome is
     /// recorded as UNKNOWN and counted neither as an execution nor as a failure (#1723); anything else is a failure.
-    private void writeFailureBestEffort(ScheduledTaskStateKey stateKey,
-                                        Option<ScheduledTaskStateValue> priorState,
-                                        Cause cause,
-                                        long firedAt) {
+    private void writeFailureBestEffort(ScheduledTaskStateKey stateKey, Cause cause, long firedAt) {
+        var priorState = stateRegistry.stateFor(stateKey);
         var value = cause instanceof SliceInvokerError.CompletionUnknown
                     ? ScheduledTaskStateValue.unknownOutcomeState(priorState, 0, firedAt)
                     : ScheduledTaskStateValue.failureState(priorState, 0, firedAt, cause.clientMessage());

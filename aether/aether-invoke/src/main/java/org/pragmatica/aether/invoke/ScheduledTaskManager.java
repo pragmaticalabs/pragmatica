@@ -514,13 +514,28 @@ public interface ScheduledTaskManager {
             stateWriter.accept(new KVCommand.Put<>(key, value));
         }
 
-        /// A late answer was committed. The submitted row follows it unless this manager has submitted another one since.
-        void committedLate(ScheduledTaskStateKey key, ScheduledClaimStore.LateResolved late) {
-            submitted.merge(key,
-                            late.resolved(),
-                            (own, resolved) -> own.equals(late.expected()) || own.equals(late.base())
-                                               ? resolved
-                                               : own);
+        /// A late answer was committed. A remembered row that lacks it is patched, so the next write built on that row keeps
+        /// it: the committed row replaces the one the answer was applied to, and one submitted since gets the answer applied.
+        void committedLate(ScheduledTaskStateKey key,
+                           ScheduledClaimStore.LateResolved late,
+                           UnaryOperator<ScheduledTaskStateValue> resolution) {
+            submitted.merge(key, late.resolved(), (own, _) -> withLateAnswer(own, late, resolution));
+        }
+
+        private static ScheduledTaskStateValue withLateAnswer(ScheduledTaskStateValue own,
+                                                              ScheduledClaimStore.LateResolved late,
+                                                              UnaryOperator<ScheduledTaskStateValue> resolution) {
+            return own.equals(late.expected()) || own.equals(late.base())
+                   ? late.resolved()
+                   : withMissingAnswer(own, late, resolution);
+        }
+
+        private static ScheduledTaskStateValue withMissingAnswer(ScheduledTaskStateValue own,
+                                                                 ScheduledClaimStore.LateResolved late,
+                                                                 UnaryOperator<ScheduledTaskStateValue> resolution) {
+            return own.lateResolutions() < late.resolved().lateResolutions()
+                   ? resolution.apply(own)
+                   : own;
         }
     }
 
@@ -1088,10 +1103,9 @@ public interface ScheduledTaskManager {
         /// the applier refuses one made after a newer acquisition is committed, so a superseded fire cannot overwrite the
         /// row of the fire that replaced it (#1155). The late resolution of an UNKNOWN outcome ([#resolveLate]) is not bound,
         /// on purpose: it normally arrives after the claim has moved on. It is a compare-and-set on the committed row instead
-        /// ([ScheduledClaimStore#resolveLate]). Accepted limit: any ordinary write built on the row from before the late
-        /// answer and still in flight (a skipped tick, the next fire, an injected fire, also from the same leader) may drop
-        /// the answered fire's counters and, while it is the newest fire, its outcome, until the next completed run. It
-        /// affects status and events only; no start depends on it.
+        /// ([ScheduledClaimStore#resolveLate]). Accepted limit: if another write of the same task is in flight at that
+        /// moment, it can put the outcome back to UNKNOWN and drop the late answer's counters; the warning then stays open
+        /// until the next run of the task completes. The task's schedule is not affected.
         private static void writeSuccessState(Context ctx,
                                               ScheduledTask task,
                                               Option<String> holder,
@@ -1158,7 +1172,7 @@ public interface ScheduledTaskManager {
             // FER: a late answer that cannot be recorded is dropped with a warning. It is not retried past the store's own
             // rounds: the old fire's counters stay incomplete and, if it is still the newest fire, its outcome stays UNKNOWN.
             ctx.claimStore.resolveLate(key, written, resolution)
-                          .onSuccess(applied -> applied.onPresent(row -> lateRecorded(ctx, task, key, row)))
+                          .onSuccess(applied -> applied.onPresent(row -> lateRecorded(ctx, task, key, row, resolution)))
                           .onFailure(cause -> log.warn("Scheduled task {}.{} late answer may not be recorded, counters may be incomplete: {}",
                                                        task.configSection(),
                                                        task.methodName().name(),
@@ -1168,8 +1182,9 @@ public interface ScheduledTaskManager {
         private static void lateRecorded(Context ctx,
                                          ScheduledTask task,
                                          ScheduledTaskStateKey key,
-                                         ScheduledClaimStore.LateResolved applied) {
-            ctx.committedLate(key, applied);
+                                         ScheduledClaimStore.LateResolved applied,
+                                         UnaryOperator<ScheduledTaskStateValue> resolution) {
+            ctx.committedLate(key, applied, resolution);
             if (applied.base().outcomeUnknown() && !applied.resolved().outcomeUnknown()) {
                 log.info("Scheduled task {}.{} outcome known again: the unknown fire was answered late",
                          task.configSection(),

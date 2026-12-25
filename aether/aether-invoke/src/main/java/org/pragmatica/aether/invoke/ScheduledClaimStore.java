@@ -82,9 +82,9 @@ public interface ScheduledClaimStore {
     /// None when there is no row (the task was removed). Fails with [LateAnswerError] after [#LATE_ROUNDS] refusals, and
     /// with the submission's own cause, not retried, when its outcome is unknown: applying it again could count it twice.
     ///
-    /// Accepted limit: ordinary state writes are whole rows, so any one built on the row from before this answer and still
-    /// in flight (a skipped tick, the next fire, an injected fire, also from the same leader) may drop the answered fire's
-    /// counters and, while it is the newest fire, its outcome, until the next completed run. Status and events only.
+    /// Accepted limit: if another write of the same task is in flight at that moment, it can put the outcome back to UNKNOWN
+    /// and drop the late answer's counters; the warning then stays open until the next run of the task completes. The task's
+    /// schedule is not affected.
     default Promise<Option<LateResolved>> resolveLate(ScheduledTaskStateKey key,
                                                       ScheduledTaskStateValue fired,
                                                       UnaryOperator<ScheduledTaskStateValue> resolution) {
