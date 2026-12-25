@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 
 import org.pragmatica.dht.ConsistentHashRing;
 import org.pragmatica.dht.DHTError;
@@ -33,6 +35,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 
@@ -75,6 +78,10 @@ public final class MemoryStorageEngine implements StorageEngine {
     private final ConcurrentHashMap<ByteArrayKey, VersionedEntry> data = new ConcurrentHashMap<>();
     private final OwnerEpochGate epochGate;
     private final DhtPrefixAccounting accounting;
+    // Every write runs under the shared side, so the close, on the exclusive side, waits for the writes in progress (#3256).
+    private final ReentrantReadWriteLock writeGate = new ReentrantReadWriteLock();
+    // Guarded by `writeGate`.
+    private boolean closedToWrites;
 
     private MemoryStorageEngine(OwnerEpochGate epochGate, DhtPrefixAccounting accounting) {
         this.epochGate = epochGate;
@@ -119,13 +126,16 @@ public final class MemoryStorageEngine implements StorageEngine {
         var incoming = versionedEntry(value.clone(), 0L, 0L, 0L, 0L, false);
         var refused = new AtomicLong();
 
-        data.compute(bkey,
-                     (_, existing) -> accepted(bkey, existing, incoming, true, refused)
+        return concluded(refused, whileOpen(() -> storeUnversioned(bkey, incoming, refused)).async());
+    }
+
+    private Unit storeUnversioned(ByteArrayKey key, VersionedEntry incoming, AtomicLong refused) {
+        data.compute(key,
+                     (_, existing) -> accepted(key, existing, incoming, true, refused)
                                       ? incoming
                                       : existing);
 
-        return concluded(refused,
-                         Promise.success(Unit.unit()));
+        return Unit.unit();
     }
 
     @Override
@@ -165,7 +175,7 @@ public final class MemoryStorageEngine implements StorageEngine {
                                      new AtomicBoolean(),
                                      new AtomicReference<>());
 
-        return concluded(refused, Promise.success(written));
+        return concluded(refused, written.async());
     }
 
     @Override
@@ -215,11 +225,14 @@ public final class MemoryStorageEngine implements StorageEngine {
         var written = storeVersioned(key, incoming, true, true, client, refused, new AtomicBoolean(), displaced);
 
         return concluded(refused,
-                         Promise.success(new Displaced(written,
-                                                       written
-                                                       ? Option.option(displaced.get()).map(entry -> toKeyValue(new ByteArrayKey(key),
-                                                                                                                entry))
-                                                       : Option.none())));
+                         written.map(stored -> displacedBy(key, stored, displaced)).async());
+    }
+
+    private static Displaced displacedBy(byte[] key, boolean written, AtomicReference<VersionedEntry> displaced) {
+        return new Displaced(written,
+                             written
+                             ? Option.option(displaced.get()).map(entry -> toKeyValue(new ByteArrayKey(key), entry))
+                             : Option.none());
     }
 
     @Override
@@ -242,7 +255,7 @@ public final class MemoryStorageEngine implements StorageEngine {
                                      supersededLive,
                                      new AtomicReference<>());
 
-        return settled(written && supersededLive.get());
+        return settled(written.map(stored -> stored && supersededLive.get()));
     }
 
     @Override
@@ -290,6 +303,10 @@ public final class MemoryStorageEngine implements StorageEngine {
     public Promise<Integer> dropPartition(ConsistentHashRing<?> ring, Partition partition) {
         var dropped = new AtomicInteger();
 
+        return settled(whileOpen(() -> dropEntries(ring, partition, dropped)));
+    }
+
+    private int dropEntries(ConsistentHashRing<?> ring, Partition partition, AtomicInteger dropped) {
         data.keySet()
             .stream()
             .filter(key -> inPartition(ring, key, partition))
@@ -297,7 +314,7 @@ public final class MemoryStorageEngine implements StorageEngine {
             .forEach(key -> data.computeIfPresent(key,
                                                   (_, existing) -> dropped(key, existing, dropped)));
 
-        return settled(dropped.get());
+        return dropped.get();
     }
 
     @Override
@@ -306,6 +323,13 @@ public final class MemoryStorageEngine implements StorageEngine {
                                               long expiredAtOrBeforeMillis) {
         var collected = new AtomicInteger();
 
+        return settled(whileOpen(() -> collectExpired(ring, partition, expiredAtOrBeforeMillis, collected)));
+    }
+
+    private int collectExpired(ConsistentHashRing<?> ring,
+                               Partition partition,
+                               long expiredAtOrBeforeMillis,
+                               AtomicInteger collected) {
         data.entrySet()
             .stream()
             .filter(e -> e.getValue()
@@ -318,7 +342,7 @@ public final class MemoryStorageEngine implements StorageEngine {
                                          e.getValue(),
                                          collected));
 
-        return settled(collected.get());
+        return collected.get();
     }
 
     @Override
@@ -369,7 +393,7 @@ public final class MemoryStorageEngine implements StorageEngine {
                                                                          epochCounter,
                                                                          removed)));
 
-        return settled(removed.get());
+        return settled(Result.success(removed.get()));
     }
 
     @Override
@@ -393,7 +417,7 @@ public final class MemoryStorageEngine implements StorageEngine {
                                                                                prior,
                                                                                restored)));
 
-        return settled(restored.get());
+        return settled(Result.success(restored.get()));
     }
 
     /// The `computeIfPresent` remapping for [#restoreIfExactly]: the prior entry — a value or a tombstone — replaces the
@@ -451,7 +475,25 @@ public final class MemoryStorageEngine implements StorageEngine {
     /// `client` marks a client write, which the cap of the bounded prefix may refuse: the entry then stays as it was, nothing
     /// is written (`false` is answered) and the refused bytes are left in `refused`. The counters move in the same
     /// per-key step that changes the entry.
-    private boolean storeVersioned(byte[] key,
+    private Result<Boolean> storeVersioned(byte[] key,
+                                           VersionedEntry incoming,
+                                           boolean advanceHighWater,
+                                           boolean createIfAbsent,
+                                           boolean client,
+                                           AtomicLong refused,
+                                           AtomicBoolean supersededLive,
+                                           AtomicReference<VersionedEntry> displaced) {
+        return whileOpen(() -> storeWhileOpen(key,
+                                              incoming,
+                                              advanceHighWater,
+                                              createIfAbsent,
+                                              client,
+                                              refused,
+                                              supersededLive,
+                                              displaced));
+    }
+
+    private boolean storeWhileOpen(byte[] key,
                                    VersionedEntry incoming,
                                    boolean advanceHighWater,
                                    boolean createIfAbsent,
@@ -575,10 +617,44 @@ public final class MemoryStorageEngine implements StorageEngine {
                : accepted;
     }
 
-    private <T> Promise<T> settled(T value) {
+    private <T> Promise<T> settled(Result<T> outcome) {
         accounting.settle();
 
-        return Promise.success(value);
+        return outcome.async();
+    }
+
+    /// Runs `write` unless the engine is closed to writes; the close cannot happen while it runs.
+    private <T> Result<T> whileOpen(Supplier<T> write) {
+        writeGate.readLock().lock();
+        try {
+            return closedToWrites
+                   ? DHTError.storageClosedToWrites().result()
+                   : Result.success(write.get());
+        } finally {
+            writeGate.readLock().unlock();
+        }
+    }
+
+    @Override
+    public Unit closeToWrites() {
+        writeGate.writeLock().lock();
+        try {
+            closedToWrites = true;
+        } finally {
+            writeGate.writeLock().unlock();
+        }
+
+        return Unit.unit();
+    }
+
+    @Override
+    public boolean closedToWrites() {
+        writeGate.readLock().lock();
+        try {
+            return closedToWrites;
+        } finally {
+            writeGate.readLock().unlock();
+        }
     }
 
     @NullReturn
@@ -657,16 +733,23 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Boolean> remove(byte[] key) {
         var bkey = new ByteArrayKey(key);
+
+        return settled(whileOpen(() -> removeUnversioned(bkey)));
+    }
+
+    private boolean removeUnversioned(ByteArrayKey key) {
         var removed = new AtomicBoolean();
 
-        data.computeIfPresent(bkey,
-                              (_, existing) -> {
-                                  removed.set(true);
+        data.computeIfPresent(key, (_, existing) -> removedNow(key, existing, removed));
 
-                                  return changed(bkey, existing, null);
-                              });
+        return removed.get();
+    }
 
-        return settled(removed.get());
+    @NullReturn
+    private VersionedEntry removedNow(ByteArrayKey key, VersionedEntry existing, AtomicBoolean removed) {
+        removed.set(true);
+
+        return changed(key, existing, null);
     }
 
     @Override
@@ -693,7 +776,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     private Promise<Unit> emptied() {
         data.keySet().forEach(key -> data.computeIfPresent(key, (_, existing) -> changed(key, existing, null)));
 
-        return settled(Unit.unit());
+        return settled(Result.unitResult());
     }
 
     @Override

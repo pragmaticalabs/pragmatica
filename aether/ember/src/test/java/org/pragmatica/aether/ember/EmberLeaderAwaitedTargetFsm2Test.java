@@ -20,7 +20,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
@@ -33,8 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 
 /// #3301 (the FSM2 successor of #1109's pin): a warning the FSM2 cluster leader raises, `slice-start-awaiting-target`, reaches the event
-/// surface (`eventAggregator().events()`) of a NON-leader node. `AetherNodeLeaderAwaitedTargetBootTest` pins the property on the legacy
-/// engine only, on one node's own sink; a lone node never elects a leader under FSM2, hence three Ember cores.
+/// surface (`eventAggregator().events()`) of a NON-leader node. `AetherNodeLeaderAwaitedTargetBootTest` pins it on one node's own sink;
+/// a lone node never elects a leader under FSM2, hence three Ember cores.
 ///
 /// How the leader is made to raise it. The leader declares a blueprint's target put with a witness on the blueprint value it mirrors
 /// (CF-5). Both blueprint values are committed in ONE batch: the deploying value, then the same blueprint `registerOnly`. The
@@ -119,7 +118,6 @@ class EmberLeaderAwaitedTargetFsm2Test {
     private static EmberCluster fsm2Cluster(int basePort) {
         var created = emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "t3301");
 
-        created.withDeploymentEngine(DeploymentEngine.FSM2);
         created.withReconciliationIntervalForNewNodes(TimeSpan.timeSpan(5).seconds());
 
         return created;
@@ -129,8 +127,8 @@ class EmberLeaderAwaitedTargetFsm2Test {
         var slice = ResolvedSlice.resolvedSlice(SLICE, 1, 1, false, Set.of()).unwrap();
         var expanded = ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice), Option.none());
         var key = AppBlueprintKey.appBlueprintKey(OWNER);
-        List<KVCommand<AetherKey>> batch = List.of(new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded)),
-                                                   new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded, true)));
+        List<KVCommand<AetherKey>> batch = List.of(new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded, 1L)),
+                                                   new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded, true, 1L)));
 
         leader.<Object>apply(batch).await(APPLY_BOUND).onFailure(cause -> throwAssertion("the blueprint batch must commit: " + cause.message()));
     }

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.pragmatica.aether.deployment.node.machine.LegCommand;
@@ -179,29 +180,33 @@ class RefusedObservedWriteConvergesTest {
         }
     }
 
-    @ParameterizedTest(name = "{0} refused ({1}), mirror {2}, goal {3}: ends {4} in at most {5} submissions")
+    @ParameterizedTest(name = "{0} refused ({1}), mirror {2}, goal {3}: ends {4} in at most {5} submissions, role {6}")
     @CsvSource({
-        "LOADED, NEWER_STAMP, EXACT, ACTIVE, ACTIVE, 4",
-        "LOADED, NEWER_STAMP, BEHIND, ACTIVE, ACTIVE, 4",
-        "ACTIVE, NEWER_STAMP, EXACT, ACTIVE, ACTIVE, 4",
-        "ACTIVE, NEWER_STAMP, BEHIND, ACTIVE, ACTIVE, 4",
-        "ACTIVE, NEWER_STAMP, EXACT, UNLOADED, UNLOADED, 4",
-        "ACTIVE, NEWER_STAMP, BEHIND, UNLOADED, UNLOADED, 4",
-        "ACTIVE, OVERTAKEN_BY_ITS_PROBE, EXACT, ACTIVE, ACTIVE, 4",
-        "ACTIVE, OVERTAKEN_BY_ITS_PROBE, BEHIND, ACTIVE, ACTIVE, 4",
-        "ACTIVE, OVERTAKEN_BY_ITS_PROBE, BEHIND, UNLOADED, UNLOADED, 4",
-        "ACTIVE, ALWAYS, EXACT, ACTIVE, FAILED, 7",
-        "FAILED, NEWER_STAMP, EXACT, ACTIVE, FAILED, 4",
-        "FAILED, NEWER_STAMP, BEHIND, ACTIVE, FAILED, 4",
-        "FAILED, NEWER_STAMP, BEHIND, UNLOADED, UNLOADED, 4"
+        "LOADED, NEWER_STAMP, EXACT, ACTIVE, ACTIVE, 4, CORE",
+        "LOADED, NEWER_STAMP, BEHIND, ACTIVE, ACTIVE, 4, CORE",
+        "ACTIVE, NEWER_STAMP, EXACT, ACTIVE, ACTIVE, 4, CORE",
+        "ACTIVE, NEWER_STAMP, BEHIND, ACTIVE, ACTIVE, 4, CORE",
+        "ACTIVE, NEWER_STAMP, EXACT, UNLOADED, UNLOADED, 4, CORE",
+        "ACTIVE, NEWER_STAMP, BEHIND, UNLOADED, UNLOADED, 4, CORE",
+        "ACTIVE, OVERTAKEN_BY_ITS_PROBE, EXACT, ACTIVE, ACTIVE, 4, CORE",
+        "ACTIVE, OVERTAKEN_BY_ITS_PROBE, BEHIND, ACTIVE, ACTIVE, 4, CORE",
+        "ACTIVE, OVERTAKEN_BY_ITS_PROBE, BEHIND, UNLOADED, UNLOADED, 4, CORE",
+        "ACTIVE, ALWAYS, EXACT, ACTIVE, FAILED, 7, CORE",
+        "FAILED, NEWER_STAMP, EXACT, ACTIVE, FAILED, 4, CORE",
+        "FAILED, NEWER_STAMP, BEHIND, ACTIVE, FAILED, 4, CORE",
+        "FAILED, NEWER_STAMP, BEHIND, UNLOADED, UNLOADED, 4, CORE",
+        "ACTIVE, NEWER_STAMP, BEHIND, UNLOADED, UNLOADED, 4, WORKER",
+        "FAILED, NEWER_STAMP, BEHIND, ACTIVE, FAILED, 4, WORKER",
+        "FAILED, NEWER_STAMP, BEHIND, UNLOADED, UNLOADED, 4, WORKER"
     })
     void aRefusedObservedWrite_endsInAConvergedRow_inABoundedNumberOfSubmissions(SliceObservedState watched,
                                                                                  Refusal refusal,
                                                                                  Mirror mirror,
                                                                                  SliceGoal goal,
                                                                                  SliceObservedState end,
-                                                                                 int bound) {
-        try (var rig = rig(watched)) {
+                                                                                 int bound,
+                                                                                 ReplayRule role) {
+        try (var rig = rig(watched, role)) {
             var committed = new Committed(rig, watched, refusal, mirror);
 
             rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
@@ -245,6 +250,8 @@ class RefusedObservedWriteConvergesTest {
                                                 .doesNotContain(LocalStep.DEACTIVATE, LocalStep.UNLOAD, LocalStep.FORCED_CLEANUP);
             }
 
+            assertThat(rig.cluster.submissions).as("the node writes its own rows, never the leader's goal")
+                                               .noneMatch(RefusedObservedWriteConvergesTest::writesTheGoal);
             assertThat(committed.submissions()).as("no loop").hasSizeLessThanOrEqualTo(bound);
 
             var settled = rig.cluster.submissions.size();
@@ -254,9 +261,31 @@ class RefusedObservedWriteConvergesTest {
         }
     }
 
+    /// The leader orders a new load while the worker's mirror is behind the store that refused the FAILED row: the load is carried out.
+    @Test
+    void aRefusedFailedRow_ofAWorkerBehind_yieldsToTheLeadersNewLoad() {
+        try (var rig = rig(SliceObservedState.FAILED, ReplayRule.WORKER)) {
+            var committed = new Committed(rig, SliceObservedState.FAILED, Refusal.NEWER_STAMP, Mirror.BEHIND);
+
+            rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
+            awaitMet("the refusal arrived", () -> !committed.refusals().isEmpty());
+            quiesce(rig);
+            rig.localOps.script.remove(LocalStep.LOAD);
+            theGoalMoves(rig, SliceGoal.ACTIVE);
+            quiesce(rig);
+            advance(rig, rig.timings.probeOffsetsMs().get(1) + TICK_MS);
+            committed.theMirrorCatchesUp();
+            advance(rig, QUIET_MS);
+
+            assertThat(committed.refusals()).as("control: refused once, as stale").singleElement().isInstanceOf(StaleSubmission.class);
+            assertThat(committed.row()).as("the committed row").isEqualTo(Option.some(SliceObservedState.ACTIVE));
+            assertThat(rig.stateOf(ORDERS)).as("the mirror").isEqualTo(Option.some(SliceObservedState.ACTIVE));
+        }
+    }
+
     /// A FAILED row comes from a load that fails; an ACTIVE batch carries a subscription the first time only, so its probe is another list.
-    private static NodeRig rig(SliceObservedState watched) {
-        var rig = new NodeRig();
+    private static NodeRig rig(SliceObservedState watched, ReplayRule role) {
+        var rig = new NodeRig(role);
 
         if (watched == SliceObservedState.FAILED) {
             rig.localOps.script.put(LocalStep.LOAD, () -> LocalOutcome.failed(Causes.cause("load failed")));
@@ -281,6 +310,10 @@ class RefusedObservedWriteConvergesTest {
     private static LegCommand subscription() {
         return LegCommand.legCommand(LegCommand.LegKind.TOPIC_SUBSCRIPTION,
                                      new KVCommand.Put<AetherKey, AetherValue>(TOPIC, TopicSubscriptionValue.topicSubscriptionValue(SELF)));
+    }
+
+    private static boolean writesTheGoal(Submission submission) {
+        return submission.commands().stream().anyMatch(command -> WiringFixtures.desiredKey(ORDERS).equals(command.key()));
     }
 
     private static boolean writes(Submission submission, SliceObservedState state) {

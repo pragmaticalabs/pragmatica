@@ -27,7 +27,9 @@ excludes = [
     # The one source walk of the repository scans (#3703): a FileVisitor whose contract is to throw the IOException of a
     # failed listing, and a test-only API whose callers fail their test by that exception. test-logging cannot depend on
     # core (core tests depend on test-logging), so a Result return is not available here.
-    "**/testlogging/SourceWalk.java"
+    "**/testlogging/SourceWalk.java",
+    # The one thread pool of the repository scans (#4507): test-only, rethrows a step's failure, same reason as SourceWalk.
+    "**/testlogging/ParallelScan.java"
 ]
 
 [lint.rules]

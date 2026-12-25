@@ -50,27 +50,42 @@ Interactive CLI for managing Aether clusters.
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-c, --connect, --endpoint <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
+| `-c, --connect, --endpoint <host:port>` | Node address to connect to | `AETHER_ENDPOINT`, else the active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file | |
 | `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
 | `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `-h, --help` | Show help | |
 | `-V, --version` | Show version | |
 
-**Endpoint precedence (#584).** Every command resolves its target the same way: an explicit
-`--connect`/`--endpoint` (or `--config`, which yields `localhost:<management port>`) wins; otherwise the
+**Endpoint precedence (#584, #3936).** Commands resolve their target the same way: an explicit
+`--connect`/`--endpoint` (or `--config`, which yields `localhost:<management port>`) wins; then the
+`AETHER_ENDPOINT` environment variable (`host:port` or a URL; a blank value counts as unset); then the
 **active cluster context** in `~/.aether/clusters.toml` (`[current] context`, set by `cluster bootstrap`
 and `cluster use`) is dialled with the credential its `api_key_env` names; only when no context is set
-does the built-in `localhost:8080` default apply. `cluster` subcommands that take `--cluster <name>`
-target that entry instead of the context. So with a context set, a local compose node needs
-`--connect localhost:8080` explicitly. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
+does the built-in `localhost:8080` default apply. Commands that take `--cluster <name>`
+target that entry instead, `cluster destroy` targets a registry entry, and `cluster bootstrap` the cluster it
+creates. `-c`/`--connect` beside `--cluster`, and a named address given to `cluster destroy` or `cluster rotate-key`
+without one, are refused: see *One target* below. So with a context set, a local compose node needs `--connect localhost:8080` or
+`AETHER_ENDPOINT=localhost:8080`. `deploy`, `blueprints deploy` and `artifacts deploy` print the endpoint and
+which of these it came from on stderr, as `Endpoint: <url> (from <source>)`. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
 shell variable, `-c=`) is not an absent option: it is refused before anything is sent. **The credential follows the endpoint's source:** the
-context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` sends only
-`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
+context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` and
+`AETHER_ENDPOINT` send only `--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
 `--api-key`/`AETHER_API_KEY` takes precedence over the context's key. A `--config` path that
 does not exist warns and uses the localhost default, never the context. A registry that cannot be
 read, a context naming no entry, or an entry without an endpoint each warn on stderr and fall back
 to the localhost default; `--cluster` on an entry without an endpoint is refused by name.
+
+**One target.** A command that takes `--cluster <name>` refuses `-c`/`--connect` beside it, whether it reads or
+changes: two targets were given, no request is sent, and the message names both; remove one. The name wins over
+`AETHER_ENDPOINT`. (`cluster bootstrap --cluster` names the cluster it creates and is outside this.) `cluster destroy`
+and `cluster rotate-key` work on a registered cluster also when no name is given: without `--cluster` they use the
+active context, and are refused when `AETHER_ENDPOINT` is set or `-c`/`--connect` is given: nothing is changed, no
+request is sent, and the message names what was set and the context. An empty `AETHER_ENDPOINT` counts as not set.
+`cluster rotate-key` and `cluster destroy` treat `--config` like `--connect` without a name: it is refused. With
+`--cluster <name>` the file's `localhost:<management port>` must be the endpoint registered under that name (`127.0.0.1`
+and `localhost` count as one), else it is refused, a name the registry does not hold included; if it is, the command runs
+against that cluster. Other commands that take `--cluster` do not compare `--config`: the name wins.
 
 ### Authentication
 
@@ -725,7 +740,7 @@ Unified deployment management. Supports immediate, canary, blue-green, and rolli
 aether deploy <group:artifact:version>
 
 # Canary deployment: one stage; no percentage of traffic is split off
-aether deploy <group:artifact:version> --canary [--traffic <percent>]
+aether deploy <group:artifact:version> --canary [--traffic <percent>]   # 1 to 100, default 5
 
 # Blue-green deployment: both versions run; no atomic switch
 aether deploy <group:artifact:version> --blue-green
@@ -740,7 +755,7 @@ aether deploy <group:artifact:version> --rolling
 #   --manual-approval        No effect: every promote is manual
 
 # List active deployments
-aether deploy list
+aether deploy list      # a deployment whose record cannot be read has the state UNREADABLE
 
 # Show deployment status
 aether deploy status <deploymentId>
@@ -777,7 +792,10 @@ aether deploy org.example:my-service:2.0.0 --canary -n 3
 # Check the rollout
 aether deploy status abc123
 
-# Records 100 % new (a CLI canary has one stage)
+# Records the canary stage: 5 % new, or the --traffic value
+aether deploy promote abc123
+
+# Records 100 % new
 aether deploy promote abc123
 
 # Finalize
@@ -1066,9 +1084,10 @@ aether> exit
 ```
 
 Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
-started without `--connect`/`--config` follows the active cluster context, so the lines after `cluster use <name>`
-or `cluster bootstrap` target that cluster with its key. A session started with `--connect` or `--config` stays
-on that endpoint. An explicit key (`--api-key` or `AETHER_API_KEY` given to the session) takes precedence: it is
+started without `--connect`/`--config`/`AETHER_ENDPOINT` follows the active cluster context, so the lines after `cluster use <name>`
+or `cluster bootstrap` target that cluster with its key. A session started with `--connect`, `--config` or
+`AETHER_ENDPOINT` stays on that endpoint, and one started with `--connect` refuses a line that names `--cluster`
+(two targets; start the session without it to name a cluster per line). A line that carries `--config` is refused, whatever its command: the option is read only when a session is started. An explicit key (`--api-key` or `AETHER_API_KEY` given to the session) takes precedence: it is
 sent by every line without its own `--api-key`, and follows `cluster use` to the new cluster. A `--cluster X`
 line still uses X's saved key when X has one.
 
@@ -1716,7 +1735,8 @@ aether stream tail orders:order-events:1.0.0 --no-follow   # one-shot drain, the
 ### `aether stream create <namespace:stream:version> [--partitions N]`
 
 Create a stream at a catalog address and register it in the catalog. Idempotent: an address that
-already exists reports `exists`. `--partitions N` overrides the server-side default partition count.
+already exists reports `exists`. `--partitions N` overrides the server-side default partition count; on a stream that
+already exists with another count the command is refused (`409`), naming both.
 Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}`.
 There is no replication option: the stream takes the committed cluster `[replication]` defaults (#1564;
 built-in `replication_factor` 3, `confirmation_factor` 2), so a publish to it needs one registered peer.
@@ -2538,20 +2558,22 @@ Seven-phase flow: Validate → Upload SSH Keys → Provision → Collect Address
 
 **Runtime modes** (`[runtime.default] type = "container" | "jvm"`):
 - **container** — VMs install Docker, pull `ghcr.io/.../aether-node:<tag>` (from `[runtime.default] image`), run with the composed `aether.toml` bind-mounted over `/app/aether.toml`. Started with `--restart no` on purpose: a node that exits is replaced under a fresh NodeId, never restarted in place (see [Deployment & Recovery](../operators/deployment-recovery.md)).
-- **jvm** — VMs install Eclipse Temurin 25 from Adoptium, download `aether-node.jar` from `[runtime.default] jar_url` (or auto-derived `https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>{-candidate?}/aether-node.jar` — pin `jar_url` explicitly whenever that derivation doesn't match a published release tag, see [Bootstrap Config Reference](bootstrap-config.md#b-jar_url-pinning)), run via `nohup java -jar … & disown`. No process supervision (consider auto-heal for crash recovery).
+- **jvm** — VMs install Eclipse Temurin 25 from Adoptium, download `aether-node.jar` from `[runtime.default] jar_url` (or auto-derived `https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>{-candidate?}/aether-node.jar` — pin `jar_url` explicitly whenever that derivation doesn't match a published release tag, see [Bootstrap Config Reference](bootstrap-config.md#b-jar_url-pinning)), run via `nohup java -jar … & disown`. No process supervision (consider auto-heal for crash recovery). A release-URL JAR is checked against that release's `SHA256SUMS`; for another URL set `jar_sha256`, otherwise the JAR is installed unverified ([JAR verification](bootstrap-config.md#jar-verification)).
 
 After provisioning, the deploy phase SSHes each cloud node (via `cloud-init status --wait` preflight) and restarts the runtime with the finalized 3-part PEERS list (`nodeId:host:port`). On default (`--keep-on-failure` not set), all tracked resources (VMs, SSH keys, firewall rules, floating IPs) are cleaned up automatically on failure.
 
 **Post-bootstrap registration (#584).** A successful bootstrap registers the cluster in
 `~/.aether/clusters.toml` with the management endpoint it actually serves (`<scheme>://<ip>:<management
 port>`) and **makes it the active context**, printing `Active cluster context: <name>`. Every command
-that follows without an explicit `--connect`/`--config` (`cluster scale`, `cluster destroy`, `deploy`,
-`status`, …) targets the cluster just bootstrapped — see *Endpoint precedence* under Options; switch
-back with `aether cluster use <name>` or pass `--connect` for a local node.
+that follows without an explicit `--connect`/`--config`/`AETHER_ENDPOINT` (`cluster scale`, `deploy`, `status`, …)
+targets the cluster just bootstrapped — see *Endpoint precedence* under Options; switch back with
+`aether cluster use <name>` or pass `--connect` for a local node. `cluster destroy` and `cluster rotate-key` without
+`--cluster` work on the active context and are refused while `AETHER_ENDPOINT` is set or `--connect` or `--config` is
+given.
 
 ### `aether cluster destroy`
 
-Destroy the active cluster: drain and shut down all nodes, terminate its cloud resources (VMs, SSH keys), and remove the local registry entry. Symmetric counterpart to `aether cluster bootstrap`.
+Destroy the active cluster: drain and shut down all nodes, terminate its cloud resources (VMs, SSH keys), and remove the local registry entry. Symmetric counterpart to `aether cluster bootstrap`. Without `--cluster`, the command is refused while `AETHER_ENDPOINT` is set or `-c`/`--connect` or `--config` is given. With `--cluster`, a `--config` whose address is not that cluster's registered one is refused; see *One target* under Options.
 
 ```bash
 aether cluster destroy --cluster=my-cluster --yes
@@ -2577,13 +2599,23 @@ The management API refuses a drain or a shutdown of the current leader or of the
 >
 > **The exit code is a retry signal (#587).** Non-zero means the registry entry was **kept** and a
 > re-run has work to do — and if the VMs were already deleted when it failed (the registry save
-> after cleanup), that re-run needs `--force-undrained`, because enumeration finds no nodes. When
-> cloud cleanup completes, `destroy` exits `0` even if some drains or shutdowns failed first: the
-> VMs are gone, the entry is removed, and a retry would find nothing — the failures are reported by
-> node with their reason on stderr (`Warning: 2 of 3 drain operations failed (core-2: refused with
-> HTTP 409; core-3: timed out after 120s waiting for DECOMMISSIONED) … nothing is left to retry`).
-> The drain phase prints each node's start and outcome as it happens. Draining a whole cluster necessarily hits the disruption budget below the quorum
-> floor; that refusal is tracked as #1032 and is not overridden by `destroy`.
+> after cleanup), that re-run needs `--force-undrained --keep-resources`, because enumeration finds no nodes and the ledger is already gone. A
+> drain or shutdown that fails (a refusal for the disruption budget or for the leader is not one, see
+> above and below) stops `destroy` before any cloud deletion: nothing is deleted, the entry is kept and the
+> exit is non-zero. With `--force-undrained` it goes on; it then exits `0` if cloud cleanup completes, and
+> names the nodes on stderr (`--force-undrained: proceeded over failed operations. NOT DRAINED / NOT SHUT
+> DOWN: …`).
+> The drain phase prints each node's start and outcome as it happens.
+
+Draining a whole cluster necessarily hits the disruption budget below the quorum floor, and `destroy` does not override it. It reports such a node as held for quorum, sends it no shutdown, and lets the cloud cleanup delete its instance. The refusal is recognised by its problem `type`, `urn:pragmatica:problem:refusal.budget-not-held`, never by the wording of `detail` (#1032). A CLI of this version against a node that sends no `type` for this refusal reports it as a failed drain.
+
+**Losing the management endpoint (#1876).** `destroy` sends the node endpoint lookup, every drain, departure poll and shutdown through one management endpoint. When a request there gets no HTTP answer (connection refused, timeout, reset), it moves to the next node address recorded at bootstrap, prints which one it now uses, and stays there. `destroy` uses an address, the recorded endpoint included, only after the node there has answered with the cluster's own name. An address that does not answer, or answers with no name or another, is skipped; when none is left, `destroy` refuses before any drain or cloud deletion and lists what each address answered. A cluster whose committed configuration is missing or carries another name is therefore not drained: repair it, or accept an undrained teardown with `--force-undrained`. An HTTP answer to a request, including an error, is never retried on another node. A drain or shutdown that may already have been accepted before the failure, and is then refused, is judged by the node's lifecycle state. A draining node is waited for as drained; a node already gone is reported `departed`, not `drained`, and needs no shutdown; a shutdown of a node still draining is reported unconfirmed, as a failure, because an earlier drain leaves the same state. With no recorded addresses there is no other endpoint; the node serving the requests is then drained last, and `destroy` warns when it cannot tell which one that is. **Recovery** when no recorded address answers: the failed operations are listed, nothing is deleted and the registry entry is kept; re-run once the cluster answers, or accept an undrained teardown with `--force-undrained`.
+
+**What `--force-undrained` deletes.** If the cluster cannot confirm its name and list its nodes, `destroy` drains and shuts down nothing, says so, and goes on to cloud cleanup. That deletes the VMs the bootstrap ledger records and, on Hetzner, every other VM labelled `aether-cluster=<name>`: workers and healed nodes are never in the ledger. Before deleting by label, `destroy` lists each VM by name and address and marks the ones not in the cleanup ledger. **Limit: two clusters with the same name in one cloud account cannot be told apart by the label, so destroying one deletes the labelled VMs of both.** In that case, with no ledger under that name, this machine has no record of the cluster's servers and the provider is not asked: `destroy` says nothing was deleted, keeps the registry entry and exits non-zero. If the cluster was renamed, rename its `[clusters.<name>]` section in `~/.aether/clusters.toml` back to the old name (ledgers are kept by name in `~/.aether/clusters/`) and re-run. Check the provider console for its servers before `--keep-resources`: only if they are already gone, remove the entry with `--force-undrained --keep-resources`.
+
+**Limit: no ledger, cluster answering (#4531).** When the cluster does confirm its name and this machine has no bootstrap ledger for it (a hand-registered cluster, or one bootstrapped from another machine), `destroy` drains and shuts down its nodes, deletes no cloud resources, removes the registry entry and exits `0`. Find the servers in the provider console or with `tools/cloud-reaper.sh --cluster <name>`.
+
+**Limit: the address in use is not re-checked.** The name is checked before an address is first used, not before each request, so a node reassigned during a destroy can get a command if it accepts the API key. The name check itself sends the API key.
 
 ### `aether cluster apply`
 
@@ -2594,15 +2626,13 @@ Apply cluster configuration changes with desired-state reconciliation.
 A change of a source role's runtime profile name is refused (#1543): rolling it meant stopping a node and starting another in its place under the same id, and a node id never returns. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, or `POST /api/v1/nodes/replace/{id}` for one node). There is no supported way today to change a source role's runtime profile on a running cluster.
 
 ```bash
-aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--full-check]
+aether cluster apply <config-file> [--cluster <name>] [--dry-run]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
 | `--dry-run` | Show planned changes without executing |
-| `--yes` | Skip confirmation prompt |
-| `--full-check` | Run full network pre-flight checks |
 
 **`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or
@@ -2636,7 +2666,11 @@ aether cluster rotate-key [--grace-period <duration>] [--role <role>] [--key-id 
 | `--role` | Authorization role for the new key: `ADMIN`, `OPERATOR`, or `VIEWER` (default: `VIEWER`) |
 | `--key-id` | Key ID to retire. Required when the cluster has more than one `ACTIVE` key |
 
-Generates new key, pushes to cluster, marks old key REVOKED with grace period, updates local `~/.aether/clusters/<name>/api-key`.
+Generates new key, pushes to cluster, marks old key REVOKED with grace period, updates local `~/.aether/clusters/<name>/api-key`,
+where `<name>` is the `--cluster` argument, else the active context. Without `--cluster`, the command is refused before
+anything is sent while `AETHER_ENDPOINT` is set or `-c`/`--connect` or `--config` is given; with `--cluster`,
+`-c`/`--connect` is refused, and so is a `--config` whose address is not that cluster's. See *One target* under
+Options.
 
 The key to retire is chosen by reading each record's own `status` in `GET /api/v1/cluster/keys`, so
 listing order never decides which credential is revoked. With exactly one `ACTIVE` key the command
@@ -2685,6 +2719,9 @@ aether cluster revoke-key <keyId> [--immediate]
 | Option | Description |
 |--------|-------------|
 | `--immediate` | Skip grace period, revoke immediately |
+
+The grace period never reaches past the expiry of the key. A repeated revocation takes the earlier of the end in the record it reads and the
+requested end. A revocation decided on a copy that is behind can replace a newer record.
 
 ### `aether cluster list-keys`
 

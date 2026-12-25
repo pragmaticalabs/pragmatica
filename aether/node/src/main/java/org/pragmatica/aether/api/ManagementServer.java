@@ -146,6 +146,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -195,6 +196,10 @@ public interface ManagementServer {
 
     @SuppressWarnings("JBCT-RET-01")
     void onHttpForwardResponse(HttpForwardResponse response);
+
+    /// An API-key record was written or removed: the WebSocket sessions of an ended key are closed.
+    @SuppressWarnings("JBCT-RET-01")
+    void onApiKeyChange();
 
     static ManagementServer managementServer(int port,
                                              Supplier<ManageableNode> nodeSupplier,
@@ -291,6 +296,9 @@ class ManagementServerImpl implements ManagementServer {
     private static final TimeSpan RECEIVER_BUDGET_FLOOR = TimeSpan.timeSpan(50).millis();
 
     private final ForwardReplySender replySender;
+
+    private final ForwardedKeyRefusals forwardedKeyRefusals = ForwardedKeyRefusals.forwardedKeyRefusals(TimeSource.system());
+
     private final NodeLifecycleRoutes.SliceFloor sliceFloor;
     private final NodeLifecycleRoutes nodeLifecycleRoutes;
 
@@ -693,6 +701,7 @@ class ManagementServerImpl implements ManagementServer {
         // #3754: ends the lifetime of the reply re-sends, so none armed before this runs after it.
         replySender.stop();
         thresholdEvaluator.stop();
+        wsAuthenticator.stop();
         statusWsPublisher.stop();
         eventWsPublisher.stop();
         Option.option(apiKeyRoutesRef.get()).onPresent(ApiKeyRoutes::stop);
@@ -809,6 +818,7 @@ class ManagementServerImpl implements ManagementServer {
 
     private void onServerStarted(HttpServer server) {
         thresholdEvaluator.start();
+        wsAuthenticator.start();
         statusWsPublisher.start();
         eventWsPublisher.start();
         observability.registerTransportMetrics(() -> nodeSupplier.get()
@@ -1992,6 +2002,12 @@ class ManagementServerImpl implements ManagementServer {
 
     @SuppressWarnings("JBCT-RET-01")
     @Override
+    public void onApiKeyChange() {
+        wsAuthenticator.recheckSessions();
+    }
+
+    @SuppressWarnings("JBCT-RET-01")
+    @Override
     public void onHttpForwardResponse(HttpForwardResponse response) {
         ensureMgmtForwarder().onPresent(fwd -> fwd.onHttpForwardResponse(response));
     }
@@ -2010,6 +2026,7 @@ class ManagementServerImpl implements ManagementServer {
     @SuppressWarnings("JBCT-RET-01")
     public void onMemberDeparted(NodeId node) {
         nodeLifecycleRoutes.onMemberDeparted(node);
+        forwardedKeyRefusals.forget(node);
     }
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
@@ -2101,6 +2118,7 @@ class ManagementServerImpl implements ManagementServer {
                                                   ForwardedResponseWriter responseCapture) {
         var validated = validateRequestSecurity(serverCtx, responseCapture, context.path(), serverCtx.method());
 
+        validated.onFailure(cause -> forwardedKeyRefusals.report(cause, request.sender(), request.requestId()));
         if (validated.isFailure()) {
             responseCapture.completion()
                            .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
@@ -2474,7 +2492,8 @@ class ManagementServerImpl implements ManagementServer {
                                                                                     ctx.requestId()))
                                 .onSuccess(authenticated -> logManagementAccess(authenticated.context(),
                                                                                 methodName,
-                                                                                path));
+                                                                                path,
+                                                                                ctx.requestId()));
     }
 
     /// #299: per-operation authorization. Resolve the minimum role by EXACT route match
@@ -2571,12 +2590,15 @@ class ManagementServerImpl implements ManagementServer {
                     .route(OperationalEvent.AccessDenied.accessDenied(principal, method, path, actualRole, requiredRole));
     }
 
-    private static void logManagementAccess(SecurityContext securityContext, String method, String path) {
+    private static void logManagementAccess(SecurityContext securityContext,
+                                            String method,
+                                            String path,
+                                            String requestId) {
         var principal = securityContext.isAuthenticated()
                         ? securityContext.principal().value()
                         : "anonymous";
 
-        AuditLog.managementAccess("mgmt", principal, method, path);
+        AuditLog.managementAccess(requestId, principal, method, path);
     }
 
     private static HttpRequestContext toManagementRequestContext(HttpRequest ctx, String path) {
@@ -2586,7 +2608,7 @@ class ManagementServerImpl implements ManagementServer {
                                                      ctx.headers().asMap(),
                                                      ctx.body(),
                                                      ctx.trailers().asMap(),
-                                                     "mgmt",
+                                                     ctx.requestId(),
                                                      SecurityContext.securityContext());
     }
 
@@ -2596,7 +2618,7 @@ class ManagementServerImpl implements ManagementServer {
                                                  String path,
                                                  String method,
                                                  String requestId) {
-        AuditLog.authFailure("mgmt", cause.message(), method, path);
+        AuditLog.authFailure(requestId, cause.message(), method, path);
         var status = resolveSecurityErrorStatus(cause);
 
         requestObserver.recordSecurityDenial(classifyDenialType(cause), method, path);

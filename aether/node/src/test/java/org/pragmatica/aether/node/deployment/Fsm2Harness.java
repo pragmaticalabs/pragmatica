@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.deployment;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -20,6 +21,7 @@ import java.util.function.Consumer;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.ByteBuf;
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.config.HttpProtocol;
@@ -53,6 +55,9 @@ import org.pragmatica.aether.deployment.wiring.FsmTimers;
 import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.deployment.wiring.SliceRuntimeAdapter;
 import org.pragmatica.aether.config.TimeoutsConfig;
+import org.pragmatica.aether.deployment.config.ConfigNotificationManager;
+import org.pragmatica.aether.invoke.InvocationHandler;
+import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.swim.SwimConfig;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarning;
@@ -83,6 +88,7 @@ final class Fsm2Harness implements AutoCloseable {
             return (T) installing;
         }
     });
+    private volatile List<SliceStore.LoadedSlice> loadedSlices = List.of();
     final AtomicLong slot = new AtomicLong();
     final BootTokens bootTokens = BootTokens.bootTokens(SELF_TOKEN);
     final ClusterNodeStub cluster = new ClusterNodeStub(SELF);
@@ -109,12 +115,11 @@ final class Fsm2Harness implements AutoCloseable {
     final DeploymentWiring wiring;
     final List<MessageRouter.Entry<?>> entries = new ArrayList<>();
     Option<Fsm2System> system = Option.none();
-    private final DeploymentEngine engine;
     private final boolean worker;
 
     /// How many times the seam poller has sampled the cluster's counted cores (one per sample).
     final AtomicInteger samples = new AtomicInteger();
-    /// The engine the committed marker names; the configured engine unless a test commits a different one.
+    /// The engine the committed marker names: the engine the constructor was given unless a test commits a different one. The node itself is always FSM2.
     volatile DeploymentEngine markerEngine;
     /// An incarnation is committed while the marker is not (a pre-phase-3 cluster), when the marker is otherwise withheld.
     volatile boolean incarnationOnly;
@@ -125,33 +130,32 @@ final class Fsm2Harness implements AutoCloseable {
     /// Whether the cluster's engine marker is committed; false holds the guard closed (WAITING) until a test commits it.
     final AtomicBoolean markerCommitted = new AtomicBoolean(true);
 
-    Fsm2Harness(DeploymentEngine engine, boolean worker) {
-        this(engine, worker, true);
+    Fsm2Harness(DeploymentEngine markerEngine, boolean worker) {
+        this(markerEngine, worker, true);
     }
 
-    Fsm2Harness(DeploymentEngine engine, boolean worker, boolean markerCommitted) {
-        this(engine, worker, markerCommitted, false);
+    Fsm2Harness(DeploymentEngine markerEngine, boolean worker, boolean markerCommitted) {
+        this(markerEngine, worker, markerCommitted, false);
     }
 
     /// The wiring built the way `AetherNode` builds it: through the production factory, which binds the store's own stamp accessors and builds the
     /// guard over the store's committed mirror. The guard then opens only when the engine marker and the incarnation are really committed.
-    static Fsm2Harness production(DeploymentEngine engine) {
-        return new Fsm2Harness(engine, false, true, true);
+    static Fsm2Harness production(DeploymentEngine markerEngine) {
+        return new Fsm2Harness(markerEngine, false, true, true);
     }
 
     /// As [#production], for a worker: the production factory also registers the store's install listener for the node FSM (ruling D8).
-    static Fsm2Harness productionWorker(DeploymentEngine engine) {
-        return new Fsm2Harness(engine, true, true, true);
+    static Fsm2Harness productionWorker(DeploymentEngine markerEngine) {
+        return new Fsm2Harness(markerEngine, true, true, true);
     }
 
-    private Fsm2Harness(DeploymentEngine engine, boolean worker, boolean markerCommitted, boolean production) {
+    private Fsm2Harness(DeploymentEngine markerEngine, boolean worker, boolean markerCommitted, boolean production) {
         this.markerCommitted.set(markerCommitted);
-        this.markerEngine = engine;
-        this.engine = engine;
+        this.markerEngine = markerEngine;
         this.worker = worker;
         cluster.script = commands -> Promise.success(commitAll(commands));
         if (production) {
-            this.wiring = DeploymentWiring.deploymentWiring(configFor(engine),
+            this.wiring = DeploymentWiring.deploymentWiring(configFor(),
                                                             worker,
                                                             store,
                                                             AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L),
@@ -161,9 +165,8 @@ final class Fsm2Harness implements AutoCloseable {
                                                             () -> exits.add("exit"));
             this.guard = wiring.guard();
         } else {
-            this.guard = openGuard(engine);
-            this.wiring = DeploymentWiring.deploymentWiring(engine,
-                                                            worker,
+            this.guard = openGuard();
+            this.wiring = DeploymentWiring.deploymentWiring(worker,
                                                             registry,
                                                             guard,
                                                             new DeploymentWiring.Node(SELF, () -> store.notificationRevision().or(0L), store::isReplaying, AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L)),
@@ -172,9 +175,9 @@ final class Fsm2Harness implements AutoCloseable {
         }
     }
 
-    /// A guard whose marker matches the engine, so it is open (the gate's own rows are `EngineMarkerGuardTest`'s).
-    private EngineMarkerGuard openGuard(DeploymentEngine configured) {
-        var guard = EngineMarkerGuard.engineMarkerGuard(configured, SELF, 1_000L, new EngineMarkerGuard.Reader() {
+    /// A guard whose marker names `markerEngine`, so it is open for FSM2 (the gate's own rows are `EngineMarkerGuardTest`'s).
+    private EngineMarkerGuard openGuard() {
+        var guard = EngineMarkerGuard.engineMarkerGuard(SELF, 1_000L, new EngineMarkerGuard.Reader() {
             @Override
             public Option<DeploymentEngineValue> marker() {
                 return markerCommitted.get()
@@ -263,22 +266,20 @@ final class Fsm2Harness implements AutoCloseable {
         wiring.registerEntries(entries);
         entries.addAll(wiring.guardEntries());
         entries.forEach(this::register);
-        if (wiring.isFsm2()) {
-            wiring.attach(defaultStopWait
-                          ? Fsm2System.fsm2System(collaborators())
-                          : Fsm2System.fsm2System(collaborators(), stopWaitMs));
-        }
+        wiring.attach(defaultStopWait
+                      ? Fsm2System.fsm2System(collaborators())
+                      : Fsm2System.fsm2System(collaborators(), stopWaitMs));
         wiring.start();
         system = wiring.system();
 
         return this;
     }
 
-    private static AetherNodeConfig configFor(DeploymentEngine engine) {
-        return configFor(engine, ProtocolConfig.DEFAULT_APPLY_TIMEOUT);
+    private static AetherNodeConfig configFor() {
+        return configFor(ProtocolConfig.DEFAULT_APPLY_TIMEOUT);
     }
 
-    private static AetherNodeConfig configFor(DeploymentEngine engine, TimeSpan applyTimeout) {
+    private static AetherNodeConfig configFor(TimeSpan applyTimeout) {
         var defaults = ProtocolConfig.defaultConfig();
 
         return AetherNodeConfig.builder()
@@ -306,12 +307,11 @@ final class Fsm2Harness implements AutoCloseable {
                                                             applyTimeout,
                                                             defaults.decisionGapTimeout(),
                                                             defaults.participationMarker()))
-                               .build()
-                               .withDeploymentEngine(engine);
+                               .build();
     }
 
     private Fsm2System.Collaborators collaborators() {
-        var config = configFor(engine, applyTimeout);
+        var config = configFor(applyTimeout);
 
         return new Fsm2System.Collaborators(config,
                                             new ProcessIncarnation(1L, SELF_TOKEN),
@@ -319,10 +319,10 @@ final class Fsm2Harness implements AutoCloseable {
                                             TimeSpan.timeSpan(15).seconds(),
                                             store,
                                             () -> cluster,
-                                            new SliceRuntimeAdapter.Collaborators(SELF, failingStore(), null, null, Option.none(), Option.none(), null, store, () -> cluster, System::currentTimeMillis, () -> OperatorWarningSink.logOnly()),
+                                            new SliceRuntimeAdapter.Collaborators(SELF, failingStore(), unregistering(), null, Option.none(), Option.none(), ConfigNotificationManager.configNotificationManager(), store, () -> cluster, System::currentTimeMillis, () -> OperatorWarningSink.logOnly()),
                                             Set::of,
                                             this::selfReadied,
-                                            new EffectTranslator.Targets(SELF, events::add, () -> OperatorWarningSink.handingOffTo(warnings::add), registry, _ -> {}),
+                                            new EffectTranslator.Targets(SELF, events::add, () -> OperatorWarningSink.handingOffTo(warnings::add), registry, _ -> Promise.unitPromise()),
                                             new SeamPoller.Sources(this::countedCores,
                                                                    () -> Option.some(Set.of(SELF, PEER)),
                                                                    Set::of,
@@ -340,13 +340,37 @@ final class Fsm2Harness implements AutoCloseable {
                                             worker);
     }
 
-    /// A slice store whose loads fail: enough for a local op to run and be counted as failed.
-    private static SliceStore failingStore() {
+    /// An invocation handler that accepts every call: enough for a forced cleanup to sever a slice.
+    private static InvocationHandler unregistering() {
+        return (InvocationHandler) Proxy.newProxyInstance(Fsm2Harness.class.getClassLoader(),
+                                                          new Class<?>[]{InvocationHandler.class},
+                                                          (_, _, _) -> null);
+    }
+
+    /// The slice the store reports as loaded; set before `assembled()`.
+    Fsm2Harness withLoadedSlice(Artifact artifact, Slice slice) {
+        loadedSlices = List.of(new Loaded(artifact, slice));
+
+        return this;
+    }
+
+    private record Loaded(Artifact artifact, Slice slice) implements SliceStore.LoadedSlice {}
+
+    /// A slice store whose loads, deactivations and unloads fail: enough for a local op to run and be counted as failed.
+    private SliceStore failingStore() {
         return (SliceStore) Proxy.newProxyInstance(Fsm2Harness.class.getClassLoader(),
                                                                                                new Class<?>[]{SliceStore.class},
-                                                                                               (_, method, _) -> method.getName().equals("loadSlice")
-                                                                                                                 ? Causes.cause("no slice store in this rig").promise()
-                                                                                                                 : Option.none());
+                                                                                               (_, method, _) -> storeAnswer(method));
+    }
+
+    private Object storeAnswer(Method method) {
+        if (method.getName().equals("loaded")) {
+            return loadedSlices;
+        }
+
+        return method.getReturnType() == Promise.class
+               ? Causes.cause("no slice store in this rig").promise()
+               : Option.none();
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

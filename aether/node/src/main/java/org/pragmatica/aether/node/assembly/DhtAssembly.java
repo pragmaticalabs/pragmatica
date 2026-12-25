@@ -50,6 +50,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.swim.TransportObservation;
@@ -84,6 +85,14 @@ public sealed interface DhtAssembly {
                                                                            org.pragmatica.consensus.ProtocolMessage msg) {
                 return clusterNode.network()
                                   .send(target, msg);
+            }
+
+            @Override
+            public Promise<org.pragmatica.consensus.net.WriteOutcome> send(NodeId target,
+                                                                           org.pragmatica.consensus.ProtocolMessage msg,
+                                                                           TimeSpan offlineTtl) {
+                return clusterNode.network()
+                                  .send(target, msg, offlineTtl);
             }
 
             @Override

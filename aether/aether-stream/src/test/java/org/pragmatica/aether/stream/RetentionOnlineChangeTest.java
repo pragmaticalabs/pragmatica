@@ -47,8 +47,8 @@ class RetentionOnlineChangeTest {
     }
 
     /// T-157, enforcement arm: `max_bytes` 1 GiB -> 2 GiB at equal partitions and durability. The enforced config and the
-    /// policy retention reads both carry the new bound. Today's `adopts` (stronger durability only) keeps the old bound
-    /// enforced.
+    /// policy retention reads both carry the new bound. An `adopts` that took durability changes only would keep the
+    /// old bound enforced.
     @Test
     void maxBytesGrowing_isTheEnforcedBound_andTheBoundRetentionReads() {
         manager.onStreamConfigPut(committedPut(config(1, bytes(GIB))));

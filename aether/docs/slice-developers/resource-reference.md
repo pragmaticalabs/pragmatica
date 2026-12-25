@@ -479,7 +479,7 @@ column. That owner also determines whose slices wait: while a datasource's migra
 
 #### Migration Script Types
 
-Migration scripts use Flyway-style naming: versioned (`V`), repeatable (`R`), undo (`U`), and baseline (`B`). They are applied automatically when a blueprint is deployed. Schema history is tracked per datasource in the `aether_schema_history` table.
+Migration scripts use Flyway-style naming: versioned (`V`), repeatable (`R`), undo (`U`), and baseline (`B`). They are applied automatically when a blueprint is deployed. Schema history is tracked per datasource in the `aether_schema_history` table. A migration refused while it runs adds, changes or removes no migration entry, but the layout of an old history table may already have been changed.
 
 #### Database Fence (PostgreSQL, MySQL/MariaDB)
 
@@ -1487,10 +1487,9 @@ Exactly one of `interval` or `cron` must be specified; the other key can be left
 omitted key failed the section's bind, and the slice reached ACTIVE with no task published. A section
 with neither key fails the slice's activation (the slice reports FAILED) instead of activating without
 a task. `execution_mode` replaces the earlier `leaderOnly: boolean` design — see #272/#273
-[verified: `aether/resource/api/.../ScheduleConfig.java`, `ExecutionMode.java`; the interval-only,
-cron-only and neither-key shapes below are pinned by
-`aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/node/fsm/NodeDeploymentStateScheduledTaskPublishTest.java`
-through the node's real LOAD → ACTIVE chain, single-node].
+[mechanism: `ScheduleConfig`, `ExecutionMode`, and `SliceLegBuilders.scheduledPut`, which parses `cron` when `interval`
+is empty; publication and invalid strings are unit-tested by `SliceLegBuildersTest` and `SliceRuntimeAdapterTest`, not
+end to end].
 
 ### TOML Examples
 
@@ -1602,8 +1601,8 @@ shifts with the clock.
 
 The `interval`/`cron` string is **node-local configuration** (`ScheduleConfig`, resolved per node from its own config document), not something the blueprint DSL parser can see — blueprint validation happens strictly earlier and has no access to per-node config. The earliest point an invalid interval/cron string can be rejected is therefore **slice activation**, not blueprint validation.
 
-An invalid string (fails `CronExpression.parse` or `ScheduledTaskManager.IntervalParser.parse`) fails activation for that scheduled task before any KV write happens — the malformed schedule is never registered. The failure is observable the same way any other activation failure is: it surfaces as a WARNING-severity `DeploymentFailed` event (via the existing `ClusterEventAggregator.handleDeploymentFailed` path) naming the task, the offending string, and the parser's error message — no separate plumbing was added for this
-[verified: `NodeDeploymentStateScheduledTaskValidationTest`].
+An invalid string (fails `CronExpression.parse` or `ScheduledTaskManager.IntervalParser.parse`) fails activation before any scheduled task is written to the KV store — the malformed schedule is never registered. The failure is observable the same way any other activation failure is: it surfaces as a WARNING-severity `DeploymentFailed` event (via the existing `ClusterEventAggregator.handleDeploymentFailed` path) naming the task, the offending string, and the parser's error message — no separate plumbing was added for this
+[mechanism: `SliceLegBuilders.scheduledPut` fails the `BUILD_LEGS` step; unit-tested by `SliceRuntimeAdapterTest#buildLegs_failsTheStep_forAnInvalidScheduleString`, not end to end].
 
 ### Method Constraints
 

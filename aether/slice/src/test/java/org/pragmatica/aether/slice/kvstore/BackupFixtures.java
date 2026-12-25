@@ -174,7 +174,7 @@ final class BackupFixtures {
 
         return List.of(new Fixture(SliceTargetKey.sliceTargetKey(base),
                                    SliceTargetValue.sliceTargetValue(v1, 3, Option.some(owner))),
-                       new Fixture(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(blueprint(), true)),
+                       new Fixture(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(blueprint(), true, 1L)),
                        new Fixture(DeploymentOutcomeKey.deploymentOutcomeKey(owner),
                                    DeploymentOutcomeValue.failed(List.of("org.example:orders-slice:1.2.3", AWKWARD), AWKWARD, 1_700_000_000_000L)),
                        new Fixture(VersionRoutingKey.versionRoutingKey(base), VersionRoutingValue.versionRoutingValue(v1, v2)),
@@ -186,7 +186,8 @@ final class BackupFixtures {
                                                                    "CANARY",
                                                                    "ROUTING",
                                                                    "1:4",
-                                                                   "stages=10,50,100|pause=30s",
+                                                                   List.of(10, 50, 100),
+                                                                   List.of(5, 10, 0),
                                                                    "errorRate=0.01;latencyP99=250",
                                                                    "KEEP_OLD",
                                                                    "org.example:orders-slice,org.example:inventory-slice",
@@ -322,6 +323,7 @@ final class BackupFixtures {
                                                                                              AetherValue.Streams.GroupKind.DECLARATIVE)),
                        new Fixture(AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 1).unwrap(),
                                    AetherValue.Streams.EntityCheckpointValue.entityCheckpointValue(12L,
+                                                                                                   epoch,
                                                                                                    AetherValue.Streams.CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap(),
                                                                                                    99L)));
     }

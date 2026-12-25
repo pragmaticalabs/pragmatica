@@ -50,8 +50,7 @@ public sealed interface DhtDeparturePush {
                                                                              Supplier<Function<String, DeparturePushObserver>> observers) {
         return window -> rebalancer.pushOnDeparture(new DepartureWindow(window.legsDeadlineNanos(),
                                                                         window.eventFloorNanos(),
-                                                                        window.halted(),
-                                                                        window.drainStartMillis()),
+                                                                        window.halted()),
                                                     DeparturePushTuning.DEFAULT,
                                                     drainCommands::commandedDrainNodes,
                                                     observers.get().apply(subject(self,

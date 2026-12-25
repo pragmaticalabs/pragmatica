@@ -121,8 +121,13 @@ public enum OperatorWarningCode {
     SLICE_FLOOR_DRAIN_REFUSED("slice-floor-drain-refused", "deployment", WarningLevel.WARNING),
     /// The recovery of a [#SLICE_FLOOR_DRAIN_REFUSED], same subject (#1720): a drain or shutdown for a target that was
     /// earlier refused by the slice floor has now been admitted (the floor cleared, or the operator forced it). INFO,
-    /// published only after a published refusal for that target, and it clears the refusal's throttle window (#752).
-    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted", "deployment", WarningLevel.INFO, SLICE_FLOOR_DRAIN_REFUSED),
+    /// raised only after a refusal for that target, and it clears the refusal's throttle window (#752). It closes across nodes: a new
+    /// leader reads the open refusal from the retained cluster event log and closes what an earlier leader published (#2015).
+    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted",
+                               "deployment",
+                               WarningLevel.INFO,
+                               SLICE_FLOOR_DRAIN_REFUSED,
+                               true),
     /// The cluster retired a node (scale-down, departure, drain, replacement) and could NOT confirm that its instance is terminated at the
     /// compute provider after every bounded retry (#2062): the instance may still be running, and billing. The subject is the node; the
     /// message names the node, the last cause and what to do. Its recovery is [#INSTANCE_TERMINATION_CONFIRMED].
@@ -1363,6 +1368,12 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
+    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
+    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
+    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
+    /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
+    /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
+    ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

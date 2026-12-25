@@ -93,6 +93,34 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    void chainB1_deactivatedDuringTheDeferral_theRecheckRunsNoPass() {
+        var passes = world.passesAfterDeactivationDuringTheDeferral(PEER_D);
+
+        assertThat(passes).as("the pass that was reading the evidence of life ends its own way; its re-check finds the tenure gone and runs no pass")
+                  .isEqualTo(1);
+    }
+
+    @Test
+    void chainB2_nodeJoinedBetweenTheSecondReadAndTheTerminate_noActOnTheNewIncarnation() {
+        world.orphanReplayRunsToTheAct(PEER_E);
+        var acts = world.actsAfterAJoinBehindTheSecondOrphanRead(PEER_D);
+
+        assertThat(acts).as("the second read was of the earlier incarnation; the terminate must not act on the one that joined since. "
+                           + "Control: an undisturbed replay of the same shape terminated the orphan")
+                  .isZero();
+    }
+
+    @Test
+    void chainB2_nodeJoinedBetweenTheLifeReadAndThePark_faultyOfTheNewIncarnationStartsNoReap() {
+        world.replayParkedReapRunsToTheAct(PEER_E);
+        var acts = world.actsOfFaultyAfterAJoinBehindTheReplaysPark(PEER_D);
+
+        assertThat(acts).as("the park was decided for the earlier incarnation; a FAULTY of the one that joined since must not start its reap. "
+                           + "Control: without the join the parked reap was re-armed and acted")
+                  .isZero();
+    }
+
+    @Test
     void chainC1_tenureReplacedBetweenConfirmedReapFenceAndReapRetiredAct_noActInTheNewTenure() {
         world.confirmedReapRunsToTheAct(PEER_E);
         var acts = world.actsAfterReplacementAtConfirmedReap(PEER_D);
@@ -521,6 +549,246 @@ class CtmTenureInterleavingTest {
             softly.assertThat(run.recheckTicks()).as("precondition: the re-check ran to its last act after the delete").isPositive();
             softly.assertThat(run.markCommits()).as("no write of the mark").isZero();
             softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning").isZero();
+        });
+    }
+
+    /// #4363: the delete of an ADOPTED mark commits while the listing of the re-check that read it is pending, and its ValueRemove is not delivered. The store
+    /// refuses the re-check's first write (it expects the value read), and only a COMMITTED one is followed by the warning: the operator has cleared this mark.
+    @Test
+    void chainG6_markDeletedDuringTheRechecksListing_isNeitherRewrittenNorWarnedAgain() {
+        var run = world.recheckWhoseMarkIsDeletedDuringItsListing(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.unconfirmedAtTheDelete()).as("precondition: the tenure held the node unconfirmed when the delete committed").isTrue();
+            softly.assertThat(run.refusedExpected()).as("precondition: the re-check's write reached the store after the delete, and was refused").isNotEmpty();
+            softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
+            softly.assertThat(run.markCommits()).as("no write of the mark after its committed delete").isZero();
+            softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning after the committed delete").isZero();
+        });
+    }
+
+    /// #4363: the delete commits after the adoption's first read of the marks. The adoption must decide from ONE read: a second read that finds the mark gone
+    /// leaves the node unconfirmed but not ADOPTED, so neither the delivered delete nor the C-4186-F1 skip drops it, and the re-check re-creates the mark.
+    @Test
+    void chainG6_markDeletedDuringTheAdoption_isNotRecreatedByTheRecheck() {
+        var run = world.recheckAfterADeleteDuringTheAdoption(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.unconfirmedAtTheDelete()).as("precondition: the delete committed inside the activation").isTrue();
+            softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
+            softly.assertThat(run.markCommits()).as("no write of the mark after its committed delete").isZero();
+            softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning after the committed delete").isZero();
+        });
+    }
+
+    /// #4363: a warning that waits for a write is not lost with it: a refused write raises nothing, and a later re-check asks again and warns once. The warning
+    /// comes BEFORE the mark is written `absent`: a leader that stopped after that write and before the warning would leave a mark no later tenure warns about.
+    @Test
+    void chainG6_writeRefusedThenAccepted_warnsOnceAndBeforeTheMarkIsAbsent() {
+        var run = world.rewriteRefusedOnceThenAccepted(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.eventsWhileRefused()).as("no warning while the write is refused").isZero();
+            softly.assertThat(run.eventsAtTheAbsentWrite()).as("the warning was raised before the mark was written absent").isEqualTo(1);
+            softly.assertThat(run.eventsAfter()).as("one warning in all").isEqualTo(1);
+        });
+    }
+
+    /// #4363: no node with a mark goes unwarned. The leader stops after its confirming write committed and before the warning: the mark is not `absent`, so the
+    /// next tenure (here the same manager, whose memory still holds the listing evidence) re-checks it and warns; the late answer adds nothing.
+    @Test
+    void chainG6_leaderStoppedBetweenTheConfirmingWriteAndTheWarning_theNextTenureWarns() {
+        var run = world.leaderStoppedBetweenTheConfirmingWriteAndTheWarning(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.eventsAtTheStop()).as("precondition: the stopped leader had not warned").isZero();
+            softly.assertThat(run.absentAtTheStop()).as("the mark the stopped leader left still asks for a re-check").isFalse();
+            softly.assertThat(run.eventsOfTheNextTenure()).as("the next tenure warns").isEqualTo(1);
+            softly.assertThat(run.eventsAfterTheLateAnswer()).as("the chain of the ended tenure adds no warning").isEqualTo(1);
+        });
+    }
+
+    /// #4363: the same two stops, the next leader being ANOTHER manager: it has only the mark in the store, none of the stopped leader's memory.
+    @Test
+    void chainG6_leaderStoppedAfterTheConfirmingWrite_aNewManagerWarns() {
+        var left = world.markLeftByAStopBeforeTheWarning(PEER_D);
+
+        assertThat(left.operatorOnly()).as("precondition: the stopped leader had not warned").isZero();
+        assertANewManagerWarns(left);
+    }
+
+    @Test
+    void chainG6_leaderStoppedAfterTheWarning_aNewManagerWarnsAgain() {
+        var left = world.markLeftByAStopAfterTheWarning(PEER_D);
+
+        assertThat(left.operatorOnly()).as("precondition: the stopped leader had warned").isEqualTo(1);
+        assertANewManagerWarns(left);
+    }
+
+    private void assertANewManagerWarns(CtmTenureWorld.MarkLeft left) {
+        // Each world captures the log: the new manager's world replaces the stopped one's.
+        world.close();
+        world = CtmTenureWorld.ctmTenureWorld();
+        world.activateForDrains();
+        var warnings = world.operatorOnlyWarningsOfALeaderAdopting(PEER_D, left.mark());
+
+        assertThat(left.mark().absent()).as("the mark the stopped leader left still asks for a warning").isFalse();
+        assertThat(warnings).as("the new manager warns").isEqualTo(1);
+    }
+
+    /// #4363 (F1): the warning of an entry whose mark was never stored waits for no write: a store that refuses every write must not silence it. The refused
+    /// write is not repeated either: two writes in all, the raise's and the re-check's.
+    @Test
+    void chainG6_raisedWithoutAStoredMark_warnsOnceAlthoughTheStoreRefuses() {
+        var run = world.raisedWithoutAMarkWhileWritesAreRefused(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings while every write is refused").isEqualTo(1);
+            softly.assertThat(run.refusedWrites()).as("the refused write is not repeated").isEqualTo(2);
+        });
+    }
+
+    /// #4363 (F2): a RAISED entry whose mark committed is STORED: a re-check that finds the mark gone, before the clear has ended, skips it.
+    @Test
+    void chainG6_raisedEntryCleared_aRecheckBeforeTheClearEndsNeitherWritesNorWarns() {
+        assertNotTouchedAfterTheDelete(world.raisedAndClearedWhileARecheckRuns(PEER_D, false));
+    }
+
+    /// #4363 (F2): as above, any write of the re-check being answered only after the clear has ended.
+    @Test
+    void chainG6_raisedEntryCleared_aWriteAnsweredAfterTheClearNeitherRestoresTheMarkNorWarns() {
+        assertNotTouchedAfterTheDelete(world.raisedAndClearedWhileARecheckRuns(PEER_D, true));
+    }
+
+    /// #4363: the entry became STORED after the re-check read no mark, and its mark was cleared before the listing ended: the old read must not write it back.
+    @Test
+    void chainG6_raiseCommittedAndClearedDuringTheRechecksListing_isNeitherWrittenNorWarned() {
+        assertNotTouchedAfterTheDelete(world.raiseCommittedDuringTheRechecksListing(PEER_D, true));
+    }
+
+    /// #4363: as above, the mark standing: the skipped decision is not a lost warning, the next re-check lists again and warns.
+    @Test
+    void chainG6_raiseCommittedDuringTheRechecksListing_theNextRecheckWarns() {
+        var run = world.raiseCommittedDuringTheRechecksListing(PEER_D, false);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.raisedNotAdopted()).as("precondition: the entry was raised by this tenure").isTrue();
+            softly.assertThat(run.markInTheStore()).as("the mark stands").isTrue();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings of the standing mark").isEqualTo(1);
+        });
+    }
+
+    /// #4363: an answer that belongs to the mark of an EARLIER incarnation does not make the entry raised since STORED: its own mark was never written, so
+    /// skipping it as cleared would lose its warning.
+    @Test
+    void chainG6_answerOfAnEarlierIncarnationsWrite_doesNotSilenceTheEntryRaisedSince() {
+        var run = world.answerOfAnEarlierIncarnationsWrite(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.markInTheStoreAtTheAnswer()).as("precondition: the entry raised since has no mark in the store").isFalse();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings of the entry raised since").isEqualTo(1);
+        });
+    }
+
+    /// #4363 (F6): as above across a tenure: the answer of the write an earlier tenure made says nothing about the entry this tenure raised.
+    @Test
+    void chainG6_answerOfAnEarlierTenuresWrite_doesNotSilenceTheEntry() {
+        assertRefusedRaiseIsWarnedOnce(world.answerOfAnEarlierTenuresWrite(PEER_D));
+    }
+
+    /// #4363 (F7): that the mark of the incarnation before the rejoin was stored says nothing about the entry raised since.
+    @Test
+    void chainG6_storedThenRejoinedThenRaisedRefused_warns() {
+        assertRefusedRaiseIsWarnedOnce(world.storedThenRejoinedThenRaisedRefused(PEER_D));
+    }
+
+    /// #4363: as the row of the earlier tenure, a clear between the two raises. The clear attested that the instance is gone, so the re-check that is not
+    /// silenced closes the second warning instead of asking for a hand; a silenced entry would leave it open for good.
+    @Test
+    void chainG6_clearedAndRaisedAgain_theEarlierWritesAnswerDoesNotSilenceIt() {
+        var run = world.clearedAndRaisedAgain(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.markInTheStore()).as("precondition: the entry raised since has no mark in the store").isFalse();
+            softly.assertThat(run.refusedWrites()).as("precondition: the second raise's write was refused").isEqualTo(1);
+            softly.assertThat(run.confirmed()).as("confirmations of the entry raised since").isEqualTo(1);
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings").isZero();
+        });
+    }
+
+    private static void assertRefusedRaiseIsWarnedOnce(CtmTenureWorld.RaisedRefusedAfterAnEarlierMark run) {
+        assertSoftly(softly -> {
+            softly.assertThat(run.markInTheStore()).as("precondition: the entry raised since has no mark in the store").isFalse();
+            softly.assertThat(run.refusedWrites()).as("the entry raised since asked for its own mark, once").isEqualTo(1);
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings of the entry raised since").isEqualTo(1);
+        });
+    }
+
+    /// #4363: why the delivered delete drops an ADOPTED entry only, although the re-check skips every STORED one. The delete of the mark a rejoin removed is
+    /// delivered after the node was raised again and its new mark stored: it does not describe the entry, which stays and is warned about.
+    @Test
+    void chainG6_oldDeleteDeliveredAfterTheNodeWasRaisedAgain_theEntryStaysAndIsWarned() {
+        var run = world.oldDeleteDeliveredAfterTheNodeWasRaisedAgain(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.secondStored()).as("precondition: the second raise's mark is stored, and not adopted").isTrue();
+            softly.assertThat(run.entryKept()).as("the entry stays after the late delivery of the first mark's delete").isTrue();
+            softly.assertThat(run.markInTheStore()).as("the second mark stands").isTrue();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings of the second mark").isEqualTo(1);
+        });
+    }
+
+    /// #4363: a STORED entry whose mark was deleted by a clear that then lost its answer stays in memory. Nothing reports it as marked, and the entry is what
+    /// lets the operator's retry finish the clear and close the warning; after that the node is not marked.
+    @Test
+    void chainG6_clearCommittedAndItsAnswerLost_theEntryIsNotReportedAndTheRetryClosesTheWarning() {
+        var run = world.clearedWithALostAnswer(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.entryLingers()).as("precondition: the mark is deleted and the entry is still in memory").isTrue();
+            softly.assertThat(run.reportedMarked()).as("the cleared mark is reported by unconfirmedMarks()").isFalse();
+            softly.assertThat(run.writesAfterTheDelete()).as("writes of the mark after its committed delete").isZero();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings after the committed delete").isZero();
+            softly.assertThat(run.providerCalls()).as("listings and terminations of the cleared node by a re-check").isZero();
+            softly.assertThat(run.retry().isSuccess()).as("the retry of the clear succeeds").isTrue();
+            softly.assertThat(run.clearedEvents()).as("the retry closes the warning, once").isEqualTo(1);
+            softly.assertThat(run.entryAfterTheRetry()).as("the entry is gone after the retry").isFalse();
+            softly.assertThat(run.afterTheRetry()).as("a clear after the retry answers NotMarked")
+                  .isEqualTo(new ClusterTopologyManager.UnconfirmedClearRefusal.NotMarked(PEER_D).result());
+        });
+    }
+
+    /// #4363: the delete commits and is DELIVERED between the confirming write and its answer: the entry is gone when the warning is due, so none is raised.
+    @Test
+    void chainG6_deleteDeliveredBetweenTheConfirmingWriteAndTheWarning_isNotWarned() {
+        var run = world.markDeletedBetweenTheConfirmingWriteAndTheWarning(PEER_D, true);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.unconfirmedAtTheDelete()).as("precondition: the tenure held the node unconfirmed when the delete committed").isTrue();
+            softly.assertThat(run.unconfirmedEvents()).as("no warning after the delivered delete").isZero();
+            softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
+        });
+    }
+
+    /// #4363, the accepted limit: the same delete NOT yet delivered is followed by one late warning, and the `absent` write, which expects the mark the
+    /// re-check confirmed, is refused: the mark is not written back.
+    @Test
+    void chainG6_deleteUndeliveredBetweenTheConfirmingWriteAndTheWarning_warnsOnceAndTheMarkStaysDeleted() {
+        var run = world.markDeletedBetweenTheConfirmingWriteAndTheWarning(PEER_D, false);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.unconfirmedEvents()).as("one late warning").isEqualTo(1);
+            softly.assertThat(run.refusedExpected()).as("the absent write reached the store and was refused").hasSize(1);
+            softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
+        });
+    }
+
+    private static void assertNotTouchedAfterTheDelete(CtmTenureWorld.RaisedThenCleared run) {
+        assertSoftly(softly -> {
+            softly.assertThat(run.raisedNotAdopted()).as("precondition: raised by this tenure, not adopted, still unconfirmed at the delete").isTrue();
+            softly.assertThat(run.writesAfterTheDelete()).as("writes of the mark after its committed delete").isZero();
+            softly.assertThat(run.markInTheStore()).as("the mark is back in the store").isFalse();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings after the committed delete").isZero();
         });
     }
 

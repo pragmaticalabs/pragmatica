@@ -563,7 +563,7 @@ public final class StorageFactory {
                                         .degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
                                                   "Maintenance of storage instance '{}' could not be started: {}; its tiers are not kept within their watermarks and its garbage is not reclaimed until it is",
                                                   setup.name(),
-                                                  cause.message()))
+                                                  cause))
                .onSuccess(_ -> setup.degrade()
                                     .recovered(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
                                                "Maintenance of storage instance '{}' started",
@@ -1789,7 +1789,7 @@ public final class StorageFactory {
                                                          "Disk tier for 'streams' unavailable: memory + shared-tier only, so stream segments cannot be sealed and each partition's WAL keeps every record");
             case StreamDisk.MemoryOnly(var cause) -> degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
                                                                       "streams run in memory only: no WAL, no segments on disk; a restart loses records that no other node holds: {}",
-                                                                      cause.message());
+                                                                      cause);
         }
     }
 
@@ -2182,7 +2182,7 @@ public final class StorageFactory {
                            "DHT encryption-marker check for instance '{}' did not complete (attempt {}): {}; its DHT tier stays gated and the node stays not-ready until it does",
                            check.instanceName(),
                            attempt,
-                           cause.message());
+                           cause);
         }
     }
 
@@ -2548,7 +2548,7 @@ public final class StorageFactory {
         degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
                          "Disk tier for '{}' unavailable: {}; writes are acknowledged on memory + shared-tier only and do not survive a node loss",
                          name,
-                         cause.message());
+                         cause);
 
         return Result.success(withSharedTier(shared, List.of(memoryTier)));
     }
@@ -2784,7 +2784,7 @@ public final class StorageFactory {
         return collector.activate()
                         .onFailure(cause -> degrade.degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
                                                              "Streams garbage collector could not be activated: {}; its garbage is not reclaimed",
-                                                             cause.message()));
+                                                             cause));
     }
 
     /// A torn tail an append log cuts at open, and a log fail-stopping, are raised as operator warnings for the instance (once each: the
@@ -2803,7 +2803,7 @@ public final class StorageFactory {
                 degrade.degraded(OperatorWarningCode.STORAGE_WAL_FAIL_STOPPED,
                                  "Append log {} fail-stopped: {}; appends to it are refused until the node restarts",
                                  file,
-                                 cause.message());
+                                 cause);
             }
         };
     }
@@ -2869,7 +2869,7 @@ public final class StorageFactory {
                                       .degraded(OperatorWarningCode.STORAGE_PREFETCH_NOT_STARTED,
                                                 "Prefetch manager for '{}' could not be activated: {}; reads are served without prefetch hints",
                                                 setup.name(),
-                                                cause.message()))
+                                                cause))
              .onSuccess(_ -> setup.degrade()
                                   .recovered(OperatorWarningCode.STORAGE_PREFETCH_NOT_STARTED,
                                              "Prefetch manager for '{}' started",

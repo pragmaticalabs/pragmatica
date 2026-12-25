@@ -120,6 +120,32 @@ class StorageInstanceSealTest {
             assertNothingSealed(storage, wal, 3);
         }
 
+        /// The room a disk guard keeps for a seal is one maximum block: a larger one could be refused for good.
+        @Test
+        void seal_refusesABlockOverTheLimit_andWritesNothing() {
+            var storage = limitedStorage(BLOCK.length - 1);
+            var wal = logWithRecords(storage, 3);
+
+            storage.seal(wal, 0, 2, REF, BLOCK)
+                   .await()
+                   .onSuccess(_ -> fail("a block over the limit must be refused"))
+                   .onFailure(cause -> assertThat(cause).isEqualTo(StorageError.BlockTooLarge.blockTooLarge(BLOCK.length,
+                                                                                                           BLOCK.length - 1)));
+
+            assertThat(forces).isEmpty();
+            assertNothingSealed(storage, wal, 3);
+        }
+
+        @Test
+        void seal_acceptsABlockOfExactlyTheLimit() {
+            var storage = limitedStorage(BLOCK.length);
+            var wal = logWithRecords(storage, 3);
+
+            storage.seal(wal, 0, 2, REF, BLOCK).await().onFailure(cause -> fail(cause.message()));
+
+            assertThat(wal.sealedThrough()).isEqualTo(2L);
+        }
+
         @Test
         void seal_refuses_invertedRange() {
             var storage = storageWith(recordingWriter(), recordingForcer());
@@ -227,6 +253,20 @@ class StorageInstanceSealTest {
                                                       MetadataStore.inMemoryMetadataStore("streams"),
                                                       WritePolicy.WRITE_THROUGH,
                                                       some(dir.resolve("logs")));
+        instance.set(storage);
+
+        return storage;
+    }
+
+    private StorageInstance limitedStorage(int maxBlockBytes) {
+        var storage = StorageInstance.storageInstance("streams",
+                                                      List.of(diskTier(recordingWriter(), recordingForcer())),
+                                                      MetadataStore.inMemoryMetadataStore("streams"),
+                                                      WritePolicy.WRITE_THROUGH,
+                                                      some(dir.resolve("logs")),
+                                                      AppendLog.TornTailSink.logOnly(),
+                                                      _ -> {},
+                                                      maxBlockBytes);
         instance.set(storage);
 
         return storage;

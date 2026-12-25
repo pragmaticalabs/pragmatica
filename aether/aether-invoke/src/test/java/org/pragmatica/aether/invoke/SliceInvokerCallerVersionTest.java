@@ -331,7 +331,7 @@ class SliceInvokerCallerVersionTest {
     }
 
     private void startRollout() {
-        var stages = List.of(stage(1), stage(50), stage(100));
+        var stages = List.of(stage(50), stage(100));
 
         deployment = manager.start(BLUEPRINT,
                                    NEW.version(),
