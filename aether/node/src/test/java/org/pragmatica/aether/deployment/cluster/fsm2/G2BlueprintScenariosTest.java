@@ -86,7 +86,7 @@ class G2BlueprintScenariosTest {
         return node;
     }
 
-    // #4600 pin of current behaviour: a republish with no version routing orders the replaced version out without waiting for the new one.
+    // Pins current behaviour: a republish with no version routing orders the replaced version out without waiting for the new one.
     // Red when: a target change stops ordering the replaced version to unload, or orders it only once the new version serves. The guides
     // that describe the outage of a plain publish then change with it.
     @Test
