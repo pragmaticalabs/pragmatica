@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -67,7 +68,7 @@ class StreamKeysFenceTest {
     private static final ConsumerGroupId OTHER_GROUP = ConsumerGroupId.consumerGroupId("orders", "audit");
     private static final OwnerEpoch EPOCH = OwnerEpoch.ownerEpoch(1, 2).unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:orders:1.0.0").unwrap();
-    private static final ResourceAddress ADDRESS = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();
+    private static final StreamAddress ADDRESS = StreamAddress.streamAddress("orders:events:1.0.0").unwrap();
 
     private final List<Object> published = new ArrayList<>();
     private KVStore<StructuredKey, Object> store;
