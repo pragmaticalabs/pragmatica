@@ -117,7 +117,8 @@ public sealed interface SliceOwnership {
         return foreign;
     }
 
-    private static Option<BlueprintId> foreignOwner(BlueprintId declarer, Option<BlueprintId> owner) {
+    /// The `owner` when it is another application than `declarer`; none when nobody owns the slice or a version of the same blueprint does.
+    static Option<BlueprintId> foreignOwner(BlueprintId declarer, Option<BlueprintId> owner) {
         return owner.filter(current -> !sameBlueprint(current, declarer));
     }
 

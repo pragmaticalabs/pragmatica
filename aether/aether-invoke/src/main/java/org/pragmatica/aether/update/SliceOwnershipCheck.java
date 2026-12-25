@@ -47,6 +47,21 @@ public sealed interface SliceOwnershipCheck {
                : sliceOwnershipConflict(blueprint.id(), foreign).result();
     }
 
+    /// The committed `target` of `base` itself when no other application than the one of `acting` holds it ([SliceOwnership#holder]), otherwise
+    /// [DeploymentError.SliceOwnershipConflict].
+    static Result<SliceTargetValue> ensureMayWrite(KVStore<AetherKey, AetherValue> store,
+                                                   ArtifactBase base,
+                                                   SliceTargetValue target,
+                                                   BlueprintId acting) {
+        return SliceOwnership.foreignOwner(acting,
+                                           holder(store,
+                                                  _ -> Option.some(target),
+                                                  base))
+                             .map(holder -> sliceOwnershipConflict(acting,
+                                                                   Map.of(base, holder)).<SliceTargetValue> result())
+                             .or(() -> Result.success(target));
+    }
+
     private static Option<BlueprintId> holder(KVStore<AetherKey, AetherValue> store,
                                               Fn1<Option<SliceTargetValue>, ArtifactBase> targetOf,
                                               ArtifactBase base) {

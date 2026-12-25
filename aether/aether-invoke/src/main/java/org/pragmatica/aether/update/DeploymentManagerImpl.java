@@ -69,8 +69,6 @@ import static org.pragmatica.aether.update.DeploymentError.DeploymentNotFound.de
 import static org.pragmatica.aether.update.DeploymentError.DeploymentUnreadable.deploymentUnreadable;
 import static org.pragmatica.aether.update.DeploymentError.NoCurrentVersion.noCurrentVersion;
 import static org.pragmatica.aether.update.DeploymentError.SameVersionDeployment.sameVersionDeployment;
-import static org.pragmatica.aether.update.DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown;
-import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict;
 import static org.pragmatica.aether.update.DeploymentError.StartBasisChanged.startBasisChanged;
 import static org.pragmatica.aether.update.DeploymentError.TargetContended.targetContended;
 import static org.pragmatica.lang.Option.option;
@@ -600,8 +598,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// The write of the base's target at `version` and the deployment's instance count: over the committed target, or, when none is
-    /// committed, a create witnessed by the deployment's blueprint ([SliceTargetFence#createWrite]). A committed target is written only when it
-    /// names the deployment's blueprint: another blueprint may have taken the slice since the start was checked.
+    /// committed, a create witnessed by the deployment's blueprint ([SliceTargetFence#createWrite]). A committed target is written only when no
+    /// other application holds it: another blueprint may have taken the slice since the start was checked. Its owner stays as it was read.
     private Result<TargetWrite> targetWrite(SliceTargetKey key, Deployment deployment, Version version) {
         return SliceTargetFence.committedTarget(kvStore, key).fold(() -> createTargetWrite(key, deployment, version),
                                                                    read -> updateTargetWrite(key,
@@ -615,29 +613,15 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                   Version version,
                                                   SliceTargetValue read) {
         return BlueprintId.blueprintId(deployment.blueprintId())
-                          .flatMap(blueprint -> changeable(key.artifactBase(),
-                                                           read,
-                                                           blueprint))
+                          .flatMap(blueprint -> SliceOwnershipCheck.ensureMayWrite(kvStore,
+                                                                                   key.artifactBase(),
+                                                                                   read,
+                                                                                   blueprint))
                           .flatMap(target -> SliceTargetFence.targetWrite(kvStore,
                                                                           key,
                                                                           Option.some(read),
                                                                           target.withVersion(version)
                                                                                 .withInstances(deployment.newInstances())));
-    }
-
-    private static Result<SliceTargetValue> changeable(ArtifactBase base,
-                                                       SliceTargetValue target,
-                                                       BlueprintId blueprint) {
-        return SliceOwnership.mayChange(target, blueprint)
-               ? Result.success(target)
-               : notOwned(base, target, blueprint).result();
-    }
-
-    private static DeploymentError notOwned(ArtifactBase base, SliceTargetValue target, BlueprintId blueprint) {
-        return target.owningBlueprint()
-                     .<DeploymentError> map(owner -> sliceOwnershipConflict(blueprint,
-                                                                            Map.of(base, owner)))
-                     .or(() -> sliceOwnerUnknown(blueprint, base));
     }
 
     private Result<TargetWrite> createTargetWrite(SliceTargetKey key, Deployment deployment, Version version) {
@@ -830,7 +814,26 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                 SliceTargetValue read) {
         return movedOn(key.artifactBase(), finalized, read)
                ? Causes.cause("a publish during the rollout moved it to " + read.currentVersion().withQualifier()).result()
-               : updateTargetWrite(key, finalized, oldVersion, read);
+               : read.owningBlueprint()
+                     .fold(() -> restoringOwnerless(key, finalized, oldVersion, read),
+                           _ -> updateTargetWrite(key, finalized, oldVersion, read));
+    }
+
+    /// The restore of a target that names no owner. The operator is told either way: the version a slice runs changes, or stays, on a target
+    /// that no blueprint is recorded for.
+    private Result<TargetWrite> restoringOwnerless(SliceTargetKey key,
+                                                   Deployment finalized,
+                                                   Version oldVersion,
+                                                   SliceTargetValue read) {
+        return updateTargetWrite(key, finalized, oldVersion, read).onSuccess(_ -> log.warn("Deployment {} rollback sets the target of {} back to {}; the target names no owner",
+                                                                                           finalized.deploymentId(),
+                                                                                           key.artifactBase(),
+                                                                                           oldVersion.withQualifier()))
+                                .onFailure(cause -> log.warn("Deployment {} rollback leaves the target of {} at {}; the target names no owner: {}",
+                                                             finalized.deploymentId(),
+                                                             key.artifactBase(),
+                                                             read.currentVersion().withQualifier(),
+                                                             cause.message()));
     }
 
     /// The removal of the base's version routing over the value read; nothing when none is committed.

@@ -18,7 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #4395: a slice target that names no owning blueprint can be changed and removed by no blueprint, so production code creates none. The
+/// #4395: a slice target that names no owning blueprint does not say which blueprint may remove it, so production code creates none. The
 /// factories that accept a missing owner stay for tests and for the sources in `NAMES_ITS_OWNER`, which pass the declaring blueprint's id; every
 /// other `src/main` source of the `aether` modules creates a target through `SliceTargetValue.ownedTarget`, which cannot be called without an owner.
 ///
