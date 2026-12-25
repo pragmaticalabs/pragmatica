@@ -46,6 +46,11 @@ import org.pragmatica.testlogging.SourceWalk;
 /// from `Causes.forXValues(template)`, to a call of a same-file method whose String parameter lands in a Cause's text, and, in
 /// a `message()` body, to a same-file helper that formats Throwable text. A second hop is not followed.
 ///
+/// The sink form (#4109): an operator warning's event is served by `GET /api/events`, so an argument of a sink call must not
+/// read a failure's text (`message()`, `getMessage()`, a failure turned into a String); the sink takes the Cause or Throwable
+/// itself and renders each side. A bare local is read through to its initializer, and a same-file method that forwards a
+/// parameter into a sink call is judged at its callers, one hop.
+///
 /// The scan works on source text only: comments and string/character literals are blanked first, types are found by
 /// keyword and brace matching, and supertypes are resolved by simple name. A simple name that several types share is
 /// treated as compliant when any of them is, so the scan can miss a violation behind a shared name; it never invents one.
@@ -89,6 +94,11 @@ final class CauseClientTextScanner {
     private static final Set<String> JAVA_ERRORS = Set.of("StackOverflowError", "OutOfMemoryError", "AssertionError", "LinkageError",
                                                           "VirtualMachineError", "NoClassDefFoundError", "ExceptionInInitializerError",
                                                           "UnsatisfiedLinkError", "IOError");
+    private static final Pattern SINK_CALL = Pattern.compile("\\b(?:OperatorWarnings\\s*\\.\\s*raise|OperatorWarning\\s*\\.\\s*operatorWarning|BackupWarning\\s*\\.\\s*backupWarning|(?:ClusterEffect|NodeFsmEffect)\\s*\\.\\s*Warn(?:Resolved)?|\\bctx\\s*\\.\\s*warn)\\s*\\(|\\.\\s*emit\\s*\\((?=\\s*OperatorWarningCode\\b)|\\.\\s*(?:degraded|degradedFor|recovered|recoveredFor)\\s*\\(");
+    private static final Pattern SPLIT_TEXT_CALL = Pattern.compile("\\bSplitText\\s*\\.\\s*splitText\\s*\\(");
+    private static final String FAILURE_NAME = "(?:cause|failure|error|thrown|throwable|t|e|ex)";
+    private static final Pattern FAILURE_AS_STRING = Pattern.compile("(?<![\\w$.])" + FAILURE_NAME + "\\s*\\.\\s*toString\\s*\\(|\\bString\\s*\\.\\s*valueOf\\s*\\(\\s*" + FAILURE_NAME + "\\s*\\)|\\+\\s*" + FAILURE_NAME + "\\b(?!\\s*[.(])|(?<![\\w$.])" + FAILURE_NAME + "\\s*\\+(?!\\+)");
+    private static final Pattern BARE_NAME = Pattern.compile("[a-z][\\w$]*");
     private static final String CAUSE = "Cause";
     private static final String WRAPPED = "Wrapped";
     private static final String HOLDS_THROWABLE = "HoldsThrowable";
@@ -111,7 +121,7 @@ final class CauseClientTextScanner {
     record Hit(String qualifiedName, String file, String form, String evidence) {}
 
     /// The result of one scan: the violations and the numbers that show the scan reached something.
-    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount, int oneHopSiteCount) {}
+    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount, int oneHopSiteCount, int sinkCallCount) {}
 
     /// Every `.java` file under `root` that is main source (a `src/main/java` path), keyed by path relative to `root`.
     static Map<String, String> readMainSources(Path root) throws IOException {
@@ -169,8 +179,9 @@ final class CauseClientTextScanner {
         var causeCalls = causeCallForm(stripped, hits);
         var writerFiles = writerForm(stripped, index, hits);
         var oneHopSites = oneHopForm(stripped, index, hits);
+        var sinkCalls = sinkForm(stripped, index, hits);
 
-        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles, oneHopSites);
+        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles, oneHopSites, sinkCalls);
     }
 
     /// One form's step over one file: it adds its hits to `found` and returns how many sites it judged.
@@ -205,7 +216,7 @@ final class CauseClientTextScanner {
     private static List<Hit> deduplicate(List<Hit> hits) {
         var unique = new LinkedHashMap<String, Hit>();
 
-        hits.forEach(hit -> unique.putIfAbsent(hit.qualifiedName() + "|" + hit.file() + "|" + hit.form() + "|" + (hit.form().equals("W") || hit.form().equals("S") ? hit.evidence() : ""), hit));
+        hits.forEach(hit -> unique.putIfAbsent(hit.qualifiedName() + "|" + hit.file() + "|" + hit.form() + "|" + (Set.of("W", "S", "E").contains(hit.form()) ? hit.evidence() : ""), hit));
 
         return List.copyOf(unique.values());
     }
@@ -665,6 +676,126 @@ final class CauseClientTextScanner {
         }
 
         return line;
+    }
+
+    // ---- sink form (#4109): a failure enters the operator-warning sink as itself, never as its text
+
+    private static int sinkForm(Map<String, String> stripped, Index index, List<Hit> hits) {
+        var calls = 0;
+
+        for (var entry : stripped.entrySet()) {
+            var file = entry.getKey();
+            var text = entry.getValue();
+            var sink = SINK_CALL.matcher(text);
+
+            while (sink.find()) {
+                calls++;
+                var open = sink.end() - 1;
+
+                splitArguments(balancedParentheses(text, open)).forEach(argument -> addSinkHit(file, text, open, argument, index, hits));
+            }
+
+            var split = SPLIT_TEXT_CALL.matcher(text);
+
+            while (split.find()) {
+                var open = split.end() - 1;
+                var arguments = splitArguments(balancedParentheses(text, open));
+
+                // Of the two-text form only the second reaches the event; the first is the log's.
+                arguments.subList(arguments.size() == 2 ? 1 : 0, arguments.size())
+                         .forEach(argument -> addSinkHit(file, text, open, argument, index, hits));
+            }
+
+            sinkHelperSites(file, text, index, hits);
+        }
+
+        return calls;
+    }
+
+    private static void sinkHelperSites(String file, String text, Index index, List<Hit> hits) {
+        for (var method : methodDeclarations(text)) {
+            for (var position = 0; position < method.parameters().size(); position++) {
+                if (!reachesSink(method, parameterName(method.parameters().get(position)))) {
+                    continue;
+                }
+
+                var call = Pattern.compile("(?<![\\w$.])" + Pattern.quote(method.name()) + "\\s*\\(").matcher(text);
+
+                while (call.find()) {
+                    var open = call.end() - 1;
+                    var arguments = splitArguments(balancedParentheses(text, open));
+
+                    if (arguments.size() == method.parameters().size()) {
+                        addSinkHit(file, text, open, arguments.get(position), index, hits);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The parameter is used as itself (not as a receiver) in the arguments of a sink call inside the method.
+    private static boolean reachesSink(MethodDecl method, String parameter) {
+        if (parameter.isEmpty()) {
+            return false;
+        }
+
+        var use = Pattern.compile("(?<![\\w$.])" + Pattern.quote(parameter) + "(?![\\w$])(?!\\s*[.(])");
+        var sink = SINK_CALL.matcher(method.body());
+
+        while (sink.find()) {
+            if (use.matcher(balancedParentheses(method.body(), sink.end() - 1)).find()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void addSinkHit(String file, String text, int callStart, String argument, Index index, List<Hit> hits) {
+        var read = BARE_NAME.matcher(argument.trim()).matches() ? initializer(text, argument.trim(), callStart) : argument;
+        var visible = blankSplitTexts(read);
+
+        if (readsFailureText(visible, text, file, index)) {
+            hits.add(new Hit(file, file, "E", lineOf(text, callStart) + ": " + squeeze(read)));
+        }
+    }
+
+    /// The nearest `var name = ..;` or `String name = ..;` before the call; the name itself when there is none.
+    private static String initializer(String text, String name, int before) {
+        var declaration = Pattern.compile("\\b(?:var|String)\\s+" + Pattern.quote(name) + "\\s*=\\s*([^;]*);").matcher(text.substring(0, before));
+        var found = name;
+
+        while (declaration.find()) {
+            found = declaration.group(1);
+        }
+
+        return found;
+    }
+
+    /// A nested two-text argument is judged by its own call: its first text is the log's.
+    private static String blankSplitTexts(String argument) {
+        var out = argument.toCharArray();
+        var matcher = SPLIT_TEXT_CALL.matcher(argument);
+
+        while (matcher.find()) {
+            var open = matcher.end() - 1;
+
+            blankTo(out, open, matching(argument, open, argument.length(), '(', ')'));
+        }
+
+        return new String(out);
+    }
+
+    private static boolean readsFailureText(String argument, String scope, String file, Index index) {
+        var embed = EMBED_TEXT.matcher(argument);
+
+        while (embed.find()) {
+            if (!isSelfOrValue(argument, embed.start(), embed.end(), scope, file, index)) {
+                return true;
+            }
+        }
+
+        return THROWABLE_TEXT.matcher(argument).find() || FAILURE_AS_STRING.matcher(argument).find();
     }
 
     // ---- value receivers: `.message()` that is not a Cause's text

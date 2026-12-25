@@ -301,6 +301,7 @@ public final class Fsm2System {
         var seams = SeamPoller.seamPoller(c.seamSources(), pollerSink(cluster), c.clock());
 
         poller.bind(seams);
+        runtime.bindCloseRequested(node::closeRequested);
         translator.bindMailboxDepth("node", node::mailboxDepth);
         translator.bindMailboxDepth("cluster", cluster::mailboxDepth);
         var backlog = BacklogSampler.backlogSampler(List.of(BacklogSampler.Watched.watched("node", node::mailboxDepth),

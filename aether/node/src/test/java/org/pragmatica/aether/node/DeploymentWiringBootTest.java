@@ -31,7 +31,6 @@ import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -55,9 +54,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 
-/// W-15 (phase-3 design 8.3, D2): a booted node's recorded bindings equal the checked-in baseline of its engine, `wiring-legacy.txt` or
-/// `wiring-fsm2.txt`. The registry is what `DeploymentWiring` recorded while `AetherNode` bound each branch point (B1..B20), so a hook bound to
-/// the wrong engine, a branch point nobody bound, or a binding added without its baseline row is red, and each MT-14a..s inversion changes a row.
+/// W-15 (phase-3 design 8.3, D2): a booted node's recorded bindings equal the checked-in baseline `wiring-fsm2.txt`. The registry is what
+/// `DeploymentWiring` recorded while `AetherNode` bound each branch point (B1..B20), so a hook bound to the wrong target, a branch point nobody
+/// bound, or a binding added without its baseline row is red, and each MT-14a..s inversion changes a row.
 /// A real self-forming single-node boot (the #858 shape): the bindings are made at construction, whatever the cluster does afterwards.
 ///
 /// Re-record the baselines deliberately, never as part of a normal build, and read the diff before committing it:
@@ -81,14 +80,8 @@ class DeploymentWiringBootTest {
 
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void legacyNode_recordsTheLegacyBaseline() {
-        assertThat(boot(DeploymentEngine.LEGACY)).isEqualTo(baseline("wiring-legacy.txt"));
-    }
-
-    @Test
-    @Timeout(value = 120, unit = SECONDS)
     void fsm2Node_recordsTheFsm2Baseline() {
-        assertThat(boot(DeploymentEngine.FSM2)).isEqualTo(baseline("wiring-fsm2.txt"));
+        assertThat(boot()).isEqualTo(baseline("wiring-fsm2.txt"));
     }
 
     /// What `AetherNode` hands the FSM2 system, seen from a real boot (W-14, W-33, W-23, B13, B20): the system is started and its seams sample the
@@ -97,7 +90,7 @@ class DeploymentWiringBootTest {
     @Test
     @Timeout(value = 180, unit = SECONDS)
     void fsm2Node_startsItsSystem_samplesItsRealSeams_andStopClosesBoth() {
-        boot(DeploymentEngine.FSM2);
+        boot();
         var system = node.deploymentWiring().system().unwrap();
         var meters = node.deploymentWiring().meters();
 
@@ -120,7 +113,7 @@ class DeploymentWiringBootTest {
     @Test
     @Timeout(value = 180, unit = SECONDS)
     void fsm2Node_readsAdmissionsThroughOneSeam_neverBeforeMembershipIsBound() {
-        boot(DeploymentEngine.FSM2);
+        boot();
         var seam = node.deploymentWiring().admissions();
 
         assertThat(node.deploymentWiring().system().unwrap().collaborators().admissions()).as("the system reads the wiring's seam").isSameAs(seam);
@@ -137,7 +130,7 @@ class DeploymentWiringBootTest {
     void fsm2Node_handsTheSystemItsSwimBootIncarnation_notZero() {
         var before = System.currentTimeMillis();
 
-        boot(DeploymentEngine.FSM2);
+        boot();
         var after = System.currentTimeMillis();
         var process = node.deploymentWiring().system().unwrap().collaborators().process();
 
@@ -153,7 +146,7 @@ class DeploymentWiringBootTest {
     void fsm2Node_handsTheSystemItsRealRoutePublisher_invoker_andRouter() {
         var router = MessageRouter.DelegateRouter.delegate();
 
-        node = AetherNode.aetherNode(minimalConfig(tempDir).withDeploymentEngine(DeploymentEngine.FSM2),
+        node = AetherNode.aetherNode(minimalConfig(tempDir),
                                      router,
                                      NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
                                      () -> {})
@@ -180,11 +173,11 @@ class DeploymentWiringBootTest {
 
     /// B21 (spec 1.6.1) from a real FSM2 boot: a committed observed ACTIVE row reaches the traffic reader (endpoint registry), the state reader
     /// (deployment map) and the node's own row source, each through the wiring `AetherNode` built. Red when `AetherNode` leaves a reader off the feed or
-    /// hands the row source the legacy scan (FSM2 writes no `NodeArtifactKey` rows, so the legacy scan sees nothing).
+    /// hands the row source a scan of rows FSM2 never writes (it writes no `NodeArtifactKey` rows).
     @Test
     @Timeout(value = 180, unit = SECONDS)
     void fsm2Node_readersAndRowSourceFollowACommittedObservedRow() {
-        boot(DeploymentEngine.FSM2);
+        boot();
         var artifact = Artifact.artifact("org.example:orders:1.0.0").unwrap();
         var key = SliceObservedKey.sliceObservedKey(node.self(), artifact);
         var row = new SliceObservedValue(SliceObservedState.ACTIVE, 1L, new Generation(1L, 1L), new ProcessIncarnation(1L, 0L), Option.none(), false, 1, List.of("handle"), 0L);
@@ -202,17 +195,12 @@ class DeploymentWiringBootTest {
         assertThat(seen).as("the node's row source reads the observed rows").containsExactly(SliceState.ACTIVE);
     }
 
-    /// The two engines never share a binding target for a branch point: every FSM2 row for a legacy hook is a counted drop, and no LEGACY row
-    /// names the FSM2 system.
+    /// No branch point is bound to a legacy target (the legacy deployment managers are gone), and the FSM2 system is constructed.
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void noEngineBindsTheOthersTarget() {
-        var legacy = boot(DeploymentEngine.LEGACY);
+    void noBranchPointBindsALegacyTarget() {
+        var fsm2 = boot();
 
-        tearDown();
-        var fsm2 = boot(DeploymentEngine.FSM2);
-
-        assertThat(legacy).noneMatch(row -> row.contains("fsm2:") || row.endsWith("-> dropped"));
         assertThat(fsm2).noneMatch(row -> row.endsWith("-> legacy") || row.endsWith("-> legacy+gate") || row.endsWith("-> legacy+gate+toggle"));
         assertThat(fsm2).anyMatch(row -> row.startsWith("B15.construction"));
     }
@@ -221,13 +209,11 @@ class DeploymentWiringBootTest {
     @EnabledIfSystemProperty(named = "wiring.baseline.record", matches = "true")
     @Timeout(value = 240, unit = SECONDS)
     void recordBaselines() throws IOException {
-        write("wiring-legacy.txt", boot(DeploymentEngine.LEGACY));
-        tearDown();
-        write("wiring-fsm2.txt", boot(DeploymentEngine.FSM2));
+        write("wiring-fsm2.txt", boot());
     }
 
-    private List<String> boot(DeploymentEngine engine) {
-        node = AetherNode.aetherNode(minimalConfig(tempDir).withDeploymentEngine(engine), () -> {})
+    private List<String> boot() {
+        node = AetherNode.aetherNode(minimalConfig(tempDir), () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         node.start().await(timeSpan(30).seconds()).onFailure(cause -> fail("start() must succeed: " + cause.message()));
