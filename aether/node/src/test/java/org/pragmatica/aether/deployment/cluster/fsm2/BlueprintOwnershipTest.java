@@ -10,6 +10,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
@@ -93,10 +94,18 @@ class BlueprintOwnershipTest {
                   .isEqualTo(Option.some(blueprintId(id)));
     }
 
+    private static Option<BlueprintId> billingOwner(FsmHarness h) {
+        return h.store.get(BILLING_TARGET)
+                      .filter(SliceTargetValue.class::isInstance)
+                      .map(SliceTargetValue.class::cast)
+                      .map(SliceTargetValue::owningBlueprint);
+    }
+
     private static boolean applyIsOpen(FsmHarness h, String id) {
         return h.model()
                 .apply(blueprintId(id))
-                .filter(apply -> Blueprints.isOpen(h.model(), apply))
+                .filter(apply -> Blueprints.isOpen(h.model(),
+                                                   apply))
                 .isPresent();
     }
 
@@ -305,7 +314,6 @@ class BlueprintOwnershipTest {
         deploy(h, FOREIGN, "attempt-9", ORDERS);
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
         assertOwner(h, V1);
-
         // Neither a republish without the slice nor a delete after it removes this target (#4505), so the removal is committed here.
         h.clearLog();
         h.seedRemove(TARGET);
@@ -419,24 +427,44 @@ class BlueprintOwnershipTest {
         return slice(artifact, 1, 1, Set.of());
     }
 
-    /// The other application is refused, and a new leader has indexed it and ended its apply.
+    /// The other application is refused, the rollback of the refusal is still in flight when the term ends, and a new leader has indexed the
+    /// refused row and sent the rollback again. The caller holds [SubmitKind#ROLLBACK] from before the publish.
     private static void assertRefusedAndIndexed(FsmHarness h) {
         assertThat(h.warns("blueprint-rejected")).as("control: the other application is refused").hasSize(1);
+        var sent = h.submits(SubmitKind.ROLLBACK).size();
+
         changeLeader(h);
         assertThat(h.model().blueprints.containsKey(blueprintId(FOREIGN))).as("control: the new leader indexed it")
                   .isTrue();
-        assertRefusedApplyFailed(h);
+        assertThat(applyIsOpen(h, FOREIGN)).as("control: its apply is open").isTrue();
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("control: the new leader sent the rollback again")
+                  .hasSizeGreaterThan(sent);
     }
 
-    /// The new leader ends the apply of a refused blueprint as the refusal of the publish does: an apply must not stay open for ever.
-    private static void assertRefusedApplyFailed(FsmHarness h) {
-        var outcome = (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(FOREIGN)))
-                                                      .unwrap();
+    /// The rollback the new leader sent commits.
+    private static void commitRollback(FsmHarness h) {
+        var rollback = h.submits(SubmitKind.ROLLBACK).getLast();
+
+        h.holdKinds = Set.of();
+        h.settleHeld(rollback,
+                     h.applyHeld(rollback.correlationId()));
+    }
+
+    /// A refused publish ends by the rollback to what it replaced, and is reported as refused: an apply must not stay open for ever.
+    private static void assertRefusalRolledBack(FsmHarness h) {
+        var outcome = (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(FOREIGN))).unwrap();
 
         assertThat(applyIsOpen(h, FOREIGN)).as("the apply of the refused blueprint has ended").isFalse();
-        assertThat(outcome.status()).isEqualTo(DeploymentOutcomeStatus.FAILED);
+        assertThat(outcome.status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcome.cause()).isEqualTo(Blueprints.REJECTED);
         assertThat(outcome.attemptId()).isEqualTo("attempt-9");
+    }
+
+    /// The refused publish replaced nothing, so its rollback leaves no record.
+    private static void assertRefusedRecordRemoved(FsmHarness h) {
+        assertRefusalRolledBack(h);
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(FOREIGN)))).as("the refused record is removed")
+                  .isEqualTo(Option.none());
     }
 
     private static void ticks(FsmHarness h, int count) {
@@ -450,9 +478,14 @@ class BlueprintOwnershipTest {
     void refusedBlueprintAfterLeaderChange_ofAnotherVersion_isNotRedriven() {
         var h = running();
 
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2));
         assertRefusedAndIndexed(h);
         ticks(h, 10);
+        assertOwner(h, V1);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+        commitRollback(h);
+        assertRefusedRecordRemoved(h);
         assertOwner(h, V1);
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
     }
@@ -462,12 +495,18 @@ class BlueprintOwnershipTest {
     void refusedBlueprintAfterLeaderChange_withASliceNobodyHolds_declaresNothing() {
         var h = running();
 
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS), one(BILLING));
         assertRefusedAndIndexed(h);
         ticks(h, 10);
         assertOwner(h, V1);
         assertThat(h.store.get(BILLING_TARGET)).as("no slice of a refused blueprint is declared")
                   .isEqualTo(Option.none());
+        commitRollback(h);
+        assertRefusedRecordRemoved(h);
+        ticks(h, 10);
+        assertOwner(h, V1);
+        assertThat(h.store.get(BILLING_TARGET)).isEqualTo(Option.none());
     }
 
     // Red when: without a committed target the later publish, which was refused, wins the slice from the one that was accepted.
@@ -477,49 +516,67 @@ class BlueprintOwnershipTest {
 
         h.holdKinds = Set.of(SubmitKind.TARGETS);
         deploy(h, V1, ATTEMPT, ORDERS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS, SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2));
         assertThat(target(h)).as("control: no target is committed").isEqualTo(Option.none());
         assertRefusedAndIndexed(h);
-        h.holdKinds = Set.of();
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         ticks(h, 10);
+        assertOwner(h, V1);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+        commitRollback(h);
+        assertRefusedRecordRemoved(h);
         assertOwner(h, V1);
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
     }
 
-    // Red when: a refused blueprint holds its other slices against an application that was accepted for them after the refusal.
+    // Red when: a refused blueprint holds its other slices against an application that was accepted for them after the refusal, or its
+    // rollback takes the slice that application declared.
     @Test
     void refusedBlueprintAfterLeaderChange_holdsNoSliceAgainstALaterApplication() {
         var h = running();
 
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2), one(BILLING));
-        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS, SubmitKind.ROLLBACK);
         deploy(h, THIRD, "attempt-3", BILLING);
         assertRefusedAndIndexed(h);
         assertThat(applyIsOpen(h, THIRD)).as("control: the apply of the accepted application is open").isTrue();
         assertThat(h.store.get(BILLING_TARGET)).as("control: its target never committed").isEqualTo(Option.none());
-        h.holdKinds = Set.of();
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         ticks(h, 10);
-        assertThat(h.store.get(BILLING_TARGET)
-                          .filter(SliceTargetValue.class::isInstance)
-                          .map(SliceTargetValue.class::cast)
-                          .map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(THIRD)));
+        assertThat(billingOwner(h)).isEqualTo(Option.some(blueprintId(THIRD)));
+        assertOwner(h, V1);
+        commitRollback(h);
+        assertRefusedRecordRemoved(h);
+        assertThat(billingOwner(h)).isEqualTo(Option.some(blueprintId(THIRD)));
         assertOwner(h, V1);
     }
 
-    // Red when: the end of a refused republish removes or rewrites the target of a slice that another application owns. A refused publish
-    // changes no target, so its apply ends as failed and there is nothing to roll back.
+    // Red when: the rollback of a refused republish removes or rewrites the target of a slice that another application owns, or does not
+    // put back what the publish replaced.
     @Test
     void refusedBlueprintAfterLeaderChange_rolledBack_keepsTheOwnersTarget() {
         var h = running();
         var previous = foreign(++h.wallMs, "attempt-8", one(BILLING));
 
         publish(h, previous);
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.some(previous), one(BILLING), one(ORDERS));
         assertRefusedAndIndexed(h);
+        commitRollback(h);
+        assertRefusalRolledBack(h);
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(FOREIGN)))
+                          .map(AppBlueprintValue.class::cast)
+                          .map(AppBlueprintValue::blueprint)).as("the predecessor is back")
+                  .isEqualTo(Option.some(previous.blueprint()));
+        h.clearLog();
         h.advance(h.settings.timing().applyDeadline() + h.settings.timing().tick() * 2);
-        assertRefusedApplyFailed(h);
-        assertThat(h.submits(SubmitKind.ROLLBACK)).as("a refused publish changes no target, so nothing is rolled back").isEmpty();
+        assertRefusalRolledBack(h);
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("the refusal is closed once").isEmpty();
+        assertThat(billingOwner(h)).isEqualTo(Option.some(blueprintId(FOREIGN)));
         assertOwner(h, V1);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
     }
 
     // Red when: the refused blueprint holds the slice after its apply ended, so the target of the deleted owner stays for ever.
@@ -527,12 +584,14 @@ class BlueprintOwnershipTest {
     void refusedBlueprintAfterLeaderChange_whoseOwnerIsDeleted_removesTheTargetThatNamesTheDeletedOwner() {
         var h = running();
 
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2));
         h.policy = FsmHarness.SettlePolicy.LOSE;
         delete(h, V1);
         h.policy = FsmHarness.SettlePolicy.APPLY;
-        changeLeader(h);
-        assertRefusedApplyFailed(h);
+        assertRefusedAndIndexed(h);
+        commitRollback(h);
+        assertRefusedRecordRemoved(h);
         assertOwner(h, V1);
         h.clearLog();
         ticks(h, 10);
@@ -610,7 +669,8 @@ class BlueprintOwnershipTest {
         h.holdKinds = Set.of();
         ticks(h, 20);
         assertThat(target(h).map(SliceTargetValue::owningBlueprint)
-                         .filter(owner -> !h.model().blueprints.containsKey(owner))).as("no target names a deleted version")
+                         .filter(owner -> !h.model().blueprints
+                                            .containsKey(owner))).as("no target names a deleted version")
                   .isEqualTo(Option.none());
     }
 }
