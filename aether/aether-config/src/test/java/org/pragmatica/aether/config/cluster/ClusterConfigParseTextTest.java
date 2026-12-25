@@ -59,6 +59,26 @@ class ClusterConfigParseTextTest {
         assertThat(cause.clientMessage()).contains("max_unavailable: expected integer").doesNotContain(PLANTED);
     }
 
+    @Test
+    void refusedValue_clientTextNamesTheKey_neverTheValue() {
+        var cause = refusal(ClusterBootstrapConfigParser.parse("""
+            config_version = "1.0.0"
+
+            [cluster]
+            name = "production"
+            version = "1.0.0"
+
+            [source.local]
+            type = "forge"
+            replacement_ceiling = "%s"
+
+            [source.local.core]
+            count = 3
+            """.formatted(PLANTED)));
+
+        assertThat(cause.clientMessage()).contains("replacement_ceiling").doesNotContain(PLANTED);
+    }
+
     private static void assertNamesTheLineOnly(Cause cause) {
         assertThat(cause.message()).contains("line 3").doesNotContain(PLANTED);
         assertThat(cause.clientMessage()).contains("line 3").doesNotContain(PLANTED);

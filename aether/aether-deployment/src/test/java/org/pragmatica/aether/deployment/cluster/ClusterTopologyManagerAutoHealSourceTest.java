@@ -128,6 +128,7 @@ class ClusterTopologyManagerAutoHealSourceTest {
     private final AtomicReference<java.util.function.Function<NodeId, Result<SourceName>>> committedSource =
         new AtomicReference<>(node -> Causes.cause("no placement for " + node.id()).result());
     private final List<String> events = new CopyOnWriteArrayList<>();
+    private final List<String> warningTexts = new CopyOnWriteArrayList<>();
     private final AtomicReference<Option<ClusterConfigValue>> committedConfig = new AtomicReference<>(Option.none());
     private ClusterTopologyManager manager;
 
@@ -172,7 +173,10 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                                                 committedConfig::get,
                                                                 _ -> Promise.success(List.of()),
                                                                 () -> ClusterPhase.NORMAL);
-        manager.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warning -> events.add(warning.code().code())));
+        manager.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warning -> {
+            warningTexts.add(warning.message());
+            events.add(warning.code().code());
+        }));
         manager.activate();
     }
 
@@ -240,6 +244,49 @@ class ClusterTopologyManagerAutoHealSourceTest {
 
         assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
             .isEqualTo("The committed cluster configuration does not parse");
+    }
+
+    @Test
+    void committedConfigurationHasAWrongTypedValue_theWarningNeverQuotesIt() {
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("count = 2", "count = \"planted-config-value\"")));
+
+        heal(Option.some(UNPLACED));
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !events.isEmpty());
+        assertThat(warningTexts).hasSize(1).noneMatch(text -> text.contains("planted-config-value"));
+    }
+
+    @Test
+    void committedConfigurationHasARefusedValue_theWarningNeverQuotesIt() {
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("replacement_ceiling = \"6m\"",
+                                                                         "replacement_ceiling = \"planted-config-value\"")));
+
+        heal(Option.some(UNPLACED));
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !events.isEmpty());
+        assertThat(warningTexts).hasSize(1).noneMatch(text -> text.contains("planted-config-value"));
+    }
+
+    @Test
+    void committedConfigurationHasARefusedValue_theRecordedFailureOfAPlacedNodeNeverQuotesIt() {
+        committedSource.set(_ -> SourceName.sourceName("eu-1"));
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("replacement_ceiling = \"6m\"",
+                                                                         "replacement_ceiling = \"planted-config-value\"")));
+
+        heal(Option.some(FROM_SECOND));
+
+        assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
+            .isNotEmpty()
+            .doesNotContain("planted-config-value");
+    }
+
+    @Test
+    void committedConfigurationHasAWrongTypedValue_theReplacementReasonNeverQuotesIt() {
+        committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("count = 2", "count = \"planted-config-value\"")));
+
+        assertThat(manager.sourceOfSourcelessNode(NodeRole.CORE).fold(org.pragmatica.lang.Cause::message, _ -> "<resolved>"))
+            .contains("does not parse")
+            .doesNotContain("planted-config-value");
     }
 
     /// Several sources declare the role and the departed node has no committed source: any pick would be a guess at which provider to bill, so
