@@ -105,7 +105,6 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     String TEXT_DELIMITER = "\"\"\"";
     /// The characters a comment, a string literal, a text block or a char literal starts with.
     String TOKEN_OPENERS = "\"'/";
-
     /// The fill that leaves a comment or literal as it is.
     char KEEP = 0;
     /// Line (`//`) and block (`/* */`) comments — blanked before scanning so a marker or guard
