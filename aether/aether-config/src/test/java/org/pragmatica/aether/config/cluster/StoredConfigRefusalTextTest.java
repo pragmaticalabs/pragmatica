@@ -3,6 +3,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.config.cluster;
 
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -23,6 +25,8 @@ class StoredConfigRefusalTextTest {
     private static final String PLANTED = "planted-config-value";
     private static final String TOO_SMALL = "-7391";
     private static final String TOO_SHORT = "7391ms";
+    /// 2^32 + 80: the low 32 bits alone are a valid port.
+    private static final String TRUNCATES_TO_80 = "4294967376";
     private static final String VALID = """
         config_version = "1.0.0"
 
@@ -87,6 +91,7 @@ class StoredConfigRefusalTextTest {
                          Refused.inSource("max_nodes", TOO_SMALL, "max_nodes = " + TOO_SMALL),
                          Refused.inSource("max_nodes", PLANTED, assigned("max_nodes", PLANTED)),
                          Refused.inSource("inherit", PLANTED, assigned("inherit", PLANTED)),
+                         Refused.refused("template chain", "Template inheritance depth exceeded 16", PLANTED, templateChain()),
                          Refused.replaced("cluster.max_nodes", TOO_SMALL, "name = \"production\"", "name = \"production\"\nmax_nodes = " + TOO_SMALL),
                          Refused.appended("source.local.lead_time.core", PLANTED, section("source.local.lead_time", assigned("core", PLANTED))),
                          Refused.appended("source.local.lead_time.core", "0ms", section("source.local.lead_time", assigned("core", "0ms"))),
@@ -96,6 +101,12 @@ class StoredConfigRefusalTextTest {
                                           section("source.local.firewall", "allow_ingress = [{ port = \"" + PLANTED + "\" }]")),
                          Refused.appended("source.local.firewall.allow_ingress.port", PLANTED,
                                           "\n[[source.local.firewall.allow_ingress]]\n" + assigned("port", PLANTED) + "\n"),
+                         Refused.appended("source.local.firewall.allow_ingress", PLANTED,
+                                          section("source.local.firewall", "allow_ingress = [\"" + PLANTED + "\"]")),
+                         Refused.appended("source.local.firewall.allow_ingress.port", TRUNCATES_TO_80,
+                                          section("source.local.firewall", "allow_ingress = [{ port = " + TRUNCATES_TO_80 + " }]")),
+                         Refused.appended("source.local.firewall.allow_ingress.port", "80.5",
+                                          section("source.local.firewall", "allow_ingress = [{ port = 80.5 }]")),
                          Refused.appended("source.local.node_config.app-http.api-keys.<redacted>.inherit", PLANTED,
                                           section("source.local.node_config.app-http.api-keys." + PLANTED, assigned("inherit", "missing"))),
                          Refused.appended("community_policy.viability_floor", TOO_SMALL, section("community_policy", "viability_floor = " + TOO_SMALL)),
@@ -164,9 +175,29 @@ class StoredConfigRefusalTextTest {
                                                                                                                    .containsExactly(8070));
     }
 
+    @Test
+    void firewallRuleWithoutAPort_isRefusedAsMissing_neverAsZero() {
+        var cause = refusal(ClusterBootstrapConfigParser.parseStored(VALID + section("source.local.firewall",
+                                                                                     "allow_ingress = [{ protocol = \"tcp\" }]")));
+
+        assertThat(cause.message()).contains("source.local.firewall.allow_ingress.port is required").doesNotContain("0");
+        assertThat(cause.clientMessage()).isEqualTo(cause.message());
+    }
+
     private static void assertNamesTheKeyOnly(Refused refused, Cause cause) {
         assertThat(cause.message()).contains(refused.key()).doesNotContain(refused.value());
         assertThat(cause.clientMessage()).contains(refused.key()).doesNotContain(refused.value());
+    }
+
+    /// 16 templates, each inheriting the next: the last one is where the depth limit refuses.
+    private static String templateChain() {
+        var links = IntStream.rangeClosed(1, 15)
+                             .mapToObj(index -> section("template.t" + index, assigned("inherit", index == 15 ? PLANTED : "t" + (index + 1))))
+                             .collect(Collectors.joining());
+
+        return VALID.replace("type = \"forge\"", "type = \"forge\"\n" + assigned("inherit", "t1"))
+               + links
+               + section("template." + PLANTED, assigned("image", "base"));
     }
 
     private static String expectationIn(String section) {
