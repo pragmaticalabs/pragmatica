@@ -268,8 +268,10 @@ public sealed interface MembershipAssembly {
     /// #4678: a core stays silent to a departed worker. A worker node gates nobody, so a governor keeps answering its members.
     private static void gateDepartedWorkers(MembershipJournalInputs in) {
         if (!configuredWorker(in.config())) {
-            in.metricsCollector().setDepartedWorkers(departedWorkerGate(node -> departureOf(in.kvStore(), node),
-                                                                        node -> hasCoreRole(in, node)));
+            in.metricsCollector()
+              .setDepartedWorkers(departedWorkerGate(node -> departureOf(in.kvStore(),
+                                                                         node),
+                                                     node -> hasCoreRole(in, node)));
         }
     }
 
@@ -372,6 +374,7 @@ public sealed interface MembershipAssembly {
                                                              .leader()
                                                              .map(node::equals)
                                                              .or(false));
+        gateDepartedWorkers(in);
         metricsScheduler.setMetricsRecipient(node -> isCoreMember(membershipFsm, node));
         topologyObserver.setConsensusMembership(coreAdmission::isAllowed);
         var configuredTransferPeers = configuredVoters(config);

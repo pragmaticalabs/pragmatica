@@ -181,7 +181,9 @@ public sealed interface ClusterBootstrapAssembly {
                                                                     config.timeouts().cluster().pingInterval(),
                                                                     rabiaTermSupplier,
                                                                     metricsCollector::allObservations,
-                                                                    communityId -> pingedGovernor(kvStore, metricsCollector, communityId),
+                                                                    communityId -> pingedGovernor(kvStore,
+                                                                                                  metricsCollector,
+                                                                                                  communityId),
                                                                     SpokesmanPingLoop.SpokesmanStatusWriter.fromCluster(clusterNode));
 
         spokesmanPingLoop.start();
@@ -427,7 +429,7 @@ public sealed interface ClusterBootstrapAssembly {
     static Option<NodeId> pingedGovernor(KVStore<AetherKey, AetherValue> kvStore,
                                          ClusterSyncCollector metricsCollector,
                                          String communityId) {
-        return lookupGovernor(kvStore, communityId);
+        return lookupGovernor(kvStore, communityId).filter(governor -> !metricsCollector.isDepartedWorker(governor));
     }
 
     private static Option<NodeId> lookupGovernor(KVStore<AetherKey, AetherValue> kvStore, String communityId) {
