@@ -23,6 +23,8 @@ import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -86,7 +88,7 @@ class BlueprintApplyRecordTest {
             artifact = "org.example:app-slice:1.0.0"
             instances = 3
             """;
-    private static final String NEW_SLICE_FIRST_DSL = """
+    private static final String TWO_SLICES_DSL = """
             id = "org.example:app:1.0.0"
 
             [[slices]]
@@ -368,14 +370,16 @@ class BlueprintApplyRecordTest {
         assertThat(predecessorOf(DSL)).isEqualTo(Option.some(ran));
     }
 
-    /// #4534: the first slice of the new version never ran, its second one did.
-    @Test
-    void aVersionWhoseFirstSliceIsNew_recordsTheVersionThatRanTheSecond() {
-        var ran = stored(appVersion("0.9.0", "ran", false, 1L, PRIOR_SLICE));
+    /// #4534: the new version has two slices and only one of them ran before. The load order of independent slices is arbitrary, so each is the one that ran once.
+    @ParameterizedTest
+    @ValueSource(strings = {"org.example:app-slice:0.9.0", "org.example:added-slice:0.9.0"})
+    void aVersionWithANewSlice_recordsTheVersionThatRanTheOther(String slice) {
+        var running = Artifact.artifact(slice).unwrap();
+        var ran = stored(appVersion("0.9.0", "ran", false, 1L, running));
 
-        run(PRIOR_SLICE);
+        run(running);
 
-        assertThat(predecessorOf(NEW_SLICE_FIRST_DSL)).isEqualTo(Option.some(ran));
+        assertThat(predecessorOf(TWO_SLICES_DSL)).isEqualTo(Option.some(ran));
     }
 
     /// #4534: application 0.9.0 is not what runs, although slice 0.9.0 is: application 0.9.5 declares that slice.
