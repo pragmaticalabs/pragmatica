@@ -309,14 +309,7 @@ public sealed interface FrameworkCodecs {
 
     private static BigDecimal readBigDecimal(ByteBuf buf) {
         var scale = buf.readInt();
-        var length = readCompact(buf);
-
-        if (length < 1 || length > buf.readableBytes()) {
-            throw new IllegalArgumentException("BigDecimal unscaled length " + length
-                                              + " is not in [1, " + buf.readableBytes()
-                                              + "] bytes left in the frame");
-        }
-
+        var length = readLength(buf, 1, "BigDecimal unscaled length");
         var unscaled = new byte[length];
 
         buf.readBytes(unscaled);
@@ -335,7 +328,7 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static List readList(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "List count");
         var list = new ArrayList(len);
 
         for (int i = 0; i < len; i++) {
@@ -367,7 +360,7 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Set readSet(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "Set count");
         var set = new LinkedHashSet(len);
 
         for (int i = 0; i < len; i++) {
@@ -414,7 +407,7 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Map readMap(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "Map count");
         var map = new LinkedHashMap(len);
 
         for (int i = 0; i < len; i++) {
@@ -447,7 +440,7 @@ public sealed interface FrameworkCodecs {
     }
 
     private static byte[] readByteArray(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "Byte array length");
         var bytes = new byte[len];
 
         buf.readBytes(bytes);
