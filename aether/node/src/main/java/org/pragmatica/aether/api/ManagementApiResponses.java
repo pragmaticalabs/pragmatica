@@ -360,7 +360,11 @@ public sealed interface ManagementApiResponses {
     ///   Unknown values fall back to constant 0.0.
     /// Gated by `AETHER_INSECURE_DEV_MODE=true` — same gate pattern as
     /// `/api/scheduled-tasks/inject` and `/api/alerts/inject`.
-    record BackfillMetricsRequest(String metric, long startTimeMs, long endTimeMs, long intervalMs, String valueFn) {}
+    record BackfillMetricsRequest(String metric,
+                                  long startTimeMs,
+                                  long endTimeMs,
+                                  long intervalMs,
+                                  Option<String> valueFn) {}
 
     /// Response shape for `POST /api/metrics/backfill`. `samplesWritten` is
     /// the number of synthetic snapshots appended to the ring buffer for the

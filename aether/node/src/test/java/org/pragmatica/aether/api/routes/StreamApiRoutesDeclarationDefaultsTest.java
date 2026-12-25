@@ -173,7 +173,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
             var routes = routesFor(manager, StreamNamespacesService.inMemory());
-            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(2, "2h", 123_456_789L, 777L))
+            routes.createStream(NAMESPACE, STREAM, VERSION, declaring(2, "2h", 123_456_789L, 777L))
                   .onFailure(_ -> fail("declared stream create must succeed"));
 
             assertDeclared(retentionAfter(manager));
@@ -202,7 +202,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         try {
             var routes = routesFor(manager, StreamNamespacesService.inMemory());
 
-            assertThat(routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null, "soon", null, null))
+            assertThat(routes.createStream(NAMESPACE, STREAM, VERSION, declaring(null, "soon", null, null))
                              .isFailure()).isTrue();
             assertThat(manager.enforcedConfig(ADDRESS).isPresent()).isFalse();
         } finally {
@@ -219,7 +219,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         mapper.readString("{\"partitions\":2,\"maxAge\":\"2h\",\"maxBytes\":123456789,\"maxCount\":777}",
                           StreamApiRoutes.CreateRequest.class)
               .onFailure(_ -> fail("declared CreateRequest must bind"))
-              .onSuccess(request -> assertThat(request).isEqualTo(new StreamApiRoutes.CreateRequest(2, "2h", 123_456_789L, 777L)));
+              .onSuccess(request -> assertThat(request).isEqualTo(declaring(2, "2h", 123_456_789L, 777L)));
         mapper.readString("{\"partitions\":2}", StreamApiRoutes.CreateRequest.class)
               .onFailure(_ -> fail("legacy CreateRequest must bind"))
               .onSuccess(request -> assertThat(request).isEqualTo(new StreamApiRoutes.CreateRequest(2)));
@@ -263,9 +263,9 @@ class StreamApiRoutesDeclarationDefaultsTest {
         var countOnly = tomlRetention("retention = \"compound\"\nmax_count = \"500\"");
 
         assertThat(bytesOnly.declared()).isEqualTo(RetentionDimensions.BYTES);
-        assertThat(enforcedAfter(new StreamApiRoutes.CreateRequest(null, null, bytesOnly.maxBytes(), null))).isEqualTo(bytesOnly);
-        assertThat(enforcedAfter(new StreamApiRoutes.CreateRequest(null, "30d", null, null))).isEqualTo(ageOnly);
-        assertThat(enforcedAfter(new StreamApiRoutes.CreateRequest(null, null, null, countOnly.maxCount()))).isEqualTo(countOnly);
+        assertThat(enforcedAfter(declaring(null, null, bytesOnly.maxBytes(), null))).isEqualTo(bytesOnly);
+        assertThat(enforcedAfter(declaring(null, "30d", null, null))).isEqualTo(ageOnly);
+        assertThat(enforcedAfter(declaring(null, null, null, countOnly.maxCount()))).isEqualTo(countOnly);
     }
 
     /// F1: the legacy body-carried route resolves a partial declaration the same way.
@@ -310,7 +310,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
             var routes = routesFor(manager, StreamNamespacesService.inMemory());
-            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(2, "2h", 123_456_789L, 777L))
+            routes.createStream(NAMESPACE, STREAM, VERSION, declaring(2, "2h", 123_456_789L, 777L))
                   .onFailure(_ -> fail("declared stream create must succeed"));
 
             var metadata = routes.streamMetadata(NAMESPACE, STREAM, VERSION).unwrap();
@@ -331,7 +331,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         try {
             var routes = routesFor(manager, StreamNamespacesService.inMemory());
             routes.ensureStreamExists(ADDRESS).onFailure(cause -> fail("auto-create must succeed: " + cause.message()));
-            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null, "2h", null, null))
+            routes.createStream(NAMESPACE, STREAM, VERSION, declaring(null, "2h", null, null))
                   .onFailure(cause -> fail("create must succeed: " + cause.message()));
 
             assertThat(routes.streamMetadata(NAMESPACE, STREAM, VERSION).unwrap().maxAgeMs()).isEqualTo(DAY_MS);
@@ -368,11 +368,11 @@ class StreamApiRoutesDeclarationDefaultsTest {
     /// F5: caller input the engine or the parser refuses answers 400 with the error's own message, on both routes.
     @Test
     void malformedRetentionInput_answers400WithTheErrorsMessage() {
-        assertRefusedAs400(new StreamApiRoutes.CreateRequest(null, "soon", null, null));
-        assertRefusedAs400(new StreamApiRoutes.CreateRequest(null, null, 0L, null));
-        assertRefusedAs400(new StreamApiRoutes.CreateRequest(null, null, -5L, null));
-        assertRefusedAs400(new StreamApiRoutes.CreateRequest(null, null, null, 0L));
-        assertRefusedAs400(new StreamApiRoutes.CreateRequest(null, null, null, -1L));
+        assertRefusedAs400(declaring(null, "soon", null, null));
+        assertRefusedAs400(declaring(null, null, 0L, null));
+        assertRefusedAs400(declaring(null, null, -5L, null));
+        assertRefusedAs400(declaring(null, null, null, 0L));
+        assertRefusedAs400(declaring(null, null, null, -1L));
     }
 
     private static void assertRefusedAs400(StreamApiRoutes.CreateRequest request) {
@@ -399,16 +399,16 @@ class StreamApiRoutesDeclarationDefaultsTest {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
             var routes = routesFor(manager, StreamNamespacesService.inMemory());
-            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null, "2h", null, null))
+            routes.createStream(NAMESPACE, STREAM, VERSION, declaring(null, "2h", null, null))
                   .onFailure(_ -> fail("first create must succeed"));
 
-            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null, "2h", null, null))
+            routes.createStream(NAMESPACE, STREAM, VERSION, declaring(null, "2h", null, null))
                   .onFailure(cause -> fail("identical repeat must answer exists: " + cause.message()))
                   .onSuccess(response -> assertThat(response.status()).isEqualTo("exists"));
             routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null))
                   .onFailure(cause -> fail("a repeat declaring nothing must answer exists: " + cause.message()))
                   .onSuccess(response -> assertThat(response.status()).isEqualTo("exists"));
-            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null, "3h", null, null))
+            routes.createStream(NAMESPACE, STREAM, VERSION, declaring(null, "3h", null, null))
                   .onSuccess(_ -> fail("a differing declaration must be refused"))
                   .onFailure(cause -> assertConflictNamingBoth(cause));
             assertThat(retentionAfter(manager).maxAgeMs()).as("the refused repeat changed nothing").isEqualTo(2 * 60 * 60 * 1000L);
@@ -460,5 +460,12 @@ class StreamApiRoutesDeclarationDefaultsTest {
         assertThat(retention.maxBytes()).isEqualTo(123_456_789L);
         assertThat(retention.maxCount()).isEqualTo(777L);
         assertThat(retention.declared()).isEqualTo(ALL);
+    }
+
+    private static StreamApiRoutes.CreateRequest declaring(Integer partitions, String maxAge, Long maxBytes, Long maxCount) {
+        return new StreamApiRoutes.CreateRequest(Option.option(partitions),
+                                                 Option.option(maxAge),
+                                                 Option.option(maxBytes),
+                                                 Option.option(maxCount));
     }
 }

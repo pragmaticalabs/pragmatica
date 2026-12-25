@@ -1281,10 +1281,10 @@ public final class StreamApiRoutes implements RouteSource {
 
     /// #3564: a count the body names must be the committed one; a body naming none takes the committed count.
     private Result<Unit> requireNamedPartitions(String engineKey, CreateRequest request) {
-        return Option.option(request.partitions())
-                     .map(requested -> StreamErrorStatus.typed(streamManager().requireCommittedPartitions(engineKey,
-                                                                                                          requested)))
-                     .or(Result.unitResult());
+        return request.partitions()
+                      .map(requested -> StreamErrorStatus.typed(streamManager().requireCommittedPartitions(engineKey,
+                                                                                                           requested)))
+                      .or(Result.unitResult());
     }
 
     private Result<CreateResponse> sameRetentionAsEntry(ResourceAddress addr,
