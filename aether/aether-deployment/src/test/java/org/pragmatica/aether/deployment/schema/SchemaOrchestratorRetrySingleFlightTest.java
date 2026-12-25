@@ -44,6 +44,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -649,9 +651,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
             }
 
             commands.addAll(batch);
-            kvStore.apply(batch);
-
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
 
         private void awaitBlockedRelease() {
@@ -675,9 +675,15 @@ class SchemaOrchestratorRetrySingleFlightTest {
         }
 
         private static Option<SchemaVersionValue> schemaVersionOf(KVCommand<AetherKey> command) {
-            return command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof SchemaVersionValue value
-                   ? Option.some(value)
-                   : Option.none();
+            return switch (command) {
+                case KVCommand.Put<AetherKey, ?> put when put.value() instanceof SchemaVersionValue value -> Option.some(value);
+                case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
+                                                                                         .getFirst()
+                                                                                         .replacement()
+                                                                                         .filter(SchemaVersionValue.class::isInstance)
+                                                                                         .map(SchemaVersionValue.class::cast);
+                default -> Option.none();
+            };
         }
     }
 
@@ -704,8 +710,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return Causes.cause("Simulated consensus apply failure on the lock Put").promise();
             }
 
-            kvStore.apply(batch);
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
     }
 
@@ -732,14 +737,20 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return Promise.promise(); // never resolves — simulates a wedged consensus round
             }
 
-            kvStore.apply(batch);
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
     }
 
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
@@ -748,8 +759,8 @@ class SchemaOrchestratorRetrySingleFlightTest {
 
         /// Mirrors production: a batch that commits through consensus becomes visible to the next
         /// `get()`. See [RecordingClusterNode#apply] for why this parity matters to the pinning test.
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
     }
 
