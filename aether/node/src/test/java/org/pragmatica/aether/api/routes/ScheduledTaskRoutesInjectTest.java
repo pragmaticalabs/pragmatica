@@ -41,6 +41,7 @@ import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
@@ -52,6 +53,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -340,6 +342,45 @@ class ScheduledTaskRoutesInjectTest {
 
     @Nested
     class HappyPath {
+
+        /// The outcome row is built from the row as it is when the run ENDS: a late answer committed during the run stays.
+        @Test
+        void inject_succeedingAfterALateAnswerWasCommitted_keepsThatAnswer() {
+            assertLateAnswerCommittedDuringTheRunSurvives(completion -> completion.succeed(Unit.unit()));
+        }
+
+        @Test
+        void inject_failingAfterALateAnswerWasCommitted_keepsThatAnswer() {
+            assertLateAnswerCommittedDuringTheRunSurvives(completion -> completion.fail(Causes.cause("boom")));
+        }
+
+        private void assertLateAnswerCommittedDuringTheRunSurvives(Consumer<Promise<Unit>> endRun) {
+            registry.addTask(SECTION, ARTIFACT, METHOD);
+            var key = ScheduledTaskStateKey.scheduledTaskStateKey(SECTION,
+                                                                   artifact(ARTIFACT),
+                                                                   new MethodName(METHOD),
+                                                                   SELF_NODE);
+            var priorTimestamp = System.currentTimeMillis() - 5_000;
+            var before = new ScheduledTaskStateValue(priorTimestamp, 0, 0, 7, "", priorTimestamp, 0);
+            stateRegistry.put(key, before);
+            invoker.pending = Promise.promise();
+
+            var response = invokeInject(routesWithDevMode(true), new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD));
+            var answered = ScheduledTaskStateValue.lateSuccessState(before,
+                                                                    ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0, priorTimestamp));
+            stateRegistry.put(key, answered);
+            endRun.accept(invoker.pending);
+            response.await();
+            var deadline = System.currentTimeMillis() + 3_000L;
+
+            while (node.commands.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.onSpinWait();
+            }
+
+            var written = (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) node.commands.getFirst().getFirst()).value();
+
+            assertEquals(answered.lateResolutions(), written.lateResolutions());
+        }
 
         @Test
         void inject_invokesTask_writesSuccessState_andAdvancesLastExecution() {
@@ -761,6 +802,7 @@ class ScheduledTaskRoutesInjectTest {
     private static final class RecordingInvoker {
         final List<Invocation> invocations = new CopyOnWriteArrayList<>();
         Cause failure = null;
+        Promise<Unit> pending = null;
         boolean local = true;
 
         SliceInvoker asSliceInvoker() {
@@ -781,6 +823,9 @@ class ScheduledTaskRoutesInjectTest {
                         var slice = (Artifact) args[0];
                         var methodName = (MethodName) args[1];
                         invocations.add(new Invocation(slice.asString(), methodName.name()));
+                        if (pending != null) {
+                            return pending;
+                        }
                         return failure == null ? Promise.success(Unit.unit()) : failure.promise();
                     }
                     // `hasLocalSlice` is the inject-route's locality gate (added after the

@@ -444,7 +444,7 @@ class ScheduledTaskManagerLateRaceTest {
     /// The manager's committed view does not show the late write yet: only the row it keeps from the answer carries it.
     @Test
     void nextFire_keepsTheLateAnswer_whileTheCommittedViewLags() {
-        var row = rowAfterLateAnswerThenNextFire(LateWrite.NOT_YET_VISIBLE);
+        var row = rowAfterLateAnswerThenNextFire(Fault.LATE_WRITE_NOT_YET_VISIBLE);
 
         assertThat(row.lateResolutions()).isEqualTo(1);
         assertThat(row.totalExecutions()).isEqualTo(2);
@@ -454,19 +454,31 @@ class ScheduledTaskManagerLateRaceTest {
     /// predates the answer and must not win over the committed one.
     @Test
     void nextFire_keepsTheLateAnswer_whoseSubmissionReportedFailure() {
-        var row = rowAfterLateAnswerThenNextFire(LateWrite.REPORTED_FAILED);
+        var row = rowAfterLateAnswerThenNextFire(Fault.LATE_WRITE_REPORTED_FAILED);
 
         assertThat(row.lateResolutions()).isEqualTo(1);
         assertThat(row.totalExecutions()).isEqualTo(2);
     }
 
-    private enum LateWrite {
-        NOT_YET_VISIBLE,
-        REPORTED_FAILED
+    /// Fire 2's row is lost, so the manager remembers a row AHEAD of the committed one, built before the late answer. It
+    /// must take the answer too, or fire 3, built on it, drops it.
+    @Test
+    void laterFire_keepsTheLateAnswer_whenTheRememberedRowsOwnWriteWasLost() {
+        var row = rowAfterLateAnswerThenNextFire(Fault.SECOND_FIRE_WRITE_LOST);
+
+        assertThat(row.lateResolutions()).isEqualTo(1);
+        assertThat(row.totalExecutions()).isEqualTo(3);
     }
 
-    /// One manager: fire 1 ends UNKNOWN and commits, its late success is applied, then fire 2 completes.
-    private static ScheduledTaskStateValue rowAfterLateAnswerThenNextFire(LateWrite lateWrite) {
+    private enum Fault {
+        LATE_WRITE_NOT_YET_VISIBLE,
+        LATE_WRITE_REPORTED_FAILED,
+        SECOND_FIRE_WRITE_LOST
+    }
+
+    /// One manager: fire 1 ends UNKNOWN and commits, its late success is applied, then the next fire completes and commits.
+    /// With [Fault#SECOND_FIRE_WRITE_LOST] fire 2 runs before the late answer and its row never commits.
+    private static ScheduledTaskStateValue rowAfterLateAnswerThenNextFire(Fault fault) {
         var node = new NodeId("node-self");
         var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
         var method = MethodName.methodName("cleanup").unwrap();
@@ -477,15 +489,18 @@ class ScheduledTaskManagerLateRaceTest {
         var store = ScheduledClaimStore.scheduledClaimStore(applier, commands -> {
             var applied = process(applier, commands);
 
-            return lateWrite == LateWrite.REPORTED_FAILED && isLateStateWrite(commands.getFirst())
+            return fault == Fault.LATE_WRITE_REPORTED_FAILED && isLateStateWrite(commands.getFirst())
                    ? LATE_WRITE_TIMED_OUT.promise()
                    : Promise.success(applied);
         });
         var view = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
+        var stateWrites = new AtomicInteger();
         Consumer<KVCommand<AetherKey>> writer = command -> {
-            store.write(command);
-            applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                   .onPresent(row -> view.put(stateKey, row));
+            if (stateWrites.incrementAndGet() != 2 || fault != Fault.SECOND_FIRE_WRITE_LOST) {
+                store.write(command);
+                applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                       .onPresent(row -> view.put(stateKey, row));
+            }
         };
         var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
         var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
@@ -496,7 +511,7 @@ class ScheduledTaskManagerLateRaceTest {
                                                                 stub,
                                                                 node,
                                                                 writer,
-                                                                key -> lateWrite == LateWrite.NOT_YET_VISIBLE
+                                                                key -> fault == Fault.LATE_WRITE_NOT_YET_VISIBLE
                                                                        ? Option.option(view.get(key))
                                                                        : applier.getTyped(key,
                                                                                           ScheduledTaskStateValue.class),
@@ -511,12 +526,19 @@ class ScheduledTaskManagerLateRaceTest {
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
                                 .isPresent());
         stub.unknownWithLateOutcome.set(false);
+
+        if (fault == Fault.SECOND_FIRE_WRITE_LOST) {
+            awaitUntil(() -> stateWrites.get() >= 2);
+        }
+
+        var nextCommittedFire = fault == Fault.SECOND_FIRE_WRITE_LOST ? 3 : 2;
+
         stub.lateOutcomes.getFirst().succeed(Unit.unit());
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
                                 .map(row -> row.lateResolutions() == 1 && row.fireSeq() == 1)
                                 .or(false));
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                                .map(row -> row.fireSeq() == 2)
+                                .map(row -> row.fireSeq() == nextCommittedFire)
                                 .or(false));
         manager.stop();
 
