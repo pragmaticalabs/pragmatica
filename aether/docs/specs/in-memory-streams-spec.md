@@ -572,7 +572,8 @@ CDM uses consumer lag to trigger scaling of consumer slice instances. If consume
 Scenario: Governor that owns stream partitions crashes.
 
 Detection:
-  - SWIM detects within 1-2 seconds.
+  - SWIM detects a dead node in about 10.5 s nominal with default settings
+    ([guarantees](../reference/guarantees.md)).
   - New governor inherits ring position (per passive worker pools spec).
 
 Recovery:
@@ -589,13 +590,13 @@ Recovery:
   4. New governor begins accepting produces and serving fetches.
 
 Impact:
-  - Produce unavailable for partition: 2-5 seconds (detection + election + recovery).
+  - Produce unavailable for partition: detection + election + recovery.
   - Consume unavailable: same window, then resumes from replica or committed cursor.
   - Data loss: zero with replication >= 2. Up to commit-interval worth of
     uncommitted consumer progress with replication = 1.
   - Other partitions owned by different governors: unaffected.
 
-Duration: 2-5 seconds
+Duration: detection + election + recovery
 Data loss: None (replicated) or bounded (unreplicated)
 ```
 
@@ -607,7 +608,8 @@ Data loss: None (replicated) or bounded (unreplicated)
 Scenario: Worker holding a partition replica or running a consumer slice crashes.
 
 Detection:
-  - SWIM detects within 1-2 seconds.
+  - SWIM detects a dead node in about 10.5 s nominal with default settings
+    ([guarantees](../reference/guarantees.md)).
 
 Recovery (replica):
   1. Governor selects replacement replica from remaining group members.
@@ -622,9 +624,9 @@ Recovery (consumer):
 
 Impact:
   - Replica loss: no impact on availability. Reduced redundancy until replacement syncs.
-  - Consumer loss: rebalancing latency (~2-5s). Brief reprocessing of uncommitted events.
+  - Consumer loss: detection + rebalancing latency. Brief reprocessing of uncommitted events.
 
-Duration: 2-5 seconds
+Duration: detection + recovery
 Data loss: None
 ```
 
@@ -837,7 +839,7 @@ consumer.commit();
 | **Partition ownership** | Governor (DHT ring) | Broker (controller-assigned) | Broker (Raft leader) | Meta server | Broker (ZK/Raft) |
 | **Replication** | Governor-push within group | ISR (leader-follower) | Raft per-partition | Raft per-stream | BookKeeper quorum |
 | **Consumer groups** | Consensus-coordinated | Coordinator broker | Coordinator broker | Server-side | Subscription types |
-| **Failure detection** | SWIM (~2s) | Session timeout (~10s+) | Raft heartbeat | Server monitoring | ZK session / Raft |
+| **Failure detection** | SWIM (~10.5s nominal) | Session timeout (~10s+) | Raft heartbeat | Server monitoring | ZK session / Raft |
 | **Co-location optimization** | Yes (same-node, no network hop; delivery copies to heap) | No | No | No | No |
 | **Deployment** | Built into Aether runtime | Separate cluster | Separate cluster | Separate cluster | Separate cluster (+ BookKeeper) |
 | **Retention** | Bounded (time/count/size) | Unbounded + compaction | Unbounded + compaction | Limits + discard | Unbounded + tiered |
