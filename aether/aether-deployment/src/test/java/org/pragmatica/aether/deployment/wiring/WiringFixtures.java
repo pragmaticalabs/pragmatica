@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.wiring;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -130,6 +131,25 @@ final class WiringFixtures {
 
         record Submission(CorrelationId id, List<KVCommand<AetherKey>> commands) {}
 
+        /// What the engine answered a submission with, and how many commands it carried.
+        record Answer(Promise<?> promise, int commands) {}
+
+        final List<Answer> answers = new CopyOnWriteArrayList<>();
+
+        private <T> Promise<T> answered(Promise<T> promise, List<KVCommand<AetherKey>> commands) {
+            answers.add(new Answer(promise, commands.size()));
+
+            return promise;
+        }
+
+        /// The commands whose submission is answered: each owes its submitter one outcome.
+        int answeredCommands() {
+            return answers.stream()
+                          .filter(answer -> answer.promise().isResolved())
+                          .mapToInt(Answer::commands)
+                          .sum();
+        }
+
         @Override
         public NodeId self() {
             return SELF;
@@ -164,7 +184,7 @@ final class WiringFixtures {
             applied.add(List.copyOf(commands));
             submissions.add(new Submission(submissionId, List.copyOf(commands)));
 
-            return (Promise<List<R>>)(Promise<?>) submissionScript.apply(submissionId, commands);
+            return (Promise<List<R>>)(Promise<?>) answered(submissionScript.apply(submissionId, commands), commands);
         }
     }
 

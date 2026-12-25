@@ -68,6 +68,7 @@ final class ClusterRig implements AutoCloseable {
     final ClusterFsmInterpreter interpreter;
     private static final int SETTLE_ROUNDS = 100;
     private final AtomicInteger barrier = new AtomicInteger();
+    private final AtomicInteger outcomesTaken = new AtomicInteger();
     private volatile java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(0);
     private volatile String gatedInput = "";
     /// The committed leader changes without the FSM hearing of it yet: the window the pre-submit self-check exists for.
@@ -160,7 +161,14 @@ final class ClusterRig implements AutoCloseable {
     }
 
     private void armThenHandle(Object item, Consumer<Object> handler) {
-        armFaults(inputOf(item));
+        var input = inputOf(item);
+
+        armFaults(input);
+
+        if (input.equals("WriteSettled")) {
+            outcomesTaken.incrementAndGet();
+        }
+
         handler.accept(item);
     }
 
@@ -376,16 +384,26 @@ final class ClusterRig implements AutoCloseable {
     }
 
     ClusterRig settle() {
-        // A step may enqueue a follow-up behind a barrier already queued, so one barrier does not prove the mailbox idle.
+        // Idle is more than an empty mailbox. A step may enqueue a follow-up behind a barrier already queued, and the outcome of an
+        // answered submission is delivered from another thread. So: every owed outcome was taken before this barrier went in, and
+        // nothing is queued behind it.
         for (var round = 0; round < SETTLE_ROUNDS; round++) {
+            var taken = outcomesTaken.get();
+
             passBarrier();
 
-            if (interpreter.mailboxDepth() == 0) {
+            if (interpreter.mailboxDepth() == 0 && taken >= cluster.answeredCommands()) {
                 return this;
             }
+
+            awaitOutcomes();
         }
 
-        throw new AssertionError("the mailbox did not go idle after " + SETTLE_ROUNDS + " barriers");
+        throw new AssertionError("the interpreter did not go idle after " + SETTLE_ROUNDS + " barriers");
+    }
+
+    private void awaitOutcomes() {
+        await().atMost(Duration.ofSeconds(10)).until(() -> outcomesTaken.get() >= cluster.answeredCommands());
     }
 
     private void passBarrier() {
