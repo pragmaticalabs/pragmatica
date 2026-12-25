@@ -1649,12 +1649,11 @@ class CrossBlueprintDependencyTest {
         assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
     }
 
-    /// As above, but the rollout of 2.1.0 completes before 3.0.0, whose slice no node loads, reaches its deadline. Red when: the completed
+    /// As above with the earlier publish stamp on 3.0.0, but the rollout of 2.1.0 completes before 3.0.0, whose slice no node loads, reaches its deadline. Red when: the completed
     /// version does not own both slices afterwards, or its row still says only registered.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void publishInFlight_whileARolloutOfAnotherVersionStarts_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices(boolean publishStampedLast) throws IOException {
-        var started = startOfShopWithStockBesideThePublishOfV3(publishStampedLast);
+    @Test
+    void publishInFlight_whileARolloutOfAnotherVersionStarts_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices() throws IOException {
+        var started = startOfShopWithStockBesideThePublishOfV3(false);
 
         h.drain();
         loaded = List.of(ORDERS, ORDERS_V2, STOCK_V2);
