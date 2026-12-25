@@ -19,6 +19,7 @@ import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
 import org.pragmatica.jbct.slice.model.PlainInterfaceModel;
+import org.pragmatica.jbct.slice.model.ResolvedTopicConstant;
 import org.pragmatica.jbct.slice.model.SliceModel;
 
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
@@ -59,6 +60,7 @@ final class SliceAdapterGenerator {
     void generateCreateSliceMethod(SourceWriter out,
                                    SliceModel model,
                                    Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
+                                   Map<String, ResolvedTopicConstant> publisherBindings,
                                    boolean jsonSettings) {
         var sliceName = model.simpleName();
         var methodName = lowercaseFirst(sliceName);
@@ -201,19 +203,18 @@ final class SliceAdapterGenerator {
             // Construct plain interface steps independently for transitive method exposure.
             // Steps with resource params need those resources provisioned first.
             var stepResourceEntries = new ArrayList<AllEntry>();
-            var stepResourceParams = new LinkedHashMap<String, List<PlainInterfaceFactoryParam>>();
+            var stepResourceParams = new LinkedHashMap<String, List<DependencyModel>>();
 
             for (var step : transitiveSteps) {
-                var stepDep = findDependencyByParamName(model, step.parameterName());
+                var params = model.stepResources(step.parameterName());
 
-                if (stepDep != null) {
-                    var params = resources.analyzePlainInterfaceResourceParams(stepDep);
-
-                    if (!params.isEmpty()) {
-                        stepResourceParams.put(step.parameterName(), params);
-                        for (var param : params) {
-                            stepResourceEntries.add(new AllEntry(param.varName(), out.render(resourceProvision(param))));
-                        }
+                if (!params.isEmpty()) {
+                    stepResourceParams.put(step.parameterName(), params);
+                    for (var param : params) {
+                        stepResourceEntries.add(new AllEntry(param.parameterName(),
+                                                             out.render(resources.generateResourceProvideCall(out,
+                                                                                                              param,
+                                                                                                              publisherBindings))));
                     }
                 }
             }
@@ -261,19 +262,12 @@ final class SliceAdapterGenerator {
                        parameter.name());
     }
 
-    /// The provision of a plain-interface step's resource: `ctx.resources().provide(Type.class, "section")`.
-    private static Code resourceProvision(PlainInterfaceFactoryParam param) {
-        return Code.of("ctx.resources().provide($T.class, $S)",
-                       TypeRef.of(param.qualifiedResourceTypeName()),
-                       param.qualifier().configSection());
-    }
-
     private void generateTransitiveMapClosure(SourceWriter out,
                                               SliceModel model,
                                               String methodName,
                                               String sliceRecordName,
                                               List<PlainInterfaceModel> transitiveSteps,
-                                              Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams) {
+                                              Map<String, List<DependencyModel>> stepResourceParams) {
         out.line("return $L(ctx)", methodName);
         out.indent();
         out.indent();
@@ -299,7 +293,7 @@ final class SliceAdapterGenerator {
                                                  String sliceRecordName,
                                                  List<PlainInterfaceModel> transitiveSteps,
                                                  List<AllEntry> stepResourceEntries,
-                                                 Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
+                                                 Map<String, List<DependencyModel>> stepResourceParams,
                                                  boolean jsonSettings) {
         // Use Promise.all to provision step resources in parallel with create()
         // TRANSITIONAL (#3931): the leaves are expression text, as `BatchedAll` and `AllEntry` still take strings.
@@ -373,7 +367,7 @@ final class SliceAdapterGenerator {
                                                 SliceModel model,
                                                 String sliceRecordName,
                                                 List<PlainInterfaceModel> transitiveSteps,
-                                                Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
+                                                Map<String, List<DependencyModel>> stepResourceParams,
                                                 boolean jsonSettings) {
         writeStepConstruction(out, model, transitiveSteps, stepResourceParams, "");
         var ctorArgs = jsonSettings
@@ -392,7 +386,7 @@ final class SliceAdapterGenerator {
     private void writeStepConstruction(SourceWriter out,
                                        SliceModel model,
                                        List<PlainInterfaceModel> transitiveSteps,
-                                       Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
+                                       Map<String, List<DependencyModel>> stepResourceParams,
                                        String alignment) {
         for (var step : transitiveSteps) {
             var stepDep = findDependencyByParamName(model, step.parameterName());
@@ -401,7 +395,7 @@ final class SliceAdapterGenerator {
                 var factoryMethodName = lowercaseFirst(stepDep.interfaceSimpleName());
                 var params = stepResourceParams.getOrDefault(step.parameterName(), List.of());
                 var argList = params.stream()
-                                    .map(PlainInterfaceFactoryParam::varName)
+                                    .map(DependencyModel::parameterName)
                                     .collect(Collectors.joining(", "));
 
                 out.line("$Lvar $L = $T.$L($L);",

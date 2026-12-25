@@ -89,46 +89,6 @@ final class ResourceProvisioningGenerator {
         this.types = context.types();
     }
 
-    /// Analyze a plain interface's factory method for @ResourceQualifier-annotated parameters.
-    List<PlainInterfaceFactoryParam> analyzePlainInterfaceResourceParams(DependencyModel dep) {
-        return TypeRef.of(dep.interfaceQualifiedName())
-                      .declaration(elements)
-                      .map(typeElement -> plainInterfaceResourceParams(dep, typeElement))
-                      .or(List.of());
-    }
-
-    private List<PlainInterfaceFactoryParam> plainInterfaceResourceParams(DependencyModel dep,
-                                                                          TypeElement typeElement) {
-        var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
-
-        for (var enclosed : typeElement.getEnclosedElements()) {
-            if (enclosed.getKind() != ElementKind.METHOD) {
-                continue;
-            }
-
-            var method = (ExecutableElement) enclosed;
-
-            if (!method.getModifiers().contains(Modifier.STATIC) || !method.getSimpleName()
-                                                                           .toString()
-                                                                           .equals(factoryMethodName)) {
-                continue;
-            }
-
-            var result = new ArrayList<PlainInterfaceFactoryParam>();
-
-            for (var param : method.getParameters()) {
-                ResourceQualifierModel.fromParameter(param, processingEnv).onPresent(qualifier -> result.add(new PlainInterfaceFactoryParam(dep.parameterName()
-                                                                                                                                           + "_" + param.getSimpleName(),
-                                                                                                                                            param.asType(),
-                                                                                                                                            qualifier)));
-            }
-
-            return result;
-        }
-
-        return List.of();
-    }
-
     /// Generate resource provisioning call: ctx.resources().provide(Type.class, "config.section")
     /// Publisher and stream resources require ProvisioningContext for runtime extensions.
     /// When the resource type differs from the parameter type (e.g., @PgSql persistence interfaces),

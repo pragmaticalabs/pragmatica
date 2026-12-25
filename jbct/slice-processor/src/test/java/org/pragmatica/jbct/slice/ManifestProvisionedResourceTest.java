@@ -230,7 +230,8 @@ class ManifestProvisionedResourceTest {
                                   step("Store", "@Feed org.pragmatica.aether.slice.StreamPublisher<Keyed> feed"));
 
         CompilationSubject.assertThat(compilation).succeeded();
-        assertThat(factory(compilation)).contains("withKeyExtractor((Fn1<String, Keyed>) Keyed::id)");
+        assertThat(factory(compilation)).contains("withKeyExtractor((Fn1<String, Keyed>) Keyed::id)")
+                                        .contains("new SliceCodec.TypeCodec<sample.Keyed>(");
     }
 
     private static Properties manifest(JavaFileObject slice, JavaFileObject... extra) throws IOException {
