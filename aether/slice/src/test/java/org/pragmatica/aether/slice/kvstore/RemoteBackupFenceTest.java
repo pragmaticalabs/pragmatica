@@ -120,20 +120,27 @@ class RemoteBackupFenceTest {
         assertThat(store.get(key)).isEqualTo(Option.some(value));
     }
 
+    /// Two steps: the first write carries no start, and the first start of the term follows.
     private void committedPartition(StreamUid uid, int partition) {
         var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
+        var key = PartitionMetaKey.partitionMetaKey(uid, partition).unwrap();
+
+        committed(key, partitionMeta(epoch, List.of(), 6L));
+        committed(key, partitionMeta(epoch, List.of(PartitionEpochStart.partitionEpochStart(epoch, 0L)), 7L));
+    }
+
+    private static PartitionMetaValue partitionMeta(OwnerEpoch epoch, List<PartitionEpochStart> starts, long revision) {
         var node = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
 
-        committed(PartitionMetaKey.partitionMetaKey(uid, partition).unwrap(),
-                  PartitionMetaValue.partitionMetaValue(node,
-                                                        node,
-                                                        epoch,
-                                                        Set.of(node),
-                                                        Set.of(node),
-                                                        List.of(PartitionEpochStart.partitionEpochStart(epoch, 0L)),
-                                                        Option.none(),
-                                                        1,
-                                                        7L));
+        return PartitionMetaValue.partitionMetaValue(node,
+                                                     node,
+                                                     epoch,
+                                                     Set.of(node),
+                                                     Set.of(node),
+                                                     starts,
+                                                     Option.none(),
+                                                     1,
+                                                     revision);
     }
 
     private void assertRefusedByTheArm(Option<Refusal> refusal, StructuredKey key) {

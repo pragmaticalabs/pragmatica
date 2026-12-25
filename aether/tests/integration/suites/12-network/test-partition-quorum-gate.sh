@@ -505,7 +505,7 @@ _s05_wait_isolated() {
             log_fail "S05: isolation never completed within ${budget}s of both partitions being applied — still seen as live or unreadable:${pending}. The 2-vs-3 split is not in force, so timing the majority now would measure the provider firewall's handling of established flows, not the product"
             return 1
         fi
-        sleep "${S05_ISOLATION_POLL_S:-2}"
+        sleep "${S05_ISOLATION_POLL_S:-2}"  # sleep-ok: poll interval of a loop with a deadline, waiting for the isolation to complete
     done
 }
 
@@ -540,7 +540,7 @@ monitor_majority_during_partition() {
                 log_fail "S05 majority-unreadable: ${consecutive_unknown} consecutive reads of ${ep} (the majority leader's endpoint, ${leader:-?}) returned no usable status (${ok_reads} successful before); last read: $(cat "$S05_LAST_READ_FILE" 2>/dev/null || echo '<none recorded>'). An HTTP error body naming a forwarding failure means the answering node could not reach the CURRENT leader (the leader may have changed), not that ${leader:-?} is down; S05 must not report either as a pass"
                 return 1
             fi
-            sleep "${S05_POLL_S:-1}"
+            sleep "${S05_POLL_S:-1}"  # sleep-ok: retry pause, majority read unreadable; consecutive failures are bounded
             continue
         fi
         consecutive_unknown=0
@@ -560,7 +560,7 @@ monitor_majority_during_partition() {
             log_fail "S05 violation: the majority leader changed during the partition window: the pre-partition leader was '${leader}', ${ep} reports '${cur_leader}'. The leader stayed in the majority partition; a 2-node minority must not depose it (#1748). Leaders observed: $(_s05_leaders_seen)"
             return 1
         fi
-        sleep "${S05_POLL_S:-1}"
+        sleep "${S05_POLL_S:-1}"  # sleep-ok: sample spacing of the partition window, during which the leader must not change
     done
     if [ "$ok_reads" -lt "$min_ok" ]; then
         log_fail "S05 inconclusive: only ${ok_reads} successful read(s) of the majority (${ep}) in ${PARTITION_DURATION_S}s, need ${min_ok} (${unknown_reads} failed) — cannot claim the majority stayed quorate and led"

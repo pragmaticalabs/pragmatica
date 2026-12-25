@@ -22,15 +22,19 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.SliceLoadingFailure.Unrecognised;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.StreamConfigChange;
+import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamRegistryEntry;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -50,7 +54,6 @@ import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
-import org.pragmatica.cluster.state.kvstore.MonotonicFenced;
 import org.pragmatica.cluster.state.kvstore.EpochBearing;
 import org.pragmatica.cluster.state.kvstore.GrowOnlyMergeable;
 import org.pragmatica.cluster.state.kvstore.HolderBound;
@@ -491,10 +494,15 @@ public sealed interface AetherValue {
     /// `declaredRoutes` (#3389) names the HTTP routes each artifact of the blueprint declares, from the slices' topologies at
     /// preflight; the leader declares them in the route table ([DeclaredRouteValue]). The convenience forms leave it empty. It
     /// is a wire field with no compatibility shim: pre-GA, a mixed-version cluster is not supported.
+    ///
+    /// `publishedAt` (#4049) orders the publishes of a base and nothing else, so every factory asks for it. Every publish, also of the same
+    /// version, takes it anew: the clock of the publishing node, or the newest stored one + 1 when that is later. It can run ahead of the
+    /// clock, so it is no time to measure with. A rollback's restore keeps the one of the publish it restores.
     record AppBlueprintValue(ExpandedBlueprint blueprint,
                              boolean registerOnly,
                              String attemptId,
-                             Map<Artifact, List<DeclaredRoute>> declaredRoutes) implements AetherValue {
+                             Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                             long publishedAt) implements AetherValue {
         /// The attempt id of a value written without one. Two such values attribute to each other.
         public static final String NO_ATTEMPT = "";
 
@@ -502,35 +510,29 @@ public sealed interface AetherValue {
             declaredRoutes = copyOfRoutes(declaredRoutes);
         }
 
-        /// Backward-compat constructor — pre-existing call sites pass blueprint only;
-        /// `registerOnly` defaults to `false` (the historical deploy-on-publish semantics).
-        public AppBlueprintValue(ExpandedBlueprint blueprint) {
-            this(blueprint, false, NO_ATTEMPT, Map.of());
-        }
-
-        public AppBlueprintValue(ExpandedBlueprint blueprint, boolean registerOnly) {
-            this(blueprint, registerOnly, NO_ATTEMPT, Map.of());
-        }
-
-        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint) {
-            return new AppBlueprintValue(blueprint, false, NO_ATTEMPT, Map.of());
-        }
-
-        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint, boolean registerOnly) {
-            return new AppBlueprintValue(blueprint, registerOnly, NO_ATTEMPT, Map.of());
+        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint, long publishedAt) {
+            return new AppBlueprintValue(blueprint, false, NO_ATTEMPT, Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
                                                           boolean registerOnly,
-                                                          String attemptId) {
-            return new AppBlueprintValue(blueprint, registerOnly, attemptId, Map.of());
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint, registerOnly, NO_ATTEMPT, Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
                                                           boolean registerOnly,
                                                           String attemptId,
-                                                          Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
-            return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes);
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint, registerOnly, attemptId, Map.of(), publishedAt);
+        }
+
+        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
+                                                          boolean registerOnly,
+                                                          String attemptId,
+                                                          Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes, publishedAt);
         }
 
         private static Map<Artifact, List<DeclaredRoute>> copyOfRoutes(Map<Artifact, List<DeclaredRoute>> routes) {
@@ -3581,24 +3583,63 @@ public sealed interface AetherValue {
         }
 
         public boolean isInGracePeriod() {
-            return isRevoked()
-                   && revokedAt > 0
-                   && System.currentTimeMillis() < revokedAt + gracePeriodMs;
+            return isRevoked() && isValidForAuth();
         }
 
+        /// Valid before the end computed from this record; neither [#withRevoked] nor [#withExpired] moves that end
+        /// later.
         public boolean isValidForAuth() {
-            return isActive() || isInGracePeriod();
+            return System.currentTimeMillis() < validUntil();
         }
 
+        /// The key stays valid for `gracePeriod` milliseconds from now, never past its expiry or the end of an earlier
+        /// revocation. A repeated revocation keeps the first `revokedAt`.
         public ApiKeyValue withRevoked(long gracePeriod) {
+            var now = System.currentTimeMillis();
+            var firstRevokedAt = isRevoked() && revokedAt > 0
+                                 ? revokedAt
+                                 : now;
+
             return new ApiKeyValue(keyId,
                                    keyHash,
                                    createdAt,
                                    expiresAt,
                                    REVOKED,
-                                   System.currentTimeMillis(),
-                                   gracePeriod,
+                                   firstRevokedAt,
+                                   graceFrom(firstRevokedAt, now, gracePeriod),
                                    authorizationRole);
+        }
+
+        /// A requested grace past the range of `long` is cut to the largest end a record can hold.
+        private long graceFrom(long firstRevokedAt, long now, long requested) {
+            var end = Math.min(validUntil(), endOfGrace(now, Math.min(requested, Long.MAX_VALUE - now)));
+
+            return now < end
+                   ? Math.max(0L, end - firstRevokedAt)
+                   : 0L;
+        }
+
+        /// The first moment the key is no longer valid; not positive when it is not valid at any time.
+        private long validUntil() {
+            return switch (status) {
+                case ACTIVE -> expiry();
+                case REVOKED -> Math.min(expiry(), endOfGrace(revokedAt, gracePeriodMs));
+                case null, default -> 0L;
+            };
+        }
+
+        private long expiry() {
+            return expiresAt > 0
+                   ? expiresAt
+                   : Long.MAX_VALUE;
+        }
+
+        /// No grace means no validity, whatever the clock of the reading node says. A sum past the range of `long` is
+        /// negative, so such a record is not valid at any time.
+        private static long endOfGrace(long from, long grace) {
+            return from <= 0 || grace <= 0
+                   ? 0L
+                   : from + grace;
         }
 
         public ApiKeyValue withExpired() {
@@ -4333,14 +4374,36 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The capacity one node holds. `instanceId` is the provider's id of the machine observed for the node (#2146), present from the first
+    /// observation on: an OBSERVED reservation is released only when the provider's read of that id says the machine is gone. Absent while
+    /// the create is unconfirmed, and for a node the operator started.
     record CapacityReservationValue(String sourceName,
                                     String sourceBinding,
                                     String intendedRole,
-                                    CapacityReservationPhase phase) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {}
+                                    CapacityReservationPhase phase,
+                                    Option<String> instanceId) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {
+        /// A reservation with no observed instance.
+        public CapacityReservationValue(String sourceName,
+                                        String sourceBinding,
+                                        String intendedRole,
+                                        CapacityReservationPhase phase) {
+            this(sourceName, sourceBinding, intendedRole, phase, Option.none());
+        }
+
+        /// The same reservation in another phase; the recorded instance is kept.
+        public CapacityReservationValue withPhase(CapacityReservationPhase next) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, next, instanceId);
+        }
+
+        /// The same reservation with the provider's instance recorded.
+        public CapacityReservationValue withInstanceId(String id) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, phase, Option.some(id));
+        }
+    }
 
     /// #2062: the admission marker of an EXTERNAL node's capacity reservation. A node that joins while its reservation is present bumps the marker; a release of
     /// the reservation is committed only against the marker value it read (a read witness), so a release that began before the join cannot commit after it.
-    /// It is a separate value, so [CapacityReservationValue] keeps its wire shape and an older writer's bytes still decode (a rolling upgrade is mixed-version).
+    /// It is a separate value because it outlives the reservation: a release deletes the reservation, and a join after it still reads the marker.
     /// `released` is the EXTERNAL reservation the last release of the node deleted, written by the release itself in the same transaction: a node that joins
     /// when its reservation is already gone (whichever leader released it, however long before) is admitted again from it.
     /// `supersededBy` is the retirement tombstone: the node was retired by a replacement (the id of the node that replaced it), so its identity is SUPERSEDED. A
@@ -5841,32 +5904,75 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `cf` is the REQUESTED confirmation factor; each
-        /// partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: durability only
-        /// increases (#1883), decided by [#admitsFrom], the one enforcer.
-        record StreamDefValue(ResourceAddress address,
+        /// Settings of a stream copied from its [StreamConfig]. `maxEventSizeBytes`, `encryptionKeyId` and the truncation of `declaration` are
+        /// fixed for the stream's life; the remaining settings may change. `encryptionKeyId` NAMES the key records are encrypted with; the key itself
+        /// is never stored here.
+        @Codec
+        record StreamSettings(long maxEventSizeBytes,
+                              ConsistencyMode consistencyMode,
+                              StreamCompression compression,
+                              Option<String> encryptionKeyId,
+                              Option<StreamDeclaration> declaration) {
+            public static StreamSettings streamSettings(long maxEventSizeBytes,
+                                                        ConsistencyMode consistencyMode,
+                                                        StreamCompression compression,
+                                                        Option<String> encryptionKeyId,
+                                                        Option<StreamDeclaration> declaration) {
+                return new StreamSettings(maxEventSizeBytes, consistencyMode, compression, encryptionKeyId, declaration);
+            }
+
+            /// The first fixed setting `incoming` changes against these, none when it may replace them: [StreamConfigChange#immutableKeyChange].
+            public Option<StreamConfigChange> refusedChange(StreamSettings incoming) {
+                return StreamConfigChange.immutableKeyChange(maxEventSizeBytes,
+                                                             incoming.maxEventSizeBytes,
+                                                             encryptionKeyId,
+                                                             incoming.encryptionKeyId,
+                                                             declaration,
+                                                             incoming.declaration);
+            }
+        }
+
+        /// The authoritative configuration and lifecycle of one stream (`StreamDefKey`). `incarnation` is that of the [StreamConfig] the definition
+        /// is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED
+        /// confirmation factor; each partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]:
+        /// durability only increases (#1883) and the settings fixed for a stream's life stay (see [StreamSettings]), decided by [#admitsFrom], the
+        /// one enforcer.
+        record StreamDefValue(StreamAddress address,
                               int partitions,
                               int rf,
                               int cf,
                               String storageInstance,
                               RetentionPolicy retention,
                               StreamLifecycleState state,
-                              long createdAtMs) implements AetherValue, LeaderAuthorized, TransitionFenced {
-            public static StreamDefValue streamDefValue(ResourceAddress address,
+                              long createdAtMs,
+                              long incarnation,
+                              StreamSettings settings) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public static StreamDefValue streamDefValue(StreamAddress address,
                                                         int partitions,
                                                         int rf,
                                                         int cf,
                                                         String storageInstance,
                                                         RetentionPolicy retention,
                                                         StreamLifecycleState state,
-                                                        long createdAtMs) {
-                return new StreamDefValue(address, partitions, rf, cf, storageInstance, retention, state, createdAtMs);
+                                                        long createdAtMs,
+                                                        long incarnation,
+                                                        StreamSettings settings) {
+                return new StreamDefValue(address,
+                                          partitions,
+                                          rf,
+                                          cf,
+                                          storageInstance,
+                                          retention,
+                                          state,
+                                          createdAtMs,
+                                          incarnation,
+                                          settings);
             }
 
             /// A first write is a step from nothing: an active stream with a positive shape. Any later write may raise `rf` and `cf`, change the
-            /// retention and tombstone the stream, and changes nothing else: `partitions`, `storageInstance`, `address` and `createdAtMs` are the
-            /// stream's identity, and a tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read
-            /// as no value.
+            /// retention and the settings that are not fixed for the stream's life (see [StreamSettings]) and tombstone the stream, and changes
+            /// nothing else: `partitions`, `storageInstance`, `address`, `createdAtMs` and `incarnation` are the stream's identity, and a
+            /// tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read as no value.
             @Override
             public boolean admitsFrom(Option<Object> committed) {
                 return committed.filter(StreamDefValue.class::isInstance)
@@ -5902,7 +6008,10 @@ public sealed interface AetherValue {
                        && partitions == from.partitions
                        && storageInstance.equals(from.storageInstance)
                        && address.equals(from.address)
-                       && createdAtMs == from.createdAtMs;
+                       && createdAtMs == from.createdAtMs
+                       && incarnation == from.incarnation
+                       && from.settings.refusedChange(settings)
+                                       .isEmpty();
             }
         }
 
@@ -6127,19 +6236,35 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). [MonotonicFenced]: `throughOffset` never
-        /// regresses, because the retention floor reclaims the log below it. `blockId` is the SHA-256 of the checkpoint block as a parsed
+        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). `throughOffset` is the LAST offset folded into the
+        /// block, `ownerEpoch` the epoch of that LAST FOLDED record, which need not be the writing owner's: the log can be lost and begun again under
+        /// the same uid, and an offset alone does not say which of the two logs it counts. It is an [OwnerEpoch], as in [PartitionEpochStart], so the
+        /// two compare directly.
+        ///
+        /// [ScopedMonotonic] in the order `(ownerEpoch, throughOffset)`: within one epoch the claim never regresses, because the retention floor
+        /// reclaims the log below it; a later epoch may claim less, because its log may hold less; an earlier epoch is refused at any offset.
+        ///
+        /// `blockId` is the SHA-256 of the checkpoint block as a parsed
         /// [CheckpointBlockId], where the legacy [EntityFoldCheckpointValue] carries the hex text: a decoded value is therefore always a
         /// well-formed id.
-        record EntityCheckpointValue(long throughOffset, CheckpointBlockId blockId, long timestampMs) implements AetherValue, MonotonicFenced {
+        record EntityCheckpointValue(long throughOffset,
+                                     OwnerEpoch ownerEpoch,
+                                     CheckpointBlockId blockId,
+                                     long timestampMs) implements AetherValue, ScopedMonotonic<OwnerEpoch> {
             public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
+                                                                      OwnerEpoch ownerEpoch,
                                                                       CheckpointBlockId blockId,
                                                                       long timestampMs) {
-                return new EntityCheckpointValue(throughOffset, blockId, timestampMs);
+                return new EntityCheckpointValue(throughOffset, ownerEpoch, blockId, timestampMs);
             }
 
             @Override
-            public long fenceWatermark() {
+            public OwnerEpoch scope() {
+                return ownerEpoch;
+            }
+
+            @Override
+            public long watermark() {
                 return throughOffset;
             }
         }

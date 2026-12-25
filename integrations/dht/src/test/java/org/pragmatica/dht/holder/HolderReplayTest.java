@@ -48,6 +48,7 @@ import static org.pragmatica.dht.holder.HolderFixtures.bytes;
 import static org.pragmatica.dht.holder.HolderFixtures.deleteOf;
 import static org.pragmatica.dht.holder.HolderFixtures.digestFrom;
 import static org.pragmatica.dht.holder.HolderFixtures.ds;
+import static org.pragmatica.dht.holder.HolderFixtures.frameHeader;
 import static org.pragmatica.dht.holder.HolderFixtures.gs;
 import static org.pragmatica.dht.holder.HolderFixtures.liveOf;
 import static org.pragmatica.dht.holder.HolderFixtures.putOf;
@@ -400,7 +401,7 @@ class HolderReplayTest {
         var tier = fakeTier();
 
         succeeded(booted(tier).applyStorageMutation(putOf("x", 1, 1)));
-        var partial = ByteBuffer.allocate(100).putInt(200).array();
+        var partial = ByteBuffer.allocate(100).put(frameHeader(200)).array();
 
         Files.write(journalFile(), partial, StandardOpenOption.APPEND);
         var reopened = boot(tier);

@@ -99,7 +99,7 @@ public sealed interface JavaTypeAccessor {
         return new AccessorInfo("getObject", boxed + "[].class", elementImport(boxed));
     }
 
-    private static String boxedElement(String elementType) {
+    static String boxedElement(String elementType) {
         return switch (elementType) {
             case "int", "java.lang.Integer", "Integer" -> "Integer";
             case "long", "java.lang.Long", "Long" -> "Long";

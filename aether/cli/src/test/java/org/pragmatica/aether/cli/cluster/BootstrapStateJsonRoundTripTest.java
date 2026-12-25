@@ -148,8 +148,8 @@ class BootstrapStateJsonRoundTripTest {
     }
 
     @Test
-    void bootstrapState_roundTrip_preservesAllSevenResourceTypes() {
-        var resources = allSevenTypes();
+    void bootstrapState_roundTrip_preservesAllFiveResourceTypes() {
+        var resources = allFiveTypes();
         var state = resources.stream()
                              .reduce(baseState(), BootstrapState::withResource, (a, b) -> b);
 
@@ -158,16 +158,14 @@ class BootstrapStateJsonRoundTripTest {
                       .onSuccess(restored -> assertEquals(resources, restored.createdResources()));
     }
 
-    private static List<CreatedResource> allSevenTypes() {
+    private static List<CreatedResource> allFiveTypes() {
         return List.of(CreatedResource.ProvisionedVm.provisionedVm("hetzner", "vm-1", "eu-1", "core"),
                        CreatedResource.CloudFirewall.cloudFirewall("hetzner",
                                                                    FirewallId.firewallId("77").unwrap(),
                                                                    sourceNameOrDefault("eu-1"),
                                                                    firewallName("aether-eu-1").unwrap()),
-                       CreatedResource.FloatingIpAssignment.floatingIpAssignment("cloud", "203.0.113.9", "eu-1-core-0"),
                        CreatedResource.DockerNetwork.dockerNetwork("aether-net"),
                        CreatedResource.DockerContainer.dockerContainer("c-1", "eu-1"),
-                       CreatedResource.SshDeployedConfig.sshDeployedConfig("10.0.0.1", "/etc/aether/aether.toml"),
                        CreatedResource.SshKeyResource.sshKeyResource("hetzner", 4242L, "aether-key"));
     }
 }

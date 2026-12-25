@@ -278,8 +278,18 @@ public class AlertManager {
                                                String message,
                                                Option<String> metric,
                                                Option<Double> value) {
+        return inject(name, severity, message, metric, value, RequestOrigin.current());
+    }
+
+    /// An injection under a stated origin, for the node's own alerts.
+    public Promise<AlertInjectResponse> inject(String name,
+                                               String severity,
+                                               String message,
+                                               Option<String> metric,
+                                               Option<Double> value,
+                                               RequestOrigin origin) {
         return validateInjectionInput(name, severity, message).async()
-                                     .map(_ -> stampAndStoreInjection(name, severity, message, metric, value));
+                                     .map(_ -> stampAndStoreInjection(name, severity, message, metric, value, origin));
     }
 
     /// #1564 (v1735 B1): a node-raised alert that must CLEAR with its condition. It is stored in THIS node's list
@@ -322,10 +332,11 @@ public class AlertManager {
                                                        String severity,
                                                        String message,
                                                        Option<String> metric,
-                                                       Option<Double> value) {
+                                                       Option<Double> value,
+                                                       RequestOrigin origin) {
         var alert = storeInjection(name, severity, message, metric, value);
 
-        publishInjectionToClusterLog(alert);
+        publishInjectionToClusterLog(alert, origin);
 
         return responseFor(alert);
     }
@@ -357,11 +368,11 @@ public class AlertManager {
     /// it on their `/api/alerts` reads. Failures are swallowed — the local map already holds
     /// the injection, so the originating node remains correct even if the stream publisher is
     /// briefly unavailable.
-    private void publishInjectionToClusterLog(InjectedAlert alert) {
+    private void publishInjectionToClusterLog(InjectedAlert alert, RequestOrigin origin) {
         eventSink.onPresent(sink -> hlcClock.onPresent(clock -> sink.emit(new AlertInjected(clock.now(),
                                                                                             severityFor(alert.severity),
                                                                                             alert.message,
-                                                                                            buildAlertInjectMetadata(alert)))));
+                                                                                            origin.addedTo(buildAlertInjectMetadata(alert))))));
     }
 
     private static Severity severityFor(String severity) {
@@ -1490,17 +1501,7 @@ public class AlertManager {
     }
 
     private String escapeJson(String s) {
-        return Option.option(s)
-                     .map(AlertManager::doEscapeJson)
-                     .or("");
-    }
-
-    private static String doEscapeJson(String s) {
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
+        return JsonText.escape(s);
     }
 
     public record SliceFailureAlert(Artifact artifact,

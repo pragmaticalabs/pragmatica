@@ -16,6 +16,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
@@ -46,6 +49,7 @@ class BootstrapAdminKeyValidatorAcceptanceTest {
     @BeforeEach
     void setUp() {
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+        seedLeader();
     }
 
     @Test
@@ -89,10 +93,15 @@ class BootstrapAdminKeyValidatorAcceptanceTest {
         return new KvStoreApiKeyValidator(SecurityValidator.denyUnlessPublicValidator(), () -> kvStore);
     }
 
-    private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
-        kvStore.process(kvStore.createBatch(commands));
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void seedLeader() {
+        var leader = LeaderValue.leaderValue(NodeId.nodeId("acceptance-leader").unwrap(), 1L);
 
-        return Promise.success(List.of());
+        kvStore.process(kvStore.createBatch(List.of((KVCommand<AetherKey>) new KVCommand.Put(LeaderKey.INSTANCE, leader))));
+    }
+
+    private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
+        return Promise.success(kvStore.process(kvStore.createBatch(commands)));
     }
 
     private static HttpRequestContext request(String apiKey) {

@@ -9,6 +9,8 @@ import java.util.UUID;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.management.route.DisruptionBudgetRefusal;
+import org.pragmatica.http.ProblemType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -107,10 +109,10 @@ class NodeLifecycleRoutesDrainRefusalTest {
         assertThat(status).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE).isNotEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
-    /// The CLI recognises a budget refusal by status 409 plus this phrase (`ClusterDestroyCommand#isDisruptionBudgetRefusal`): the
-    /// ledger's refusal keeps it, so a destroy still tells "over the budget" from a failure.
+    /// The CLI recognises a budget refusal by status 409 plus this problem type (`ClusterDestroyCommand#isDisruptionBudgetRefusal`,
+    /// #1032). The message keeps naming the budget for the operator.
     @Test
-    void drainRefusal_budgetNotHeld_namesTheDisruptionBudget() {
+    void drainRefusal_budgetNotHeld_carriesTheTypeTheCliReads() {
         var voters = Set.of(NodeId.nodeId("v-1").unwrap(), NodeId.nodeId("v-2").unwrap(), NodeId.nodeId("v-3").unwrap());
         var refusal = DrainLedgerTransitions.apply(Option.none(),
                                                    Input.Accept.accept(TARGET,
@@ -123,6 +125,8 @@ class NodeLifecycleRoutesDrainRefusalTest {
                                               .fold(cause -> cause, _ -> Causes.cause("admitted"));
 
         assertThat(refusal).isInstanceOf(BudgetNotHeld.class);
+        assertThat(NodeLifecycleRoutes.drainRefusal(refusal).status()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ProblemType.of(NodeLifecycleRoutes.drainRefusal(refusal))).isEqualTo(DisruptionBudgetRefusal.PROBLEM_TYPE);
         assertThat(NodeLifecycleRoutes.drainRefusal(refusal).message()).contains("Disruption budget exceeded: draining");
     }
 }

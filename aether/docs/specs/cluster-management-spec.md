@@ -721,7 +721,7 @@ aether cluster export --format json            # Emit the JSON envelope (tomlCon
 
 ### 6.2 Behavior
 
-REQ-EXPORT-01: Fetch `ClusterConfigValue` from `GET /api/v1/cluster/config`. Return the `tomlContent` field as-is.
+REQ-EXPORT-01: Fetch the stored text from `GET /api/v1/cluster/config/text`, which needs an ADMIN key. Return the `tomlContent` field as-is. With a refused key (HTTP 401 or 403) say that the configuration text needs an ADMIN key.
 
 REQ-EXPORT-02: With `--with-status`, append runtime state as comments:
 
@@ -739,7 +739,7 @@ type = "hetzner"
 
 REQ-EXPORT-03: The exported TOML is a valid `aether-cluster.toml` that can be used with `apply` or `bootstrap` (for a new cluster).
 
-REQ-EXPORT-04: With `--format json` (and `--field`, which implies JSON), emit the raw management-API envelope verbatim — the JSON object returned by `GET /api/v1/cluster/config` (`tomlContent`, `clusterName`, `configVersion`, `coreCount`). The TOML body remains accessible as the `tomlContent` field for downstream tooling. `--with-status` is a TOML-format affordance and is ignored under JSON.
+REQ-EXPORT-04: With `--format json` (and `--field`, which implies JSON), emit the raw management-API envelope verbatim — the JSON object returned by `GET /api/v1/cluster/config/text` (`tomlContent`, `clusterName`, `configVersion`, `coreCount`). The TOML body remains accessible as the `tomlContent` field for downstream tooling. `--with-status` is a TOML-format affordance and is ignored under JSON.
 
 ---
 
@@ -1117,12 +1117,11 @@ Store or update the cluster configuration in KV-Store.
 
 #### GET /api/v1/cluster/config
 
-Retrieve the current cluster configuration.
+Retrieve the summary of the current cluster configuration. It does not carry the configuration text.
 
 **Response (200):**
 ```json
 {
-  "toml_content": "...",
   "cluster_name": "production",
   "version": "0.21.1",
   "core_count": 5,
@@ -1136,6 +1135,14 @@ Retrieve the current cluster configuration.
 
 **Errors:**
 - `404 Not Found`: No cluster config stored (cluster not bootstrapped via declarative config)
+
+#### GET /api/v1/cluster/config/text
+
+Retrieve the configuration text: the same fields plus `tomlContent`. Needs an ADMIN key.
+
+**Errors:**
+- `403 Forbidden`: the key's role is below ADMIN
+- `404 Not Found`: No cluster config stored
 
 #### GET /api/v1/cluster/status
 
@@ -1297,7 +1304,8 @@ All new endpoints require OPERATOR or ADMIN role (existing RBAC Tier 1):
 | Endpoint | Method | Required Role |
 |----------|--------|---------------|
 | `/api/v1/cluster/config` | GET | VIEWER |
-| `/api/v1/cluster/config` | POST | OPERATOR |
+| `/api/v1/cluster/config/text` | GET | ADMIN |
+| `/api/v1/cluster/config` | POST | ADMIN |
 | `/api/v1/cluster/status` | GET | VIEWER |
 | `/api/v1/cluster/scale` | POST | OPERATOR |
 | `/api/v1/cluster/upgrade` | POST | ADMIN |

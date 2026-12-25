@@ -18,111 +18,40 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
 class CloudProviderSupportTest {
 
-    @Nested
-    class BuildProvisionSpecTests {
+    @Test
+    void mintNodeId_isClusterScoped_andUnique() {
+        var cluster = ClusterName.maybeClusterName("dock");
+        var first = ProvisionContext.mintNodeId(cluster);
 
-        @Test
-        void buildProvisionSpec_passesClusterLabelsToProvisionSpec() {
-            var labels = Map.of("aether-cluster", "test-a", "aether-source", "hetzner-eu", "aether-role", "core");
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("hetzner-eu"), "core", 3, "cx22", "fsn1", labels);
-
-            CloudProviderSupport.buildProvisionSpec(group, "node-under-test")
-                                .onFailure(cause -> assertThat(cause).isNull())
-                                .onSuccess(CloudProviderSupportTest::assertHasClusterLabels);
-        }
-
-        /// #1027: the context handed to the provider carries the planned node id, so the provider does not mint a second one.
-        @Test
-        void buildProvisionSpec_carriesThePlannedNodeIdInTheContext() {
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("src"), "core", 1, "default", "default", Map.of("aether-cluster", "dock"));
-
-            CloudProviderSupport.buildProvisionSpec(group, "aether-dock-node-planned")
-                                .onFailure(cause -> assertThat(cause).isNull())
-                                .onSuccess(spec -> assertThat(spec.context().nodeId().or("<none>")).isEqualTo("aether-dock-node-planned"));
-        }
-
-        @Test
-        void mintNodeId_isClusterScoped_andUnique() {
-            var cluster = ClusterName.maybeClusterName("dock");
-            var first = ProvisionContext.mintNodeId(cluster);
-
-            assertThat(first).startsWith("aether-dock-node-");
-            assertThat(ProvisionContext.mintNodeId(cluster)).isNotEqualTo(first);
-        }
-
-        @Test
-        void buildProvisionSpec_passesInstanceSizeAndPool() {
-            var labels = Map.<String, String>of();
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("hetzner-eu"), "worker", 2, "cx32", "fsn1", labels);
-
-            CloudProviderSupport.buildProvisionSpec(group, "node-under-test")
-                                .onFailure(cause -> assertThat(cause).isNull())
-                                .onSuccess(CloudProviderSupportTest::assertSizeAndPool);
-        }
-
-        @Test
-        void buildProvisionSpec_zoneDefault_omitsPlacement() {
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("src"), "core", 1, "default", "default", Map.of());
-
-            CloudProviderSupport.buildProvisionSpec(group, "node-under-test")
-                                .onFailure(cause -> assertThat(cause).isNull())
-                                .onSuccess(spec -> assertThat(spec.placement().isEmpty()).isTrue());
-        }
-
-        @Test
-        void buildProvisionSpec_zoneSpecified_addsZonePlacement() {
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("src"), "core", 1, "default", "fsn1", Map.of());
-
-            CloudProviderSupport.buildProvisionSpec(group, "node-under-test")
-                                .onFailure(cause -> assertThat(cause).isNull())
-                                .onSuccess(CloudProviderSupportTest::assertZoneFsn1);
-        }
+        assertThat(first).startsWith("aether-dock-node-");
+        assertThat(ProvisionContext.mintNodeId(cluster)).isNotEqualTo(first);
     }
 
     @Nested
-    class ProvisionViaTests {
+    class ProvisionOneTests {
 
+        /// The provider receives the caller's spec as built (context, size, pool, placement), and the node comes back keyed by the
+        /// caller's attribution key with the server id and first address the provider reported.
         @Test
-        void provisionVia_passesTagsToComputeProvider() {
+        void provisionOne_handsTheSpecToTheProvider_andKeysTheNodeByTheCallersId() {
             var captured = new AtomicReference<ProvisionSpec>();
-            var stub = new RecordingComputeProvider(captured);
-            var labels = Map.of("aether-cluster", "test-a", "aether-source", "hetzner-eu", "aether-role", "core");
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("hetzner-eu"), "core", 1, "cx22", "fsn1", labels);
+            var context = ProvisionContext.provisionContext(ClusterName.maybeClusterName("test-a"),
+                                                            "core",
+                                                            sourceNameOrDefault("hetzner-eu"),
+                                                            ProvisionContext.PROVISIONED_BY_BOOTSTRAP);
+            var spec = ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND, "cx22", "core", context).unwrap();
 
-            CloudProviderSupport.provisionVia(stub, group)
-                                .await()
-                                .onFailure(cause -> assertThat(cause).isNull())
-                                .onSuccess(nodes -> assertThat(nodes).hasSize(1));
+            var node = CloudProviderSupport.provisionOne(new RecordingComputeProvider(captured), "hetzner-eu-core-0", spec)
+                                           .await()
+                                           .unwrap();
 
-            assertThat(captured.get()).isNotNull();
-            assertHasClusterLabels(captured.get());
+            assertThat(captured.get()).isSameAs(spec);
+            assertThat(node).isEqualTo(ProvisionedNode.provisionedNode("hetzner-eu-core-0", "srv-1", "1.2.3.4"));
         }
-    }
-
-    private static void assertHasClusterLabels(ProvisionSpec spec) {
-        var ctx = spec.context();
-        assertThat(ctx.clusterName().map(ClusterName::value).or("")).isEqualTo("test-a");
-        assertThat(ctx.sourceName().value()).isEqualTo("hetzner-eu");
-        assertThat(ctx.role()).isEqualTo("core");
-    }
-
-    private static void assertZoneFsn1(ProvisionSpec spec) {
-        assertThat(spec.placement().isEmpty()).isFalse();
-        spec.placement().onPresent(CloudProviderSupportTest::assertHintIsZoneFsn1);
-    }
-
-    private static void assertHintIsZoneFsn1(PlacementHint hint) {
-        assertThat(hint).isInstanceOf(PlacementHint.ZoneHint.class);
-        assertThat(((PlacementHint.ZoneHint) hint).zoneName()).isEqualTo("fsn1");
-    }
-
-    private static void assertSizeAndPool(ProvisionSpec spec) {
-        assertThat(spec.instanceSize()).isEqualTo("cx32");
-        assertThat(spec.pool()).isEqualTo("worker");
     }
 
     /// Stub provider that captures the ProvisionSpec it receives so the test can
-    /// assert what CloudProviderSupport propagates from NodeGroupConfig.
+    /// assert what CloudProviderSupport hands to the provider.
     static final class RecordingComputeProvider implements ComputeProvider {
         private final AtomicReference<ProvisionSpec> captured;
 

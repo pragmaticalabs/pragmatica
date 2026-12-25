@@ -20,7 +20,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
 import org.pragmatica.aether.stream.EvictionListener;
@@ -37,6 +36,7 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.StorageInstance;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -59,8 +59,9 @@ import static org.pragmatica.aether.node.StreamEntityLogSubstrate.CheckpointRecl
 /// (no resurrection). A's own memory and disk copy is node-private, which B's delete cannot reach (the measured leak, L-12): it is printed,
 /// not asserted away. The identity clause: byte-identical snapshots in two partitions, with and without a lineage, are different blocks.
 ///
-/// Arm b: C stays cut off until the survivors declare it Dead, then returns and becomes a member again, its process and its DHT engine
-/// (the stale `B0` in it) intact. Its stale copy gives way to the tombstone and nothing brings `B0` back. Not covered: a return after
+/// Arm b is disabled (#4496). It was written for a replica C that stays cut off until the survivors declare it Dead and then returns with
+/// its process and its DHT engine (the stale `B0` in it) intact. Since #4434 a core the majority removed never returns under its NodeId,
+/// so that scenario cannot happen, and nothing here covers a removed replica's stale copy. Outside the arm as written too: a return after
 /// `tombstone_retention` (1 h by default), when the tombstone is gone (a DHT-level limit); `FULL` replication; node-private copies.
 @PortBudget
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -115,7 +116,6 @@ class EmberCheckpointReclaimTest {
 
     private EmberCluster cluster;
     private int generation;
-    private boolean noFailureDeparture;
     private Path clusterDir;
 
     /// One cluster for both tests, started inside the first test that runs: the port budget is per test ([PortBudget]).
@@ -247,6 +247,8 @@ class EmberCheckpointReclaimTest {
         assertThat(nodes).as("control: the block the pointer names is readable through every node").allSatisfy(node -> assertThat(readable(node, pointed(nodeB, 0))).isTrue());
     }
 
+    @Disabled("The majority removes a core it sees as failed (#4434), so a replica declared Dead never returns under its NodeId; the arm ran on the"
+             + " LEGACY engine, which is deleted (#4049). Rewrite for the current engine: #4496")
     @Test
     @Order(3)
     @Timeout(900)
@@ -310,23 +312,22 @@ class EmberCheckpointReclaimTest {
         assertThat(nodes).as("control: the block the pointer names is readable through every node").allSatisfy(node -> assertThat(readable(node, pointed(nodeB, 1))).isTrue());
     }
 
-    /// Arm b declares a replica Dead (the survivors then provision a replacement), which the arms before it would leave behind: it starts
-    /// on a cluster of its own, as its v-2516 probe did. Run 1 on the shared cluster saw the replica declared Dead in 6 s and never a member
-    /// again.
-    ///
-    /// The cluster runs the LEGACY deployment engine: on FSM2 the majority removes a core it sees as failed, so a replica declared Dead never
-    /// returns. LEGACY binds no failure departure, and the DHT tombstone this arm pins does not depend on the engine.
+    /// The disabled arm b (#4496) declares a replica Dead (the survivors then provision a replacement), which the arms before it would leave
+    /// behind: it starts on a cluster of its own, as its v-2516 probe did. Run 1 on the shared cluster saw the replica declared Dead in 6 s
+    /// and never a member again.
     private void startAFreshCluster() {
         stopCluster();
         cluster = null;
         generation++;
-        noFailureDeparture = true;
     }
 
     /// With auto-heal on, the leader provisions a replacement core once the Dead replica's absence outlasts its deficit debounce, and then
-    /// scales the returned replica away as the excess, so it is never a member again (CI ember-shard-2 at 3f6814b5d3, and run 1 on the
-    /// shared cluster: a race between that debounce and the return). Arm b is about the DHT tombstone, not auto-heal: its cluster runs
-    /// with auto-heal off, through the consensus-backed switch, and every node must read it off before the cut. The toggle is retried within the replication budget while the leader refuses it as CONFLICT (the cluster's configuration seed is still settling, #2939) or INACTIVE (its topology manager has not activated, #4244), and while no node is leader; the leader is re-resolved on each attempt.
+    /// scales the returned replica away as the excess (CI ember-shard-2 at 3f6814b5d3, and run 1 on the shared cluster: a race between that
+    /// debounce and the return). The disabled arm b (#4496) is about the DHT tombstone, not auto-heal: its cluster runs with auto-heal off,
+    /// through the consensus-backed switch, and every node must read it off before the cut. Auto-heal off does not bring the replica back:
+    /// since #4434 a core the majority removed never returns under its NodeId. The toggle is retried within the replication budget while the
+    /// leader refuses it as CONFLICT (the cluster's configuration seed is still settling, #2939) or INACTIVE (its topology manager has not
+    /// activated, #4244), and while no node is leader; the leader is re-resolved on each attempt.
     private static void disableAutoHeal(List<AetherNode> nodes) {
         assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(nodes, "NT-63 arm b"), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal is disabled for arm b's cluster")
                                                                                                                   .isEqualTo(AutoHealToggle.DISABLED);
@@ -361,10 +362,6 @@ class EmberCheckpointReclaimTest {
         built.withDataBaseDir(clusterDir);
         built.withDhtReplication(DHTConfig.DEFAULT);
 
-        if (noFailureDeparture) {
-            built.withDeploymentEngine(DeploymentEngine.LEGACY);
-        }
-
         return built;
     }
 
@@ -385,7 +382,7 @@ class EmberCheckpointReclaimTest {
     }
 
     private static void save(EntityLogSubstrate substrate, int partition, long through, byte[] snapshot, Option<byte[]> lineage) {
-        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot, lineage).await(SAVE_BOUND).fold(Cause::message, _ -> "saved"))
+        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot, lineage, substrate.cutGeneration(KEYSPACE, partition)).await(SAVE_BOUND).fold(Cause::message, _ -> "saved"))
             .as("the save of partition " + partition + " at " + through + " resolves")
             .isEqualTo("saved");
     }

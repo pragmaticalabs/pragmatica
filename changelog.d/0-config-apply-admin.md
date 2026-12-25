@@ -1,0 +1,2 @@
+### Changed (2026-12-24 — applying a cluster configuration needs an ADMIN key)
+- **`POST /api/v1/cluster/config`, and `aether cluster apply` which calls it, now need a key with `authorization_role = "ADMIN"`.** An `OPERATOR` key is refused with HTTP 403 [verified: `ClusterConfigApplyPermissionTest`], also for `aether cluster apply --dry-run`, which calls the same route [mechanism: `ClusterApplyCommand`]. No other route changes its minimum role. See the upgrade note in `aether/docs/reference/versioning-and-compatibility.md`.

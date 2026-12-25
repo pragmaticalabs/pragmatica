@@ -176,6 +176,27 @@ Pre-GA, this is a decision, not an oversight: a downgrade across this change is 
 [mechanism: the pre-#2263 `DefaultContentStore.get` resolves the bare name only; `DefaultSnapshotManager.parseSnapshotContent`
 dispatches on `format`; `nothingRestored` and `StorageFactory.restoreAndSignalReady` refuse the boot]
 
+### Upgrade note: applying a cluster configuration needs an ADMIN key
+
+`POST /api/v1/cluster/config`, and `aether cluster apply` which calls it, need a key with `authorization_role = "ADMIN"`.
+An `OPERATOR` key was enough before; it is now refused with HTTP 403, also with `--dry-run`. Before upgrading, give
+every script or pipeline that applies a cluster configuration an `ADMIN` key. No other route changes its minimum role
+[mechanism: `ManagementRoutePermissions`].
+
+### Upgrade note: the configuration text needs an ADMIN key
+
+`GET /api/v1/cluster/config` no longer returns `tomlContent`. The text is answered by `GET /api/v1/cluster/config/text`,
+which needs a key with `authorization_role = "ADMIN"`, and `aether cluster export` calls that route. Before upgrading,
+give every script that exports the configuration an `ADMIN` key, and use a CLI of the same version as the cluster:
+an older CLI prints an empty text, a newer CLI gets HTTP 404 from an older cluster [mechanism: `ClusterExportCommand`,
+`ManagementRoutePermissions`].
+
+### Upgrade note: reading slice configuration values needs an ADMIN key
+
+`GET /api/v1/slices/config/{id}`, and `aether slices config` which calls it, need a key with
+`authorization_role = "ADMIN"`. A `VIEWER` or `OPERATOR` key was enough before; it is now refused with HTTP 403
+[mechanism: `ManagementRoutePermissions`].
+
 ## Reference material
 
 - [`../contributors/envelope-versioning.md`](../contributors/envelope-versioning.md) — envelope

@@ -424,7 +424,6 @@ name = "production"
 version = "1.0.0"
 
 [cluster.core]
-max_unavailable = 1
 
 [source.primary]
 type = "cloud"

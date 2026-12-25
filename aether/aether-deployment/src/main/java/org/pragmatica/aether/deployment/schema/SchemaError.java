@@ -150,6 +150,46 @@ public sealed interface SchemaError extends Cause {
         }
     }
 
+    /// #1736: the schema record changed after the operation read it, so the operation's own record was not written; the stored record
+    /// stands. HTTP 409: the caller reads the schema status and decides again.
+    record SchemaRecordMoved(String datasource, String stage) implements SchemaError, HttpStatusAware {
+        public static SchemaRecordMoved schemaRecordMoved(String datasource, String stage) {
+            return new SchemaRecordMoved(datasource, stage);
+        }
+
+        @Override
+        public String message() {
+            return "Schema record for datasource '" + datasource
+                 + "' was changed by another write (" + stage
+                 + "); the stored record was left as it is, check the schema status before trying again";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// #1736: the write of the schema record could not be made: no core leader is committed, or other writes refused every submission. The
+    /// stored record stands. HTTP 503: the same request can succeed once a leader is committed.
+    record SchemaRecordNotWritten(String datasource, String stage, Cause origin) implements SchemaError, Cause.Wrapped, HttpStatusAware {
+        public static SchemaRecordNotWritten schemaRecordNotWritten(String datasource, String stage, Cause origin) {
+            return new SchemaRecordNotWritten(datasource, stage, origin);
+        }
+
+        @Override
+        public String message() {
+            return "Schema record for datasource '" + datasource
+                 + "' was not written (" + stage
+                 + "): no core leader is committed, or concurrent changes refused every attempt; retry shortly";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.SERVICE_UNAVAILABLE;
+        }
+    }
+
     /// #543 condition 4: surfaces as HTTP 409 on `/baseline` — the request is well-formed and the
     /// datasource exists; the conflict is with existing database state (versioned migrations already
     /// applied), exactly the [DatasourceOwnershipConflict] precedent below. Recovery: baseline is not
@@ -346,7 +386,7 @@ public sealed interface SchemaError extends Cause {
     /// one per physical database — both blueprints would then interleave unrelated version sequences
     /// in a single shared history. The claim is therefore recorded IN the database being migrated
     /// ([org.pragmatica.db.migration.SchemaHistoryEvolution#OWNER_TABLE]) and read before any migration is applied, so a refused
-    /// claim writes nothing at all.
+    /// claim adds, changes or removes no migration entry.
     ///
     /// Compared on `ArtifactBase` (`group:artifact`, version stripped), exactly like the publish-time
     /// gate: republishing `my-app:1.0.1` over rows written by `my-app:1.0.0` is the same owner

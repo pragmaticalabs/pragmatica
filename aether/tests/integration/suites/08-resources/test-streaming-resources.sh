@@ -86,7 +86,7 @@ test_analytics_counts_increment() {
             failures=$((failures + 1))
         fi
     done
-    sleep 2
+    poll_until 5 stream_info "$STREAM_NAME" || true
 
     # Threshold: tolerate at most 1 transient failure out of 5 (e.g., owner
     # rebalance mid-batch). 2+ means the stream is broken — assert hard.

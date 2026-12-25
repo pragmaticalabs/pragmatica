@@ -12,6 +12,7 @@ import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager;
@@ -24,18 +25,21 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.FsmTestHarness;
+import org.pragmatica.testing.ControlledTime;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -67,6 +71,8 @@ class LeaderPreVoteTest {
     private static final TimeSpan PER_RANK = TimeSpan.timeSpan(100).millis();
     private static final TimeSpan LEASE_INTERVAL = TimeSpan.timeSpan(30).millis();
     private static final long SETTLE_MS = 2_000L;
+    private static final TimeSpan SETTLE = TimeSpan.timeSpan(SETTLE_MS).millis();
+    private static final TimeSpan DELIVERY_DELAY = TimeSpan.timeSpan(2).millis();
 
     private Cluster cluster;
 
@@ -84,7 +90,9 @@ class LeaderPreVoteTest {
         final Set<String> cutLinks = ConcurrentHashMap.newKeySet();
         final Set<NodeId> dead = ConcurrentHashMap.newKeySet();
         final List<LeaderPreVoteRequest> requests = new CopyOnWriteArrayList<>();
-        final ExecutorService network = Executors.newSingleThreadExecutor();
+        private final Queue<Runnable> network = new ConcurrentLinkedQueue<>();
+        private final AtomicBoolean delivering = new AtomicBoolean();
+        private volatile boolean stopped;
         private final Map<NodeId, NodeId> believes;
 
         record Node(NodeId id,
@@ -180,7 +188,27 @@ class LeaderPreVoteTest {
 
             var target = nodes.get(send.target());
 
-            network.execute(() -> deliver(target, send));
+            network.add(() -> deliver(target, send));
+            scheduleDelivery();
+        }
+
+        /// One message at a time, in the order sent, each 2 ms after the one before it: a delay the clock sees, where
+        /// a thread of this network's own would not be seen.
+        private void scheduleDelivery() {
+            if (!stopped && delivering.compareAndSet(false, true)) {
+                Time.schedule(this::deliverNext, DELIVERY_DELAY);
+            }
+        }
+
+        private void deliverNext() {
+            try {
+                Option.option(network.poll()).onPresent(Runnable::run);
+            } finally {
+                delivering.set(false);
+                if (!network.isEmpty()) {
+                    scheduleDelivery();
+                }
+            }
         }
 
         private boolean reachable(NodeId a, NodeId b) {
@@ -188,13 +216,6 @@ class LeaderPreVoteTest {
         }
 
         private void deliver(Node target, Send send) {
-            try {
-                Thread.sleep(2);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-
             switch (send.payload()) {
                 case LeaderPreVoteRequest request -> {
                     requests.add(request);
@@ -229,7 +250,8 @@ class LeaderPreVoteTest {
 
         void stop() {
             nodes.values().forEach(n -> OnDrainer.dispatch(n.harness, new ClusterFsmEvent.Shutdown()));
-            network.shutdownNow();
+            stopped = true;
+            network.clear();
         }
     }
 
@@ -261,6 +283,9 @@ class LeaderPreVoteTest {
 
     @Nested
     class WhenTheLeaderIsHealthyForTheElectorate {
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
         /// The pin for #1748. N3 loses ONLY its own view of N1; N2, N4, N5 still see it. Before the fix N3
         /// went `Led -> ReElecting` on the `NodeGone` and proposed itself, and a majority that could still
         /// reach it committed the challenger.
@@ -269,7 +294,7 @@ class LeaderPreVoteTest {
             cluster = new Cluster(true, Map.of());
 
             cluster.lose(N3, N1);
-            sleep(SETTLE_MS);
+            time.never(() -> !cluster.node(N3).isLedBy(N1) || cluster.node(N3).proposals.get() > 0, SETTLE);
 
             var n3 = cluster.node(N3);
 
@@ -297,14 +322,15 @@ class LeaderPreVoteTest {
             preVote.cancel(N2);
             var afterWrongCancel = cluster.requests.size();
 
-            assertThat(await(() -> cluster.requests.size() >= afterWrongCancel + 8, 3_000))
+            time.until(() -> cluster.requests.size() >= afterWrongCancel + 8, TimeSpan.timeSpan(3).seconds());
+            assertThat(cluster.requests.size() >= afterWrongCancel + 8)
                 .as("the episode about N1 survives a cancel about N2 and keeps asking")
                 .isTrue();
 
             preVote.cancel(N1);
-            sleep(300);
+            time.advance(TimeSpan.timeSpan(300).millis());
             var afterRightCancel = cluster.requests.size();
-            sleep(SETTLE_MS / 2);
+            time.never(() -> cluster.requests.size() > afterRightCancel, TimeSpan.timeSpan(SETTLE_MS / 2).millis());
 
             assertThat(cluster.requests).as("cancelling about N1 ends the episode: no further questions").hasSize(afterRightCancel);
         }
@@ -320,13 +346,13 @@ class LeaderPreVoteTest {
             ALL.stream().filter(id -> !id.equals(N5)).forEach(id -> cluster.cut(N5, id));
             cluster.lose(N5, N1, N2, N3, N4);
             ALL.stream().filter(id -> !id.equals(N5) && !id.equals(N2)).forEach(id -> cluster.lose(id, N5));
-            sleep(300);
+            time.advance(TimeSpan.timeSpan(300).millis());
 
             // ~20 s later in the cloud run: N2 loses N1, but not yet N3 / N4.
             cluster.cut(N2, N1);
             cluster.cut(N2, N5);
             cluster.lose(N2, N1, N5);
-            sleep(SETTLE_MS);
+            time.never(() -> !cluster.node(N2).isLedBy(N1) || cluster.node(N2).proposals.get() > 0, SETTLE);
 
             assertThat(cluster.node(N2).isLedBy(N1))
                 .as("N2 reaches only N3 and N4, which both still see the leader — it must not challenge")
@@ -338,7 +364,7 @@ class LeaderPreVoteTest {
             cluster.cut(N2, N4);
             cluster.lose(N2, N3, N1, N5);
             cluster.lose(N2, N4, N1, N5, N3);
-            sleep(SETTLE_MS);
+            time.never(() -> !cluster.node(N2).isLedBy(N1) || cluster.node(N2).proposals.get() > 0, SETTLE);
 
             assertThat(cluster.node(N2).isLedBy(N1)).as("an isolated follower cannot assemble a majority").isTrue();
             assertThat(List.of(N1, N3, N4)).allMatch(id -> cluster.node(id).isLedBy(N1));
@@ -351,7 +377,7 @@ class LeaderPreVoteTest {
         void followerWhoseLeaderPingIsSilent_butTheRestSeeItFresh_doesNotDepose() {
             cluster = new Cluster(true, Map.of(N3, _ -> false));
 
-            sleep(SETTLE_MS);
+            time.never(() -> !cluster.node(N3).isLedBy(N1) || cluster.node(N3).proposals.get() > 0, SETTLE);
 
             assertThat(cluster.node(N3).isLedBy(N1)).as("lease tripped, electorate vouched, N3 stays").isTrue();
             assertThat(cluster.node(N3).proposals.get()).isZero();
@@ -365,7 +391,7 @@ class LeaderPreVoteTest {
             cluster = new Cluster(true, Map.of());
 
             OnDrainer.dispatch(cluster.node(N3).harness, new LeaderElectionEvents.LeaderDoubtConfirmed(N1));
-            sleep(300);
+            time.never(() -> !cluster.node(N3).isLedBy(N1) || cluster.node(N3).proposals.get() > 0, TimeSpan.timeSpan(300).millis());
 
             assertThat(cluster.node(N3).isLedBy(N1)).as("N3 still sees N1, so the verdict is stale").isTrue();
             assertThat(cluster.node(N3).proposals.get()).isZero();
@@ -381,7 +407,7 @@ class LeaderPreVoteTest {
             cluster.lose(N3, N1);
             n3.manager.leaderPreVoteResponse(new LeaderPreVoteResponse(N2, N1, 9_999L, false));
             n3.manager.leaderPreVoteResponse(new LeaderPreVoteResponse(N4, N1, 9_999L, false));
-            sleep(SETTLE_MS / 2);
+            time.never(() -> !cluster.node(N3).isLedBy(N1) || cluster.node(N3).proposals.get() > 0, TimeSpan.timeSpan(SETTLE_MS / 2).millis());
 
             assertThat(n3.isLedBy(N1)).as("two stale doubts plus N3's own are not a majority of this round").isTrue();
             assertThat(n3.proposals.get()).isZero();

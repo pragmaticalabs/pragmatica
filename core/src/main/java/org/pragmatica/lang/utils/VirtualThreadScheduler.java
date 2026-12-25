@@ -17,6 +17,7 @@
 package org.pragmatica.lang.utils;
 
 import java.util.concurrent.DelayQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -114,6 +115,18 @@ public final class VirtualThreadScheduler {
     /// Total number of dispatches performed by the timer thread.
     public long dispatchCount() {
         return dispatchCount.get();
+    }
+
+    /// Where this scheduler runs task bodies; used by [SharedScheduler] when a controlling clock keeps the timer.
+    Executor runner() {
+        return vtExec;
+    }
+
+    /// `task` with the same containment of its throwables that a body gets from this scheduler.
+    static Runnable guarded(Runnable task) {
+        var body = new ScheduledTask(task, 0L, 0L);
+
+        return body::runGuarded;
     }
 
     private ScheduledTask enqueue(ScheduledTask task) {
