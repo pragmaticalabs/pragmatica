@@ -346,7 +346,10 @@ class TerraManagementHttpTest {
             registry.counter("requests", "route", "a", "outcome", "ok").increment();
             var metrics = ManagementMetrics.managementMetrics(registry, () -> Option.some("requests_total 3.0\n"));
             var config = ManagementConfig.managementConfig(settings).unwrap();
-            var management = TerraManagement.terraManagement(config, indicators, Map.of(), Option.some(metrics)).unwrap();
+            return start(TerraManagement.terraManagement(config, indicators, Map.of(), Option.some(metrics)).unwrap());
+        }
+
+        static Host start(TerraManagement management) {
             var transport = HttpServerConfig.httpServerConfig("terra-test", 0);
             var mounts = management.mount(transport).unwrap().stream().toList();
             var http = TerraHttpConfig.terraHttpConfig(transport, RouteMountMode.pathMode(), SecurityPolicy.apiKeyRequired()).unwrap();

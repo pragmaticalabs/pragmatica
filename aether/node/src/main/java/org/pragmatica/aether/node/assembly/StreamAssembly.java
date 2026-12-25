@@ -1718,28 +1718,24 @@ public sealed interface StreamAssembly {
                                 StreamPartitionManager streamPartitionManager,
                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {}
 
-    /// The stream retention invariant watch and its deferred tick.
-    static Unit retentionWatch(RetentionWatchInputs in) {
-        var kvStore = in.kvStore();
-        var alertManager = in.alertManager();
-        var streamSegmentIndex = in.streamSegmentIndex();
-        var streamPartitionManager = in.streamPartitionManager();
-        var defer = in.defer();
+    /// The node's own retention invariant watch, bound to its alert sink; unscheduled, so a test can
+    /// drive `tick()`.
+    static RetentionRoutes.RetentionInvariantWatch nodeRetentionWatch(RetentionWatchInputs in) {
         // #634-4, the periodic half (owner-ruled: on-read + periodic alert). The watch binds the three
         // SHARED components directly — never a node record instance, of which two are constructed on
         // the management-enabled path — WARN-logs and raises one operator alert per partition violated
         // on two consecutive ticks, through the injection path: a per-partition violation is not a
         // metric, so the metrics-threshold path (AlertThresholdEvaluator) has nothing to evaluate.
-        var retentionInvariantWatch = RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(streamPartitionManager,
-                                                                                                      streamSegmentIndex,
-                                                                                                      kvStore,
-                                                                                                      (name, message) -> alertManager.inject(name,
-                                                                                                                                             RetentionRoutes.ALERT_SEVERITY,
-                                                                                                                                             message,
-                                                                                                                                             Option.none(),
-                                                                                                                                             Option.none())
-                                                                                                                                     .onFailure(cause -> LOG.warn("Retention alert injection failed: {}",
-                                                                                                                                                                  cause.message())));
+        return RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(in.streamPartitionManager(),
+                                                                               in.streamSegmentIndex(),
+                                                                               in.kvStore(),
+                                                                               RetentionRoutes.RetentionInvariantWatch.injectingSink(in.alertManager()));
+    }
+
+    /// The stream retention invariant watch and its deferred tick.
+    static Unit retentionWatch(RetentionWatchInputs in) {
+        var defer = in.defer();
+        var retentionInvariantWatch = nodeRetentionWatch(in);
 
         defer.accept(() -> SharedScheduler.scheduleAtFixedRate(retentionInvariantWatch::tick,
                                                                RETENTION_INVARIANT_CHECK_INTERVAL));
