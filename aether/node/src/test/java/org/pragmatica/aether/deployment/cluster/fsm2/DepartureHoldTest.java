@@ -478,7 +478,8 @@ class DepartureHoldTest {
         assertThat(w.present(gone)).as("control: the sweep ran").isFalse();
         assertThat(w.present(observed)).as("the live worker's row stays").isTrue();
         w.refreshSeams(seams -> seams.withLocalAlive(Option.some(Set.of(CORE_1))));
-        w.h.advanceBySeconds(6L);
+        // A change of the alive view requests no pass: the next one is the 30 s tick's.
+        w.h.advanceBySeconds(30L);
         assertThat(w.present(observed)).as("swept once the worker is gone").isFalse();
     }
 }
