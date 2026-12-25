@@ -195,7 +195,17 @@ public sealed interface ConfigError extends Cause {
                                                     Map<String, String> suggestions) {
             return success(new UnknownKey(printedKey(section),
                                           keys.stream().map(key -> printedKey(section, key)).toList(),
-                                          suggestions));
+                                          printedSuggestions(section, suggestions)));
+        }
+
+        /// Keys that print the same share one entry without a suggestion: it cannot be attributed to one of them.
+        private static Map<String, String> printedSuggestions(String section, Map<String, String> suggestions) {
+            return suggestions.entrySet()
+                              .stream()
+                              .collect(Collectors.toMap(entry -> printedKey(section,
+                                                                            entry.getKey()),
+                                                        Map.Entry::getValue,
+                                                        (_, _) -> ""));
         }
 
         @Override
