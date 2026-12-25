@@ -6,7 +6,7 @@ package org.pragmatica.aether.deployment.cluster;
 
 import static org.assertj.core.api.Assertions.fail;
 import static org.assertj.core.api.Assertions.assertThatCode;
-import org.pragmatica.lang.io.Time;
+import org.pragmatica.lang.utils.Time;
 import org.awaitility.core.ConditionFactory;
 import org.awaitility.Awaitility;
 import java.time.Duration;
