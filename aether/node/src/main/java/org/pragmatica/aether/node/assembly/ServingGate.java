@@ -192,7 +192,7 @@ public final class ServingGate {
                                       "Node {} receives majority quorum heartbeats but has refused slice execution and stream delivery since {}: before it reopens, a consensus read of its own record must answer ACTIVE or DRAINING while the node is a voter ({}). The node is {}; its applied record is {}. The read is repeated on every quorum tick. If the node stays out of the voters, stop it and start a replacement under a fresh NodeId: a restart under this NodeId is refused with exit code 78",
                                       self.id(),
                                       closedSince.map(Instant::toString).or("an unknown time"),
-                                      reason.message(),
+                                      reason,
                                       voterStanding(),
                                       appliedPhase());
     }
