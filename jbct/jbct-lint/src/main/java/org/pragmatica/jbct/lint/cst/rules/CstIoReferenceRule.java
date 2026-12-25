@@ -47,7 +47,9 @@ import static org.pragmatica.lang.Option.some;
 /// name the file declares itself ([ImportedNames]).
 ///
 /// Allowed (C-2527-SLICE): a resource-qualified parameter of a slice's own factory, its annotation and type. The
-/// resource it names is only handed on to a step factory; any other use in that factory is flagged ([SliceResources]).
+/// resource it names is only handed on to a step factory of the project; any other use in that factory is flagged
+/// ([SliceResources]). A qualifier declared only in a dependency is not known, so its parameter is flagged;
+/// `@SuppressWarnings("JBCT-IO-01")` on the factory silences the whole factory.
 /// Also allowed: `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation declaration, the
 /// annotation only.
 ///
@@ -89,14 +91,19 @@ public class CstIoReferenceRule implements CstLintRule {
 
     @Override
     public Stream<Diagnostic> analyze(Cursor root, String source, LintContext ctx) {
-        return IoCode.judged(root, source, ctx)
-                     .filter(code -> !code.wholeFile())
-                     .map(code -> diagnosticsOf(root, source, code, ctx))
-                     .or(Stream.<Diagnostic> empty());
+        return ctx.tree()
+                  .flatMap(tree -> IoCode.judged(root, source, ctx)
+                                         .filter(code -> !code.wholeFile())
+                                         .map(code -> diagnosticsOf(root, source, code, tree.root(), ctx)))
+                  .or(Stream.<Diagnostic> empty());
     }
 
-    private static Stream<Diagnostic> diagnosticsOf(Cursor root, String source, IoCode code, LintContext ctx) {
-        var resources = SliceResources.sliceResources(root, source, ctx.resourceQualifiers());
+    private static Stream<Diagnostic> diagnosticsOf(Cursor root,
+                                                    String source,
+                                                    IoCode code,
+                                                    String basePackage,
+                                                    LintContext ctx) {
+        var resources = SliceResources.sliceResources(root, source, ctx.resourceQualifiers(), basePackage);
 
         return Stream.of(wildcardDiagnostics(root, source, ctx),
                          useDiagnostics(root, source, code, resources, ctx),
@@ -158,7 +165,8 @@ public class CstIoReferenceRule implements CstLintRule {
                      .flatMap(CstIoReferenceRule::usedIoPackage);
     }
 
-    private static Option<String> usedIoPackage(String qualifiedName) {
+    /// The catalog package a use of `qualifiedName` references; none for the cache key and outside the catalog.
+    static Option<String> usedIoPackage(String qualifiedName) {
         return some(qualifiedName).filter(name -> !CACHE_KEY.equals(name))
                    .flatMap(CstIoReferenceRule::ioPackage);
     }

@@ -99,8 +99,18 @@ sealed interface NameHeads permits NameHeads.unused {
                    && text(index).equals(text);
         }
 
-        private boolean isName(int index) {
-            return index < size() && Character.isJavaIdentifierStart(text(index).charAt(0));
+        /// The index of the first token at or after `offset`.
+        int indexAt(int offset) {
+            return IntStream.range(0,
+                                   size())
+                            .filter(index -> offset(index) >= offset)
+                            .findFirst()
+                            .orElse(size());
+        }
+
+        boolean isName(int index) {
+            return index >= 0
+                   && index < size() && Character.isJavaIdentifierStart(text(index).charAt(0));
         }
 
         /// An identifier that starts a name.
@@ -117,7 +127,7 @@ sealed interface NameHeads permits NameHeads.unused {
         }
 
         /// The token before the `<` that opens the type arguments still `depth` deep at `index`, read backwards.
-        private int beforeTypeArguments(int index, int depth) {
+        int beforeTypeArguments(int index, int depth) {
             return depth == 0 || index < 0
                    ? index
                    : beforeTypeArguments(index - 1, depth + angleChange(index));

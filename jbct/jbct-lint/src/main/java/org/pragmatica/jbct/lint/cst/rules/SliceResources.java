@@ -2,6 +2,7 @@ package org.pragmatica.jbct.lint.cst.rules;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -9,8 +10,10 @@ import org.pragmatica.jbct.lint.cst.anchor.Anchor;
 import org.pragmatica.jbct.lint.cst.anchor.Anchor.Kind;
 import org.pragmatica.jbct.lint.cst.anchor.AnchorDetector;
 import org.pragmatica.jbct.lint.cst.filetype.FileTypeClassifier;
+import org.pragmatica.jbct.lint.tree.PackageTree;
 import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.RuleKind;
+import org.pragmatica.lang.Option;
 
 import static org.pragmatica.jbct.parser.CstNodes.*;
 
@@ -18,8 +21,14 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// The resource-qualified parameters of the slice factories of one file (C-2527-SLICE): the static methods of a
 /// `@Slice` interface named after it, and the annotations that only describe a declaration: `@PgSql` on a persistence
 /// interface, `@ResourceQualifier` on an annotation declaration. `declarations` are the source spans of those parameters
-/// and annotations; the rest of an annotated declaration stays judged. `misuses` are the places in the factory body that name such a parameter, when its type is an I/O type, other than to hand it on as a bare
-/// argument to a `Type.type(...)` factory or to another overload of the slice factory.
+/// and annotations; the rest of an annotated declaration stays judged.
+///
+/// `misuses` enforce one invariant: a resource-qualified parameter whose type is in the I/O catalog
+/// ([CstIoReferenceRule]) is a finding everywhere in the factory body, unless the name is a whole argument of a call
+/// handing it on to a factory. That call is another overload of the slice factory, or `x` of a type `X` of a package
+/// under the base package, written `X.x(...)` or statically imported. Parameter and argument are CST nodes; the type is
+/// resolved by the imports, else as one of this package. A name the imports leave open (an on-demand import from
+/// outside the base package and the JDK) resolves to nothing, so the use is flagged.
 record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     /// The `@ResourceQualifier` annotations of the platform.
     private static final Set<String> PLATFORM = Set.of("org.pragmatica.aether.resource.db.Sql",
@@ -30,9 +39,9 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                                        "org.pragmatica.aether.resource.notification.Notify");
 
     private static final String PG_SQL = "org.pragmatica.aether.resource.db.PgSql";
-    private static final String RESOURCE_PACKAGE = "org.pragmatica.aether.resource.";
-    private static final Set<String> BEFORE_A_VALUE = Set.of("return", "yield", "else", "throw");
     private static final String ON_DEMAND = ".*";
+    private static final String JDK = "java.";
+    private static final String JDK_EXTENSIONS = "javax.";
 
     record Span(int start, int end) {
         static Span span(int start, int end) {
@@ -71,6 +80,24 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
         }
     }
 
+    /// What the calls of one file are resolved with.
+    private record Calls(NameHeads.Code code,
+                         ImportedNames imported,
+                         String packageName,
+                         String basePackage,
+                         List<OnDemand> onDemand) {
+        static Calls calls(Cursor root, NameHeads.Code code, ImportedNames imported, String basePackage) {
+            return new Calls(code, imported, packageName(root), basePackage, onDemandImports(root));
+        }
+    }
+
+    /// An import of all members of `owner`, a package or a type.
+    private record OnDemand(String owner, boolean staticMember) {
+        static OnDemand onDemand(String owner, boolean staticMember) {
+            return new OnDemand(owner, staticMember);
+        }
+    }
+
     SliceResources {
         declarations = List.copyOf(declarations);
         misuses = List.copyOf(misuses);
@@ -82,7 +109,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     }
 
     /// The resources of the file rooted at `root`; `declared` are the qualifiers the run's own sources declare.
-    static SliceResources sliceResources(Cursor root, String source, Set<String> declared) {
+    static SliceResources sliceResources(Cursor root, String source, Set<String> declared, String basePackage) {
         var slices = AnchorDetector.anchorsOf(root, source)
                                    .stream()
                                    .filter(anchor -> anchor.kind() == Kind.SLICE)
@@ -90,6 +117,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                    .toList();
         var imported = ImportedNames.importedNames(root);
         var code = NameHeads.Code.code(root);
+        var calls = Calls.calls(root, code, imported, basePackage);
         var resources = findAll(root, RuleKind.TYPE_KIND).stream()
                                .flatMap(type -> factoriesOf(root, type, slices))
                                .flatMap(factory -> resourcesOf(root, factory, imported, declared))
@@ -100,7 +128,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                         .toList(),
                                   resources.stream()
                                            .filter(resource -> isIoTyped(resource, imported, code))
-                                           .flatMap(resource -> misusesOf(resource, code))
+                                           .flatMap(resource -> misusesOf(resource, calls))
                                            .toList());
     }
 
@@ -181,26 +209,73 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                       .anyMatch(name -> PLATFORM.contains(name) || declared.contains(name));
     }
 
-    /// The qualified names a written annotation name may stand for: as written when dotted, else its import, else this
-    /// package and the packages imported on demand.
+    /// The qualified names a written annotation name may stand for. A dotted name starting in lower case is written in
+    /// full; else its first segment is bound by an import, declared in this file, or found in this package or a package
+    /// imported on demand.
     private static Stream<String> candidates(Cursor root, String written, ImportedNames imported) {
-        return written.contains(".")
+        var first = firstSegment(written);
+        var rest = written.substring(first.length());
+
+        return ! rest.isEmpty() && !startsUpperCase(first)
                ? Stream.of(written)
-               : imported.bindingFor(written, false)
-                         .map(binding -> Stream.of(binding.qualifiedName()))
-                         .or(() -> samePackageOrOnDemand(root, written));
+               : imported.bindingFor(first, false)
+                         .map(binding -> Stream.of(binding.qualifiedName() + rest))
+                         .or(() -> declaredOrImportedOnDemand(root, first, rest));
     }
 
-    private static Stream<String> samePackageOrOnDemand(Cursor root, String written) {
-        var onDemand = findAll(root, RuleKind.IMPORT_DECL).stream()
-                              .map(declaration -> ArchSupport.importBody(text(declaration)))
-                              .filter(body -> body.endsWith(ON_DEMAND))
-                              .map(body -> body.substring(0,
-                                                          body.length() - ON_DEMAND.length()));
+    private static Stream<String> declaredOrImportedOnDemand(Cursor root, String first, String rest) {
+        var declared = findAll(root, RuleKind.TYPE_KIND).stream()
+                              .filter(type -> FileTypeClassifier.declaredName(type)
+                                                                .equals(first))
+                              .map(type -> qualifiedName(root, type) + rest)
+                              .toList();
 
-        return Stream.concat(Stream.of(packageName(root)),
-                             onDemand)
-                     .map(owner -> owner + "." + written);
+        return declared.isEmpty()
+               ? Stream.concat(Stream.of(packageName(root)),
+                               onDemandImports(root).stream()
+                                              .map(OnDemand::owner))
+                       .map(owner -> owner + "." + first + rest)
+               : declared.stream();
+    }
+
+    /// The name of a declared type with its package and the types that enclose it.
+    static String qualifiedName(Cursor root, Cursor type) {
+        return findAncestorPath(root, type).stream()
+                               .flatMap(List::stream)
+                               .filter(node -> node.kindIs(RuleKind.TYPE_KIND))
+                               .map(FileTypeClassifier::declaredName)
+                               .collect(Collectors.joining(".", packageName(root) + ".", ""));
+    }
+
+    private static List<OnDemand> onDemandImports(Cursor root) {
+        return findAll(root, RuleKind.IMPORT_DECL).stream()
+                      .filter(declaration -> ArchSupport.importBody(text(declaration))
+                                                        .endsWith(ON_DEMAND))
+                      .map(SliceResources::onDemandImport)
+                      .toList();
+    }
+
+    private static OnDemand onDemandImport(Cursor declaration) {
+        var body = ArchSupport.importBody(text(declaration));
+
+        return OnDemand.onDemand(body.substring(0, body.length() - ON_DEMAND.length()),
+                                 tokenText(declaration).startsWith(ImportedNames.STATIC_DECLARATION));
+    }
+
+    private static String firstSegment(String dotted) {
+        var end = dotted.indexOf('.');
+
+        return end < 0
+               ? dotted
+               : dotted.substring(0, end);
+    }
+
+    private static String lastSegment(String dotted) {
+        return dotted.substring(dotted.lastIndexOf('.') + 1);
+    }
+
+    private static boolean startsUpperCase(String name) {
+        return ! name.isEmpty() && Character.isUpperCase(name.charAt(0));
     }
 
     private static Span spanOf(Resource resource) {
@@ -208,8 +283,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                          resource.parameter().spanEnd());
     }
 
-    /// Whether the parameter's type names a resource type: a name in its declaration, no annotation name, bound by an
-    /// import of the resource packages or written from them.
+    /// Whether the parameter's type is in the I/O catalog: a name in its declaration, no annotation name, bound by an
+    /// import of the catalog or written from it.
     private static boolean isIoTyped(Resource resource, ImportedNames imported, NameHeads.Code code) {
         var span = spanOf(resource);
 
@@ -218,7 +293,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                         .filter(index -> span.covers(code.offset(index)))
                         .filter(index -> code.isHead(index) && !code.is(index - 1, "@"))
                         .mapToObj(index -> boundName(index, imported, code))
-                        .anyMatch(name -> name.startsWith(RESOURCE_PACKAGE));
+                        .anyMatch(name -> CstIoReferenceRule.usedIoPackage(name)
+                                                            .isPresent());
     }
 
     /// The name at `index` as its import binds it, else as written.
@@ -229,8 +305,9 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                        .or(code.dotted(index));
     }
 
-    private static Stream<Misuse> misusesOf(Resource resource, NameHeads.Code code) {
+    private static Stream<Misuse> misusesOf(Resource resource, Calls calls) {
         var span = spanOf(resource);
+        var code = calls.code();
         var name = IntStream.range(0,
                                    code.size())
                             .filter(index -> span.covers(code.offset(index)))
@@ -242,62 +319,145 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                          .flatMap(body -> misusesIn(body,
                                                     name,
                                                     resource.factory(),
-                                                    code));
+                                                    calls));
     }
 
-    private static Stream<Misuse> misusesIn(Cursor body, String name, Factory factory, NameHeads.Code code) {
+    private static Stream<Misuse> misusesIn(Cursor body, String name, Factory factory, Calls calls) {
+        var code = calls.code();
+        var argumentLists = findAll(body, RuleKind.ARGS);
+
         return IntStream.range(0,
                                code.size())
                         .filter(index -> body.spanStart() <= code.offset(index) && code.offset(index) < body.spanEnd())
                         .filter(index -> code.isHead(index) && code.is(index, name))
-                        .filter(index -> !isDeclaration(code, index) && !isHandedOn(code, index, factory))
+                        .filter(index -> !isHandedOn(calls, argumentLists, index, factory))
                         .mapToObj(index -> Misuse.misuse(name,
                                                          code.offset(index)));
     }
 
-    /// A name that follows a type declares a variable or a component of that name; it uses nothing.
-    private static boolean isDeclaration(NameHeads.Code code, int index) {
-        var previous = code.text(index - 1);
+    /// Whether the name at `index` is a whole argument of a factory call.
+    private static boolean isHandedOn(Calls calls, List<Cursor> argumentLists, int index, Factory factory) {
+        var offset = calls.code()
+                          .offset(index);
+        var name = calls.code()
+                        .text(index);
 
-        return previous.equals(">") || previous.equals("]") || Character.isJavaIdentifierStart(previous.charAt(0)) && !BEFORE_A_VALUE.contains(previous);
+        return argumentLists.stream()
+                            .filter(arguments -> isArgument(arguments, offset, name))
+                            .anyMatch(arguments -> isFactoryCall(calls,
+                                                                 calls.code()
+                                                                      .indexAt(arguments.spanStart()) - 1,
+                                                                 factory));
     }
 
-    private static boolean isHandedOn(NameHeads.Code code, int index, Factory factory) {
-        var bare = (code.is(index - 1, "(") || code.is(index - 1, ",")) && (code.is(index + 1, ",") || code.is(index + 1,
-                                                                                                               ")"));
-
-        return bare && isFactoryCall(code, openingOf(code, index - 1, 0), factory);
+    private static boolean isArgument(Cursor arguments, int offset, String name) {
+        return children(arguments).stream()
+                       .anyMatch(argument -> argument.spanStart() <= offset && offset < argument.spanEnd() && tokenText(argument).equals(name));
     }
 
-    /// The `(` of the argument list `index` is in, searching backwards past nested lists.
-    private static int openingOf(NameHeads.Code code, int index, int depth) {
-        if (index == 0) {
-            return 0;
-        }
+    /// Whether the argument list opened at `opening` belongs to a call of a factory.
+    private static boolean isFactoryCall(Calls calls, int opening, Factory factory) {
+        var code = calls.code();
 
-        return code.is(index, "(") && depth == 0
-               ? index
-               : openingOf(code, index - 1, depth + nesting(code, index));
-    }
-
-    private static int nesting(NameHeads.Code code, int index) {
-        return (code.is(index, ")")
-                ? 1
-                : 0) - (code.is(index, "(")
-                        ? 1
-                        : 0);
-    }
-
-    private static boolean isFactoryCall(NameHeads.Code code, int opening, Factory factory) {
-        if (opening < 1) {
+        if (!code.is(opening, "(") || opening < 1) {
             return false;
         }
 
         var called = code.text(opening - 1);
+        var before = code.is(opening - 2, ">")
+                     ? code.beforeTypeArguments(opening - 3, 1)
+                     : opening - 2;
 
-        return code.is(opening - 2, ".")
-               ? opening > 2 && called.equals(decapitalize(code.text(opening - 3)))
-               : called.equals(factory.name()) && !code.is(opening - 2, "new");
+        return code.is(before, ".")
+               ? isTypeFactory(calls, qualifierEndingAt(code, before - 1), called)
+               : !code.is(before, "new") && (called.equals(factory.name()) || isImportedFactory(calls, called));
+    }
+
+    /// The dotted name ending at `index`; none when it is a member of an expression or a created type.
+    private static Option<String> qualifierEndingAt(NameHeads.Code code, int index) {
+        if (!code.isName(index) || code.is(index - 1, "new")) {
+            return Option.none();
+        }
+
+        return code.is(index - 1, ".")
+               ? qualifierEndingAt(code, index - 2).map(head -> head + "." + code.text(index))
+               : Option.some(code.text(index));
+    }
+
+    /// `x` of the type `X` that `qualifier` names, `X` being of the project.
+    private static boolean isTypeFactory(Calls calls, Option<String> qualifier, String called) {
+        return qualifier.filter(written -> isNamedAfter(called, lastSegment(written)))
+                        .flatMap(written -> resolved(calls, written))
+                        .filter(type -> isUnderBasePackage(calls, type))
+                        .isPresent();
+    }
+
+    /// `x` statically imported from a type `X` of the project, by name or on demand.
+    private static boolean isImportedFactory(Calls calls, String called) {
+        var single = calls.imported()
+                          .bindingFor(called, true)
+                          .filter(ImportedNames.Binding::staticMember)
+                          .map(binding -> binding.qualifiedName()
+                                                 .substring(0,
+                                                            binding.qualifiedName()
+                                                                   .lastIndexOf('.')));
+        var owners = single.map(Stream::of)
+                           .or(() -> onDemandOwners(calls, called));
+
+        return owners.anyMatch(owner -> isNamedAfter(called, lastSegment(owner)) && isUnderBasePackage(calls, owner));
+    }
+
+    private static Stream<String> onDemandOwners(Calls calls, String called) {
+        return calls.imported()
+                    .methods()
+                    .contains(called)
+               ? Stream.empty()
+               : calls.onDemand()
+                      .stream()
+                      .filter(OnDemand::staticMember)
+                      .map(OnDemand::owner);
+    }
+
+    private static boolean isNamedAfter(String called, String typeName) {
+        return startsUpperCase(typeName) && called.equals(decapitalize(typeName));
+    }
+
+    /// The qualified name of the type `written` in an expression; none when the imports leave it open.
+    private static Option<String> resolved(Calls calls, String written) {
+        var first = firstSegment(written);
+        var rest = written.substring(first.length());
+
+        return ! rest.isEmpty() && !startsUpperCase(first)
+               ? Option.some(written)
+               : calls.imported()
+                      .bindingFor(first, false)
+                      .map(binding -> binding.qualifiedName() + rest)
+                      .orElse(() -> inThisPackage(calls, first, written));
+    }
+
+    private static Option<String> inThisPackage(Calls calls, String first, String written) {
+        var open = !calls.imported()
+                         .types()
+                         .contains(first) && calls.onDemand()
+                                                  .stream()
+                                                  .anyMatch(imported -> isForeignPackage(calls, imported));
+
+        return open
+               ? Option.none()
+               : Option.some(calls.packageName() + "." + written);
+    }
+
+    private static boolean isForeignPackage(Calls calls, OnDemand imported) {
+        return ! imported.staticMember() && !isUnderBasePackage(calls, imported.owner() + ".Any") && !imported.owner()
+                                                                                                              .startsWith(JDK) && !imported.owner()
+                                                                                                                                           .startsWith(JDK_EXTENSIONS);
+    }
+
+    private static boolean isUnderBasePackage(Calls calls, String qualifiedType) {
+        return PackageTree.target(qualifiedType)
+                          .filter(target -> PackageTree.anc(calls.basePackage(),
+                                                            target))
+                          .isPresent();
     }
 
     private static String decapitalize(String name) {
