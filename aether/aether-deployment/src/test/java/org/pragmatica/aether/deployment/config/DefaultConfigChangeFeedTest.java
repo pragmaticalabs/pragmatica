@@ -20,6 +20,7 @@ import org.pragmatica.aether.slice.Watched;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.DynamicConfigurationProvider;
 import org.pragmatica.config.IntrinsicConfigProvider;
+import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.pragmatica.config.HeldOverlayWrite.heldOverlayWrite;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.pragmatica.config.DynamicConfigurationProvider.dynamicConfigurationProvider;
 
@@ -438,6 +440,64 @@ class DefaultConfigChangeFeedTest {
         return Promise.unitPromise();
     }
 
+    // ---------------------------------------------------------------- a read the overlay gave up on
+
+    @Test
+    void change_whoseReadGaveUp_isDeliveredWithoutAnotherChange() throws Exception {
+        var gaveUp = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var counting = feedCountingGiveUps(gaveUp);
+        assertThat(counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen)).isSuccess()).isTrue();
+
+        overlay.put(KEY_A, "new");
+        try (var _ = heldOverlayWrite(overlay)) {
+            counting.publish(KEY_A);
+            await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= 1);
+        }
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> seen.contains(new Pair("new", "-")));
+        assertThat(seen).containsExactly(new Pair("-", "-"), new Pair("new", "-"));
+        assertThat(events).as("a short give-up is not a warning").isEmpty();
+    }
+
+    @Test
+    void subscribe_waitsOutAReadThatGaveUp() throws Exception {
+        var gaveUp = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var counting = feedCountingGiveUps(gaveUp);
+        var result = new AtomicReference<Result<Watched.Subscription>>();
+        overlay.put(KEY_A, "1");
+        Thread registration;
+
+        try (var _ = heldOverlayWrite(overlay)) {
+            registration = Thread.ofPlatform()
+                                 .start(() -> result.set(counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen))));
+            await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= 1);
+        }
+
+        join(registration);
+        assertThat(result.get().isSuccess()).isTrue();
+        assertThat(seen).containsExactly(new Pair("1", "-"));
+    }
+
+    private DefaultConfigChangeFeed feedCountingGiveUps(AtomicInteger gaveUp) {
+        var created = DefaultConfigChangeFeed.defaultConfigChangeFeed(revision::get,
+                                                                      countingGiveUps(gaveUp),
+                                                                      TimeSpan.timeSpan(2).seconds());
+
+        created.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+        return created;
+    }
+
+    private ConfigReadProtocol countingGiveUps(AtomicInteger gaveUp) {
+        return new ConfigReadProtocol() {
+            @Override
+            public <R> Result<R> atomically(Fn0<R> read) {
+                return overlay.atomically(read).onFailure(_ -> gaveUp.incrementAndGet());
+            }
+        };
+    }
+
     // ---------------------------------------------------------------- no lost update around registration
 
     @Test
@@ -460,8 +520,12 @@ class DefaultConfigChangeFeedTest {
         var last = new AtomicReference<Pair>();
         var writer = Thread.ofPlatform().start(() -> spinThen(barrier, () -> change(KEY_B, value)));
 
-        spinThen(barrier, () -> feed.subscribe(owner, SECTION, this::bindPair, pair -> remember(last, pair)));
+        var registered = new AtomicReference<Result<Watched.Subscription>>();
+
+        spinThen(barrier,
+                 () -> registered.set(feed.subscribe(owner, SECTION, this::bindPair, pair -> remember(last, pair))));
         join(writer);
+        assertThat(registered.get().isSuccess()).as("round %d registers", round).isTrue();
 
         await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(5)).until(() -> last.get() != null && last.get().b().equals(value));
         releaseWithin(owner);
