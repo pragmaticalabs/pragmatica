@@ -156,6 +156,20 @@ class SourceWalkTest {
         assertThat(relative(found)).containsExactly("src/Kept.java");
     }
 
+    /// #4731: any file beside the sources that is gone by its stat is skipped, whatever it is called.
+    @Test
+    void files_skipsAVanishedFileThatIsNoJavaSource() throws IOException {
+        var module = Files.createDirectories(root.resolve("mod"));
+
+        write("mod/scratch1.tmp");
+        write("mod/scratch2.tmp");
+        write("src/Kept.java");
+
+        var found = SourceWalk.files(root, path -> deleteOtherChildren(path, module));
+
+        assertThat(relative(found)).contains("src/Kept.java").hasSize(2);
+    }
+
     /// A trigger that outlives the walk is not returned either: it may be gone when a scan reads what was returned.
     @Test
     void files_neverReturnsAJvmAttachTrigger() throws IOException {
