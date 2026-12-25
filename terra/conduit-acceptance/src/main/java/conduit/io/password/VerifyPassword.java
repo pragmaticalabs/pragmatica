@@ -1,4 +1,4 @@
-package conduit.adapter.password;
+package conduit.io.password;
 
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
