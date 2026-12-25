@@ -304,7 +304,8 @@ class ClusterInitCommandRerunTest {
         assertThat(commentLines(merged)).isEqualTo(commentLines(edited));
         assertThat(stdout()).as("the operator is told which keys were kept, so a key init used to "
                                 + "generate and no longer does is visible rather than silently stale")
-                  .contains("app-http.api-keys.ops.key")
+                  .contains("app-http.api-keys.<redacted>")
+                  .doesNotContain("api-keys.ops")
                   .contains("source.primary.worker.count");
     }
 

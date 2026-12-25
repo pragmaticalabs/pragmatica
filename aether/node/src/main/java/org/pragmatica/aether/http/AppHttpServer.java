@@ -1688,7 +1688,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         log.warn("No route found for {} {} [{}]", method, printedKey(request.path()), requestId);
         sendProblem(response,
                     HttpStatus.NOT_FOUND,
-                    "No route found for " + method + " " + request.path(),
+                    "No route found for " + method + " " + printedKey(request.path()),
                     request.path(),
                     requestId);
     }
@@ -1738,7 +1738,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             log.info("503 route-not-ready ({}): {} {} [{}] routeReady={} registryHasRoute={} occurrence #{}",
                      reason,
                      method,
-                     path,
+                     printedKey(path),
                      requestId,
                      routeReady,
                      registryHasRoute,
@@ -1748,7 +1748,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     @Contract
     private void recordRouteNotReadyRejection(String method, String path) {
-        requestObserver.onPresent(obs -> obs.recordRequest(method, path, "5xx", 0L));
+        requestObserver.onPresent(obs -> obs.recordRequest(method, printedKey(path), "5xx", 0L));
     }
 
     private record RoutingDecision(Artifact artifact, ActiveRouting activeRouting) {}
@@ -1838,7 +1838,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     @Contract
     private void recordSecurityDenial(Cause cause, String path, String requestId, String method) {
         AuditLog.authFailure(requestId, cause.message(), method, path);
-        requestObserver.onPresent(obs -> obs.recordSecurityDenial(classifyDenialType(cause), method, path));
+        requestObserver.onPresent(obs -> obs.recordSecurityDenial(classifyDenialType(cause), method, printedKey(path)));
     }
 
     @Contract
@@ -2589,7 +2589,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                              String detail,
                              String instance,
                              String requestId) {
-        writeProblem(response, ProblemDetail.problemDetail(status, detail, instance, requestId), requestId);
+        writeProblem(response, ProblemDetail.problemDetail(status, detail, printedKey(instance), requestId), requestId);
     }
 
     /// A problem a [Cause] caused: its `type` is derived from that cause (#2791, one function, [ProblemDetail#problemDetail]).
@@ -2599,7 +2599,9 @@ class AppHttpServerAdapter implements AppHttpServer {
                              String detail,
                              String instance,
                              String requestId) {
-        writeProblem(response, ProblemDetail.problemDetail(cause, status, detail, instance, requestId), requestId);
+        writeProblem(response,
+                     ProblemDetail.problemDetail(cause, status, detail, printedKey(instance), requestId),
+                     requestId);
     }
 
     /// The one encoder of a problem for the app listener's own client; the forwarded answers use [#problemResponseData].

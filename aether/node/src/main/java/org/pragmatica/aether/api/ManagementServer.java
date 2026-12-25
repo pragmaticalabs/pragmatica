@@ -1456,7 +1456,7 @@ class ManagementServerImpl implements ManagementServer {
         response.header("Allow", allowed);
         ProblemResponses.writeProblem(response,
                                       HttpStatus.METHOD_NOT_ALLOWED,
-                                      "Method not allowed for " + ctx.path() + "; allowed: " + allowed,
+                                      "Method not allowed for " + printedKey(ctx.path()) + "; allowed: " + allowed,
                                       ctx.path(),
                                       ctx.requestId());
     }
@@ -1474,7 +1474,7 @@ class ManagementServerImpl implements ManagementServer {
     /// unversioned path reads the same as before.
     private static void writeNotFound(ResponseWriter response, String path) {
         response.write(HttpStatus.NOT_FOUND,
-                       ("File not found: " + path).getBytes(StandardCharsets.UTF_8),
+                       ("File not found: " + printedKey(path)).getBytes(StandardCharsets.UTF_8),
                        CommonContentType.TEXT_PLAIN);
     }
 
@@ -2210,7 +2210,7 @@ class ManagementServerImpl implements ManagementServer {
 
         var notFoundBody = ProblemResponses.renderProblemBytes(org.pragmatica.http.HttpStatus.NOT_FOUND,
                                                                "No route found for " + context.method()
-                                                              + " " + context.path(),
+                                                              + " " + printedKey(context.path()),
                                                                context.path(),
                                                                context.requestId());
         var notFound = new HttpResponseData(HttpStatus.NOT_FOUND.code(),
@@ -2622,7 +2622,7 @@ class ManagementServerImpl implements ManagementServer {
         AuditLog.authFailure(requestId, cause.message(), method, path);
         var status = resolveSecurityErrorStatus(cause);
 
-        requestObserver.recordSecurityDenial(classifyDenialType(cause), method, path);
+        requestObserver.recordSecurityDenial(classifyDenialType(cause), method, printedKey(path));
         if (status == HttpStatus.UNAUTHORIZED) {
             response.header("WWW-Authenticate", authenticateChallenge(cause));
         }

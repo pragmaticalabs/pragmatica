@@ -19,6 +19,8 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 /// Canonical RFC 9457 ProblemDetail emission helper for the management plane.
 ///
@@ -86,7 +88,7 @@ public final class ProblemResponses {
               status,
               detail,
               requestId,
-              MAPPER.writeAsString(ProblemDetail.problemDetail(status, detail, instance, requestId)));
+              MAPPER.writeAsString(ProblemDetail.problemDetail(status, detail, printedKey(instance), requestId)));
     }
 
     /// The problem body for a cause: the RFC 9457 members, plus the `code` extension member when the cause is a
@@ -96,7 +98,7 @@ public final class ProblemResponses {
                                               String detail,
                                               String instance,
                                               String requestId) {
-        var problem = ProblemDetail.problemDetail(cause, status, detail, instance, requestId);
+        var problem = ProblemDetail.problemDetail(cause, status, detail, printedKey(instance), requestId);
 
         return switch (cause) {
             case TypedRefusal typed -> MAPPER.writeAsString(CodedProblem.codedProblem(problem, typed.code()));
@@ -142,7 +144,7 @@ public final class ProblemResponses {
     /// (e.g. inline construction of `HttpResponseData` for the cluster-forward channel).
     /// Falls back to the legacy `{"error":"..."}` envelope on serialization failure.
     public static byte[] renderProblemBytes(HttpStatus status, String detail, String instance, String requestId) {
-        var problem = ProblemDetail.problemDetail(status, detail, instance, requestId);
+        var problem = ProblemDetail.problemDetail(status, detail, printedKey(instance), requestId);
 
         return MAPPER.writeAsString(problem)
                      .map(json -> json.getBytes(StandardCharsets.UTF_8))
