@@ -1611,6 +1611,28 @@ class RebuildEquivalenceTest {
                   .isEqualTo(Option.none());
     }
 
+    /// #4534: a row of 0.9.0 that no rollback of its attempt put there is a newer publish, and the rollback does not write it, also while
+    /// the outcome record still says that an earlier attempt was rolled back.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_restoredVersionPublishedAgain_isNotWrittenByTheRollback(boolean earlierVerdictStands) {
+        var h = refusedAfterTheRestoredVersionWasPublishedAgain(earlierVerdictStands ? RebuildEquivalenceTest::keepAnEarlierRollbackVerdict : _ -> {});
+
+        assertThat(heldRollback(h).transaction()
+                                  .mutations()
+                                  .stream()
+                                  .map(mutation -> mutation.key())
+                                  .toList()).as("the keys the rollback writes")
+                  .doesNotContain(new AppBlueprintKey(app("0.9.0")));
+    }
+
+    private static void keepAnEarlierRollbackVerdict(FsmHarness h) {
+        var version = outcomeOf(h, "0.9.0").outcomeVersion() + 1;
+
+        h.seed(new DeploymentOutcomeKey(app("0.9.0")),
+               DeploymentOutcomeValue.rolledBack(List.of(), "earlier attempt", h.wallMs, version, "a0"));
+    }
+
     /// #4395: the slice of the newer publish never starts; its apply ends at the deadline, also under a new leader.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -2139,6 +2161,10 @@ class RebuildEquivalenceTest {
 
     /// The first rollback of 1.0.0 is refused because 0.9.0 was published again without BILLING; the next one is in flight.
     private static FsmHarness refusedAfterTheRestoredVersionWasPublishedAgain() {
+        return refusedAfterTheRestoredVersionWasPublishedAgain(_ -> {});
+    }
+
+    private static FsmHarness refusedAfterTheRestoredVersionWasPublishedAgain(Consumer<FsmHarness> beforeTheRefusal) {
         var h = world();
         var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
 
@@ -2150,6 +2176,7 @@ class RebuildEquivalenceTest {
 
         publishNext(h, "0.9.0", "a9", Option.some(old), ORDERS_V3);
         h.seedRemove(new SliceTargetKey(BILLING.base()));
+        beforeTheRefusal.accept(h);
         h.drain();
         settleRefused(h, refusedHeld(h, rollback));
 
