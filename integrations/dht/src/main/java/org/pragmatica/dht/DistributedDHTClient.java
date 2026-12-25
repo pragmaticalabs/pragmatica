@@ -27,6 +27,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.storage.StorageEngine;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -437,7 +438,7 @@ public final class DistributedDHTClient implements DHTClient {
     private WriteStamp freshStamp() {
         var epoch = ownerEpochSource.currentEpoch();
 
-        return new WriteStamp(node.hlcClock().now().packed(),
+        return new WriteStamp(WriteVersion.writeVersion(node.hlcClock().now(), node.nodeId()),
                               epoch.incarnation(),
                               epoch.rabiaTerm(),
                               epoch.localCounter(),
@@ -632,7 +633,7 @@ public final class DistributedDHTClient implements DHTClient {
     ///
     /// `repair` marks a write that re-homes a copy a client already holds (the fallback read's read-repair): replicas account it
     /// and never refuse it for capacity (#2258, spec 3.2 item 7). Every client write is stamped `false`.
-    private record WriteStamp(long version,
+    private record WriteStamp(WriteVersion version,
                               long epochIncarnation,
                               long epochTerm,
                               long epochCounter,
@@ -848,7 +849,7 @@ public final class DistributedDHTClient implements DHTClient {
     /// order answers to one read and is left empty.
     private static Option<DHTMessage.KeyValue> entryOf(Option<byte[]> value,
                                                        boolean tombstone,
-                                                       long version,
+                                                       WriteVersion version,
                                                        long epochIncarnation,
                                                        long epochTerm,
                                                        long epochCounter) {

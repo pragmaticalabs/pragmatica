@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.zip.CRC32;
 
 import org.pragmatica.dht.DHTMessage;
+import org.pragmatica.dht.version.WriteVersion;
 
 
 /// The metadata an engine keeps BESIDE a stored value (A6, the repair plane): the entry's key, its stamp (HLC
@@ -29,7 +30,7 @@ import org.pragmatica.dht.DHTMessage;
 /// @param valueCrc    CRC32 of the stored value (0 for a tombstone, whose value is empty)
 /// @param valueLength length of the stored value in bytes (0 for a tombstone)
 public record KeyStamp(byte[] key,
-                       long version,
+                       WriteVersion version,
                        long epochIncarnation,
                        long epochTerm,
                        long epochCounter,
@@ -85,7 +86,7 @@ public record KeyStamp(byte[] key,
 
         return byEpoch != 0
                ? byEpoch
-               : Long.compare(version, other.version());
+               : version.compareTo(other.version());
     }
 
     private int compareEpoch(DHTMessage.KeyValue other) {

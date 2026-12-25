@@ -19,6 +19,7 @@ import java.util.List;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.StreamType;
 import org.pragmatica.serialization.Codec;
@@ -63,13 +64,13 @@ public sealed interface DHTMessage extends ProtocolMessage {
                        Option<byte[]> value,
                        Readiness readiness,
                        boolean tombstone,
-                       long version,
+                       WriteVersion version,
                        long epochIncarnation,
                        long epochTerm,
                        long epochCounter) implements DHTMessage {
         /// An unstamped answer (version and epoch 0): it loses to any stamped entry.
         public GetResponse(String requestId, NodeId sender, Option<byte[]> value, Readiness readiness) {
-            this(requestId, sender, value, readiness, false, 0L, 0L, 0L, 0L);
+            this(requestId, sender, value, readiness, false, WriteVersion.UNSTAMPED, 0L, 0L, 0L);
         }
     }
 
@@ -91,7 +92,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
                       NodeId sender,
                       byte[] key,
                       byte[] value,
-                      long version,
+                      WriteVersion version,
                       long epochIncarnation,
                       long epochTerm,
                       long epochCounter,
@@ -107,7 +108,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
                           NodeId sender,
                           byte[] key,
                           byte[] value,
-                          long version,
+                          WriteVersion version,
                           long epochIncarnation,
                           long epochTerm,
                           long epochCounter,
@@ -209,7 +210,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
     record RemoveRequest(String requestId,
                          NodeId sender,
                          byte[] key,
-                         long version,
+                         WriteVersion version,
                          long epochIncarnation,
                          long epochTerm,
                          long epochCounter,
@@ -262,13 +263,13 @@ public sealed interface DHTMessage extends ProtocolMessage {
                           boolean exists,
                           Readiness readiness,
                           boolean tombstone,
-                          long version,
+                          WriteVersion version,
                           long epochIncarnation,
                           long epochTerm,
                           long epochCounter) implements DHTMessage {
         /// An unstamped answer (version and epoch 0): it loses to any stamped entry.
         public ExistsResponse(String requestId, NodeId sender, boolean exists, Readiness readiness) {
-            this(requestId, sender, exists, readiness, false, 0L, 0L, 0L, 0L);
+            this(requestId, sender, exists, readiness, false, WriteVersion.UNSTAMPED, 0L, 0L, 0L);
         }
     }
 
@@ -279,7 +280,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
     /// of the value can never outlive the remove.
     record KeyValue(byte[] key,
                     byte[] value,
-                    long version,
+                    WriteVersion version,
                     long epochIncarnation,
                     long epochTerm,
                     long epochCounter,
@@ -292,7 +293,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
         /// A live entry.
         public KeyValue(byte[] key,
                         byte[] value,
-                        long version,
+                        WriteVersion version,
                         long epochIncarnation,
                         long epochTerm,
                         long epochCounter) {
@@ -312,7 +313,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
                      ? byTerm
                      : byCounter != 0
                        ? byCounter
-                       : Long.compare(version, other.version);
+                       : version.compareTo(other.version);
         }
     }
 
