@@ -214,6 +214,20 @@ class LeaderOwnRowTest {
         assertThat(stateOf(w, CORE_3)).isEqualTo(Option.some(DepartureState.DEPARTED));
     }
 
+    // Red when: a node that is itself draining joins itself at activation: its departure is superseded and callers are routed to it again, although it
+    // accepts no new work and exits.
+    @Test
+    void aDrainingLeader_doesNotJoinItself() {
+        var earlier = earlierLeaderRemoves(CORE_3);
+        var w = elected(earlier, TOKEN_3);
+
+        w.seams(s -> s.withDraining(Set.of(CORE_3)));
+        activated(w);
+        assertDeparted(w);
+        assertThat(w.recordOf(CORE_3)).as("its record is not superseded").isEqualTo(earlier.recordOf(CORE_3));
+        assertThat(w.present(OWN_GOAL)).as("it gets no slice").isFalse();
+    }
+
     // Red when: the self join reaches another core, so a core that may be dead is counted, or loses its rows, before its window resolves.
     @Test
     void anotherDepartedCore_thatDidNotAnswer_isLeftAsItIs() {
