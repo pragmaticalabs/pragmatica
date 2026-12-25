@@ -95,11 +95,13 @@ class ClusterDrainCommand implements Callable<Integer> {
         return state.contains("DRAINING") || state.equals("SETTLED");
     }
 
-    private static int handleDrainRejection(String state, String message) {
+    private int handleDrainRejection(String state, String message) {
         if (isDrainingState(state)) {
             System.out.printf("Node already %s: %s%n", state, message);
 
-            return ExitCode.SUCCESS;
+            return waitForCompletion
+                   ? pollUntilDrained()
+                   : ExitCode.SUCCESS;
         }
 
         System.err.printf("Failed to drain: %s%n", message);
