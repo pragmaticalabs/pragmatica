@@ -17,7 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EscapedLiteralEndTest {
     private static List<String> rulesFor(String source) {
         return CstLinter.cstLinter(LintContext.defaultContext())
-                        .lint(SourceFile.sourceFile(Path.of("Sample.java"), source))
+                        .lint(SourceFile.sourceFile(Path.of("Sample.java"),
+                                                    source))
                         .map(diagnostics -> diagnostics.stream()
                                                        .map(Diagnostic::ruleId)
                                                        .toList())
