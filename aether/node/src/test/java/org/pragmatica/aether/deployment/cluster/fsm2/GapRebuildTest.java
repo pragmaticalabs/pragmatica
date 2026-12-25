@@ -90,8 +90,8 @@ class GapRebuildTest {
                                              5L));
         h.seedQuietly(new ArtifactJudgmentKey(ORDERS_V2),
                       new ArtifactJudgmentValue(true, Map.of(CORE_1, 2), Map.of(), Set.of()));
-        h.seedQuietly(new DeploymentApplyKey(OTHER),
-                      new DeploymentApplyValue(ATTEMPT, Option.none(), FsmHarness.START_WALL));
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(OTHER),
+                      DeploymentApplyValue.deploymentApplyValue(OTHER, ATTEMPT, Option.none(), FsmHarness.START_WALL));
         h.seedQuietly(new DeploymentOutcomeKey(OTHER),
                       DeploymentOutcomeValue.inProgress(FsmHarness.START_WALL, 1L, ATTEMPT));
         h.seedQuietly(new SchemaVersionKey("ds"),
@@ -164,7 +164,7 @@ class GapRebuildTest {
         h.deliver(new ClusterInput.KvRemove(new GovernorAnnouncementKey("east-w-0")));
         h.deliver(new ClusterInput.KvRemove(new CommunityKey("east-w-0")));
         h.deliver(new ClusterInput.KvRemove(new SchemaVersionKey("ds")));
-        h.deliver(new ClusterInput.KvRemove(new DeploymentApplyKey(OTHER)));
+        h.deliver(new ClusterInput.KvRemove(DeploymentApplyKey.deploymentApplyKey(OTHER)));
         h.deliver(new ClusterInput.KvRemove(new DeploymentOutcomeKey(OTHER)));
         h.deliver(new ClusterInput.KvRemove(new ArtifactJudgmentKey(ORDERS_V2)));
         h.deliver(new ClusterInput.KvRemove(new SchemaMigrationLockKey("ds")));
@@ -215,7 +215,7 @@ class GapRebuildTest {
         var id = blueprint.blueprint().id();
 
         h.activate();
-        h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
         h.drain();
         assertThat(h.model().apply(id).isPresent()).isTrue();

@@ -1272,7 +1272,7 @@ class RebuildEquivalenceTest {
         playWhileOrdersV1DoesNotStart(h);
         assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed")
                   .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
         changeLeader(h, Order.SORTED);
         assertThat(targetsWhilePlaying(h)).as("the target never moves").hasSize(1);
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
@@ -1322,7 +1322,7 @@ class RebuildEquivalenceTest {
         var h = undeclared(held -> {
             publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
             publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
-            held.seedRemove(new DeploymentApplyKey(app("2.0.0")));
+            held.seedRemove(DeploymentApplyKey.deploymentApplyKey(app("2.0.0")));
             held.seedRemove(new AppBlueprintKey(app("2.0.0")));
         });
 
@@ -1643,7 +1643,7 @@ class RebuildEquivalenceTest {
         assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId())).as("the attempt of the row of 0.9.0")
                   .isEqualTo(Option.some("a9"));
         assertThat(h.store.get(new AppBlueprintKey(app("1.0.0"))).isPresent()).as("1.0.0 is published").isFalse();
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
                   .isFalse();
         assertTarget(h, ORDERS_V3, 1, app("0.9.0"));
         assertThat(versionOf(h, BILLING)).as("a slice only the older publish of 0.9.0 declared")
@@ -1662,7 +1662,7 @@ class RebuildEquivalenceTest {
 
         passDeadline(h, List.of(ORDERS_OLD, BILLING));
         passDeadline(h, List.of(ORDERS_OLD, BILLING));
-        assertThat(h.store.get(new DeploymentApplyKey(app("0.9.0"))).isPresent()).as("the apply a9 is open").isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("0.9.0"))).isPresent()).as("the apply a9 is open").isFalse();
         assertThat(outcomeOf(h, "0.9.0").attemptId()).isEqualTo("a9");
     }
 
@@ -1755,7 +1755,7 @@ class RebuildEquivalenceTest {
         passDeadline(h, othersThanOrdersV1());
         h.holdKinds = Set.of();
         play(h, LONG_ENOUGH, othersThanOrdersV1());
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 has ended")
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 has ended")
                   .isFalse();
         assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: OTHER is published").isTrue();
         assertThat(versionOf(h, BILLING)).as("the target OTHER owns").isEqualTo(Option.some(BILLING.version()));
@@ -1877,7 +1877,7 @@ class RebuildEquivalenceTest {
         play(h, 1, othersThanOrdersV1());
         assertThat(h.store.get(new AppBlueprintKey(app("1.0.0")))).as("nothing is stored").isEqualTo(Option.none());
         changeLeader(h, Order.SORTED);
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0")))).as("no apply is open").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0")))).as("no apply is open").isEqualTo(Option.none());
         play(h, SETTLED, List.of(BILLING, BILLING_NEXT));
         assertTarget(h, BILLING, 1, OTHER);
     }
@@ -1953,7 +1953,7 @@ class RebuildEquivalenceTest {
 
     /// The new leader ends the apply of the refused 1.0.0 as the refusal of the publish does: an apply must not stay open for ever.
     private static void assertRefusedApplyFailed(FsmHarness h) {
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0")))).as("the apply of 1.0.0 has ended").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0")))).as("the apply of 1.0.0 has ended").isEqualTo(Option.none());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.FAILED);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Blueprints.REJECTED);
     }
@@ -2113,7 +2113,7 @@ class RebuildEquivalenceTest {
 
         publish(h, AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), publishedAt));
         play(h, SETTLED);
-        assertThat(h.store.get(new DeploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
         assertTarget(h, BILLING, 1, OTHER);
 
         return h;
@@ -2231,7 +2231,7 @@ class RebuildEquivalenceTest {
 
     private static void assertOvertakenApplyEnded(FsmHarness h) {
         assertThat(versionOf(h, ORDERS)).as("2.0.0 still runs").isEqualTo(Option.some(ORDERS_V2.version()));
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
                   .isFalse();
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded: overtaken by org.example:app:2.0.0");

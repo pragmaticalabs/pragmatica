@@ -94,11 +94,9 @@ class BlueprintOwnershipTest {
     }
 
     private static boolean applyIsOpen(FsmHarness h, String id) {
-        return h.model().applies
-                .get(blueprintId(id))
-                .filter(apply -> Blueprints.isOpen(h.model(),
-                                                   blueprintId(id),
-                                                   apply))
+        return h.model()
+                .apply(blueprintId(id))
+                .filter(apply -> Blueprints.isOpen(h.model(), apply))
                 .isPresent();
     }
 

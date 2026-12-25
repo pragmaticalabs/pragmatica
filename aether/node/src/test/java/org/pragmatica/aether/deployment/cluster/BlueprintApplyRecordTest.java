@@ -411,7 +411,7 @@ class BlueprintApplyRecordTest {
     @Test
     void aNewerPublishOfTheId_keepsItsRecords() {
         var node = new Node();
-        var newer = new DeploymentApplyValue("a-newer-attempt", Option.none(), 3L);
+        var newer = DeploymentApplyValue.deploymentApplyValue(ID, "a-newer-attempt", Option.none(), 3L);
 
         node.after = _ -> {
             var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();

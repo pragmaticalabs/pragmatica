@@ -333,7 +333,7 @@ class RepublishAfterMarkTest {
         var mark = new ArtifactJudgmentValue(true, Map.of(), Map.of(), Set.of("attempt-0"));
 
         h.seed(new ArtifactJudgmentKey(ORDERS), mark);
-        h.seed(new DeploymentApplyKey(blueprintId(APP)), new DeploymentApplyValue("attempt-1", Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(APP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), "attempt-1", Option.none(), h.wallMs));
         h.drain();
         h.advance(h.settings.timing().tick() * 3);
         assertThat(outcomeStatus(h)).as("control: the attempt has its terminal outcome")

@@ -37,7 +37,7 @@ class OutcomesSurvivorPinsTest {
         var id = value.blueprint().id();
 
         Indexer.indexBlueprint(m, id, value);
-        Indexer.indexApply(m, id, new DeploymentApplyValue(applyAttempt, Option.none(), 0L));
+        Indexer.indexApply(m, id.base(), DeploymentApplyValue.deploymentApplyValue(id, applyAttempt, Option.none(), 0L));
 
         return m;
     }
@@ -68,7 +68,7 @@ class OutcomesSurvivorPinsTest {
 
         assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("the other blueprint has no apply").isFalse();
 
-        Indexer.indexApply(m, other, new DeploymentApplyValue(ATTEMPT, Option.none(), 0L));
+        Indexer.indexApply(m, other.base(), DeploymentApplyValue.deploymentApplyValue(other, ATTEMPT, Option.none(), 0L));
         assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("both applies are open").isTrue();
 
         Indexer.indexOutcome(m, other, DeploymentOutcomeValue.succeeded(1L, 1L, ATTEMPT));

@@ -52,6 +52,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.CommittedReads;
 import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
@@ -250,7 +251,7 @@ class CrossBlueprintDependencyTest {
         changeLeader(() -> storeOpen(payments("attempt-p"), h.wallMs));
 
         assertNothingOfPaymentsRuns();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isEqualTo(Option.some("blueprint-rejected"));
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
@@ -355,7 +356,7 @@ class CrossBlueprintDependencyTest {
         var version = Outcomes.successorVersion(outcomeOf(PAYMENTS));
 
         h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, version, "attempt-p2"));
-        h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)), new DeploymentApplyValue("attempt-p2", Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)), DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p2", Option.none(), h.wallMs));
         h.advanceBySeconds(10);
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p2"));
         h.advanceBySeconds(120);
@@ -484,8 +485,8 @@ class CrossBlueprintDependencyTest {
         nodesFollowTheirGoals();
         publish(newer, ORDERS_V2);
         nodesFollowTheirGoals();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(older)))).as("control: older apply closed").isEqualTo(Option.none());
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(newer)))).as("control: newer apply closed").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(older)))).as("control: older apply closed").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(newer)))).as("control: newer apply closed").isEqualTo(Option.none());
         assertThat(ownerOf(ORDERS)).as("control: the target names the newer version").isEqualTo(Option.some(blueprintId(newer)));
         assertThat(running(ORDERS_V2)).as("control: the newer version runs").isNotEmpty();
     }
@@ -579,8 +580,8 @@ class CrossBlueprintDependencyTest {
 
         if (paymentsApply) {
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, "attempt-p"));
-            h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)),
-                   new DeploymentApplyValue("attempt-p", Option.some(paymentsBefore()), h.wallMs));
+            h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)),
+                   DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p", Option.some(paymentsBefore()), h.wallMs));
         }
 
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
@@ -603,13 +604,13 @@ class CrossBlueprintDependencyTest {
 
     private void assertClosedAsRejected() {
         assertThat(causeOfPayments()).as("outcome of payments").isEqualTo("FAILED/blueprint-rejected");
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
         assertNothingOfPaymentsRuns();
     }
 
     private void assertStillOpen() {
         assertThat(causeOfPayments()).as("control: the outcome did not land").startsWith("IN_PROGRESS");
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS))).isPresent()).as("control: apply open").isTrue();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS))).isPresent()).as("control: apply open").isTrue();
     }
 
     @Test
@@ -974,7 +975,7 @@ class CrossBlueprintDependencyTest {
         assertThat(outcome.status() + "/" + outcome.cause()).as("outcome of the shop").isEqualTo("FAILED/blueprint-rejected");
         assertThat(outcome.failingSlices()).as("refused slices").containsExactly(slice.base().asString());
         assertThat(applyOf(SHOP)).as("apply record").isEqualTo(Option.none());
-        assertThat(OpenApply.openApplyOf(h.store, blueprintId(SHOP).base())).as("open apply").isEqualTo(Option.none());
+        assertThat(OpenApply.openApply(CommittedReads.committedReads(h.store), blueprintId(SHOP).base())).as("open apply").isEqualTo(Option.none());
     }
 
     /// Red when: the apply of a publish the engine refuses stays open because the engine keeps the registered blueprint.
@@ -1420,7 +1421,7 @@ class CrossBlueprintDependencyTest {
 
         switch (last) {
             case "blueprint" -> h.seed(new AppBlueprintKey(id), blueprint(SHOP_V3, true, "attempt-v3", slice));
-            case "apply" -> h.seedRemove(new DeploymentApplyKey(id));
+            case "apply" -> h.seedRemove(DeploymentApplyKey.deploymentApplyKey(id));
             default -> h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.succeeded(h.wallMs, 1L, "attempt-v3"));
         }
 
@@ -1725,7 +1726,7 @@ class CrossBlueprintDependencyTest {
         var ended = outcomeOf(SHOP).unwrap();
 
         assertThat(ended.status()).as("control: the apply ended").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
-        h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue(ended.attemptId(), Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), ended.attemptId(), Option.none(), h.wallMs));
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 
         assertThat(applyOf(SHOP)).isEqualTo(Option.none());
@@ -1741,7 +1742,7 @@ class CrossBlueprintDependencyTest {
 
         afterEveryWrite = () -> {
             writes.add(applyOf(SHOP).map(DeploymentApplyValue::attemptId).or("none"));
-            h.seedRemove(new DeploymentApplyKey(blueprintId(SHOP)));
+            h.seedRemove(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)));
             storeOpen(newer, h.wallMs);
         };
         publishWithoutDraining(SHOP, ORDERS);
@@ -1754,7 +1755,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStart_overAnApplyRecordOfAnOlderAttempt_isAllowed() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue("attempt-older", Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), "attempt-older", Option.none(), h.wallMs));
 
         assertThat(rolloutActive(startAccepted(SHOP_V2))).isTrue();
     }
@@ -1824,14 +1825,16 @@ class CrossBlueprintDependencyTest {
                : publishText(id, slice);
     }
 
+    /// The apply record of the application, when it names the version `id`.
     private Option<DeploymentApplyValue> applyOf(String id) {
-        return h.store.getTyped(new DeploymentApplyKey(blueprintId(id)), DeploymentApplyValue.class);
+        return h.store.getTyped(DeploymentApplyKey.deploymentApplyKey(blueprintId(id)), DeploymentApplyValue.class)
+                      .filter(apply -> apply.blueprintId().equals(blueprintId(id)));
     }
 
     /// The blueprint, its apply record and its outcome, as committed.
     private List<Option<AetherValue>> recordsOf(String id) {
         return List.of(h.store.get(new AppBlueprintKey(blueprintId(id))),
-                       h.store.get(new DeploymentApplyKey(blueprintId(id))),
+                       h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(id))),
                        h.store.get(new DeploymentOutcomeKey(blueprintId(id))));
     }
 
@@ -1869,7 +1872,7 @@ class CrossBlueprintDependencyTest {
         storeOpen(shopWithStock(), h.wallMs);
         h.drain();
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        var key = new DeploymentApplyKey(blueprintId(SHOP));
+        var key = DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP));
         var open = applyOf(SHOP).unwrap();
 
         h.notifying = false;
@@ -2083,7 +2086,7 @@ class CrossBlueprintDependencyTest {
         var id = value.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(openedAt, 1L, value.attemptId()));
-        h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(value.attemptId(), Option.none(), openedAt));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, value.attemptId(), Option.none(), openedAt));
         h.seed(new AppBlueprintKey(id), value);
     }
 
@@ -2117,7 +2120,7 @@ class CrossBlueprintDependencyTest {
         h.drain();
         assertConflict(published);
         assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).as("blueprint record").isEqualTo(Option.none());
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
         assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId(PAYMENTS)))).as("outcome record").isEqualTo(Option.none());
         assertNothingOfPaymentsRuns();
     }

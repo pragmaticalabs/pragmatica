@@ -78,7 +78,7 @@ class TargetRedriveTest {
         h.clearLog();
         h.advanceBySeconds(300);
 
-        assertThat(h.model().applies.get(id).map(DeploymentApplyValue::attemptId)).as("control: the older record").isEqualTo(Option.some(ATTEMPT));
+        assertThat(h.model().apply(id).map(DeploymentApplyValue::attemptId)).as("control: the older record").isEqualTo(Option.some(ATTEMPT));
         assertThat(h.submits(SubmitKind.TARGETS)).isEmpty();
     }
 
@@ -184,7 +184,7 @@ class TargetRedriveTest {
 
         h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.failed(List.of(), "closed", h.wallMs, 1L, ATTEMPT));
-        h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
         h.seed(new AppBlueprintKey(id), value);
         h.drain();
         h.policy = FsmHarness.SettlePolicy.APPLY;

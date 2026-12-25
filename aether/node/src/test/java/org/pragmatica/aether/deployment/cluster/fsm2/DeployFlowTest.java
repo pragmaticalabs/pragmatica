@@ -43,7 +43,7 @@ class DeployFlowTest {
         var id = value.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
         h.seed(new AppBlueprintKey(id), value);
         h.drain();
     }
@@ -69,7 +69,7 @@ class DeployFlowTest {
         var outcome = h.store.get(new DeploymentOutcomeKey(blueprintId("org.example:app:1.0.0")));
 
         assertThat(outcome.map(value -> ((DeploymentOutcomeValue) value).status())).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId("org.example:app:1.0.0"))).isPresent()).as("SUCCEEDED and the apply GC are one transaction")
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId("org.example:app:1.0.0"))).isPresent()).as("SUCCEEDED and the apply GC are one transaction")
                   .isFalse();
         assertThat(h.effects(ClusterEffect.Log.class)).as("R-2.1: the verdict states the coverage, not that all instances are ACTIVE")
                   .anyMatch(log -> log.message()

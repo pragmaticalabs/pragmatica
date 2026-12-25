@@ -316,6 +316,6 @@ class DeploymentFsmKvMarkersTest {
     }
 
     private static DeploymentApplyValue applyRecord() {
-        return new DeploymentApplyValue("attempt-17", Option.none(), 1_760_000_333_000L);
+        return DeploymentApplyValue.deploymentApplyValue(BlueprintId.blueprintId("org.example:orders-app:1.2.3").unwrap(), "attempt-17", Option.none(), 1_760_000_333_000L);
     }
 }

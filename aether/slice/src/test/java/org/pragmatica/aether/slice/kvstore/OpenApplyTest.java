@@ -22,7 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpenApplyTest {
     private static final String ATTEMPT = "attempt-2";
     private static final String OLDER = "attempt-1";
-    private static final DeploymentApplyValue APPLY = new DeploymentApplyValue(ATTEMPT, Option.none(), 1L);
+    private static final BlueprintId SHOP = BlueprintId.blueprintId("org.example:shop:1.0.0").unwrap();
+    private static final DeploymentApplyValue APPLY = DeploymentApplyValue.deploymentApplyValue(SHOP, ATTEMPT, Option.none(), 1L);
 
     // Red when: an apply that has no outcome record yet does not count as open.
     @Test
@@ -69,10 +70,9 @@ class OpenApplyTest {
     }
 
     private static AppBlueprintValue blueprint(boolean registerOnly, String attempt) {
-        var id = BlueprintId.blueprintId("org.example:shop:1.0.0").unwrap();
         var slice = ResolvedSlice.resolvedSlice(Artifact.artifact("org.example:orders:1.0.0").unwrap(), 1, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(slice)), registerOnly, attempt, 1L);
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(SHOP, List.of(slice)), registerOnly, attempt, 1L);
     }
 
     private static Option<DeploymentOutcomeValue> outcome(DeploymentOutcomeStatus status, String attempt) {

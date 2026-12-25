@@ -43,7 +43,7 @@ class BlueprintRemovalReplayTest {
     private static final String REPUBLISHED = "attempt-2";
     private static final SliceTargetKey ORDERS_TARGET = new SliceTargetKey(ORDERS.base());
     private static final SliceTargetKey BILLING_TARGET = new SliceTargetKey(BILLING.base());
-    private static final DeploymentApplyKey APPLY = new DeploymentApplyKey(blueprintId(APP));
+    private static final DeploymentApplyKey APPLY = DeploymentApplyKey.deploymentApplyKey(blueprintId(APP));
     private static final ArtifactJudgmentKey ORDERS_JUDGMENT = new ArtifactJudgmentKey(ORDERS);
 
     private static AppBlueprintValue app(String id, String attempt, Artifact artifact) {
@@ -181,11 +181,10 @@ class BlueprintRemovalReplayTest {
         pastTheRetry(h);
         assertThat(removals(h)).as("sent again once").hasSize(2);
         assertThat(removedKeys(removals(h).getLast())).as("the replay names only what the new version does not declare")
-                  .containsExactlyInAnyOrder(APPLY, ORDERS_JUDGMENT);
+                  .containsExactly(ORDERS_JUDGMENT);
         assertThat(targetVersion(h, ORDERS_TARGET)).as("the target of the version published now stays")
                   .isEqualTo(Option.some(ORDERS_V2.version()));
-        assertThat(applyAttempt(h, new DeploymentApplyKey(blueprintId(APP_V2)))).isEqualTo(Option.some(REPUBLISHED));
-        assertThat(h.store.get(APPLY)).as("the deleted version's apply record goes").isEqualTo(Option.none());
+        assertThat(applyAttempt(h, DeploymentApplyKey.deploymentApplyKey(blueprintId(APP_V2)))).isEqualTo(Option.some(REPUBLISHED));
     }
 
     // Red when: a removal that is still wanted is dropped with the check.
@@ -288,7 +287,7 @@ class BlueprintRemovalReplayTest {
 
         deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
         h.advance(1L);
-        h.seed(APPLY, new DeploymentApplyValue(REPUBLISHED, Option.none(), h.wallMs));
+        h.seed(APPLY, DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), REPUBLISHED, Option.none(), h.wallMs));
         h.drain();
         pastTheRetry(h);
         assertThat(applyAttempt(h, APPLY)).as("a newer publish's apply record stays")
@@ -331,7 +330,7 @@ class BlueprintRemovalReplayTest {
         var id = blueprintId(APP);
         var batch = List.of(new ClusterInput.KvPut(new DeploymentOutcomeKey(id),
                                                    DeploymentOutcomeValue.inProgress(h.wallMs, 2L, REPUBLISHED)),
-                            new ClusterInput.KvPut(APPLY, new DeploymentApplyValue(REPUBLISHED, Option.none(), h.wallMs)),
+                            new ClusterInput.KvPut(APPLY, DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), REPUBLISHED, Option.none(), h.wallMs)),
                             new ClusterInput.KvPut(new AppBlueprintKey(id), app(APP, REPUBLISHED, ORDERS)));
 
         batch.forEach(put -> h.seedQuietly(put.key(), put.value()));
