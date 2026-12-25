@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -255,15 +256,16 @@ public final class MembershipFsm {
     /// they never transition INTO `Departing` — so wiring a side effect here can NEVER fire per
     /// QUIC flap (the landmine that reverted commit `d3e54717e` re-introduced on `PeerDisconnected`).
     ///
-    /// Default no-op (production-inert): AetherNode wires it to the DHT topology listener's
-    /// ring-prune (`DHTTopologyListener.onNodeDeparting`) so a drained node drops out of the
-    /// consistent-hash ring at the DRAIN-COMMAND edge — re-replicating its keys to LIVE owners
-    /// within the ~850ms `ArtifactStore` retry window, BEFORE the node halts and seconds ahead of
-    /// the SWIM-driven `MembershipDecision.NodeRemoved` DEAD-edge prune. Strictly idempotent with
-    /// that later DEAD-edge prune (the ring's `removeNode` is a no-op for an absent node), so the
-    /// node is pruned once per drain regardless of which edge fires first. Reset to the no-op by
-    /// passing `null` to [`#onEnteredDeparting`].
-    private volatile Consumer<NodeId> onEnteredDeparting = ignored -> {};
+    /// The listener receives the event that caused the edge, because the causes differ in what the member still does. A drained
+    /// member (`DrainRequested`) keeps answering until it halts, and only the leader sees that edge; a member that left
+    /// (`SwimDeparted`) or stayed absent (`DownHysteresisMet`) answers no more.
+    ///
+    /// Default no-op (production-inert): AetherNode wires it to the DHT topology listener. A drain is only recorded there
+    /// (`DHTTopologyListener.onNodeDraining`): the ring keeps the member until its DEAD edge
+    /// (`MembershipDecision.NodeRemoved`), so the leader and every other node compute the same replica set while it drains.
+    /// The other two causes prune the ring at this edge (`DHTTopologyListener.onNodeDeparting`), idempotently with the later
+    /// DEAD-edge prune. Reset to the no-op by passing `null` to [`#onEnteredDeparting`].
+    private volatile BiConsumer<NodeId, MembershipEvent> onEnteredDeparting = (_, _) -> {};
 
     /// Departing-RECOVERY listener (seed-500 part 2, symmetry fix) invoked ONCE per fresh
     /// DEPARTING→MEMBER recovery transition — at the SAME central dispatch chokepoint
@@ -505,15 +507,14 @@ public final class MembershipFsm {
     /// Register the departing-edge listener invoked ONCE per fresh edge INTO `Departing` (seed-500
     /// part 2) — at the central dispatch chokepoint, for the deliberate-departure ingresses only
     /// (`DrainRequested` / graceful `SwimDeparted` / `DownHysteresisMet`; never a transient
-    /// transport-doubt flap, which only ever reaches SUSPECT). AetherNode wires this to
-    /// `DHTTopologyListener.onNodeDeparting` so a drained node is pruned from the DHT ring at the
-    /// drain-command edge — re-replicating its keys to live owners within the `ArtifactStore` retry
-    /// window, idempotently with the later SWIM-driven DEAD-edge prune. A `null` argument resets it
-    /// to the no-op. Mirrors [`#onConfirmedDeparture`]'s nullable-reset semantics.
+    /// transport-doubt flap, which only ever reaches SUSPECT). The second argument is that ingress event,
+    /// the cause of the departure: AetherNode only records a drain in the DHT topology listener, and prunes the
+    /// DHT ring for the other two. A `null` argument resets it to the no-op. Mirrors
+    /// [`#onConfirmedDeparture`]'s nullable-reset semantics.
     @Contract
-    public void onEnteredDeparting(Consumer<NodeId> listener) {
+    public void onEnteredDeparting(BiConsumer<NodeId, MembershipEvent> listener) {
         this.onEnteredDeparting = listener == null
-                                  ? ignored -> {}
+                                  ? (_, _) -> {}
                                   : listener;
     }
 
@@ -1488,14 +1489,14 @@ public final class MembershipFsm {
 
     /// Departing-edge hook invoked CENTRALLY on every fresh edge INTO `Departing` (detected in
     /// [`MemberTracking#dispatch`], the SAME branch that arms the H2 departure timeout). Fires the
-    /// [`#onEnteredDeparting`] listener (default no-op) at this single chokepoint so the DHT ring
-    /// is pruned of the drainer at the drain-command edge (seed-500 part 2). Reached only via the
+    /// [`#onEnteredDeparting`] listener (default no-op) with the event that caused the edge, at this single
+    /// chokepoint, so the DHT listener can tell a drain from a leave (seed-500 part 2). Reached only via the
     /// deliberate-departure transitions in [`MembershipState`] (`DrainRequested` / `SwimDeparted` /
     /// `DownHysteresisMet`) — never a transient transport flap — so this side effect cannot storm.
     @Contract
-    private void onDepartingEdge(NodeId id) {
-        log.info("MembershipFsm member {} entered DEPARTING — pruning DHT routing/ring view", id);
-        onEnteredDeparting.accept(id);
+    private void onDepartingEdge(NodeId id, MembershipEvent cause) {
+        log.info("MembershipFsm member {} entered DEPARTING on {}", id, cause.getClass().getSimpleName());
+        onEnteredDeparting.accept(id, cause);
     }
 
     /// Departing-recovery hook invoked CENTRALLY on the fresh DEPARTING→MEMBER recovery transition
@@ -1773,7 +1774,7 @@ public final class MembershipFsm {
         /// deliberate-departure ingresses only (`DrainRequested` / `SwimDeparted` /
         /// `DownHysteresisMet`); transport flaps never reach `Departing`. Wired to the DHT
         /// ring-prune; default no-op upstream.
-        private final Consumer<NodeId> onEnteredDeparting;
+        private final BiConsumer<NodeId, MembershipEvent> onEnteredDeparting;
         /// Departing-recovery sink (seed-500 part 2, symmetry fix) — invoked from [`#dispatch`] on
         /// the fresh DEPARTING→MEMBER recovery transition (`recoverFromDepartingIfNewer`: a
         /// strictly-newer-incarnation `SwimHealthy` refuting the drain). Wired to the DHT ring
@@ -1934,7 +1935,7 @@ public final class MembershipFsm {
                                Consumer<NodeId> onNeverReachableDeath,
                                Consumer<NodeId> onJoinGraceReaped,
                                Consumer<NodeId> onNeverJoinedDeath,
-                               Consumer<NodeId> onEnteredDeparting,
+                               BiConsumer<NodeId, MembershipEvent> onEnteredDeparting,
                                Consumer<NodeId> onDepartingRecovery,
                                Consumer<MembershipTransitionRecord> transitionSink,
                                Consumer<MembershipDeltaEdge> deltaSink,
@@ -2171,18 +2172,18 @@ public final class MembershipFsm {
         }
 
         /// Fresh-edge-into-DEPARTING fan-out (seed-500 part 2): arm the H2 departure timeout, then
-        /// fire the manager's departing hook once so the DHT ring is pruned of this drainer at the
-        /// drain-command edge. Reached only via the deliberate-departure transitions
+        /// fire the manager's departing hook once with the triggering event, the cause of the
+        /// departure. Reached only via the deliberate-departure transitions
         /// (`DrainRequested` / `SwimDeparted` / `DownHysteresisMet`) — the transport-doubt flaps
         /// never reach DEPARTING in the [`MembershipState`] table — so this can never storm per
-        /// QUIC flap. The ring prune it actuates is idempotent with the later DEAD-edge prune. Also
+        /// QUIC flap. A ring prune it actuates is idempotent with the later DEAD-edge prune. Also
         /// records whether this DEPARTING tenure was drain-initiated and starts it unacknowledged (#1054,
         /// [`#drainInitiated`], [`#drainAcknowledged`]).
         private synchronized void enteredDeparting(MembershipEvent triggeringEvent, List<Runnable> emissions) {
             drainInitiated = triggeringEvent instanceof DrainRequested;
             drainAcknowledged = false;
             armDepartureTimeout();
-            emissions.add(() -> onEnteredDeparting.accept(id));
+            emissions.add(() -> onEnteredDeparting.accept(id, triggeringEvent));
         }
 
         /// Fresh DEPARTING→MEMBER recovery fan-out (seed-500 part 2, symmetry fix): fire the

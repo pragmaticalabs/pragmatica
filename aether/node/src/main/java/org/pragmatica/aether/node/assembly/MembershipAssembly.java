@@ -29,6 +29,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipDeltaProjector;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipTransitionRecord;
 import org.pragmatica.aether.deployment.membership.fsm.PeerTarget;
@@ -675,29 +676,17 @@ public sealed interface MembershipAssembly {
             topologyObserver.pruneDeparted(departed);
             metricsCollector.removeNode(departed);
         });
-        // seed-500 part 2: prune the DHT ring at the DEPARTING edge. A scale-down drain reaches the
-        // FSM as DrainRequested → DEPARTING ~1s after the leader ping; without this the drained
-        // node lingers in the consistent-hash ring until the SWIM-driven NodeRemoved DEAD-edge
-        // (seconds later), so a key whose ring replicas include the drainer fast-fails (part 1's
-        // liveness filter drops it → live targets < quorum) and exhausts ArtifactStore's ~850ms
-        // retry budget against the still-stale ring → HTTP 500. Pruning at DEPARTING re-replicates
-        // that key's ownership to LIVE owners inside the retry window so the retried write reaches
-        // quorum. Reuses the SAME ring-prune + rebalance as dhtTopologyListener::onNodeRemoved
-        // (the DEAD edge) and is idempotent with it (ConsistentHashRing.removeNode no-ops an
-        // absent node). SAFE vs the reverted d3e54717e storm: DEPARTING is reached ONLY by the
-        // deliberate-departure transitions (DrainRequested / graceful SwimDeparted /
-        // DownHysteresisMet) — the transient PeerDisconnected/LivenessGone flaps stop at SUSPECT
-        // and never enter DEPARTING — so this fires once per deliberate drain, never per QUIC flap.
-        membershipFsm.onEnteredDeparting(node -> {
+        // The DHT follows the DEPARTING edge by its cause: see followDeparture.
+        membershipFsm.onEnteredDeparting((node, cause) -> {
             if (!configuredWorker(config)) {
-                dhtTopologyListener.onNodeDeparting(node);
+                followDeparture(dhtTopologyListener, node, cause);
             }
         });
         // seed-500 part 2 (symmetry): re-add to the DHT ring on the DEPARTING→MEMBER recovery edge.
         // A drainer that refutes its drain via a strictly-newer incarnation (recoverFromDepartingIfNewer)
         // recovers DEPARTING→MEMBER, but because it was already JOINED the FSM suppresses the Wave-4
         // JOINED delta → no MembershipDecision.NodeJoined → dhtTopologyListener::onNodeJoined never
-        // re-adds it → it stays pruned (the onNodeDeparting prune above) → under-replication. Wire the
+        // re-adds it → a node pruned by onNodeDeparting above stays pruned → under-replication. Wire the
         // recovery edge to the symmetric ring RE-ADD, idempotent with onNodeJoined (ConsistentHashRing.addNode
         // no-ops a node already present), so a concurrent NodeJoined is harmless. The re-add restores only a node the
         // listener pruned from this ring on the departing edge (#3415): a worker, never a ring member, stays off it.
@@ -1068,6 +1057,19 @@ public sealed interface MembershipAssembly {
         coreNodes.stream().map(info -> configuredMember(info, self, worker)).forEach(membershipFsm::onMemberDescriptor);
 
         return Unit.unit();
+    }
+
+    /// Tell the DHT that `node` entered DEPARTING. A drained node still answers until it halts, and only the leader sees the
+    /// drain, so the ring keeps it until the DEAD edge (`NodeRemoved`): pruned here, the leader would write to another
+    /// replica set than the other nodes read (#4457). A node that left (`SwimDeparted`) or stayed absent
+    /// (`DownHysteresisMet`) answers no more and is pruned at once. A transient flap stops at SUSPECT and never gets here.
+    @Contract
+    static void followDeparture(DHTTopologyListener dhtTopologyListener, NodeId node, MembershipEvent cause) {
+        if (cause instanceof MembershipEvent.DrainRequested) {
+            dhtTopologyListener.onNodeDraining(node);
+        } else {
+            dhtTopologyListener.onNodeDeparting(node);
+        }
     }
 
     static boolean bootstrapInitiator(WorkerNode<KVCommand<AetherKey>> node,

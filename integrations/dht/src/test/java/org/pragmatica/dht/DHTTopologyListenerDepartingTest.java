@@ -31,11 +31,11 @@ import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
 /// Verifies the seed-500 part-2 DEPARTING-edge ring prune ([`DHTTopologyListener#onNodeDeparting`]):
-/// a node entering the membership DEPARTING state is pruned from the consistent-hash ring at the
-/// drain-command edge — seconds ahead of the SWIM-driven `NodeRemoved` DEAD-edge — so a key whose
-/// replicas included the drainer re-replicates its ownership to LIVE nodes inside the in-flight
-/// write's bounded retry window. The prune reuses the SAME ring-prune + rebalance as the DEAD edge
-/// and is strictly idempotent with it.
+/// a node that left or stayed absent is pruned from the consistent-hash ring on entering the membership
+/// DEPARTING state, ahead of the SWIM-driven `NodeRemoved` DEAD-edge, so its keys re-replicate to LIVE nodes.
+/// The prune reuses the SAME ring-prune + rebalance as the DEAD edge and is strictly idempotent with it.
+/// A commanded drain ([`DHTTopologyListener#onNodeDraining`]) is recorded only: the ring keeps the node until
+/// the DEAD edge (#4457).
 class DHTTopologyListenerDepartingTest {
     private static final NodeId LOCAL = new NodeId("local");
     private static final NodeId PEER_A = new NodeId("peer-a");
@@ -258,5 +258,34 @@ class DHTTopologyListenerDepartingTest {
         listener.onNodeJoined(nodeJoined(DEPARTING));
 
         assertThat(listener.isDeparting(DEPARTING)).as("a rejoin ends the departure").isFalse();
+    }
+
+    /// #4457: the drained node still answers the other nodes, so the leader's ring keeps it until its removal.
+    @Test
+    void onNodeDraining_keepsTheNodeInTheRing_untilItIsRemoved() {
+        var node = threeNodeNode();
+        var listener = DHTTopologyListener.dhtTopologyListener(node);
+
+        listener.onNodeDraining(DEPARTING);
+
+        assertThat(node.ring().nodes()).as("a drain changes no ring").containsExactlyInAnyOrder(LOCAL, PEER_A, DEPARTING);
+        assertThat(listener.isDeparting(DEPARTING)).as("its departure push is accepted").isTrue();
+
+        listener.onNodeRemoved(nodeRemoved(DEPARTING));
+
+        assertThat(node.ring().nodes()).as("the DEAD edge prunes it").containsExactlyInAnyOrder(LOCAL, PEER_A);
+        assertThat(listener.isDeparting(DEPARTING)).as("a late push is still accepted").isTrue();
+    }
+
+    @Test
+    void onNodeRecovered_afterDraining_endsTheRecord_ringUnchanged() {
+        var node = threeNodeNode();
+        var listener = DHTTopologyListener.dhtTopologyListener(node);
+
+        listener.onNodeDraining(DEPARTING);
+        listener.onNodeRecovered(DEPARTING);
+
+        assertThat(listener.isDeparting(DEPARTING)).isFalse();
+        assertThat(node.ring().nodes()).containsExactlyInAnyOrder(LOCAL, PEER_A, DEPARTING);
     }
 }

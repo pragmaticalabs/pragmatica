@@ -139,24 +139,31 @@ public final class DHTTopologyListener {
         }
     }
 
-    /// Prune a node from the ring at the moment it ENTERS the membership `Departing` state
-    /// (seed-500 part 2). A drained node has been commanded to halt and will `Runtime.halt` within
-    /// the grace window; pruning it from the ring here — at the deliberate drain-command edge,
-    /// seconds AHEAD of the SWIM-driven `MembershipDecision.NodeRemoved` DEAD-edge — re-replicates
-    /// the keys it owned to LIVE replicas in time for an in-flight write's bounded `ArtifactStore`
-    /// retry to reach quorum on live owners (without it the retried write hammers the still-stale
-    /// ring and 500s). Reuses the SAME ring-prune + rebalance ([`#removeFromRing`]) as the DEAD
-    /// edge, and is strictly idempotent with it (the ring's `removeNode` is a no-op for an
-    /// already-absent node), so the node is pruned once per drain regardless of which edge fires
-    /// first.
+    /// Record that a node was commanded to drain, and leave the ring as it is. Only the leader sees this edge, while the
+    /// drained node keeps answering every other node until its push has ended. A ring pruned here would give the leader's
+    /// writes another replica set than the readers' and a read could miss an acknowledged write (#4457). The node leaves
+    /// this ring on [`#onNodeRemoved`].
+    ///
+    /// Nothing is added to [`#pruned`], so a refuted drain ([`#onNodeRecovered`]) ends the record and changes no ring.
+    @Contract
+    public void onNodeDraining(NodeId drainingNodeId) {
+        log.info("DHT: Node {} draining, ring unchanged until it is removed", drainingNodeId.id());
+        departing.add(drainingNodeId);
+    }
+
+    /// Prune a node from the ring at the moment it ENTERS the membership `Departing` state because it left or stayed absent
+    /// (seed-500 part 2); a commanded drain goes to [`#onNodeDraining`] instead. Such a node answers no more, so pruning it
+    /// here, ahead of the `MembershipDecision.NodeRemoved` DEAD-edge, re-replicates the keys it owned to LIVE replicas.
+    /// Reuses the SAME ring-prune + rebalance ([`#removeFromRing`]) as the DEAD edge, and is strictly idempotent with it
+    /// (the ring's `removeNode` is a no-op for an already-absent node), so the node is pruned once per departure regardless
+    /// of which edge fires first.
     ///
     /// The prune is recorded only when the node was on this ring at that moment (#3415), checked under the same
     /// ring change that removes it, so [`#onNodeRecovered`] restores what this edge took off and nothing else.
     ///
     /// SAFETY: invoked ONLY off the membership FSM's fresh-edge-into-`Departing` callback, reached
-    /// solely via the deliberate-departure transitions (drain command / graceful leave /
-    /// sustained-absence down-hysteresis). The transient transport-disconnect edge that caused the
-    /// reverted rebalance storm never reaches `Departing` — see the not-wired note below — so this
+    /// solely via the deliberate-departure transitions (graceful leave / sustained-absence down-hysteresis).
+    /// The transient transport-disconnect edge that caused the reverted rebalance storm never reaches `Departing` — see the not-wired note below — so this
     /// seam cannot reintroduce the per-flap storm.
     /// ```tla DHTDepartureDrain:DepartingEdge
     /// \* `o` sees `x` enter DEPARTING (a drainer once its drain began, or a stale entry flapping once): departing add, ring prune.
