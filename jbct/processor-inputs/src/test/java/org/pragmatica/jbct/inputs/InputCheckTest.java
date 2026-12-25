@@ -71,6 +71,21 @@ class InputCheckTest {
         assertRefused(app, "app: sample/routes.toml was changed");
     }
 
+    /// A plugin edits the copy before the compilation, so already the first build after a clean differs, and so does every other.
+    @Test
+    void check_copyEditedByPlugin_refusalNamesTheWayOut() throws IOException {
+        write(output(app).resolve(ROUTES), "default = \"authenticated\"");
+        compile(app, "sample.Orders", ROUTES);
+        assertRefused(app,
+                      "app: sample/routes.toml was changed (if a plugin changes it in target/classes, use resource filtering or let the plugin write into a directory declared as a <resource>)");
+    }
+
+    @Test
+    void check_editedFile_refusalNamesNoPlugin() throws IOException {
+        edit(app, ROUTES, "default = \"authenticated\"");
+        assertRefused(app, "[app: sample/routes.toml was changed]");
+    }
+
     @Test
     void check_usedOneOfTwoFilesDeleted_refused() throws IOException {
         var other = base.resolve("app/other");
