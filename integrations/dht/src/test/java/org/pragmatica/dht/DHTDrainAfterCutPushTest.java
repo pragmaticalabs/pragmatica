@@ -18,6 +18,7 @@ import org.pragmatica.dht.storage.MemoryStorageEngine;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,7 @@ class DHTDrainAfterCutPushTest {
     private static final Logger log = LoggerFactory.getLogger(DHTDrainAfterCutPushTest.class);
     private static final String REFUSED = "refused";
     private static final String ABSENT = "absent";
+    private static final TimeSpan SHORT_WINDOW = timeSpan(1).seconds();
 
     /// What the stale replica missed, and so what it holds.
     enum Missed {
@@ -198,6 +200,123 @@ class DHTDrainAfterCutPushTest {
         readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
     }
 
+    @Test
+    void push_nonLeaderDrains_gainingNodeSilent_theFormerReplicasGetTheKeyBeforeTheWindowEnds() {
+        silentGainingNode(Drainer.NOT_LEADER);
+    }
+
+    @Test
+    void push_leaderDrains_gainingNodeSilent_theFormerReplicasGetTheKeyBeforeTheWindowEnds() {
+        silentGainingNode(Drainer.LEADER);
+    }
+
+    @Test
+    void read_nonLeaderDrained_pushCutAfterTheGainingNode_isTheAcknowledgedWrite() {
+        cutAfterTheFirstPart(Drainer.NOT_LEADER);
+    }
+
+    @Test
+    void read_leaderDrained_pushCutAfterTheGainingNode_isTheAcknowledgedWrite() {
+        cutAfterTheFirstPart(Drainer.LEADER);
+    }
+
+    @Test
+    void read_nonLeaderDrained_gainingNodeSilentInTheNewcomersRound_isTheAcknowledgedWrite() {
+        silentInTheNewcomersRound(Drainer.NOT_LEADER);
+    }
+
+    @Test
+    void read_leaderDrained_gainingNodeSilentInTheNewcomersRound_isTheAcknowledgedWrite() {
+        silentInTheNewcomersRound(Drainer.LEADER);
+    }
+
+    /// `last`, the only node that gains the key, never answers the push. The key stays owed to it alone, and the newcomer, a replica
+    /// before, gets the key all the same.
+    private static void silentGainingNode(Drainer drainer) {
+        var softly = new SoftAssertions();
+
+        for (var missed : Missed.values()) {
+            var scenario = new Scenario(missed);
+
+            scenario.firstDrainIsCut();
+            scenario.newcomerCatchesUp(StalePull.BEFORE_THE_PUSH);
+            scenario.cut(scenario.second, scenario.last);
+            softly.assertThat(scenario.secondDrainsWithin(drainer, SHORT_WINDOW).owed())
+                  .as("%s: owed to the silent node", missed)
+                  .isEqualTo(1);
+            softly.assertThat(scenario.versionHeldBy(scenario.newcomer))
+                  .as("%s: version on the newcomer after the push", missed)
+                  .isEqualTo(scenario.versionHeldBy(scenario.second));
+            scenario.secondLeaves(RemovalHeardFirstBy.NEWCOMER);
+            readsAnswerTheAcknowledgedWrite(scenario, missed, softly);
+        }
+
+        softly.assertAll();
+    }
+
+    /// The first part arrives, nothing of the second does. The push owes nothing, the newcomer is still behind, and it catches up from
+    /// `last`, which serves the key.
+    private static void cutAfterTheFirstPart(Drainer drainer) {
+        var softly = new SoftAssertions();
+
+        for (var missed : Missed.values()) {
+            var scenario = new Scenario(missed);
+
+            scenario.firstDrainIsCut();
+            scenario.newcomerCatchesUp(StalePull.BEFORE_THE_PUSH);
+            scenario.cut(scenario.second, scenario.newcomer);
+            softly.assertThat(scenario.secondDrainsWithin(drainer, SHORT_WINDOW).owed())
+                  .as("%s: owed after the first part", missed)
+                  .isZero();
+            assertThat(scenario.versionHeldBy(scenario.last)).as("instrument: the gaining node holds the write")
+                      .isEqualTo(scenario.versionHeldBy(scenario.second));
+            assertThat(scenario.versionHeldBy(scenario.newcomer)).as("instrument: the newcomer is still behind")
+                      .isLessThan(scenario.versionHeldBy(scenario.second));
+            scenario.secondLeaves(RemovalHeardFirstBy.NEWCOMER);
+            readsAnswerTheAcknowledgedWrite(scenario, missed, softly);
+        }
+
+        softly.assertAll();
+    }
+
+    /// The push is whole, then `last` and the newcomer cannot hear each other: the newcomer's round has the stale replica only.
+    private static void silentInTheNewcomersRound(Drainer drainer) {
+        var softly = new SoftAssertions();
+
+        for (var missed : Missed.values()) {
+            var scenario = new Scenario(missed);
+
+            scenario.firstDrainIsCut();
+            scenario.newcomerCatchesUp(StalePull.BEFORE_THE_PUSH);
+            scenario.secondDrains(drainer);
+            scenario.isolate(scenario.last, scenario.newcomer);
+            scenario.secondLeaves(RemovalHeardFirstBy.NEWCOMER);
+            readsAnswerTheAcknowledgedWrite(scenario, missed, softly);
+        }
+
+        softly.assertAll();
+    }
+
+    /// `get` and `exists` through every remaining node: before the rounds have decided the acknowledged write or a refusal, after them
+    /// the acknowledged write.
+    private static void readsAnswerTheAcknowledgedWrite(Scenario scenario, Missed missed, SoftAssertions softly) {
+        var before = scenario.answers();
+
+        scenario.roundsDecide();
+        var after = scenario.answers();
+
+        log.info("{}: answers before the rounds decide {}, after {}", missed, before, after);
+        softly.assertThat(before.values())
+              .as("%s, before the rounds decide: %s", missed, before)
+              .isSubsetOf(missed.acknowledged,
+                          presence(missed.acknowledged),
+                          REFUSED);
+        softly.assertThat(after.values())
+              .as("%s, every round decided: %s", missed, after)
+              .isSubsetOf(missed.acknowledged,
+                          presence(missed.acknowledged));
+    }
+
     /// The entry itself is compared by version, so a tombstone that did not arrive is not taken for one that did.
     private static void pushReachesTheNewcomer(Drainer drainer, Missed missed) {
         var softly = new SoftAssertions();
@@ -248,7 +367,9 @@ class DHTDrainAfterCutPushTest {
                      before);
             softly.assertThat(before.values())
                   .as("%s, stale pull %s, newcomer %s: %s", missed, stalePull, readiness, before)
-                  .isSubsetOf(missed.acknowledged, presence(missed.acknowledged), REFUSED);
+                  .isSubsetOf(missed.acknowledged,
+                              presence(missed.acknowledged),
+                              REFUSED);
             scenario.stalePullArrives();
             scenario.roundsDecide();
             var after = scenario.answers();
@@ -261,7 +382,8 @@ class DHTDrainAfterCutPushTest {
                      after);
             softly.assertThat(after.values())
                   .as("%s, stale pull %s, every round decided: %s", missed, stalePull, after)
-                  .isSubsetOf(missed.acknowledged, presence(missed.acknowledged));
+                  .isSubsetOf(missed.acknowledged,
+                              presence(missed.acknowledged));
         }
 
         softly.assertAll();
@@ -347,24 +469,32 @@ class DHTDrainAfterCutPushTest {
             var writer = members.get(last).client();
 
             if (missed != Missed.FIRST_PUT) {
-                assertThat(writer.put(KEY, bytes("old")).await().isSuccess()).as("setup: the first value is acknowledged").isTrue();
+                assertThat(writer.put(KEY,
+                                      bytes("old")).await().isSuccess()).as("setup: the first value is acknowledged")
+                          .isTrue();
             }
 
             cut(last, stale);
             assertThat(missed == Missed.REMOVE
                        ? writer.remove(KEY).await().isSuccess()
-                       : writer.put(KEY, bytes("new")).await().isSuccess()).as("setup: the write is acknowledged").isTrue();
+                       : writer.put(KEY,
+                                    bytes("new")).await().isSuccess()).as("setup: the write is acknowledged")
+                      .isTrue();
             heal(last, stale);
             assertThat(heldBy(stale)).as("setup: the stale replica missed the write").isEqualTo(missed.staleHolds);
             assertThat(versionHeldBy(stale)).as("setup: the stale replica is behind").isLessThan(versionHeldBy(second));
-            assertThat(List.of(heldBy(first), heldBy(second))).as("setup: the two others have it").containsOnly(missed.acknowledged);
+            assertThat(List.of(heldBy(first),
+                               heldBy(second))).as("setup: the two others have it")
+                      .containsOnly(missed.acknowledged);
         }
 
         /// The first drain: its push cannot reach the newcomer until the deadline has passed, then the node halts and is removed on
         /// every node but the newcomer, whose removal starts its round ([#newcomerCatchesUp]).
         void firstDrainIsCut() {
             cut(first, newcomer);
-            assertThat(push(first, timeSpan(300).millis().nanos()).owed()).as("instrument: the push ended with the key owed").isEqualTo(1);
+            assertThat(push(first,
+                            timeSpan(300).millis().nanos()).owed()).as("instrument: the push ended with the key owed")
+                      .isEqualTo(1);
             halt(first);
             removedOn(first, stale, second, last);
         }
@@ -379,7 +509,8 @@ class DHTDrainAfterCutPushTest {
             removedOn(first, newcomer);
             assertThat(heldEntries.remove(new Link(second, newcomer))).as("instrument: the pull from the current replica was asked")
                       .isNotEmpty();
-            assertThat(newcomerReadiness()).as("instrument: the newcomer is catching up").isEqualTo(Readiness.CATCHING_UP);
+            assertThat(newcomerReadiness()).as("instrument: the newcomer is catching up")
+                      .isEqualTo(Readiness.CATCHING_UP);
             assertThat(heldBy(newcomer)).as("instrument: what the newcomer holds before the second drain")
                       .isEqualTo(stalePull == StalePull.BEFORE_THE_PUSH
                                  ? missed.staleHolds
@@ -388,11 +519,17 @@ class DHTDrainAfterCutPushTest {
 
         /// The second drain is a normal one: every link of the node works and its push ends on its own, long before the deadline.
         void secondDrains(Drainer drainer) {
+            assertThat(secondDrainsWithin(drainer,
+                                          timeSpan(5).seconds()).owed()).as("instrument: the second push owes nothing")
+                      .isZero();
+        }
+
+        DeparturePushReport secondDrainsWithin(Drainer drainer, TimeSpan window) {
             if (drainer == Drainer.LEADER) {
                 members.get(second).listener().onNodeDeparting(second);
             }
 
-            assertThat(push(second, timeSpan(5).seconds().nanos()).owed()).as("instrument: the second push owes nothing").isZero();
+            return push(second, window.nanos());
         }
 
         void secondLeaves(RemovalHeardFirstBy heardFirst) {
@@ -430,7 +567,8 @@ class DHTDrainAfterCutPushTest {
                 members.get(last).antiEntropy().catchUpNow();
             }
 
-            assertThat(List.of(readiness(newcomer), readiness(last))).as("instrument: every round has decided")
+            assertThat(List.of(readiness(newcomer),
+                               readiness(last))).as("instrument: every round has decided")
                       .containsOnly(Readiness.SERVING);
         }
 
@@ -479,22 +617,30 @@ class DHTDrainAfterCutPushTest {
         }
 
         private Readiness readiness(NodeId id) {
-            return members.get(id).node().readinessFor(KEY);
+            return members.get(id)
+                          .node()
+                          .readinessFor(KEY);
         }
 
         /// What `get` and `exists` answer through every remaining node.
         Map<String, String> answers() {
             var answers = new LinkedHashMap<String, String>();
 
-            Stream.of(Map.entry("stale", stale), Map.entry("newcomer", newcomer), Map.entry("last", last))
-                  .forEach(reader -> answersThrough(reader.getKey(), members.get(reader.getValue()).client(), answers));
+            Stream.of(Map.entry("stale", stale),
+                      Map.entry("newcomer", newcomer),
+                      Map.entry("last", last))
+                  .forEach(reader -> answersThrough(reader.getKey(),
+                                                    members.get(reader.getValue()).client(),
+                                                    answers));
 
             return answers;
         }
 
         private static void answersThrough(String reader, DistributedDHTClient client, Map<String, String> answers) {
-            answers.put(reader + " get", client.get(KEY).await().fold(_ -> REFUSED, Scenario::text));
-            answers.put(reader + " exists", client.exists(KEY).await().fold(_ -> REFUSED, Scenario::existence));
+            answers.put(reader + " get",
+                        client.get(KEY).await().fold(_ -> REFUSED, Scenario::text));
+            answers.put(reader + " exists",
+                        client.exists(KEY).await().fold(_ -> REFUSED, Scenario::existence));
         }
 
         private static String existence(boolean exists) {
@@ -504,7 +650,11 @@ class DHTDrainAfterCutPushTest {
         }
 
         private Option<DHTMessage.KeyValue> entryOn(NodeId id) {
-            return members.get(id).storage().getEntry(KEY).await().or(Option.none());
+            return members.get(id)
+                          .storage()
+                          .getEntry(KEY)
+                          .await()
+                          .or(Option.none());
         }
 
         private String heldBy(NodeId id) {
@@ -513,7 +663,8 @@ class DHTDrainAfterCutPushTest {
 
         /// The version of the entry, tombstones included; -1 when there is none.
         long versionHeldBy(NodeId id) {
-            return entryOn(id).map(DHTMessage.KeyValue::version).or(-1L);
+            return entryOn(id).map(DHTMessage.KeyValue::version)
+                          .or(-1L);
         }
 
         private static byte[] bytes(String value) {
@@ -521,7 +672,8 @@ class DHTDrainAfterCutPushTest {
         }
 
         private static String text(Option<byte[]> value) {
-            return value.map(found -> new String(found, StandardCharsets.UTF_8)).or(ABSENT);
+            return value.map(found -> new String(found, StandardCharsets.UTF_8))
+                        .or(ABSENT);
         }
 
         private void deliver(NodeId from, NodeId to, ProtocolMessage message) {
@@ -548,17 +700,29 @@ class DHTDrainAfterCutPushTest {
             switch (message) {
                 case DHTMessage.GetRequest r -> node.handleGetRequest(r, answer -> deliver(self, r.sender(), answer));
                 case DHTMessage.GetResponse r -> member.client().onGetResponse(r);
-                case DHTMessage.ExistsRequest r -> node.handleExistsRequest(r, answer -> deliver(self, r.sender(), answer));
+                case DHTMessage.ExistsRequest r -> node.handleExistsRequest(r,
+                                                                            answer -> deliver(self, r.sender(), answer));
                 case DHTMessage.ExistsResponse r -> member.client().onExistsResponse(r);
                 case DHTMessage.PutRequest r -> node.handlePutRequest(r, answer -> deliver(self, r.sender(), answer));
                 case DHTMessage.PutResponse r -> member.client().onPutResponse(r);
-                case DHTMessage.RemoveRequest r -> node.handleRemoveRequest(r, answer -> deliver(self, r.sender(), answer));
+                case DHTMessage.RemoveRequest r -> node.handleRemoveRequest(r,
+                                                                            answer -> deliver(self, r.sender(), answer));
                 case DHTMessage.RemoveResponse r -> member.client().onRemoveResponse(r);
-                case DHTMessage.DigestRequest r -> node.handleDigestRequest(r, answer -> deliver(self, r.sender(), answer));
-                case DHTMessage.StampDigestRequest r -> node.handleStampDigestRequest(r, answer -> deliver(self, r.sender(), answer));
+                case DHTMessage.DigestRequest r -> node.handleDigestRequest(r,
+                                                                            answer -> deliver(self, r.sender(), answer));
+                case DHTMessage.StampDigestRequest r -> node.handleStampDigestRequest(r,
+                                                                                      answer -> deliver(self,
+                                                                                                        r.sender(),
+                                                                                                        answer));
                 case DHTMessage.DigestResponse r -> member.antiEntropy().onDigestResponse(r);
-                case DHTMessage.MigrationDataRequest r -> node.handleMigrationDataRequest(r, answer -> deliver(self, r.sender(), answer));
-                case DHTMessage.MigrationPageRequest r -> node.handleMigrationPageRequest(r, answer -> deliver(self, r.sender(), answer));
+                case DHTMessage.MigrationDataRequest r -> node.handleMigrationDataRequest(r,
+                                                                                          answer -> deliver(self,
+                                                                                                            r.sender(),
+                                                                                                            answer));
+                case DHTMessage.MigrationPageRequest r -> node.handleMigrationPageRequest(r,
+                                                                                          answer -> deliver(self,
+                                                                                                            r.sender(),
+                                                                                                            answer));
                 case DHTMessage.MigrationDataResponse r -> member.antiEntropy().onMigrationDataResponse(r);
                 case DHTMessage.MigrationPageResponse r -> member.antiEntropy().onMigrationPageResponse(r);
                 case DHTMessage.MigrationDataAck r -> member.rebalancer().onMigrationDataAck(r);
