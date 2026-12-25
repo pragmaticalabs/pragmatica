@@ -181,6 +181,7 @@ class CoreRetirementCallSiteTest {
 
         when(reconciler.pastDrainSafetyGrace(YOUNG)).thenReturn(false);
         when(reconciler.pastDrainSafetyGrace(MATURE)).thenReturn(true);
+        when(reconciler.inFlightSeeded()).thenReturn(true);
         outputs.leaderReconcilerRef().set(reconciler);
         outputs.clusterTopologyManager().activate();
 

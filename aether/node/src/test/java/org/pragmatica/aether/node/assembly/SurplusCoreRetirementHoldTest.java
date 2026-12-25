@@ -45,7 +45,7 @@ class SurplusCoreRetirementHoldTest {
     void drainSurplusCores_refusedVictim_skipsOnlyItselfAndTheNextIsDrained() {
         refusalOfA.set(Option.some("Node surplus-core-a is the leader"));
 
-        var pass = TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A, SURPLUS_B), _ -> false, this::refuseA, refusals)
+        var pass = TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A, SURPLUS_B), _ -> false, _ -> false, _ -> false, this::refuseA, refusals)
                                    .await();
 
         assertThat(pass.isSuccess()).as("a refusal is the victim's own, not the pass's").isTrue();
@@ -71,7 +71,7 @@ class SurplusCoreRetirementHoldTest {
         passes(1);
         assertThat(warned).as("drained between: the same cause is a new transition").hasSize(3);
 
-        TopologyAssembly.drainSurplusCores(List.of(), _ -> false, this::refuseA, refusals)
+        TopologyAssembly.drainSurplusCores(List.of(), _ -> false, _ -> false, _ -> false, this::refuseA, refusals)
                         .await();
         passes(1);
         assertThat(warned).as("not tried by a pass: forgotten, told again").hasSize(4);
@@ -102,12 +102,12 @@ class SurplusCoreRetirementHoldTest {
     }
 
     private Promise<Unit> drainSurplusA() {
-        return TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), _ -> false, this::refuseA, refusals);
+        return TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), _ -> false, _ -> false, _ -> false, this::refuseA, refusals);
     }
 
     private void passes(int count) {
         for (var i = 0; i < count; i++) {
-            TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), _ -> false, this::refuseA, refusals)
+            TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), _ -> false, _ -> false, _ -> false, this::refuseA, refusals)
                             .await();
         }
     }
@@ -121,7 +121,7 @@ class SurplusCoreRetirementHoldTest {
 
     @Test
     void drainSurplusCores_held_drainsNothing() {
-        TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), pending -> askHeld(true, pending), this::recordDrain, refusals)
+        TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), pending -> askHeld(true, pending), _ -> false, _ -> false, this::recordDrain, refusals)
                         .await();
 
         assertThat(drained).as("auto-heal disabled: a surplus core is not drained on the cluster's own initiative").isEmpty();
@@ -130,7 +130,7 @@ class SurplusCoreRetirementHoldTest {
 
     @Test
     void drainSurplusCores_notHeld_drainsEveryVictim() {
-        TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A, SURPLUS_B), pending -> askHeld(false, pending), this::recordDrain, refusals)
+        TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A, SURPLUS_B), pending -> askHeld(false, pending), _ -> false, _ -> false, this::recordDrain, refusals)
                         .await();
 
         assertThat(drained).as("control: not held, every victim is drained").containsExactly(SURPLUS_A, SURPLUS_B);
@@ -139,7 +139,7 @@ class SurplusCoreRetirementHoldTest {
     /// #3358: asked on every evaluated pass, so a pass with no victim asks with nothing pending (this asker's answer goes false), and drains nothing.
     @Test
     void drainSurplusCores_noVictim_asksTheHoldWithNothingPending() {
-        TopologyAssembly.drainSurplusCores(List.of(), pending -> askHeld(true, pending), this::recordDrain, refusals)
+        TopologyAssembly.drainSurplusCores(List.of(), pending -> askHeld(true, pending), _ -> false, _ -> false, this::recordDrain, refusals)
                         .await();
 
         assertThat(askedPending).as("no victim: the hold is still asked, with nothing pending").containsExactly(false);
@@ -149,7 +149,7 @@ class SurplusCoreRetirementHoldTest {
     /// #3358: a victim is a pending change.
     @Test
     void drainSurplusCores_victim_asksTheHoldWithAChangePending() {
-        TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), pending -> askHeld(true, pending), this::recordDrain, refusals)
+        TopologyAssembly.drainSurplusCores(List.of(SURPLUS_A), pending -> askHeld(true, pending), _ -> false, _ -> false, this::recordDrain, refusals)
                         .await();
 
         assertThat(askedPending).containsExactly(true);
@@ -161,7 +161,7 @@ class SurplusCoreRetirementHoldTest {
     void retireSurplusCores_autoHealDisabled_askedForCore_drainsNothing() {
         var topology = topology(true);
 
-        TopologyAssembly.retireSurplusCores(List.of(SURPLUS_A), topology, refusals)
+        TopologyAssembly.retireSurplusCores(List.of(SURPLUS_A), topology, _ -> false, _ -> false, refusals)
                         .await();
 
         assertThat(heldSubjects).as("the hold is asked for the subject core").containsExactly(ClusterTopologyManager.coreSubject());
@@ -173,7 +173,7 @@ class SurplusCoreRetirementHoldTest {
     void retireSurplusCores_autoHealEnabled_drainsAsOverprovisionScaleDown() {
         var topology = topology(false);
 
-        TopologyAssembly.retireSurplusCores(List.of(SURPLUS_A, SURPLUS_B), topology, refusals)
+        TopologyAssembly.retireSurplusCores(List.of(SURPLUS_A, SURPLUS_B), topology, _ -> false, _ -> false, refusals)
                         .await();
 
         assertThat(heldSubjects).as("the hold is asked for the subject core").containsExactly(ClusterTopologyManager.coreSubject());

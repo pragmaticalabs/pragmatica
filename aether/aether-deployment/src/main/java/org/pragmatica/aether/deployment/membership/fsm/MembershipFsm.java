@@ -998,6 +998,18 @@ public final class MembershipFsm {
         tracking.liveHealthHint(nowMs, suspectHintTtlMs).onPresent(hint -> snapshot.put(id, hint));
     }
 
+    /// The health of every counted CORE member (the members of [`#coreCountedMembers`]), for the surplus-drain gate (#1055). Each
+    /// member's count, hint and co-confirmed death are read under one acquisition of its monitor, so they describe one moment.
+    public Map<NodeId, CoreHealth> coreHealth() {
+        var snapshot = new LinkedHashMap<NodeId, CoreHealth>();
+        var nowMs = wallClockMs.getAsLong();
+
+        members.forEach((id, tracking) -> tracking.coreHealth(nowMs, suspectHintTtlMs)
+                                                  .onPresent(health -> snapshot.put(id, health)));
+
+        return snapshot;
+    }
+
     /// The stored last-wins network descriptor (address + role + source) for `id`, or `none()` if the
     /// id is untracked. Works in ANY lifecycle state INCLUDING DEAD — DEAD members are retained in the
     /// map, and a dead node's `source` is needed to provision its same-source replacement, so this
@@ -2807,6 +2819,14 @@ public final class MembershipFsm {
         synchronized Option<HealthHint> liveHealthHint(long nowMs, long ttlMs) {
             return notDead()
                    ? healthHint(nowMs, ttlMs)
+                   : Option.none();
+        }
+
+        /// This member's entry in [`MembershipFsm#coreHealth`], or none when it is not a counted core.
+        synchronized Option<CoreHealth> coreHealth(long nowMs, long ttlMs) {
+            return isCoreCountedMember()
+                   ? Option.some(CoreHealth.coreHealth(healthHint(nowMs, ttlMs).or(HealthHint.HEALTHY),
+                                                       coConfirmedDead()))
                    : Option.none();
         }
 

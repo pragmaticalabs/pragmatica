@@ -197,6 +197,18 @@ class NodeLifecycleRoutesDrainBudgetTest {
         assertThat(routes().drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
     }
 
+    /// #1055: a commanded drain is the operator's decision, so the surplus-drain gate does not reach it: another core is suspected and the
+    /// request still goes to the port. The node proxy offers no reconciler, so a route that asked for replacements in flight would fail here too.
+    @Test
+    void drainAndShutdown_anotherCoreSuspected_stillReachThePort() {
+        fsm.onSwimSuspect(node(3), 2L);
+        assertThat(fsm.healthHints()).as("control: a counted core is suspected").containsKey(node(3));
+
+        assertThat(routes().drainNodeForTest(node(1).id()).await(BOUND).isSuccess()).as("drain").isTrue();
+        assertThat(routes().shutdownNodeForTest(node(2).id()).await(BOUND).isSuccess()).as("shutdown").isTrue();
+        assertThat(pendingDrains).containsExactly(node(1), node(2));
+    }
+
     @Nested
     class DisruptionBudget {
 
