@@ -16,6 +16,7 @@ import org.pragmatica.serialization.CodecFor;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.swim.SwimConfig;
+import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
 
@@ -56,11 +57,9 @@ class CodecForRegistryTest {
         var declared = new HashSet<String>();
 
         for (var root : List.of("../../aether", "../../integrations")) {
-            try (var files = Files.walk(Path.of(root))) {
-                for (var file : files.filter(CodecForRegistryTest::isMainSource).toList()) {
-                    if (Files.readString(file).contains("\n@CodecFor(")) {
-                        declared.add(file.getFileName().toString().replace(".java", ""));
-                    }
+            for (var file : SourceWalk.files(Path.of(root))) {
+                if (isMainSource(file) && Files.readString(file).contains("\n@CodecFor(")) {
+                    declared.add(file.getFileName().toString().replace(".java", ""));
                 }
             }
         }
