@@ -675,8 +675,7 @@ final class CodecOverrideGenerator {
     private boolean isLeftUnwarned(TypeElement te) {
         var fqn = te.getQualifiedName().toString();
 
-        return OBJECT.equals(fqn) || NODE_CODECS.contains(fqn) || isAbstract(te)
-                                                                  && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES));
+        return OBJECT.equals(fqn) || NODE_CODECS.contains(fqn) || isAbstract(te) && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES));
     }
 
     private boolean hasSupportedSubtype(TypeElement te) {
