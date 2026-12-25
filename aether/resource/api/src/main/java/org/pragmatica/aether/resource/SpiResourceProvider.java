@@ -421,19 +421,46 @@ public final class SpiResourceProvider implements ResourceProvider {
                                              String label,
                                              HealthRequirement requirement) {
         var acquired = sharedPools.acquire(holding.poolKey(), holding.scope(), shareable, provision, label);
-        var line = writeLine(holding, requirement);
+        var written = writeLine(holding, requirement);
 
         return acquired.flatMap(view -> refuseUncheckedPool(holding, requirement).map(_ -> view))
-                       .withFailure(_ -> line.onPresent(written -> sharedHoldings.remove(holding, written)));
+                       .fold(result -> result.fold(cause -> leaveFailed(holding, written, cause),
+                                                   Promise::success));
     }
 
     /// Written after the acquire, because only then the scope has a slot. An acquire that failed at once left none, and no
     /// line is written.
-    private Option<HoldingLine> writeLine(SharedHolding holding, HealthRequirement requirement) {
+    private Option<WrittenLine> writeLine(SharedHolding holding, HealthRequirement requirement) {
         return sharedPools.entry(holding.poolKey())
                           .flatMap(holding::slotIn)
                           .map(slot -> HoldingLine.holdingLine(requirement, slot))
-                          .onPresent(line -> sharedHoldings.put(holding, line));
+                          .map(line -> WrittenLine.writtenLine(line,
+                                                               option(sharedHoldings.put(holding, line))));
+    }
+
+    /// A failed provide gives its slot back, because nobody else does: the unwind of a failed load does not reach the
+    /// provider of the slice's own class loader. The slot stays when the slice holds the pool through a provide that
+    /// succeeded. The line goes first, so of several failed provides that share a slot the last one finds no line and
+    /// releases it. After a failed provision the pool is gone already and the release does nothing.
+    private <T> Promise<T> leaveFailed(SharedHolding holding, Option<WrittenLine> written, Cause cause) {
+        written.onPresent(line -> line.takeBack(sharedHoldings, holding));
+
+        return failAfterClose(written.filter(_ -> !holdsPool(holding))
+                                     .map(line -> sharedPools.releaseSlot(holding.poolKey(),
+                                                                          holding.scope(),
+                                                                          line.line().slot()))
+                                     .or(Promise::unitPromise),
+                              cause);
+    }
+
+    /// Whether the slice still holds the pool of `holding`, through any section.
+    private boolean holdsPool(SharedHolding holding) {
+        return sharedHoldings.entrySet()
+                             .stream()
+                             .filter(line -> line.getKey()
+                                                 .samePoolAndScope(holding))
+                             .anyMatch(line -> isCurrent(line.getKey(),
+                                                         line.getValue()));
     }
 
     private boolean isCurrent(SharedHolding holding, HoldingLine line) {
@@ -442,8 +469,7 @@ public final class SpiResourceProvider implements ResourceProvider {
                           .isPresent();
     }
 
-    /// A refused holder stays a holder until its scope is released, which the unwind of the failed load does: the same
-    /// scope may hold the pool through another section, and releasing here would close it under that one.
+    /// The refusal fails the provide, and [#leaveFailed] gives the slot back.
     private Promise<Unit> refuseUncheckedPool(SharedHolding holding, HealthRequirement requirement) {
         return option(sharedPools.current().get(holding.poolKey())).map(entry -> entry.pool()
                                                                                       .flatMap(provisioned -> refuseUnchecked(provisioned,
@@ -492,13 +518,17 @@ public final class SpiResourceProvider implements ResourceProvider {
                                                           Promise::success));
     }
 
-    /// The refusal is what the caller must see, so a close that also fails is logged and not reported (FER: the load fails
-    /// either way, and the resource is no longer in the cache).
     private Promise<Provisioned<?>> closeRefused(Provisioned<?> provisioned, Cause refusal) {
-        return Promise.allOf(List.of(closeThroughOwningFactory(provisioned)))
-                      .map(results -> logFailedCloses(refusal.message(),
+        return failAfterClose(closeThroughOwningFactory(provisioned), refusal);
+    }
+
+    /// `cause` is what the caller must see, so a close that also fails is logged and not reported (FER: the load fails
+    /// either way, and the resource is no longer in the cache).
+    private static <T> Promise<T> failAfterClose(Promise<Unit> close, Cause cause) {
+        return Promise.allOf(List.of(close))
+                      .map(results -> logFailedCloses(cause.message(),
                                                       results))
-                      .flatMap(_ -> refusal.promise());
+                      .flatMap(_ -> cause.promise());
     }
 
     /// Reads the key `health` of the resource's own section, from the same place the section itself is bound from.
@@ -1122,6 +1152,10 @@ public final class SpiResourceProvider implements ResourceProvider {
             return new SharedHolding(poolKey, configSection, scope);
         }
 
+        boolean samePoolAndScope(SharedHolding other) {
+            return poolKey.equals(other.poolKey) && scope.equals(other.scope);
+        }
+
         /// The slot by which the scope holds the pool now.
         Option<Promise<?>> slotIn(SharedPools.SharedEntry entry) {
             return option(entry.holders().get(scope));
@@ -1143,6 +1177,21 @@ public final class SpiResourceProvider implements ResourceProvider {
     private record HoldingLine(HealthRequirement requirement, Promise<?> slot) {
         static HoldingLine holdingLine(HealthRequirement requirement, Promise<?> slot) {
             return new HoldingLine(requirement, slot);
+        }
+    }
+
+    /// A line one provide wrote, with the line of an earlier provide of the same section it took the place of. One provide
+    /// may fail where the earlier one succeeded, when the section's requirement changed in between.
+    private record WrittenLine(HoldingLine line, Option<HoldingLine> replaced) {
+        static WrittenLine writtenLine(HoldingLine line, Option<HoldingLine> replaced) {
+            return new WrittenLine(line,
+                                   replaced.filter(before -> before.slot() == line.slot()));
+        }
+
+        /// Does nothing when another provide has changed the line since.
+        boolean takeBack(Map<SharedHolding, HoldingLine> lines, SharedHolding holding) {
+            return replaced.map(before -> lines.replace(holding, line, before))
+                           .or(() -> lines.remove(holding, line));
         }
     }
 }

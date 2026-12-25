@@ -182,6 +182,18 @@ class ResourceHealthRequirementTest {
     }
 
     @Test
+    void provide_keepsPoolOpen_whenSameSectionIsRefusedAfterItsRequirementChanged() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+
+        factory.answer = HealthFixtures::notChecked;
+        assertThat(provide(provider, "a", "store").isSuccess()).isTrue();
+        assertThat(provide(provider, "a", "store", "required").isFailure()).isTrue();
+        assertThat(factory.opened.getFirst().closes()).hasValue(0);
+        assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN));
+    }
+
+    @Test
     void provisionedResources_forgetsSection_whenSliceClosedItsViewAndTookPoolAgain() {
         var factory = new SharedStoreFactory();
         var provider = providerOf(factory);
