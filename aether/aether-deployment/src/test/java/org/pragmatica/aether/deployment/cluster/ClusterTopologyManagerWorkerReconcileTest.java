@@ -1461,7 +1461,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
     void reconcile_sourceConfigurationChanges_retriesTheKeptWorker() {
         var kept = keepTheReplacementOfX();
 
-        seedConfig(CLOUD_TOML.replace("eu-1", "primary"), entry("primary", "core", 3), entry("primary", "worker", 1));
+        seedConfig(CLOUD_TOML.replace("eu-1", "primary") + "\n[source.primary.worker]\ncount = 1\n", entry("primary", "core", 3), entry("primary", "worker", 1));
         passAfter(1_000);
 
         assertThat(lifecycleManager.calls).containsExactly("terminate " + X, "create " + kept, "terminate " + kept, "create " + lastCreated());
