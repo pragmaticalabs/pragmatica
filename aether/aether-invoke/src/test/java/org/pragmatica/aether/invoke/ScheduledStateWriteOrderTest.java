@@ -158,6 +158,34 @@ class ScheduledStateWriteOrderTest {
         assertThat(warnings).singleElement().asString().contains("a write was lost");
     }
 
+    /// The number after an own claim goes to another leader, which overtakes the release: the next own claim is two numbers
+    /// further on, and the fire made before the other leader's claim does not go out under its token.
+    @Test
+    void claimNumberTakenByAnotherLeader_betweenTwoOwnClaims_endsTheRun() {
+        var node = new Node(ExecutionMode.SINGLE);
+        var warnings = new CopyOnWriteArrayList<String>();
+        var detach = LogCapture.warningsOf(ScheduledStateWrites.class, warnings);
+
+        try {
+            node.hold();
+            node.skip();
+            node.overtakingReleases = true;
+            node.fire();
+            node.overtakingReleases = false;
+            node.fire();
+            node.commitHeld();
+            awaitUntil(() -> node.written() && node.row()
+                                                   .fireSeq() >= 1);
+        } finally {
+            detach.run();
+        }
+
+        assertThat(node.row().totalExecutions()).as("the fire before the other leader's claim is not recorded")
+                  .isEqualTo(1);
+        assertThat(node.lostWrites).as("its write was refused").hasValue(1);
+        assertThat(warnings).singleElement().asString().contains("a write was lost");
+    }
+
     /// Claim, own release, claim: the numbers follow each other, so the fire that waited goes out under the later claim.
     @Test
     void ownNextClaim_whileAWriteWaits_losesNothing() {
@@ -417,6 +445,8 @@ class ScheduledStateWriteOrderTest {
         /// A claim, or a release, fails and is not applied, which its writer cannot know.
         volatile boolean losingClaims;
         volatile boolean losingReleases;
+        /// Another leader's claim is committed just before a release arrives, which is therefore refused.
+        volatile boolean overtakingReleases;
         /// A late answer's own write: held in flight, or applied and then reported as failed.
         volatile boolean holdingLate;
         volatile boolean failingLate;
@@ -607,6 +637,10 @@ class ScheduledStateWriteOrderTest {
                 ? losingClaims
                 : losingReleases) {
                 return WRITE_LOST.promise();
+            }
+
+            if (!taking && overtakingReleases) {
+                claimByAnotherLeader();
             }
 
             var applied = process(commands);
