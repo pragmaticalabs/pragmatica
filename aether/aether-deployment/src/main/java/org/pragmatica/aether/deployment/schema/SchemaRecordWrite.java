@@ -42,10 +42,9 @@ public sealed interface SchemaRecordWrite {
                                  List<SchemaVersionValue> own,
                                  SchemaVersionValue updated,
                                  String stage) {
-        return submit(writeName(updated),
-                      apply,
-                      () -> nextTransaction(store, own, updated, stage),
-                      1).mapError(cause -> writeFailure(updated.datasourceName(), stage, cause));
+        return submit(writeName(updated), apply, () -> nextTransaction(store, own, updated, stage), 1).mapError(cause -> writeFailure(updated.datasourceName(),
+                                                                                                                                      stage,
+                                                                                                                                      cause));
     }
 
     private static Promise<Unit> submit(String write,
@@ -65,7 +64,8 @@ public sealed interface SchemaRecordWrite {
                                             int number) {
         return apply.apply(List.of(transaction))
                     .fold(result -> result.fold(cause -> afterFailure(write, apply, next, cause, number),
-                                                results -> SliceTargetFence.accepted(results, transaction.transactionId())
+                                                results -> SliceTargetFence.accepted(results,
+                                                                                     transaction.transactionId())
                                                            ? Promise.unitPromise()
                                                            : afterRefusal(write, apply, next, number)));
     }
@@ -116,7 +116,8 @@ public sealed interface SchemaRecordWrite {
                                                                                              List<SchemaVersionValue> own,
                                                                                              SchemaVersionValue updated,
                                                                                              String stage) {
-        return committedRecord(store, updated.datasourceName()).filter(updated::equals)
+        return committedRecord(store,
+                               updated.datasourceName()).filter(updated::equals)
                               .isPresent()
                ? Result.success(Option.none())
                : stillCommitted(store, own, stage).flatMap(current -> transaction(store, current, updated))
