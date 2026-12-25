@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.MembershipDecision;
@@ -23,12 +24,14 @@ import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.utility.ULID;
 
 import java.net.SocketAddress;
 import java.util.ArrayList;
@@ -36,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -349,22 +353,20 @@ class BootstrapModuleTest {
                 .noneMatch(p -> p.key() instanceof DhtPartitionOwnershipKey);
         }
 
-        /// H2 (v2691): a provisional mint spends an attempt like any core write. Two failed core writes before it make the
-        /// provisional mint the LAST attempt; the incarnation commit must still rewrite the record, so it re-opens the
-        /// budget. Red if the commit only re-drives (`retryIfNeeded` with the budget spent): the record stays at incarnation 0.
+        /// H2 (v2691): the provisional mints reached their cap before the KV snapshot showed one of them. The incarnation commit must
+        /// still rewrite the record: the cap applies to provisional mints only. Red if the cap also holds back a write under the
+        /// committed incarnation and the commit does not clear the count: the record stays at incarnation 0.
         @Test
-        void incarnationCommit_afterAProvisionalMintSpentTheLastAttempt_stillRewritesTheRecord() {
+        void incarnationCommit_afterTheProvisionalMintsReachedTheirCap_stillRewritesTheRecord() {
             var fixture = newFixture(/* initialCoreSize */ 1);
             fixture.incarnation.set(Epoch.NO_INCARNATION);
-            fixture.cluster.failCoreWrites(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS - 1);
             fixture.module.onLeaderGained();
-            for (var pass = 1; pass < BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
+            for (var pass = 0; pass < BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
                 fixture.module.retryIfNeeded();
             }
             var provisional = lastCoreOwnershipPut(fixture.cluster.batches);
             fixture.kv.put(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID), provisional);
-            fixture.module.retryIfNeeded();
-            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("two failed core writes, then the provisional mint: the budget is spent")
+            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("the provisional mints reached their cap")
                                                                       .isEqualTo(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
             assertThat(provisional.ownerEpoch().incarnation()).isEqualTo(Epoch.NO_INCARNATION);
 
@@ -377,6 +379,27 @@ class BootstrapModuleTest {
             assertThat(rewritten.ownerNodeId()).isEqualTo(SELF);
             assertThat(rewritten.ownershipTerm()).isEqualTo(2L);
             assertThat(rewritten.ownerEpoch()).isEqualTo(Epoch.epoch(FIXTURE_INCARNATION, FIXTURE_RABIA_TERM, 2L));
+        }
+
+        /// Failed writes do not count as provisional mints: after three of them and one mint, the cap still leaves room for the rest.
+        @Test
+        void incarnationNone_threeFailuresThenAMint_countAsOneProvisionalMint() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            var failures = 3;
+            fixture.incarnation.set(Epoch.NO_INCARNATION);
+            fixture.cluster.failCoreWrites(failures);
+            fixture.module.onLeaderGained();
+            for (var pass = 0; pass < failures; pass++) {
+                fixture.module.retryIfNeeded();
+            }
+            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("three failed writes, then the first mint").isEqualTo(failures + 1L);
+
+            for (var pass = 0; pass < 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
+                fixture.module.retryIfNeeded();
+            }
+
+            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("three failed writes and as many mints as the cap allows")
+                                                                      .isEqualTo(failures + (long) BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
         }
 
         /// N4 (v2691): a provisional mint through the retry path (the leader-change write failed) does not complete the
@@ -430,6 +453,107 @@ class BootstrapModuleTest {
                                        .map(p -> (DhtPartitionOwnershipValue) p.value())
                                        .reduce((first, second) -> second)
                                        .orElseThrow(() -> new AssertionError("expected a core DhtPartitionOwnership Put"));
+        }
+    }
+
+    /// #4334: a refused core-ownership write applied nothing, and no event follows a refusal. The module reads the store again and
+    /// decides again, within a bound, and a refused provisional mint holds no place under the cap.
+    @Nested
+    class RefusedCoreWriteIsDecidedAgain {
+        private static final int RESUBMISSIONS = 3;
+        private static final NodeId OTHER = new NodeId("node-other");
+
+        @Test
+        void onLeaderGained_refusedOnceByARecordOfADeadOwner_rewritesThatRecordAtItsNextTerm() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.cluster.refuseCoreWrites(1, () -> putCoreRecord(fixture, OTHER, 4L));
+
+            fixture.module.onLeaderGained();
+
+            assertRewrittenAtTermFive(fixture, 2);
+        }
+
+        @Test
+        void retryIfNeeded_refusedOnceByARecordOfADeadOwner_rewritesThatRecordAtItsNextTerm() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.cluster.failCoreWrites(1);
+            fixture.module.onLeaderGained();
+            fixture.cluster.refuseCoreWrites(1, () -> putCoreRecord(fixture, OTHER, 4L));
+
+            fixture.module.retryIfNeeded();
+
+            assertRewrittenAtTermFive(fixture, 3);
+        }
+
+        /// The newer write is right as it stands: the old command is never sent again over it.
+        @Test
+        void onLeaderGained_refusedOnceByARecordOfALiveOwner_writesNothingMore() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.coreMembers.set(Set.of(SELF, OTHER));
+            fixture.cluster.refuseCoreWrites(1, () -> putCoreRecord(fixture, OTHER, 4L));
+
+            fixture.module.onLeaderGained();
+
+            assertThat(coreWrites(fixture)).isEqualTo(1L);
+        }
+
+        @Test
+        void onLeaderGained_refusedAfterLeadershipWasLost_writesNothingMore() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.cluster.refuseCoreWrites(1, () -> fixture.isLeader.set(false));
+
+            fixture.module.onLeaderGained();
+
+            assertThat(coreWrites(fixture)).isEqualTo(1L);
+        }
+
+        @Test
+        void onLeaderGained_refusedEveryTime_endsAtTheBound() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.cluster.refuseCoreWrites(20, () -> {});
+
+            fixture.module.onLeaderGained();
+
+            assertThat(coreWrites(fixture)).as("the first write and its bounded repeats").isEqualTo(1L + RESUBMISSIONS);
+        }
+
+        /// Under an uncommitted incarnation the provisional mints are capped (#4585): a refused one holds no place under that cap.
+        @Test
+        void retryIfNeeded_afterRefusals_stillHasEveryProvisionalMint() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.incarnation.set(Epoch.NO_INCARNATION);
+            var refusals = 1 + RESUBMISSIONS;
+            fixture.cluster.refuseCoreWrites(refusals, () -> {});
+            fixture.module.onLeaderGained();
+
+            for (var pass = 0; pass < 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
+                fixture.module.retryIfNeeded();
+            }
+
+            assertThat(coreWrites(fixture)).as("the refused writes, then every mint of the cap")
+                                           .isEqualTo((long) refusals + BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
+        }
+
+        private static void putCoreRecord(Fixture fixture, NodeId owner, long term) {
+            fixture.kv.put(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID),
+                           DhtPartitionOwnershipValue.dhtPartitionOwnershipValue(owner,
+                                                                                 BootstrapModule.CORE_COMMUNITY_ID,
+                                                                                 Epoch.epoch(FIXTURE_INCARNATION, FIXTURE_RABIA_TERM, term),
+                                                                                 term,
+                                                                                 HlcTimestamp.ZERO));
+        }
+
+        private static void assertRewrittenAtTermFive(Fixture fixture, long expectedWrites) {
+            assertThat(coreWrites(fixture)).isEqualTo(expectedWrites);
+            var rewritten = (DhtPartitionOwnershipValue) collectPuts(fixture.cluster.batches).getLast().value();
+            assertThat(rewritten.ownerNodeId()).isEqualTo(SELF);
+            assertThat(rewritten.ownershipTerm()).as("decided from the record that refused the first write").isEqualTo(5L);
+        }
+
+        private static long coreWrites(Fixture fixture) {
+            return fixture.cluster.batches.stream()
+                                          .filter(BootstrapModuleTest::carriesCoreWrite)
+                                          .count();
         }
     }
 
@@ -526,7 +650,7 @@ class BootstrapModuleTest {
                                                       () -> SELF,
                                                       () -> baseline,
                                                       cluster);
-        return new Fixture(module, cluster, kv, incarnation, coreMembers);
+        return new Fixture(module, cluster, kv, incarnation, coreMembers, isLeader);
     }
 
     @SuppressWarnings({"unchecked"})
@@ -559,25 +683,34 @@ class BootstrapModuleTest {
         final Map<AetherKey, AetherValue> kv;
         final AtomicLong incarnation;
         final AtomicReference<Set<NodeId>> coreMembers;
+        final AtomicBoolean isLeader;
 
         Fixture(BootstrapModule module,
                 RecordingClusterNode cluster,
                 Map<AetherKey, AetherValue> kv,
                 AtomicLong incarnation,
-                AtomicReference<Set<NodeId>> coreMembers) {
+                AtomicReference<Set<NodeId>> coreMembers,
+                AtomicBoolean isLeader) {
             this.module = module;
             this.cluster = cluster;
             this.kv = kv;
             this.incarnation = incarnation;
             this.coreMembers = coreMembers;
+            this.isLeader = isLeader;
         }
     }
 
     static final class RecordingClusterNode implements ClusterNode<KVCommand<AetherKey>> {
-        final List<List<KVCommand<AetherKey>>> batches = new ArrayList<>();
+        final List<List<KVCommand<AetherKey>>> batches = new CopyOnWriteArrayList<>();
+        /// The batches whose `apply` succeeded.
+        final List<List<KVCommand<AetherKey>>> committed = new CopyOnWriteArrayList<>();
         private final boolean lateCommits;
+        private Cause coreWriteFailure = Causes.cause("injected core write failure");
         private Promise<?> applied = Promise.success(Unit.unit());
         private int coreWriteFailures;
+        private int coreWriteRefusals;
+        private Runnable newerWrite = () -> {};
+        private Option<Promise<List<Object>>> heldCoreWrite = Option.none();
 
         RecordingClusterNode() {
             this(false);
@@ -591,6 +724,34 @@ class BootstrapModuleTest {
         /// it, is not affected.
         void failCoreWrites(int count) {
             coreWriteFailures = count;
+        }
+
+        /// The next `count` core-partition ownership writes are refused as older than the store; `whatRefused` runs before each refusal is
+        /// answered, as the newer write is applied before the submitter hears of it.
+        void refuseCoreWrites(int count, Runnable whatRefused) {
+            coreWriteRefusals = count;
+            newerWrite = whatRefused;
+        }
+
+        void failCoreWrites(int count, Cause cause) {
+            coreWriteFailure = cause;
+            coreWriteFailures = count;
+        }
+
+        /// The next batch that carries a core-partition ownership write stays unanswered until the test resolves the returned promise.
+        Promise<List<Object>> holdCoreWrite() {
+            var answer = Promise.<List<Object>> promise();
+
+            heldCoreWrite = Option.some(answer);
+
+            return answer;
+        }
+
+        /// How many batches that carry a core-partition ownership write were submitted, whatever their answer.
+        long coreWrites() {
+            return batches.stream()
+                          .filter(BootstrapModuleTest::carriesCoreWrite)
+                          .count();
         }
 
         /// The promise the most recent batch's `apply` handed back.
@@ -613,9 +774,21 @@ class BootstrapModuleTest {
             batches.add(List.copyOf(commands));
             if (coreWriteFailures > 0 && carriesCoreWrite(commands)) {
                 coreWriteFailures--;
-                applied = Promise.failure(Causes.cause("injected core write failure"));
+                applied = coreWriteFailure.promise();
                 return (Promise) applied;
             }
+            if (heldCoreWrite.isPresent() && carriesCoreWrite(commands)) {
+                applied = heldCoreWrite.unwrap();
+                heldCoreWrite = Option.none();
+                return (Promise) applied;
+            }
+            if (coreWriteRefusals > 0 && carriesCoreWrite(commands)) {
+                coreWriteRefusals--;
+                newerWrite.run();
+                applied = StaleSubmission.staleSubmission(commands.getFirst().key(), ULID.ulid(), batches.size()).promise();
+                return (Promise) applied;
+            }
+            committed.add(List.copyOf(commands));
             applied = lateCommits ? LateResolution.later(List.of()) : Promise.success(List.of());
             return (Promise) applied;
         }

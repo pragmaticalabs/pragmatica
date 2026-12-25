@@ -118,7 +118,7 @@ public interface ClusterTopologyManager extends TopologyManager {
         return Map.of();
     }
 
-    /// #336 observability — the most recent provisioning failure (`cause` message + the epoch-millis
+    /// #336 observability — the most recent provisioning failure (`cause` client text + the epoch-millis
     /// instant it was recorded), or empty when no provisioning failure has been recorded yet.
     record LastProvisionFailure(String cause, long atEpochMs) {}
 
@@ -290,14 +290,6 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
-    /// #2062: the manager owns the unconfirmed-termination lifecycle. Marks `node` as retired with an instance whose termination is NOT confirmed and
-    /// raises `instance-termination-unconfirmed` (once per node). While this manager is the active leader it re-checks every marked node at a low
-    /// bounded rate and raises `instance-termination-confirmed` on a real confirmation. Every raiser goes through here; nothing raises the pair
-    /// directly. Default: nothing (a manager that cannot confirm).
-    default org.pragmatica.lang.Unit markUnconfirmed(NodeId node, String cause) {
-        return org.pragmatica.lang.Unit.unit();
-    }
-
     /// #2062 (owner ruling 28992d91b): an OPERATOR clears ONE mark, by node id, after verifying at the provider and terminating the instance by hand.
     /// `attestedInstance` is the provider instance id the operator terminated (or `unknown`). Before it clears, the manager asks the node's source provider
     /// twice: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and, when an id is given, for that INSTANCE by
@@ -309,7 +301,8 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// forced, the identity retirement run before it (both idempotent), so a clear that stops earlier leaves the mark for a retry. It stops with
     /// [UnconfirmedClearRefusal.TenureReplaced] when the tenure it began under is replaced before the delete (nothing cleared, or capacity returned and
     /// identity retired as `done` says; the mark stays, retry under the new leader) and with [UnconfirmedClearRefusal.StepFailed] when one of those effects
-    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done. Default: not the active leader.
+    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done.
+    /// Limit: an unforced clear can leave the directive and the departure record of the node; a forced clear removes them. Default: not the active leader.
     default Promise<Unit> clearUnconfirmed(NodeId node, String operator, String attestedInstance, boolean force) {
         return new UnconfirmedClearRefusal.NotActive().promise();
     }

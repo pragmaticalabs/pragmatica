@@ -1028,19 +1028,50 @@ public interface SystemTags {
         pin(table, 3210, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply");
         pin(table, 3211, "org.pragmatica.aether.stream.rpc.ForwardRefusal");
         pin(table, 3212, "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
+        // #2981: the committed "remote configured" fact and the landing mark of a partition, inside the streams-w1 reservation 3170..3239.
+        pin(table, 3213, "org.pragmatica.aether.slice.kvstore.AetherKey.BackupRemoteKey");
+        pin(table, 3214, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteValue");
+        pin(table, 3215, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState");
+        pin(table, 3216, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey");
+        pin(table, 3217, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.LandingMarkValue");
+        pin(table, 3218, "org.pragmatica.aether.slice.stream.Keyspace");
+        pin(table, 3219, "org.pragmatica.aether.slice.stream.StreamAddress.Source.Plain");
+        pin(table, 3220, "org.pragmatica.aether.slice.stream.StreamAddress.Source.Topic");
+        pin(table, 3221, "org.pragmatica.aether.slice.stream.StreamAddress.DeadLetter");
+        pin(table, 3222, "org.pragmatica.aether.slice.stream.StreamAddress.Entity");
+        pin(table, 3223, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
-        // wire-tag-ranges.txt only; 3305 is the outcome BatchCommitted carries (#4333); 3306..3339 are later Rabia types.
+        // wire-tag-ranges.txt only; 3305 and 3306 are the outcome BatchCommitted carries (#4333, #4334), 3307 the refusal inside it, 3308 the refusal of a forward
+        // decided under another cluster incarnation; 3309..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");
         pin(table, 3301, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq");
         pin(table, 3302, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp");
         pin(table, 3303, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq");
         pin(table, 3304, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
         pin(table, 3305, "org.pragmatica.consensus.rabia.CommittedOutcome");
+        pin(table, 3306, "org.pragmatica.consensus.rabia.SubmissionOutcome");
+        pin(table, 3307, "org.pragmatica.cluster.state.kvstore.StaleSubmission");
+        pin(table, 3308, "org.pragmatica.cluster.state.kvstore.IncarnationMismatch");
         // #4226 P2a (I-EPOCH, I-ID): the admission epoch high-water key and value and the incarnation pair, inside the 3340..3343 reservation of
         // wire-tag-ranges.txt; 3343 is held for P3's ReapObservationKey.
         pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");
         pin(table, 3341, "org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue");
         pin(table, 3342, "org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair");
+        // #4459: the JDK value types of JdkValueCodecs, inside the 3350..3369 reservation of wire-tag-ranges.txt.
+        pin(table, 3350, "java.util.UUID");
+        pin(table, 3351, "java.net.URI");
+        pin(table, 3352, "java.math.BigInteger");
+        pin(table, 3353, "java.time.LocalDate");
+        pin(table, 3354, "java.time.LocalTime");
+        pin(table, 3355, "java.time.LocalDateTime");
+        pin(table, 3356, "java.time.OffsetDateTime");
+        pin(table, 3357, "java.time.ZonedDateTime");
+        pin(table, 3358, "java.time.ZoneOffset");
+        pin(table, 3359, "java.time.ZoneId");
+        pin(table, 3360, "java.time.Duration");
+        pin(table, 3361, "java.time.Period");
+        pin(table, 3362, "java.util.Locale");
+        pin(table, 3363, "java.util.Currency");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

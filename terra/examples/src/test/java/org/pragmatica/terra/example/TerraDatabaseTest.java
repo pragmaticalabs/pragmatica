@@ -9,22 +9,44 @@ import java.sql.DriverManager;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.testing.DockerRequirement;
+import org.testcontainers.containers.PostgreSQLContainer;
 import org.pragmatica.aether.example.inventory.InventoryService;
 import org.pragmatica.aether.example.shared.LineItem;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.terra.TerraApplication;
 import org.pragmatica.terra.example.database.SchemaProbe;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// Opt-in local PostgreSQL proof. Creates and removes only a unique test schema.
-@EnabledIfSystemProperty(named = "terra.test.jdbcUrl", matches = ".+")
+/// Live PostgreSQL proof. Creates and removes only a unique test schema.
 class TerraDatabaseTest {
+    private static PostgreSQLContainer<?> postgres;
+    private static String serverUrl;
+
+    /// `terra.test.jdbcUrl` names an existing server; without it the class starts its own PostgreSQL. Self-skips without
+    /// Docker unless `-Daether.requireDocker=true`.
+    @BeforeAll static void startPostgres() {
+        serverUrl = System.getProperty("terra.test.jdbcUrl", "");
+        if (!serverUrl.isBlank()) return;
+        assumeTrue(DockerRequirement.dockerAvailable(), "Docker or -Dterra.test.jdbcUrl is required");
+        postgres = new PostgreSQLContainer<>("postgres:16");
+        postgres.start();
+        serverUrl = "jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/" + postgres.getDatabaseName() + "?user=" + postgres.getUsername() + "&password=" + postgres.getPassword();
+    }
+
+    @AfterAll static void stopPostgres() {
+        if (postgres != null) postgres.stop();
+    }
+
     @TempDir Path directory;
     private String baseUrl;
     private String schema;
@@ -32,7 +54,7 @@ class TerraDatabaseTest {
     private ConfigurationProvider config;
 
     @BeforeEach void prepare() throws Exception {
-        baseUrl = System.getProperty("terra.test.jdbcUrl");
+        baseUrl = serverUrl;
         schema = "terra_test_" + UUID.randomUUID().toString().replace("-", "");
         try (var connection = DriverManager.getConnection(baseUrl); var statement = connection.createStatement()) {
             statement.execute("CREATE SCHEMA " + schema);

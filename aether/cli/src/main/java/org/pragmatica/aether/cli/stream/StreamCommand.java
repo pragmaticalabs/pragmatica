@@ -10,6 +10,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.cli.OutputFormatter.Column;
 import org.pragmatica.aether.cli.OutputFormatter.TableSpec;
@@ -33,8 +34,8 @@ import picocli.CommandLine.Parameters;
 /// removed (streams Wave 0), so one tree remains. Address parsing delegates to the canonical
 /// `ResourceAddress.resourceAddress` from slice-api so error messages stay aligned with the rest of the platform.
 ///
-/// Exit codes follow [StreamExitCode]: 0=success, 1=error, 2=validation, 3=user-cancelled,
-/// 4=not-found, 5=conflict, 6=gone. HTTP errors are scraped from the JSON envelope returned by
+/// Exit codes are rows of the CLI's one table, [ExitCode]: success, error, usage, not-found, conflict, gone and
+/// cancelled. HTTP errors are scraped from the JSON envelope returned by
 /// the base CLI HTTP helpers (see [StreamHttpResponse]).
 @Command(name = "stream", description = "Manage event streams (create, list, show, tail, publish, read, delete, group create/delete)", subcommands = {StreamCommand.ListCommand.class, StreamCommand.ShowCommand.class, StreamCommand.ReplicasCommand.class, StreamCommand.HydrationCommand.class, StreamCommand.TailCommand.class, StreamCommand.PublishCommand.class, StreamCommand.ReadCommand.class, StreamCommand.CreateCommand.class, StreamCommand.DeleteCommand.class, StreamCommand.GroupCommand.class})
 public class StreamCommand implements Runnable {
@@ -390,7 +391,7 @@ public class StreamCommand implements Runnable {
     private static int handleAddressError(org.pragmatica.lang.Cause cause) {
         System.err.println("Error: invalid stream address: " + cause.message());
 
-        return StreamExitCode.VALIDATION;
+        return ExitCode.USAGE;
     }
 
     private static int fetchMetadata(ResourceAddress addr, AetherCli cli) {
@@ -535,7 +536,7 @@ public class StreamCommand implements Runnable {
 
     private static int deleteStreamWithConfirmation(ResourceAddress addr, boolean force, AetherCli cli) {
         if (!force && !confirm("Delete stream version '" + addr.asString() + "'?")) {
-            return StreamExitCode.USER_CANCELLED;
+            return ExitCode.CANCELLED;
         }
 
         var response = cli.delete(ManagementRoute.STREAMS_DELETE,
@@ -573,7 +574,7 @@ public class StreamCommand implements Runnable {
 
     private static int deleteGroupWithConfirmation(ResourceAddress addr, String groupId, boolean force, AetherCli cli) {
         if (!force && !confirm("Delete consumer group '" + groupId + "' on '" + addr.asString() + "'?")) {
-            return StreamExitCode.USER_CANCELLED;
+            return ExitCode.CANCELLED;
         }
 
         var response = cli.delete(ManagementRoute.STREAMS_GROUP_DELETE,
@@ -603,16 +604,16 @@ public class StreamCommand implements Runnable {
     }
 
     /// HTTP-status remap: when the OutputFormatter generic handler returns a non-zero exit, scrape
-    /// the wire-level status from the JSON envelope and remap to spec §8.6 codes (4/5/6). When the
+    /// the wire-level status from the JSON envelope and remap to the §8.6 rows (not-found, conflict, gone). When the
     /// envelope doesn't carry a status (network failure, malformed body), keep the generic exit.
     private static int mapHttpErrorOrFallback(String response, int genericExit) {
         var mapped = StreamHttpResponse.mapErrorExitCode(response);
         // Prefer HTTP-mapped exit when it's specifically NOT_FOUND/CONFLICT/GONE; otherwise fall back
         // to the generic exit so non-HTTP failures stay at the OutputFormatter-level code.
         return switch (mapped) {
-            case StreamExitCode.NOT_FOUND, StreamExitCode.CONFLICT, StreamExitCode.GONE -> mapped;
+            case ExitCode.NOT_FOUND, ExitCode.CONFLICT, ExitCode.GONE -> mapped;
             default -> genericExit == 0
-                       ? StreamExitCode.ERROR
+                       ? ExitCode.ERROR
                        : genericExit;
         };
     }

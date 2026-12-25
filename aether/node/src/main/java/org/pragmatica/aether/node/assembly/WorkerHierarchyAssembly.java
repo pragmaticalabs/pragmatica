@@ -21,7 +21,6 @@ import org.pragmatica.aether.api.ClusterEventAggregator;
 import org.pragmatica.aether.config.ReplicationDefaultsConfig;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.deployment.cluster.CapacityView;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.CommunityRetirementIndex;
 import org.pragmatica.aether.deployment.cluster.community.CommunityLivenessView;
@@ -80,11 +79,13 @@ import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
+import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTNode;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -118,7 +119,8 @@ public sealed interface WorkerHierarchyAssembly {
     record WorkerSwitchInputs(AetherNodeConfig config,
                               RabiaNode<KVCommand<AetherKey>> clusterNode,
                               SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
-                              Set<NodeId> corePeerIds) {}
+                              Set<NodeId> corePeerIds,
+                              KVStore<AetherKey, AetherValue> kvStore) {}
 
     /// The forwarding cluster node and, on a worker, the switch of the cluster node to worker mode.
     static ForwardingClusterNode<KVCommand<AetherKey>> workerSwitch(WorkerSwitchInputs in) {
@@ -128,7 +130,8 @@ public sealed interface WorkerHierarchyAssembly {
         var corePeerIds = in.corePeerIds();
         var forwardingClusterNode = ForwardingClusterNode.forwardingClusterNode(clusterNode,
                                                                                 clusterNode.network(),
-                                                                                corePeerIds);
+                                                                                corePeerIds,
+                                                                                in.kvStore()::incarnationTag);
         // Worker role is immutable: even the first metadata cut's LOAD callbacks must forward.
         if (configuredWorker(config)) {
             switchableCluster.switchTo(forwardingClusterNode);
@@ -640,20 +643,10 @@ public sealed interface WorkerHierarchyAssembly {
                                                          sendObservationProbe(clusterNode, request.sender());
                                                      }
 
-                                                     governorAuthority.handle(request)
-                                                                      .onSuccess(response -> clusterNode.network()
-                                                                                                        .send(request.sender(),
-                                                                                                              response))
-                                                                      .onFailure(cause -> {
-                                                                                     LOG.debug("Governor authority request refused: {}",
-                                                                                               cause.message());
-                                                                                     clusterNode.network()
-                                                                                                .send(request.sender(),
-                                                                                                      new GovernorAuthorityMessage.Response(config.self(),
-                                                                                                                                            request.communityId(),
-                                                                                                                                            request.requestId(),
-                                                                                                                                            Option.none()));
-                                                                                 });
+                                                     answerGovernorRequest(governorAuthority,
+                                                                           request,
+                                                                           config.self(),
+                                                                           clusterNode.network());
                                                  }));
         swimHealthDetector.addObservationListener(observation -> Option.option(governorAnnouncerHolder.get()).onPresent(announcer -> announceCommunityMembership(announcer,
                                                                                                                                                                  swimHealthDetector,
@@ -723,8 +716,7 @@ public sealed interface WorkerHierarchyAssembly {
                                          replicaClient);
     }
 
-    /// A worker that is ready to serve: forward writes to the cores and run the engine's passive-client activation
-    /// (`DeploymentWiring.legacyGated`: on LEGACY it reconciles what this node should run).
+    /// A worker that is ready to serve: forward writes to the cores and run the engine's passive-client activation.
     private static void becomeForwarding(SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
                                          ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
                                          Runnable passiveClientActivation) {
@@ -734,25 +726,19 @@ public sealed interface WorkerHierarchyAssembly {
 
     /// What `communityReachability` reads from the assembly built so far.
     record CommunityReachabilityInputs(AetherNodeConfig config,
-                                       ClusterDeploymentManager clusterDeploymentManager,
                                        ClusterSyncCollector metricsCollector,
                                        CommunityMemberDirectory communityDirectory,
                                        ArrayList<MessageRouter.Entry<?>> allEntries,
-                                       MembershipFsm membershipFsm,
-                                       CommunityHealthIndex communityHealth,
-                                       CommunityHealthRuntime communityHealthRuntime) {}
+                                       CommunityHealthIndex communityHealth) {}
 
-    /// The community reachability that feeds liveness into the cluster deployment manager. Returns the leader's liveness view so the node
-    /// can serve the community live-member count without the deployment manager (#3159).
+    /// The community reachability, observed from leader changes. Returns the leader's liveness view so the node
+    /// can serve the community live-member count (#3159).
     static CommunityLivenessView communityReachability(CommunityReachabilityInputs in) {
         var config = in.config();
-        var clusterDeploymentManager = in.clusterDeploymentManager();
         var metricsCollector = in.metricsCollector();
         var communityDirectory = in.communityDirectory();
         var allEntries = in.allEntries();
-        var membershipFsm = in.membershipFsm();
         var communityHealth = in.communityHealth();
-        var communityHealthRuntime = in.communityHealthRuntime();
         // Assigned workers use challenge-bound governor evidence. Report expiry blocks new
         // placement; it never synthesizes individual member death or provider termination.
         var communityReachability = org.pragmatica.aether.deployment.cluster.community.CommunityReachability.communityReachability(config.timeouts()
@@ -764,12 +750,8 @@ public sealed interface WorkerHierarchyAssembly {
                                                                        .fold(() -> communityReachability.isAbsent(node),
                                                                              _ -> !communityHealth.isReachable(node));
 
-        clusterDeploymentManager.setCommunityLiveness(livenessView);
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                                  change -> beginCommunityObservation(change, communityReachability)));
-        // Core/local membership and fresh governor evidence remain distinct inputs. A stale
-        // worker FSM entry cannot override expiry of the community report.
-        clusterDeploymentManager.setLocalAliveMembersSupplier(() -> communityHealthRuntime.aliveNodes(membershipFsm.dhtRoutableMembers()));
 
         return livenessView;
     }
@@ -1010,6 +992,31 @@ public sealed interface WorkerHierarchyAssembly {
         }
     }
 
+    /// The core's answer to a nomination: what the authority granted, or no authority when it refused.
+    @Contract
+    static void answerGovernorRequest(GovernorAuthority authority,
+                                      GovernorAuthorityMessage.Request request,
+                                      NodeId self,
+                                      ClusterNetwork network) {
+        authority.handle(request)
+                 .onSuccess(response -> network.send(request.sender(),
+                                                     response))
+                 .onFailure(cause -> refuseGovernorRequest(cause, request, self, network));
+    }
+
+    @Contract
+    private static void refuseGovernorRequest(Cause cause,
+                                              GovernorAuthorityMessage.Request request,
+                                              NodeId self,
+                                              ClusterNetwork network) {
+        LOG.debug("Governor authority request refused: {}", cause.message());
+        network.send(request.sender(),
+                     new GovernorAuthorityMessage.Response(self,
+                                                           request.communityId(),
+                                                           request.requestId(),
+                                                           Option.none()));
+    }
+
     @SuppressWarnings({"JBCT-RET-01"})
     private static void activateWorkerMode(NodeId selfId,
                                            RabiaNode<KVCommand<AetherKey>> clusterNode,
@@ -1046,6 +1053,7 @@ public sealed interface WorkerHierarchyAssembly {
                                                                         () -> workerTcpAddress,
                                                                         () -> kvStore.getTyped(AetherKey.GovernorAnnouncementKey.forCommunity(communityId),
                                                                                                AetherValue.GovernorAnnouncementValue.class),
+                                                                        kvStore::incarnationTag,
                                                                         () -> ready.getAsBoolean() && eligibleGovernor(kvStore,
                                                                                                                        selfId,
                                                                                                                        communityId),

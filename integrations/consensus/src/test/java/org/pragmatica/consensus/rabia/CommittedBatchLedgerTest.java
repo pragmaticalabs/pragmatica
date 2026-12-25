@@ -7,7 +7,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.StateMachine.Batch;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
+import org.pragmatica.lang.Option;
+import org.pragmatica.utility.ULID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,7 +40,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.unseen(batch("a", C1)).isEmpty()).isTrue();
     }
@@ -47,7 +50,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
         var admitted = ledger.unseen(batch("a", C1, C2)).unwrap();
 
         assertThat(admitted.correlationIds()).containsExactly(C2);
@@ -60,7 +63,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.committedOf(batch("a", C1, C2)).unwrap()).containsExactly(C1);
     }
@@ -70,7 +73,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.committedOf(batch("a", C2)).isEmpty()).as("same batch id, another submission").isTrue();
         assertThat(ledger.committedOf(batch("b", C1)).isEmpty()).as("batch id never committed").isTrue();
@@ -83,9 +86,9 @@ class CommittedBatchLedgerTest {
         var b = batch("b", C1);
         var c = batch("c", C1);
 
-        ledger.record(a.id(), a.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(b.id(), b.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(c.id(), c.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(a.id(), a.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(b.id(), b.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(c.id(), c.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.sizeForTesting()).isEqualTo(2);
         assertThat(ledger.unseen(a).isPresent()).as("oldest evicted: no longer recognised").isTrue();
@@ -102,7 +105,7 @@ class CommittedBatchLedgerTest {
         for (var i = 0; i < 1_000; i++) {
             var repeated = batch("barrier", new CorrelationId("r" + i));
 
-            ledger.record(repeated.id(), repeated.correlationIds(), CommittedOutcome.APPLIED);
+            ledger.record(repeated.id(), repeated.correlationIds(), SubmissionOutcome.applied());
         }
 
         assertThat(ledger.sizeForTesting()).isEqualTo(1);
@@ -123,7 +126,7 @@ class CommittedBatchLedgerTest {
         for (var i = 0; i < 5; i++) {
             var repeated = batch("barrier", new CorrelationId("r" + i));
 
-            ledger.record(repeated.id(), repeated.correlationIds(), CommittedOutcome.APPLIED);
+            ledger.record(repeated.id(), repeated.correlationIds(), SubmissionOutcome.applied());
         }
 
         assertThat(ledger.unseen(batch("barrier", second)).isEmpty()).as("r1 is the oldest record in the window").isTrue();
@@ -139,8 +142,8 @@ class CommittedBatchLedgerTest {
         var records = List.of(batch("barrier", C1), batch("x", C2), batch("barrier", new CorrelationId("c3")),
                               batch("barrier", C1, new CorrelationId("c4")), batch("y", new CorrelationId("c5")));
 
-        records.forEach(b -> left.record(b.id(), b.correlationIds(), CommittedOutcome.APPLIED));
-        records.forEach(b -> right.record(b.id(), b.correlationIds(), CommittedOutcome.APPLIED));
+        records.forEach(b -> left.record(b.id(), b.correlationIds(), SubmissionOutcome.applied()));
+        records.forEach(b -> right.record(b.id(), b.correlationIds(), SubmissionOutcome.applied()));
 
         assertThat(left.stateForTesting()).isNotEmpty();
         assertThat(left.stateForTesting()).isEqualTo(right.stateForTesting());
@@ -155,10 +158,47 @@ class CommittedBatchLedgerTest {
         var other = batch("x", C2);
         var again = batch("barrier", C1);
 
-        ledger.record(first.id(), first.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(other.id(), other.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(again.id(), again.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(first.id(), first.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(other.id(), other.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(again.id(), again.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.unseen(batch("barrier", C1)).isEmpty()).as("C1's latest record is inside the window").isTrue();
+    }
+
+    /// #4334: one id can be decided twice; the second decision is refused, and the applied outcome of the first stands.
+    @Test
+    void record_refusedAfterApplied_keepsApplied() {
+        var ledger = new CommittedBatchLedger(8);
+        var submission = batch("a", C1);
+
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.refused(new Refusal(2, Option.none())));
+
+        assertThat(ledger.outcomeOf(submission).unwrap()).isEqualTo(SubmissionOutcome.applied());
+    }
+
+    /// The second record still takes a window place of its own: the kept outcome expires with it, and leaves nothing behind.
+    @Test
+    void record_keptApplied_expiresWithItsLatestRecord() {
+        var ledger = new CommittedBatchLedger(2);
+        var submission = batch("a", C1);
+
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.refused(new Refusal(2, Option.none())));
+        ledger.record(batch("b", C2).id(), List.of(C2), SubmissionOutcome.applied());
+
+        assertThat(ledger.outcomeOf(submission).unwrap()).as("inside the window of its latest record").isEqualTo(SubmissionOutcome.applied());
+
+        ledger.record(batch("c", new CorrelationId("c3")).id(), List.of(new CorrelationId("c3")), SubmissionOutcome.applied());
+
+        assertThat(ledger.outcomeOf(submission).isEmpty()).isTrue();
+        assertThat(ledger.correlationCountForTesting()).isEqualTo(2);
+    }
+
+    private record Refusal(long revision, Option<ULID> stampToPass) implements SubmissionRefusal {
+        @Override
+        public String message() {
+            return "refused";
+        }
     }
 }

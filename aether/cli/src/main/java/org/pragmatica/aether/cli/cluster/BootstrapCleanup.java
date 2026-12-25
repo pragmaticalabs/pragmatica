@@ -484,7 +484,7 @@ sealed interface BootstrapCleanup {
             return Result.unitResult();
         }
 
-        printVmInventory(servers);
+        printVmInventory(servers, recordedVmIds);
         recordSweptVms(servers, clusterName, recordedVmIds, resolvers);
         var failures = new ArrayList<ReapFailure>();
 
@@ -585,11 +585,32 @@ sealed interface BootstrapCleanup {
     /// transcript must be able to see EXACTLY what the sweep deleted — #572's lesson is that a
     /// dry-run inventory is an inventory of what you can LOSE.
     @Contract
-    private static void printVmInventory(List<Server> servers) {
+    private static void printVmInventory(List<Server> servers, Set<String> recordedVmIds) {
         System.out.printf("  Sweep inventory (%d VM(s)):%n", servers.size());
         for (var server : servers) {
-            System.out.printf("    - %s (id=%d)%n", server.name(), server.id());
+            System.out.printf("    - %s (id=%d, address %s)%s%n",
+                              server.name(),
+                              server.id(),
+                              addressOf(server),
+                              recordedVmIds.contains(String.valueOf(server.id()))
+                              ? ""
+                              : " NOT in the cleanup ledger");
         }
+    }
+
+    /// The public IPv4, else the first private address.
+    private static String addressOf(Server server) {
+        return Option.option(server.publicNet())
+                     .flatMap(net -> Option.option(net.ipv4()))
+                     .map(Server.Ipv4::ip)
+                     .orElse(() -> privateAddressOf(server))
+                     .or("unknown");
+    }
+
+    private static Option<String> privateAddressOf(Server server) {
+        return Option.option(server.privateNet())
+                     .flatMap(nets -> Option.from(nets.stream().findFirst()))
+                     .map(Server.PrivateNet::ip);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -761,11 +782,9 @@ sealed interface BootstrapCleanup {
     @SuppressWarnings("JBCT-PAT-01")
     static int destructionRank(CreatedResource resource) {
         return switch (resource) {
-            case CreatedResource.SshDeployedConfig ignored -> 0;
             case CreatedResource.ProvisionedVm ignored -> 1;
             case CreatedResource.DockerContainer ignored -> 1;
             case CreatedResource.DockerNetwork ignored -> 2;
-            case CreatedResource.FloatingIpAssignment ignored -> 2;
             case CreatedResource.CloudFirewall ignored -> 3;
             case CreatedResource.SshKeyResource ignored -> 4;
         };
@@ -843,10 +862,8 @@ sealed interface BootstrapCleanup {
                                                                                resolvers,
                                                                                reapedSoFar,
                                                                                sweep);
-            case CreatedResource.FloatingIpAssignment ip -> detachFloatingIp(ip);
             case CreatedResource.DockerContainer container -> removeContainer(state.clusterName(), container);
             case CreatedResource.DockerNetwork network -> removeNetwork(state, network);
-            case CreatedResource.SshDeployedConfig config -> removeRemoteConfig(config);
             case CreatedResource.SshKeyResource key -> deleteSshKey(state, key, resolvers);
         };
     }
@@ -1253,12 +1270,6 @@ sealed interface BootstrapCleanup {
         return cause.result();
     }
 
-    private static Result<Unit> detachFloatingIp(CreatedResource.FloatingIpAssignment ip) {
-        System.out.printf("  Detaching floating IP %s from %s...%n", ip.floatingIp(), ip.targetNodeId());
-
-        return Result.unitResult();
-    }
-
     @SuppressWarnings("JBCT-EX-01")
     private static Result<Unit> removeContainer(ClusterName cluster, CreatedResource.DockerContainer container) {
         System.out.printf("  Removing container %s...%n", container.containerId());
@@ -1293,12 +1304,6 @@ sealed interface BootstrapCleanup {
         }
 
         return Unit.unit();
-    }
-
-    private static Result<Unit> removeRemoteConfig(CreatedResource.SshDeployedConfig config) {
-        System.out.printf("  Removing config %s from %s...%n", config.remotePath(), config.host());
-
-        return Result.unitResult();
     }
 
     /// #994 — `notReaped` is the enumeration, not a restatement of `detail`: it carries type + id for every

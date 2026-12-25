@@ -43,7 +43,7 @@ import static org.pragmatica.lang.Unit.unit;
 /// Each instance has its own name, tier configuration, and metadata tracking.
 public interface StorageInstance {
     /// The largest block an instance accepts unless built with another limit (`max_block_bytes` in the instance's
-    /// `[storage.<name>]` section). A put, putRef or swapRef of more bytes fails with [StorageError.BlockTooLarge]
+    /// `[storage.<name>]` section). A put, putRef, swapRef or seal of more bytes fails with [StorageError.BlockTooLarge]
     /// before anything is claimed or written. Callers that split larger content (the content store, the artifact
     /// store) cut it into blocks that fit: the content store refuses, when it is provisioned, a chunk size whose
     /// blocks would not ([ContentStoreConfig#validatedAgainst]).
@@ -333,8 +333,9 @@ public interface StorageInstance {
     ///      existing record may belong to a write still in flight;
     ///   2. `refName` is pointed at the block, with [#putRef]'s counting;
     ///   3. [AppendLog#sealedThrough] advances to `toOffset`, which is what lets [AppendLog#truncate] pass it.
-    /// The maximum block size does not apply to a seal: the sealer chooses the range, and `streams`, the only
-    /// instance that seals, has no cap.
+    /// A block over the instance's maximum block size ([#maxBlockBytes]) is refused with [StorageError.BlockTooLarge]
+    /// before anything is written: the room a disk guard keeps for a seal is one maximum block, so a larger one could find
+    /// the volume too full for good. The sealer cuts its range so that the packed block fits.
     /// A failure at any step leaves the log's seal bound where it was, so its records stay. "Durable" here
     /// means a tier reporting [StorageTier#isDurable] -- the local disk, or an S3 tier built from config (#249): an
     /// in-memory DHT tier never counts (#1544), and an instance with no
@@ -351,7 +352,17 @@ public interface StorageInstance {
     ///
     /// Once the write has succeeded, versions more than the instance's [AnchorRetention] below `version` are pruned in
     /// the background, at most one prune per anchor at a time. A prune failure is logged and counted, never returned.
+    ///
+    /// An ordinary write for the disk guard ([AhseDiskGuard]): refused below the critical watermark.
     default Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return AnchorError.NoDurableTier.noDurableTier(name()).promise();
+    }
+
+    /// [#putAnchor] for the anchor that frees space once it is durable: a seal's, after which its log truncates, and
+    /// retention's, after which blocks are deleted (#4212). For the disk guard it is of the same class as [#seal]'s block, so it
+    /// may use the band below the critical watermark: as an ordinary write it would be refused on a full volume, and nothing
+    /// could then free space there again. For no other anchor. Every other guarantee is [#putAnchor]'s.
+    default Promise<Unit> putReclaimAnchor(AnchorName name, long version, byte[] value) {
         return AnchorError.NoDurableTier.noDurableTier(name()).promise();
     }
 
@@ -1209,9 +1220,15 @@ final class DefaultStorageInstance implements StorageInstance {
     @Override
     public Result<AppendLog> openLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
-                      .flatMap(root -> logFileUnlessReserved(root, logName))
-                      .flatMap(file -> writerGate.openLog(file,
-                                                          () -> AppendLog.open(file, tornTailSink, processPromise)));
+                      .flatMap(root -> openLogUnder(root, logName, processPromise));
+    }
+
+    private Result<AppendLog> openLogUnder(Path root, String logName, long processPromise) {
+        return logFileUnlessReserved(root, logName).flatMap(file -> writerGate.openLog(file,
+                                                                                       () -> AppendLog.openUnder(root,
+                                                                                                                 file,
+                                                                                                                 tornTailSink,
+                                                                                                                 processPromise)));
     }
 
     @Override
@@ -1248,10 +1265,11 @@ final class DefaultStorageInstance implements StorageInstance {
     /// Steps 1-3 of the interface doc, as a data dependency: the ref is repointed only in a continuation
     /// of the durable write, and the log's bound moves only in a continuation of the repoint. The block's writes carry
     /// [AhseDiskGuard.ReclaimProgress] (#4197, C-STR-Q10): a seal is what lets the log truncate, so it may use the disk
-    /// guard's band below the critical watermark. This is the one place the capability is created.
+    /// guard's band below the critical watermark. The capability is created here and in [#putReclaimAnchor] only.
     @Override
     public Promise<BlockId> seal(AppendLog log, long fromOffset, long toOffset, String refName, byte[] block) {
-        return checkSealable(fromOffset, toOffset).async()
+        return checkSealable(fromOffset, toOffset).flatMap(_ -> checkBlockSize(block))
+                            .async()
                             .flatMap(_ -> storeDurably(block,
                                                        new AhseDiskGuard.ReclaimProgress()))
                             .map(id -> repointRef(refName, id).current())
@@ -1260,14 +1278,24 @@ final class DefaultStorageInstance implements StorageInstance {
 
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, AhseDiskGuard.NORMAL);
+    }
+
+    @Override
+    public Promise<Unit> putReclaimAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, new AhseDiskGuard.ReclaimProgress());
+    }
+
+    private Promise<Unit> putAnchor(AnchorName name, long version, byte[] value, AhseDiskGuard.WriteClass writeClass) {
         if (version < 0) {
             return AnchorError.NegativeVersion.negativeVersion(name, version).promise();
         }
 
         return durableTiers.isEmpty()
                ? AnchorError.NoDurableTier.noDurableTier(this.name).promise()
-               : allSucceeded(durableTiers.stream().map(tier -> tier.putAnchor(name, version, value)).toList()).withSuccess(_ -> startAnchorPrune(name,
-                                                                                                                                                  version))
+               : allSucceeded(durableTiers.stream()
+                                          .map(tier -> TierWrites.putAnchor(tier, name, version, value, writeClass))
+                                          .toList()).withSuccess(_ -> startAnchorPrune(name, version))
                              .mapToUnit();
     }
 
@@ -1350,7 +1378,7 @@ final class DefaultStorageInstance implements StorageInstance {
 
     private Unit reportAnchorCorrupt(String part, Cause cause) {
         if (cause instanceof AnchorError.AnchorCorrupt || cause instanceof AnchorError.AnchorDiverged || cause instanceof AnchorError.AnchorKeyMalformed) {
-            degrade.get().degradedFor(OperatorWarningCode.STORAGE_ANCHOR_CORRUPT, part, "{}", cause.message());
+            degrade.get().degradedFor(OperatorWarningCode.STORAGE_ANCHOR_CORRUPT, part, "{}", cause);
         }
 
         return unit();
@@ -2104,6 +2132,12 @@ final class DefaultStorageInstance implements StorageInstance {
                     .anyMatch(StorageTier::isDurable)
                ? Result.unitResult()
                : StorageError.NoDurableTier.noDurableTier(name).result();
+    }
+
+    private Result<Unit> checkBlockSize(byte[] block) {
+        return block.length > maxBlockBytes
+               ? StorageError.BlockTooLarge.blockTooLarge(block.length, maxBlockBytes).result()
+               : Result.unitResult();
     }
 
     /// A write-through put whatever the instance's policy. A block this instance already holds is

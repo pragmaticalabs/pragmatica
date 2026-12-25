@@ -5,13 +5,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -41,6 +44,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     private final ClusterNode<C> underlying;
     private final ClusterNetwork network;
     private final TimeSpan applyWait;
+    private final MintedTags mintedTags;
     private final AtomicLong correlationCounter = new AtomicLong();
     private final Map<Long, PendingForward> pendingRequests = new ConcurrentHashMap<>();
     private volatile NodeId[] peerArray;
@@ -73,25 +77,30 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     private ForwardingClusterNode(ClusterNode<C> underlying,
                                   ClusterNetwork network,
                                   Set<NodeId> corePeers,
+                                  Supplier<IncarnationTag> contentTag,
                                   TimeSpan applyWait) {
         this.underlying = underlying;
         this.network = network;
         this.applyWait = applyWait;
+        this.mintedTags = MintedTags.mintedTags(contentTag);
         this.peerArray = corePeers.toArray(new NodeId[0]);
     }
 
+    /// `contentTag` reads the incarnation tag of the content this node decides from ([org.pragmatica.cluster.state.kvstore.KVStore#incarnationTag]).
     public static <C extends Command> ForwardingClusterNode<C> forwardingClusterNode(ClusterNode<C> underlying,
                                                                                      ClusterNetwork network,
-                                                                                     Set<NodeId> corePeers) {
-        return forwardingClusterNode(underlying, network, corePeers, FORWARD_APPLY_TIMEOUT);
+                                                                                     Set<NodeId> corePeers,
+                                                                                     Supplier<IncarnationTag> contentTag) {
+        return forwardingClusterNode(underlying, network, corePeers, contentTag, FORWARD_APPLY_TIMEOUT);
     }
 
     /// The wait is a parameter for tests only; production always waits [#forwardApplyTimeout].
     static <C extends Command> ForwardingClusterNode<C> forwardingClusterNode(ClusterNode<C> underlying,
                                                                               ClusterNetwork network,
                                                                               Set<NodeId> corePeers,
+                                                                              Supplier<IncarnationTag> contentTag,
                                                                               TimeSpan applyWait) {
-        return new ForwardingClusterNode<>(underlying, network, corePeers, applyWait);
+        return new ForwardingClusterNode<>(underlying, network, corePeers, contentTag, applyWait);
     }
 
     /// How long a worker's `apply` waits for the core's answer: the submitting path's timeout a worker's write timers
@@ -107,8 +116,12 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     }
 
     /// Handle a response from a core node. Called by the message router.
+    ///
+    /// The mint floor is raised before the waiting call is looked up (#4334): a refusal that arrives after the wait ended still tells this
+    /// node which stamp its later submissions have to pass.
     @Contract
     public void onForwardApplyResponse(ForwardApplyResponse<?> response) {
+        response.outcome().onPresent(underlying.submissionIds()::raiseTo);
         var pending = pendingRequests.remove(response.correlationId());
 
         if (pending == null) {
@@ -123,6 +136,22 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     @Override
     public NodeId self() {
         return underlying.self();
+    }
+
+    /// The content's incarnation changed (#4334). The owner of the store calls it before anything decides from the new content, so an id that
+    /// was minted elsewhere than in [#submissionIds()] is told apart as well.
+    @Contract
+    public void onIncarnationChange() {
+        mintedTags.observe(underlying.submissionIds());
+    }
+
+    /// The wrapped node's: a forwarded submission and one it submits itself come from one source. Whoever asks is about to mint, so the
+    /// incarnation the new id belongs to is noted here ([MintedTags]).
+    @Override
+    public SubmissionIds submissionIds() {
+        mintedTags.observe(underlying.submissionIds());
+
+        return underlying.submissionIds();
     }
 
     @Override
@@ -148,10 +177,12 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
     @Override
     public <R> Promise<List<R>> apply(List<C> commands) {
-        return apply(CorrelationId.randomCorrelationId(), commands);
+        return apply(submissionIds().next(), commands);
     }
 
-    /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it.
+    /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it. So does the
+    /// incarnation tag the id was minted under (#4334), never the one in force at the send: a write decided from the state of a cluster that
+    /// was restored away must not reach the restored one under its tag.
     @Override
     public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
         var peers = peerArray;
@@ -160,6 +191,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
             return ForwardingError.General.NO_CORE_PEERS.promise();
         }
 
+        mintedTags.observe(underlying.submissionIds());
         var correlationId = correlationCounter.incrementAndGet();
         var target = selectPeer(peers);
         var promise = Promise.<List<R>> promise();
@@ -172,7 +204,11 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
         }
         // The caller stops waiting at the same moment, so the frame must not outlive it in an offline buffer (#1996).
         network.send(target,
-                     ForwardApplyRequest.forwardApplyRequest(self(), correlationId, submissionId, commands),
+                     ForwardApplyRequest.forwardApplyRequest(self(),
+                                                             correlationId,
+                                                             submissionId,
+                                                             mintedTags.tagOf(submissionId),
+                                                             commands),
                      applyWait);
 
         return promise.timeout(applyWait)

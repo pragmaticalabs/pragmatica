@@ -128,7 +128,7 @@ class WireAssignmentTripwireTest {
     /// The types this tripwire CANNOT pin structurally, named rather than left as an unwritten
     /// limitation (#1450).
     ///
-    /// A `SHAPE` line is derivable only from a record's components. The 18 types below are neither
+    /// A `SHAPE` line is derivable only from a record's components. The types below are neither
     /// records nor enums — JDK types and two Pragmatica classes — so their bodies live in
     /// hand-written `FrameworkCodecs`/`@CodecFor` codecs that reflection cannot read. For them this
     /// test pins the TAG and nothing else, and saying so here is the point: a limitation a reader
@@ -138,6 +138,9 @@ class WireAssignmentTripwireTest {
     /// `FrameworkCodecsInstantBigDecimalTest` (integrations/serialization/api) asserts the exact body
     /// bytes of both (tag, then scale/length-prefixed two's-complement and epochSecond/nano), so a
     /// layout change fails there by name even though no SHAPE line can state it here.
+    ///
+    /// The JDK value types of `JdkValueCodecs` (#4459) are pinned the same way: `JdkValueCodecsLayoutTest`
+    /// (integrations/serialization/api) asserts the exact tag and body bytes of each.
     ///
     /// Encoded as an assertion rather than prose so that the blind spot cannot GROW quietly. A new
     /// non-record registered type reddens `theStructuralBlindSpot_didNotGrow` by name, instead of
@@ -153,11 +156,25 @@ class WireAssignmentTripwireTest {
                                                                         "java.lang.Short",
                                                                         "java.lang.String",
                                                                         "java.math.BigDecimal",
+                                                                        "java.math.BigInteger",
                                                                         "java.net.InetSocketAddress",
+                                                                        "java.net.URI",
+                                                                        "java.time.Duration",
                                                                         "java.time.Instant",
+                                                                        "java.time.LocalDate",
+                                                                        "java.time.LocalDateTime",
+                                                                        "java.time.LocalTime",
+                                                                        "java.time.OffsetDateTime",
+                                                                        "java.time.Period",
+                                                                        "java.time.ZoneId",
+                                                                        "java.time.ZoneOffset",
+                                                                        "java.time.ZonedDateTime",
+                                                                        "java.util.Currency",
                                                                         "java.util.List",
+                                                                        "java.util.Locale",
                                                                         "java.util.Map",
                                                                         "java.util.Set",
+                                                                        "java.util.UUID",
                                                                         "org.pragmatica.lang.Unit",
                                                                         "org.pragmatica.lang.io.TimeSpan");
 

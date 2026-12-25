@@ -560,7 +560,7 @@ public sealed interface StreamAssembly {
         // (next) then installs.
         var streamIsrAnnouncer = StreamIsrAnnouncer.streamIsrAnnouncer(streamPartitionManager::confirmationFactorFor,
                                                                        streamPartitionManager::confirmationFactorAfter,
-                                                                       streamPartitionManager::enforcedConfig,
+                                                                       streamPartitionManager::enforcedCommittedConfig,
                                                                        (stream, partition) -> kvStore.getTyped(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(stream,
                                                                                                                                                                        partition),
                                                                                                                StreamPartitionOwnershipValue.class),
@@ -1418,6 +1418,8 @@ public sealed interface StreamAssembly {
         var consensusBatchCounters = ConsensusBatchCounters.consensusBatchCounters();
         Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> cursorCommandWriter = consensusBatchCounters.counting(commands -> switchableCluster.apply(commands)
                                                                                                                                           .mapToUnit());
+        // #4334: a rewind reads the applier's answers, because a rewind refused as older reads the cursors again before it decides.
+        Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> rewindCommandWriter = consensusBatchCounters.counting(commands -> switchableCluster.<Object> apply(commands));
         // #3283: a worker's replica excludes cursor checkpoints, so its resume and its rewind check read them through
         // consensus (a KVCommand.Get forwarded to a core), never from its own mirror. A core node keeps its local read.
         BooleanSupplier forwardingCluster = () -> switchableCluster.current() instanceof ForwardingClusterNode;
@@ -1540,7 +1542,7 @@ public sealed interface StreamAssembly {
                                                                                 streamClusterCursorStore::reportFailureCount,
                                                                                 streamConsumerOwnership::partitionCount,
                                                                                 PartitionBounds.routed(streamReadRouter),
-                                                                                cursorCommandWriter,
+                                                                                rewindCommandWriter,
                                                                                 committedCursorAuthority,
                                                                                 committedConsumerAssignments,
                                                                                 epochSources.incarnation()::current,
@@ -1718,28 +1720,24 @@ public sealed interface StreamAssembly {
                                 StreamPartitionManager streamPartitionManager,
                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {}
 
-    /// The stream retention invariant watch and its deferred tick.
-    static Unit retentionWatch(RetentionWatchInputs in) {
-        var kvStore = in.kvStore();
-        var alertManager = in.alertManager();
-        var streamSegmentIndex = in.streamSegmentIndex();
-        var streamPartitionManager = in.streamPartitionManager();
-        var defer = in.defer();
+    /// The node's own retention invariant watch, bound to its alert sink; unscheduled, so a test can
+    /// drive `tick()`.
+    static RetentionRoutes.RetentionInvariantWatch nodeRetentionWatch(RetentionWatchInputs in) {
         // #634-4, the periodic half (owner-ruled: on-read + periodic alert). The watch binds the three
         // SHARED components directly — never a node record instance, of which two are constructed on
         // the management-enabled path — WARN-logs and raises one operator alert per partition violated
         // on two consecutive ticks, through the injection path: a per-partition violation is not a
         // metric, so the metrics-threshold path (AlertThresholdEvaluator) has nothing to evaluate.
-        var retentionInvariantWatch = RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(streamPartitionManager,
-                                                                                                      streamSegmentIndex,
-                                                                                                      kvStore,
-                                                                                                      (name, message) -> alertManager.inject(name,
-                                                                                                                                             RetentionRoutes.ALERT_SEVERITY,
-                                                                                                                                             message,
-                                                                                                                                             Option.none(),
-                                                                                                                                             Option.none())
-                                                                                                                                     .onFailure(cause -> LOG.warn("Retention alert injection failed: {}",
-                                                                                                                                                                  cause.message())));
+        return RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(in.streamPartitionManager(),
+                                                                               in.streamSegmentIndex(),
+                                                                               in.kvStore(),
+                                                                               RetentionRoutes.RetentionInvariantWatch.injectingSink(in.alertManager()));
+    }
+
+    /// The stream retention invariant watch and its deferred tick.
+    static Unit retentionWatch(RetentionWatchInputs in) {
+        var defer = in.defer();
+        var retentionInvariantWatch = nodeRetentionWatch(in);
 
         defer.accept(() -> SharedScheduler.scheduleAtFixedRate(retentionInvariantWatch::tick,
                                                                RETENTION_INVARIANT_CHECK_INTERVAL));
@@ -2228,25 +2226,25 @@ public sealed interface StreamAssembly {
                                                                                                              OperatorWarningCode.STREAM_EVENT_EXCEEDS_READ_CAP,
                                                                                                              partitionSubject(oversized),
                                                                                                              "{}",
-                                                                                                             oversized.message());
+                                                                                                             oversized);
             case OwnerActivation.ActivationBlock.HoldersUnreachable unreachable -> OperatorWarnings.raise(LOG,
                                                                                                           sink,
                                                                                                           OperatorWarningCode.STREAM_OWNER_PROMOTION_HOLDERS_UNREACHABLE,
                                                                                                           partitionSubject(unreachable),
                                                                                                           "{}",
-                                                                                                          unreachable.message());
+                                                                                                          unreachable);
             case OwnerActivation.ActivationBlock.LineageRefused refused -> OperatorWarnings.raise(LOG,
                                                                                                   sink,
                                                                                                   OperatorWarningCode.STREAM_OWNER_LINEAGE_REFUSED,
                                                                                                   partitionSubject(refused),
                                                                                                   "{}",
-                                                                                                  refused.message());
+                                                                                                  refused);
             case OwnerActivation.ActivationBlock.CatchupStalled stalled -> OperatorWarnings.raise(LOG,
                                                                                                   sink,
                                                                                                   OperatorWarningCode.STREAM_OWNER_CATCHUP_STALLED,
                                                                                                   partitionSubject(stalled),
                                                                                                   "{}",
-                                                                                                  stalled.message());
+                                                                                                  stalled);
             default -> raiseOwnerPromotionBlock(block);
         };
     }

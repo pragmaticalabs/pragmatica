@@ -82,7 +82,7 @@ sealed interface BootstrapPhaseFormation {
                : "http";
     }
 
-    private static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
+    static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
         var updatedCtx = ctx.withApiKey(apiKey);
 
         return storeClusterConfig(updatedCtx).flatMap(_ -> storeApiKey(updatedCtx, apiKey))
@@ -315,10 +315,13 @@ sealed interface BootstrapPhaseFormation {
     /// the nodes booted with. That is bit-for-bit the value `BootstrapAdminKeyLeg` registers
     /// cluster-side, so the quorum poll authenticates instead of taking a 401 from a healthy cluster.
     ///
-    /// Empty only when there is neither a configured key nor a cluster secret; the poll then runs
-    /// unauthenticated exactly as before, leaving a non-secured cluster unaffected.
+    /// #4517 — only an entry with role ADMIN counts as configured. A simple `api_keys` entry is VIEWER
+    /// on the node and is refused when the configuration is stored.
+    ///
+    /// Empty only when there is neither a configured ADMIN key nor a cluster secret; the requests then
+    /// carry no key, leaving a non-secured cluster unaffected.
     static Option<String> resolveManagementKey(BootstrapContext ctx) {
-        return extractConfiguredApiKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
+        return findAdminKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
     }
 
     private static Option<String> derivedAdminKey(String clusterSecret) {
@@ -330,10 +333,6 @@ sealed interface BootstrapPhaseFormation {
         return ClusterSecretDerivation.bootstrapAdminKey(clusterSecret)
                                       .onFailure(cause -> System.err.println("  Warning: could not derive the bootstrap admin key: " + cause.message()))
                                       .option();
-    }
-
-    private static Option<String> extractConfiguredApiKey(ClusterBootstrapConfig config) {
-        return findAdminKey(config).orElse(() -> findFirstSimpleKey(config));
     }
 
     private static Option<String> findAdminKey(ClusterBootstrapConfig config) {
@@ -351,17 +350,6 @@ sealed interface BootstrapPhaseFormation {
                                                                                                            "authorization_role")
                                                                                                 .or("")))
                                                     .map(name -> name.substring(prefix.length())))
-                                 .findFirst());
-    }
-
-    private static Option<String> findFirstSimpleKey(ClusterBootstrapConfig config) {
-        return Option.from(config.sources()
-                                 .values()
-                                 .stream()
-                                 .flatMap(source -> source.nodeConfig()
-                                                          .flatMap(doc -> doc.getStringList("app-http", "api_keys"))
-                                                          .flatMap(keys -> Option.from(keys.stream().findFirst()))
-                                                          .stream())
                                  .findFirst());
     }
 

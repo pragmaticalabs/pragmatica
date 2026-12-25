@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -44,6 +45,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -62,6 +65,9 @@ import org.pragmatica.serialization.Serializer;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
+import org.pragmatica.utility.ULID;
 
 import io.netty.buffer.ByteBuf;
 
@@ -162,6 +168,31 @@ class SchemaOrchestratorRetrySingleFlightTest {
 
         assertThat(schemaManager.invocations).hasSize(3);
         assertThat(statusesWrittenToKv()).contains(SchemaStatus.COMPLETED);
+    }
+
+    /// #4334: a COMPLETED refused as older on every submission leaves the record PENDING with no attempt consumed, and the run after it
+    /// records COMPLETED.
+    @Test
+    void completedRefusedOnEverySubmission_returnsToPending_andTheSecondRunRecordsCompleted() {
+        seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+        schemaManager.failures = 0;
+        cluster.completedRefusalsLeft.set(DecidedWrite.MAX_SUBMISSIONS);
+        var orchestrator = orchestrator();
+
+        orchestrator.migrateIfNeeded(DATASOURCE)
+                    .await()
+                    .onSuccess(_ -> Assertions.fail("Expected the first run to end unrecorded"))
+                    .onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordNotWritten.class));
+
+        assertThat(storedRecord().status()).isEqualTo(SchemaStatus.PENDING);
+        assertThat(storedRecord().attemptCount()).isZero();
+
+        orchestrator.migrateIfNeeded(DATASOURCE)
+                    .await()
+                    .onFailure(SchemaOrchestratorRetrySingleFlightTest::failOnUnexpectedFailure);
+
+        assertThat(schemaManager.invocations).hasSize(2);
+        assertThat(storedRecord().status()).isEqualTo(SchemaStatus.COMPLETED);
     }
 
     /// #760/#724 review round 2 item c, part 1 — pre-fix, `executeMigrationFlow` ran `finalizeAttempt`
@@ -379,6 +410,49 @@ class SchemaOrchestratorRetrySingleFlightTest {
                                                                    SELF);
     }
 
+    /// A refusal by the fence and a refusal as older share one budget.
+    @Test
+    void recordWriteRefusedByTheFenceEveryTime_isSubmittedThreeTimes_andIsNotASuccess() {
+        seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+        var submissions = new AtomicInteger();
+
+        SchemaRecordWrite.replace(kvStore,
+                                  _ -> submissions.incrementAndGet() % 2 == 0
+                                       ? StaleSubmission.staleSubmission(SchemaVersionKey.schemaVersionKey(DATASOURCE), ULID.NIL, 1).promise()
+                                       : Promise.success(List.of()),
+                                  List.of(storedRecord()),
+                                  storedRecord().withStatus(SchemaStatus.COMPLETED),
+                                  "test")
+                         .await()
+                         .onSuccess(_ -> Assertions.fail("a refused write answered success"))
+                         .onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordNotWritten.class));
+
+        assertThat(submissions.get()).isEqualTo(DecidedWrite.MAX_SUBMISSIONS);
+    }
+
+    /// One id decided twice (see StaleSubmission): applied, then refused.
+    @Test
+    void recordWriteRefusedAfterItWasApplied_isASuccess_withoutASecondSubmission() {
+        seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+        var submissions = new AtomicInteger();
+
+        SchemaRecordWrite.replace(kvStore,
+                                  batch -> {
+                                      submissions.incrementAndGet();
+                                      kvStore.apply(batch);
+
+                                      return StaleSubmission.staleSubmission(SchemaVersionKey.schemaVersionKey(DATASOURCE), ULID.NIL, 1).promise();
+                                  },
+                                  List.of(storedRecord()),
+                                  storedRecord().withStatus(SchemaStatus.COMPLETED),
+                                  "test")
+                         .await()
+                         .onFailure(SchemaOrchestratorRetrySingleFlightTest::failOnUnexpectedFailure);
+
+        assertThat(submissions.get()).isEqualTo(1);
+        assertThat(storedRecord().status()).isEqualTo(SchemaStatus.COMPLETED);
+    }
+
     private void seedSchemaVersion(int currentVersion, String lastMigration, String artifactCoords) {
         kvStore.put(SchemaVersionKey.schemaVersionKey(DATASOURCE),
                     SchemaVersionValue.schemaVersionValue(DATASOURCE,
@@ -387,6 +461,11 @@ class SchemaOrchestratorRetrySingleFlightTest {
                                                           SchemaStatus.PENDING,
                                                           artifactCoords,
                                                           OWNER));
+    }
+
+    private SchemaVersionValue storedRecord() {
+        return (SchemaVersionValue) kvStore.get(SchemaVersionKey.schemaVersionKey(DATASOURCE))
+                                           .unwrap();
     }
 
     private List<SchemaStatus> statusesWrittenToKv() {
@@ -515,6 +594,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
     /// scheduled retries), then succeeds — used only to let the test clean up its own scheduled task.
     private static final class FlakySchemaManager implements AetherSchemaManager {
         final List<String> invocations = Collections.synchronizedList(new ArrayList<>());
+        volatile int failures = 2;
 
         @Override
         public Promise<SchemaResult> migrate(String datasource,
@@ -524,7 +604,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
                                              BlueprintId owner) {
             invocations.add(datasource);
 
-            return invocations.size() < 3
+            return invocations.size() <= failures
                    ? SchemaError.DatasourceUnreachable.datasourceUnreachable(datasource, "connection refused").promise()
                    : Promise.success(SchemaResult.schemaResult(scripts.size(), DECLARED_VERSION, 1L));
         }
@@ -616,6 +696,8 @@ class SchemaOrchestratorRetrySingleFlightTest {
         private final CountDownLatch blockedEntered;
         private final CountDownLatch blockedRelease;
         private final AtomicBoolean firstApply = new AtomicBoolean(true);
+        /// How many of the next writes of a COMPLETED record are refused as older.
+        final AtomicInteger completedRefusalsLeft = new AtomicInteger();
 
         RecordingClusterNode(NodeId self, InMemoryKvStore kvStore) {
             this(self, kvStore, null, null);
@@ -648,10 +730,19 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 awaitBlockedRelease();
             }
 
-            commands.addAll(batch);
-            kvStore.apply(batch);
+            if (writesCompleted(batch) && completedRefusalsLeft.getAndDecrement() > 0) {
+                return StaleSubmission.staleSubmission(SchemaVersionKey.schemaVersionKey(DATASOURCE), ULID.NIL, 1).promise();
+            }
 
-            return Promise.success(Collections.emptyList());
+            commands.addAll(batch);
+            return Promise.success(kvStore.apply(batch));
+        }
+
+        private static boolean writesCompleted(List<KVCommand<AetherKey>> batch) {
+            return batch.stream()
+                        .map(RecordingClusterNode::schemaVersionOf)
+                        .flatMap(Option::stream)
+                        .anyMatch(value -> value.status() == SchemaStatus.COMPLETED);
         }
 
         private void awaitBlockedRelease() {
@@ -675,9 +766,15 @@ class SchemaOrchestratorRetrySingleFlightTest {
         }
 
         private static Option<SchemaVersionValue> schemaVersionOf(KVCommand<AetherKey> command) {
-            return command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof SchemaVersionValue value
-                   ? Option.some(value)
-                   : Option.none();
+            return switch (command) {
+                case KVCommand.Put<AetherKey, ?> put when put.value() instanceof SchemaVersionValue value -> Option.some(value);
+                case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
+                                                                                         .getFirst()
+                                                                                         .replacement()
+                                                                                         .filter(SchemaVersionValue.class::isInstance)
+                                                                                         .map(SchemaVersionValue.class::cast);
+                default -> Option.none();
+            };
         }
     }
 
@@ -704,8 +801,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return Causes.cause("Simulated consensus apply failure on the lock Put").promise();
             }
 
-            kvStore.apply(batch);
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
     }
 
@@ -732,14 +828,20 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return Promise.promise(); // never resolves — simulates a wedged consensus round
             }
 
-            kvStore.apply(batch);
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
     }
 
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
@@ -748,8 +850,8 @@ class SchemaOrchestratorRetrySingleFlightTest {
 
         /// Mirrors production: a batch that commits through consensus becomes visible to the next
         /// `get()`. See [RecordingClusterNode#apply] for why this parity matters to the pinning test.
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
     }
 

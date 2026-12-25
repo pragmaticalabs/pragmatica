@@ -99,13 +99,14 @@ class ReplicaFeedWireRoundTripTest {
     @Test
     void snapshotRequestAndChunk_survive() {
         var request = new ReplicaSnapshotRequest(SENDER, 42L, TAG, 11L, "abc123", 65536L);
-        var chunk = new ReplicaSnapshotChunk(SENDER, 42L, TAG, 11L, ANCHOR, "abc123", 100_000L, 65536L, new byte[] {1, 2, 3, 4});
+        var chunk = new ReplicaSnapshotChunk(SENDER, 42L, TAG, 11L, ANCHOR, "highest-stamp", "abc123", 100_000L, 65536L, new byte[] {1, 2, 3, 4});
         var back = roundTrip(chunk);
 
         assertThat(roundTrip(request)).isEqualTo(request);
         assertThat(back.bytes()).containsExactly(1, 2, 3, 4);
         assertThat(back.anchor()).isEqualTo(ANCHOR);
         assertThat(back.total()).isEqualTo(100_000L);
+        assertThat(back.highestStamp()).isEqualTo("highest-stamp");
         assertThat(back.hash()).isEqualTo("abc123");
     }
 

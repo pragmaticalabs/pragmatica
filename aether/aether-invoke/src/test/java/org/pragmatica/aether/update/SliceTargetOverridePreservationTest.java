@@ -155,8 +155,9 @@ class SliceTargetOverridePreservationTest {
                                                    DeploymentStrategy.ROLLING.name(),
                                                    DeploymentState.DEPLOYED.name(),
                                                    VersionRouting.ALL_OLD.toString(),
-                                                   "",
-                                                   "",
+                                                   List.of(),
+                                                   List.of(),
+                                                   "0.01:500:false",
                                                    CleanupPolicy.GRACE_PERIOD.name(),
                                                    BASE.asString(),
                                                    3,
@@ -195,7 +196,7 @@ class SliceTargetOverridePreservationTest {
     static AppBlueprintValue ownerBlueprint(Version sliceVersion) {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(sliceVersion), 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)), 1L);
     }
 
     static void seed(KVStore<AetherKey, AetherValue> kvStore, AetherKey key, AetherValue value) {

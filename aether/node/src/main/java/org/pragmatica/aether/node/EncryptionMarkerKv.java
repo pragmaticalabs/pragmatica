@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Cause;
@@ -129,8 +130,19 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     }
 
     private Promise<Option<EncryptionMarkerValue>> writing(EncryptionMarkerKey key, EncryptionMarkerValue own) {
-        return mark(key, own).flatMap(_ -> ownWriteVisible(key))
-                   .map(_ -> marker(key));
+        return mark(key, own).flatMap(outcome -> committedMode(key, outcome));
+    }
+
+    /// A write refused as older ([EnsureWrite]) read the committed marker through consensus, so that value needs no read of this
+    /// node's store. A write over a committed marker is not refused that way: its own fence answers it in the applied results, so the
+    /// marker is read from this node's store, which on a worker may not show it yet (absent, retryable).
+    private Promise<Option<EncryptionMarkerValue>> committedMode(EncryptionMarkerKey key,
+                                                                 EnsureWrite.Outcome<EncryptionMarkerValue> outcome) {
+        return switch (outcome) {
+            case EnsureWrite.Outcome.Applied<EncryptionMarkerValue>_ -> ownWriteVisible(key).map(_ -> marker(key));
+            case EnsureWrite.Outcome.AlreadyHeld<EncryptionMarkerValue> held -> Promise.success(Option.some(held.value()));
+            case EnsureWrite.Outcome.Superseded<EncryptionMarkerValue> other -> Promise.success(Option.some(other.value()));
+        };
     }
 
     /// C-RHA2-L2 am3: the open sequence after a write of `own` whose outcome is unknown. [#readable], then the committed marker
@@ -153,10 +165,21 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     /// different committed value refuses it (ARM) and leaves the committed one, which the caller reads back. Never reached
     /// on an observer, which only reads ([#observedMarker]): an observer cannot decide a marker. On a backup-enabled cluster
     /// a write before the restore decision is refused [RestoreGate.RestorePending], which is retryable.
-    public Promise<Unit> mark(EncryptionMarkerKey key, EncryptionMarkerValue value) {
-        return applier.apply(List.of(KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(key,
-                                                                                                                         value)))))
-                      .mapToUnit();
+    ///
+    /// #4334: every voter writes the marker at boot, so another node's newer write can commit first. This older one is then still
+    /// `Applied`: the same mode changes nothing, another mode is refused (ARM) in its results. Only a write refused as older while no
+    /// marker is committed is decided again ([EnsureWrite]).
+    public Promise<EnsureWrite.Outcome<EncryptionMarkerValue>> mark(EncryptionMarkerKey key,
+                                                                    EncryptionMarkerValue value) {
+        return EnsureWrite.<AetherKey, EncryptionMarkerValue> ensureWrite(applier::apply,
+                                                                          key,
+                                                                          () -> markerWrite(key, value),
+                                                                          EncryptionMarkerValue.class,
+                                                                          value::equals).submit();
+    }
+
+    private static KVCommand<AetherKey> markerWrite(EncryptionMarkerKey key, EncryptionMarkerValue value) {
+        return KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(key, value)));
     }
 
     private Promise<Unit> ownWriteVisible(EncryptionMarkerKey key) {

@@ -17,6 +17,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
@@ -58,7 +59,7 @@ public final class ConsensusBatchCounters {
     }
 
     /// `writer`, counting every batch it is handed and every command in it before passing the batch on unchanged.
-    public Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> counting(Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> writer) {
+    public <T> Fn1<Promise<T>, List<KVCommand<AetherKey>>> counting(Fn1<Promise<T>, List<KVCommand<AetherKey>>> writer) {
         return batch -> writer.apply(counted(batch));
     }
 
@@ -127,6 +128,11 @@ public final class ConsensusBatchCounters {
         @Override
         public NodeId self() {
             return delegate.self();
+        }
+
+        @Override
+        public SubmissionIds submissionIds() {
+            return delegate.submissionIds();
         }
 
         @Override

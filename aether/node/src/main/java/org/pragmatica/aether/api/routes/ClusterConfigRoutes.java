@@ -18,6 +18,7 @@ import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.CertificateStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigResponse;
+import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigTextResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterStatusNodeInfo;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.LoadBalancerStatusInfo;
@@ -119,6 +120,9 @@ public final class ClusterConfigRoutes implements RouteSource {
         return Stream.of(ManagementRoutes.<ClusterConfigResponse> route(ManagementRoute.CLUSTER_CONFIG_GET)
                                          .to(_ -> buildConfigResponse())
                                          .asJson(),
+                         ManagementRoutes.<ClusterConfigTextResponse> route(ManagementRoute.CLUSTER_CONFIG_TEXT_GET)
+                                         .to(_ -> buildConfigTextResponse())
+                                         .asJson(),
                          ManagementRoutes.<ProvisioningDiagnosticsResponse> route(ManagementRoute.CLUSTER_PROVISIONING_GET)
                                          .to(_ -> buildProvisioningResponse())
                                          .asJson(),
@@ -142,11 +146,27 @@ public final class ClusterConfigRoutes implements RouteSource {
         return lookupClusterConfig().map(ClusterConfigRoutes::toConfigResponse);
     }
 
-    private static ClusterConfigResponse toConfigResponse(ClusterConfigValue config) {
+    private Promise<ClusterConfigTextResponse> buildConfigTextResponse() {
+        return lookupClusterConfig().map(ClusterConfigRoutes::toConfigTextResponse);
+    }
+
+    private static ClusterConfigTextResponse toConfigTextResponse(ClusterConfigValue config) {
         // HTTP boundary: the response keeps its `String` field, and the bootstrap seed (no source TOML)
-        // renders as "", which the CLI readers already report as "no stored config".
-        return new ClusterConfigResponse(config.tomlContent().or(""),
-                                         config.clusterName(),
+        // renders as "".
+        return new ClusterConfigTextResponse(config.tomlContent().or(""),
+                                             config.clusterName(),
+                                             config.version(),
+                                             config.coreCount(),
+                                             toTopologyInfo(config),
+                                             config.coreMin(),
+                                             config.coreMax(),
+                                             config.deploymentType(),
+                                             config.configVersion(),
+                                             config.updatedAt());
+    }
+
+    private static ClusterConfigResponse toConfigResponse(ClusterConfigValue config) {
+        return new ClusterConfigResponse(config.clusterName(),
                                          config.version(),
                                          config.coreCount(),
                                          toTopologyInfo(config),
@@ -515,7 +535,7 @@ public final class ClusterConfigRoutes implements RouteSource {
                                                     stored.configVersion() + 1,
                                                     WriteFence.writeFence(Option.some(stored))),
                            toml -> checkVersionAsync(stored.configVersion(),
-                                                     request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parse(toml).async())
+                                                     request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parseStored(toml).async())
                                                     .flatMap(storedConfig -> executeDiff(stored,
                                                                                          storedConfig,
                                                                                          desired,
@@ -632,11 +652,11 @@ public final class ClusterConfigRoutes implements RouteSource {
     private Result<List<KVCommand.ReadWitness<AetherKey>>> retirementGuards(Option<ClusterConfigValue> before,
                                                                             ClusterConfigValue after) {
         var previous = before.flatMap(ClusterConfigValue::tomlContent)
-                             .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option())
+                             .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
                              .map(ClusterBootstrapConfig::communities)
                              .or(Map.of());
         var next = after.tomlContent()
-                        .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option())
+                        .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
                         .map(ClusterBootstrapConfig::communities)
                         .or(Map.of());
         var guards = new java.util.ArrayList<KVCommand.ReadWitness<AetherKey>>();
@@ -683,7 +703,7 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Result<ClusterBootstrapConfig> parseAndValidateConfig(String tomlContent) {
-        return ClusterBootstrapConfigParser.parse(tomlContent).flatMap(ClusterBootstrapConfigValidator::validate);
+        return ClusterBootstrapConfigParser.parseSubmitted(tomlContent).flatMap(ClusterBootstrapConfigValidator::validate);
     }
 
     private static Promise<Object> checkVersionAsync(long storedVersion, long expectedVersion) {
@@ -769,7 +789,7 @@ public final class ClusterConfigRoutes implements RouteSource {
         var source = nonBlank(request.source());
 
         if (role.equals(org.pragmatica.aether.config.cluster.NodeRole.WORKER.value()) && stored.tomlContent()
-                                                                                               .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option())
+                                                                                               .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
                                                                                                .filter(value -> !value.communities()
                                                                                                                       .isEmpty())
                                                                                                .isPresent()) {
@@ -1183,7 +1203,7 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Result<Option<String>> upgradeToml(String toml, String targetVersion) {
-        return ClusterBootstrapConfigParser.parse(toml)
+        return ClusterBootstrapConfigParser.parseStored(toml)
                                            .flatMap(config -> pinnedRefusal(config, targetVersion))
                                            .flatMap(_ -> ClusterUpgradeToml.withVersion(toml, targetVersion))
                                            .map(Option::some);

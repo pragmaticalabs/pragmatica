@@ -76,21 +76,29 @@ class DepartureProbeLossTest {
     }
 
     /// The key is acked, the probe answered "draining", and any later data page to the same node would be answered "draining" too.
-    /// One loss, and no second data page: the probe's refusal already made the target terminal.
+    /// One loss, and no second data page: the probe's refusal already made the target terminal, and the push goes on to the next
+    /// deliverer.
     @Test
     @Timeout(20)
     void probeThenDataDraining_sameNode_countsOneLoss() {
         var ring = fiveNodeRing();
         var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
-        node.putLocal(soleKey(ring, "pt"), value("payload")).await();
-        var network = ScriptedNetwork.scripted((index, _) -> index == 0
-                                                             ? Reply.ACK
-                                                             : Reply.DRAINING_NACK);
-        network.probesAnswer(_ -> Reply.DRAINING_NACK);
+        var key = soleKey(ring, "pt");
+        node.putLocal(key, value("payload")).await();
+        var target = delivererOf(ring, key, Set.of(LOCAL));
+        var next = delivererOf(ring, key, Set.of(LOCAL, target));
+        var network = ScriptedNetwork.scripted((index, sent) -> index > 0 && sent.target().equals(target)
+                                                                ? Reply.DRAINING_NACK
+                                                                : Reply.ACK);
+        network.probesAnswer(sent -> sent.target().equals(target)
+                                     ? Reply.DRAINING_NACK
+                                     : Reply.ACK);
         var direct = direct(node, network, 1_500, 100, Set::of);
 
         assertThat(direct.run().holderLosses()).as("probe draining then data draining, same node: one loss").isEqualTo(1);
-        assertThat(network.sends()).as("sends to the draining node: the first data page only").hasSize(1);
+        assertThat(network.sends().stream().map(TimedSend::target)).as("one data page to the draining node, then the next deliverer")
+                                                                   .containsExactly(target, next);
+        assertThat(direct.report().owed()).as("the next deliverer holds the key").isZero();
     }
 
     /// As above, the first probe answered by an ack carrying another boot token.

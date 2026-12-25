@@ -18,6 +18,8 @@ import org.pragmatica.aether.config.JwksUrl;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.environment.OperationId;
 import org.pragmatica.config.toml.TomlDocument;
+import org.pragmatica.config.toml.TomlError;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -232,7 +234,6 @@ public final class ClusterBootstrapConfigValidator {
 
         topology.min().onPresent(min -> validateCoreMin(min, derivedCount, errors));
         topology.max().onPresent(max -> validateCoreMax(max, derivedCount, errors));
-        validateMaxUnavailable(topology.maxUnavailable(), derivedCount, errors);
     }
 
     private static void validateCoreMin(int min, int derivedCount, List<String> errors) {
@@ -268,19 +269,6 @@ public final class ClusterBootstrapConfigValidator {
                       + " must be <= " + ConsensusTierBounds.MAXIMUM_CORE_NODES
                       + ". core_topology.max is the ceiling a scale may grow the CONSENSUS tier to;"
                       + " capacity beyond it is added as workers.");
-        }
-    }
-
-    private static void validateMaxUnavailable(int maxUnavailable, int derivedCount, List<String> errors) {
-        if (maxUnavailable < 1) {
-            errors.add("REQ-3.3.7: maxUnavailable " + maxUnavailable + " must be >= 1");
-        }
-
-        var limit = (derivedCount - 1) / 2;
-
-        if (maxUnavailable > limit) {
-            errors.add("REQ-3.3.7: maxUnavailable " + maxUnavailable
-                      + " must be <= (derivedCoreCount - 1) / 2 = " + limit);
         }
     }
 
@@ -625,8 +613,33 @@ public final class ClusterBootstrapConfigValidator {
     }
 
     private static Option<String> nodeLoadFailure(TomlDocument composed) {
-        return ConfigLoader.checkNodeDocument(composed).fold(cause -> Option.some(cause.clientMessage()),
+        return ConfigLoader.checkNodeDocument(composed).fold(cause -> Option.some(nodeLoadProblem(cause)),
                                                              _ -> Option.<String> none());
+    }
+
+    /// The operator needs `section.key` to find a wrong-typed value, so PF-35 keeps the section, never the value. The one
+    /// section whose name is itself a secret, `app-http.api-keys.<key>`, is redacted.
+    private static String nodeLoadProblem(Cause cause) {
+        return cause instanceof TomlError.TypeMismatches refused
+               ? refused.describing(ClusterBootstrapConfigValidator::expectationInSection)
+               : cause.clientMessage();
+    }
+
+    static String expectationInSection(TomlDocument.TypeMismatch mismatch) {
+        var section = withoutApiKey(mismatch.section());
+
+        return section.isEmpty()
+               ? mismatch.describeExpectation()
+               : section + "." + mismatch.describeExpectation();
+    }
+
+    /// The prefix is found anywhere in the name: a source's `node_config` holds the same section below its own.
+    static String withoutApiKey(String section) {
+        var start = section.indexOf(ConfigLoader.API_KEY_SECTION_PREFIX);
+
+        return start < 0
+               ? section
+               : section.substring(0, start) + ConfigLoader.API_KEY_SECTION_PREFIX + "<redacted>";
     }
 
     private static Option<TomlDocument> composedAppHttp(SourceProfile source) {

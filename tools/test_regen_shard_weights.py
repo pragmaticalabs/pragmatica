@@ -66,6 +66,12 @@ class RegenShardWeightsTest(unittest.TestCase):
         text, _ = regen.regenerate("ember", RUN, ["XTest"], measured, {})
         self.assertIn("XTest 28  #", text)
 
+    def test_several_runs_give_each_class_its_median_over_the_runs_that_reported_it(self):
+        per_run = [{"XTest": 10.0, "YTest": 7.0}, {"XTest": 90.0}, {"XTest": 20.0, "YTest": 9.0}]
+        self.assertEqual(regen.median_seconds(per_run), {"XTest": 20.0, "YTest": 8.0})
+        text, _ = regen.regenerate("ember", "1,2,3", ["XTest"], regen.median_seconds(per_run), {})
+        self.assertIn("XTest 20  # median of the header's runs\n", text)
+
     def test_a_grouped_suite_time_is_parsed(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "TEST-org.x.XTest.xml").write_text('<testsuite name="org.x.XTest" time="1,234.5"/>')

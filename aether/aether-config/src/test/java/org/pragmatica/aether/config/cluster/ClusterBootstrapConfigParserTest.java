@@ -852,4 +852,44 @@ class ClusterBootstrapConfigParserTest {
                                                                   .contains(value)));
         }
     }
+
+    /// `[cluster.core] max_unavailable` is refused in a submitted document and tolerated in a stored one.
+    @Nested
+    class RemovedMaxUnavailableKey {
+        private static final String WITH_KEY = """
+            config_version = "1.0.0"
+
+            [cluster]
+            name = "prod"
+            version = "1.0.0"
+
+            [cluster.core]
+            max_unavailable = 1
+
+            [source.forge]
+            type = "forge"
+
+            [source.forge.core]
+            count = 3
+            """;
+
+        @Test
+        void parseSubmitted_withTheKey_refusesNamingTheLine() {
+            ClusterBootstrapConfigParser.parseSubmitted(WITH_KEY)
+                                        .onSuccess(_ -> Assertions.fail("Expected refusal"))
+                                        .onFailure(cause -> assertThat(cause.message()).contains("PF-26",
+                                                                                                 "[cluster.core] max_unavailable",
+                                                                                                 "Delete the max_unavailable line"));
+        }
+
+        @Test
+        void parse_storedDocumentWithTheKey_succeeds() {
+            ClusterBootstrapConfigParser.parse(WITH_KEY).onFailure(cause -> Assertions.fail(cause.message()));
+        }
+
+        @Test
+        void parseSubmitted_withoutTheKey_succeeds() {
+            ClusterBootstrapConfigParser.parseSubmitted(WITH_KEY.replace("max_unavailable = 1\n", "")).onFailure(cause -> Assertions.fail(cause.message()));
+        }
+    }
 }

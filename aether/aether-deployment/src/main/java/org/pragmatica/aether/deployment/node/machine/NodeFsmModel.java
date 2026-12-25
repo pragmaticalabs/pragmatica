@@ -93,12 +93,17 @@ public record NodeFsmModel(boolean active,
         return new NodeFsmModel(active, incarnation, nextToken, instances, copy, targets, routings, loaded);
     }
 
+    /// Drops the row of `node`; an artifact with no row left is dropped too (#4049).
     public NodeFsmModel withoutReplica(Artifact artifact, NodeId node) {
         var copy = new HashMap<>(replicas);
         var peers = new HashMap<>(copy.getOrDefault(artifact, Map.of()));
 
         peers.remove(node);
-        copy.put(artifact, peers);
+        if (peers.isEmpty()) {
+            copy.remove(artifact);
+        } else {
+            copy.put(artifact, peers);
+        }
 
         return new NodeFsmModel(active, incarnation, nextToken, instances, copy, targets, routings, loaded);
     }

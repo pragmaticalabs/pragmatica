@@ -122,7 +122,11 @@ class CoverageLinesTest {
 
         assertEquals(List.of("JBCT-TREE-01: judged 2 of 2 file(s)",
                              "JBCT-TREE-02: judged 2 of 2 file(s)",
-                             "JBCT-ANC-05: judged 2 of 2 file(s)"),
+                             "JBCT-ANC-05: judged 2 of 2 file(s)",
+                             "JBCT-IO-01: judged 2 of 2 file(s)",
+                             "JBCT-IO-02: judged 2 of 2 file(s)",
+                             "JBCT-IO-03: judged 2 of 2 file(s)",
+                             "JBCT-IO-04: judged 2 of 2 file(s)"),
                      coverage(result));
     }
 
@@ -134,7 +138,11 @@ class CoverageLinesTest {
         source(module, "main", "com.example.checkout", "Checkout.java", CHECKOUT);
         assertEquals(List.of("JBCT-TREE-01: judged 2 of 2 file(s)",
                              "JBCT-TREE-02: judged 2 of 2 file(s)",
-                             "JBCT-ANC-05: judged 0 of 2 file(s)"),
+                             "JBCT-ANC-05: judged 0 of 2 file(s)",
+                             "JBCT-IO-01: judged 2 of 2 file(s)",
+                             "JBCT-IO-02: judged 2 of 2 file(s)",
+                             "JBCT-IO-03: judged 2 of 2 file(s)",
+                             "JBCT-IO-04: judged 2 of 2 file(s)"),
                      coverage(linted(plan(module))));
     }
 
@@ -145,7 +153,11 @@ class CoverageLinesTest {
         source(module, "test", "com.example.register", "RegisterTest.java", CHECKOUT);
         assertEquals(List.of("JBCT-TREE-01: judged 0 of 1 file(s)",
                              "JBCT-TREE-02: judged 0 of 1 file(s)",
-                             "JBCT-ANC-05: judged 0 of 1 file(s)"),
+                             "JBCT-ANC-05: judged 0 of 1 file(s)",
+                             "JBCT-IO-01: judged 0 of 1 file(s)",
+                             "JBCT-IO-02: judged 0 of 1 file(s)",
+                             "JBCT-IO-03: judged 0 of 1 file(s)",
+                             "JBCT-IO-04: judged 0 of 1 file(s)"),
                      coverage(linted(plan(module.resolve("src/test/java")))));
     }
 

@@ -12,10 +12,12 @@ import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.ULID;
 
 
 /// The replica side of the feed (I-W4): applies the entries of ONE subscription to the local store and tracks the [ReplicaPosition].
@@ -62,6 +64,7 @@ public final class ReplicaApplier<K extends StructuredKey, V> {
 
     private final KVStore<K, V> store;
     private final long bufferLimitBytes;
+    private final SubmissionIds submissionIds;
     private final List<ReplicaEntries> buffer = new ArrayList<>();
     private volatile ReplicaPosition position = ReplicaPosition.none();
     private IncarnationTag followed = IncarnationTag.NONE;
@@ -69,14 +72,17 @@ public final class ReplicaApplier<K extends StructuredKey, V> {
     private long lastSubSeq;
     private long bufferedBytes;
 
-    private ReplicaApplier(KVStore<K, V> store, long bufferLimitBytes) {
+    private ReplicaApplier(KVStore<K, V> store, long bufferLimitBytes, SubmissionIds submissionIds) {
         this.store = store;
         this.bufferLimitBytes = bufferLimitBytes;
+        this.submissionIds = submissionIds;
     }
 
+    /// `submissionIds` is the source the node of this replica mints from: it is raised above every stamp the feed brings (#4334).
     public static <K extends StructuredKey, V> ReplicaApplier<K, V> replicaApplier(KVStore<K, V> store,
-                                                                                   long bufferLimitBytes) {
-        return new ReplicaApplier<>(store, bufferLimitBytes);
+                                                                                   long bufferLimitBytes,
+                                                                                   SubmissionIds submissionIds) {
+        return new ReplicaApplier<>(store, bufferLimitBytes, submissionIds);
     }
 
     public ReplicaPosition position() {
@@ -132,8 +138,11 @@ public final class ReplicaApplier<K extends StructuredKey, V> {
     }
 
     /// One `ReplicaEntries` message. Catch-up messages (`subSeq == 0`) apply at once; live messages are sequence-checked, then applied or, while
-    /// a snapshot is pending, buffered.
+    /// a snapshot is pending, buffered. The mint floor is raised first (#4334), whatever becomes of the message: a handler told of a value
+    /// already mints above its stamp.
     public Step accept(ReplicaEntries message) {
+        message.entries().forEach(entry -> entry.stamp()
+                                                .onPresent(submissionIds::raiseTo));
         var sequenced = sequence(message.subSeq());
 
         if (sequenced != Step.APPLIED) {
@@ -214,9 +223,16 @@ public final class ReplicaApplier<K extends StructuredKey, V> {
     /// dispatcher design §3.3: the replica path sequences on `awaitDelivered` as the engine's apply path does), so whatever the client does
     /// next (readiness, going live) follows the handlers' view of the install. A failed install changes nothing about the position; a store
     /// closed during the wait fails the install with the store's outcome-unknown cause. Whether a snapshot may install at all is [#admits],
-    /// which the client asks on the snapshot's first chunk; this method does not ask again.
-    public Result<Step> install(byte[] bytes, IncarnationTag tag, long revision, List<AnchorPair> anchor) {
-        return store.restoreCommittedSnapshot(bytes, revision)
+    /// which the client asks on the snapshot's first chunk; this method does not ask again. The mint floor is raised to `highestStamp` first, as
+    /// in [#accept].
+    public Result<Step> install(byte[] bytes,
+                                IncarnationTag tag,
+                                long revision,
+                                List<AnchorPair> anchor,
+                                ULID highestStamp) {
+        submissionIds.raiseTo(highestStamp);
+
+        return store.restoreReplicaSnapshot(bytes, revision, highestStamp)
                     .map(_ -> adopt(tag, revision, anchor))
                     .map(_ -> drainBuffer())
                     .flatMap(this::afterDelivery);

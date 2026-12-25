@@ -33,6 +33,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -45,6 +46,9 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// `(revision, replay)` and deliver it to the interpreter, own-node filter included.
 final class NodeRig implements AutoCloseable {
     final ManualTimerService clock = new ManualTimerService();
+    /// The node's only source of submission ids. A test that needs a stamp above the node's last id takes it here: ids of two sources minted
+    /// in one millisecond have no order.
+    final SubmissionIds submissionIds = SubmissionIds.submissionIds();
     final MessageRouter.MutableRouter router = MessageRouter.mutable();
     final KVStore<AetherKey, AetherValue> store = WiringFixtures.store(router);
     final Applier applier = new Applier(store);
@@ -97,7 +101,7 @@ final class NodeRig implements AutoCloseable {
     private NodeRig(NodeFsmTimings timings, boolean started, LocalOps ops, ReplayRule replayRule) {
         this.timings = timings;
         var config = NodeFsmConfig.nodeFsmConfig(SELF, PROCESS).withTimings(timings);
-        var fsm = NodeFsm.nodeFsm(config, () -> wall);
+        var fsm = NodeFsm.nodeFsm(config, () -> wall, submissionIds::next);
         var submitter = Submitter.submitter(() -> cluster, Submitter.CommittedReader.committedReader(store));
 
         interpreter = NodeFsmInterpreter.nodeFsmInterpreter(new NodeFsmInterpreter.Parts(fsm,

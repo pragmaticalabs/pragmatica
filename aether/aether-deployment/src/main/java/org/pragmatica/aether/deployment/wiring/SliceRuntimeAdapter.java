@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -34,6 +35,7 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -120,6 +122,8 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     /// The removals whose bound expiry has been reported and that have not settled yet, so the expiry is raised once per removal.
     private final Set<Promise<Unit>> warned = ConcurrentHashMap.newKeySet();
     private final TimeSpan unpublishAwaitBound;
+    /// Whether the node's interpreter was asked to close; bound once at assembly, before the first op, and read on the op threads.
+    private volatile BooleanSupplier closeRequested = () -> false;
 
     private SliceRuntimeAdapter(Collaborators collaborators, TimeSpan unpublishAwaitBound) {
         this.c = collaborators;
@@ -144,6 +148,13 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     /// A shorter bound, so a test can reach the expiry without waiting 100 s. Production code uses [#UNPUBLISH_AWAIT_BOUND] only.
     static SliceRuntimeAdapter sliceRuntimeAdapter(Collaborators collaborators, TimeSpan unpublishAwaitBound) {
         return new SliceRuntimeAdapter(collaborators, unpublishAwaitBound);
+    }
+
+    /// The interpreter exists after the adapter it drives; this binds its close request, after which a forced cleanup submits no release.
+    public Unit bindCloseRequested(BooleanSupplier requested) {
+        closeRequested = requested;
+
+        return Unit.unit();
     }
 
     @Override
@@ -334,7 +345,19 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     }
 
     private Promise<LocalOutcome> unloadAfter(Artifact artifact, LocalOutcome deactivated) {
-        return unload(artifact).map(unloaded -> firstFailure(deactivated, unloaded));
+        return unload(artifact).map(unloaded -> firstFailure(deactivated, unloaded))
+                     .onSuccess(outcome -> warnOfFailure(artifact, outcome));
+    }
+
+    /// The FSM has already recorded the slice as not loaded and does not retry a forced cleanup, so this line is what tells the operator.
+    @Contract
+    private void warnOfFailure(Artifact artifact, LocalOutcome outcome) {
+        if (outcome instanceof LocalOutcome.Failed failed) {
+            log.warn("Forced cleanup of {} on {} failed: {}",
+                     artifact,
+                     c.self().id(),
+                     failed.cause().message());
+        }
     }
 
     private static LocalOutcome firstFailure(LocalOutcome first, LocalOutcome second) {
@@ -346,12 +369,13 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     /// FER (degrade forward): a release the cluster refuses is logged and the cleanup goes on, because the slice has to leave either way. The
     /// guarantee earned is that the slice is gone; the cost is a topic-subscription row or this node's stream reference holder key left behind until
     /// the next goal for the pair or the departure sweep of the node. The mechanism is a single attempt, with no retry (legacy retried three times).
+    /// Once the node was asked to close, no release is submitted at all and the cleanup goes on: the departure sweep clears the rows.
     private Promise<Unit> releaseLegs(Artifact artifact) {
         var commands = loaded(artifact).map(slice -> nodeScoped(builders.teardown(artifact,
                                                                                   slice.slice())))
                              .or(List.of());
 
-        return commands.isEmpty()
+        return commands.isEmpty() || closeRequested.getAsBoolean()
                ? Promise.unitPromise()
                : submitReleases(artifact, commands);
     }
@@ -360,8 +384,9 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
         var cluster = c.cluster().get();
         // FER: a refused release is logged and the cleanup goes on; see releaseLegs.
         return cluster.<Object> apply(commands)
-                      .onFailure(cause -> log.warn("Could not release the legs of {} on forced cleanup: {}",
+                      .onFailure(cause -> log.warn("Could not release the legs of {} on forced cleanup, keys {}: {}",
                                                    artifact,
+                                                   commands.stream().map(KVCommand::key).toList(),
                                                    cause.message()))
                       .mapToUnit()
                       .recover(_ -> Unit.unit());

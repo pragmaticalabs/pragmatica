@@ -31,6 +31,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.cluster.replica.ClientFixtures.CLIENT;
@@ -53,12 +54,12 @@ class ReplicaApplierTest {
         FeedFixtures.commit(source, 0, ClientFixtures.incarnation(1, "A"));
         FeedFixtures.commit(source, 1, FeedFixtures.put("a", "1"));
         store = ClientFixtures.store();
-        applier = ReplicaApplier.replicaApplier(store, 1 << 20);
+        applier = ReplicaApplier.replicaApplier(store, 1 << 20, SubmissionIds.submissionIds());
 
         var snapshot = source.captureReplicaSnapshot(ReplicaKeyFilter.includeAll()).unwrap();
 
         applier.beginBuffering();
-        applier.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        applier.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
         applier.beginLive();
     }
 
@@ -163,7 +164,7 @@ class ReplicaApplierTest {
     @Test
     void whileBuffering_liveEntriesWait_andDrainAfterTheInstall() {
         var fresh = ClientFixtures.store();
-        var buffered = ReplicaApplier.replicaApplier(fresh, 1 << 20);
+        var buffered = ReplicaApplier.replicaApplier(fresh, 1 << 20, SubmissionIds.submissionIds());
         var source = ClientFixtures.store();
 
         FeedFixtures.commit(source, 0, ClientFixtures.incarnation(1, "A"));
@@ -176,7 +177,7 @@ class ReplicaApplierTest {
         assertThat(buffered.accept(live(1, entry(TAG, 2, 2, "b", "2")))).isEqualTo(Step.BUFFERED);
         assertThat(fresh.get(new Key("b")).isPresent()).isFalse();
 
-        var drained = buffered.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        var drained = buffered.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
 
         assertThat(drained).isEqualTo(Step.APPLIED);
         assertThat(fresh.get(new Key("b")).map(String::valueOf).or("<absent>")).isEqualTo("2");
@@ -186,7 +187,7 @@ class ReplicaApplierTest {
     /// Mutation: drop the byte bound in `hold`.
     @Test
     void whileBuffering_pastTheByteBound_isAnOverflow() {
-        var small = ReplicaApplier.replicaApplier(ClientFixtures.store(), 100);
+        var small = ReplicaApplier.replicaApplier(ClientFixtures.store(), 100, SubmissionIds.submissionIds());
 
         small.beginBuffering();
 
@@ -206,11 +207,11 @@ class ReplicaApplierTest {
 
         var snapshot = source.captureReplicaSnapshot(ReplicaKeyFilter.includeAll()).unwrap();
         var replicaStore = ClientFixtures.store();
-        var replica = ReplicaApplier.replicaApplier(replicaStore, 1 << 20);
+        var replica = ReplicaApplier.replicaApplier(replicaStore, 1 << 20, SubmissionIds.submissionIds());
         var subscription = CommitRing.subscription(1 << 20, _ -> {});
 
         replica.beginBuffering();
-        replica.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        replica.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
         replica.beginLive();
         source.replicaRing().subscribeLive(snapshot.tag(), subscription);
         FeedFixtures.commit(source, 2, FeedFixtures.put("b", "2"));
@@ -258,11 +259,11 @@ class ReplicaApplierTest {
         router.addRoute(org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut.class,
                         (java.util.function.Consumer<org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut<?, ?>>) put -> seen.add(put.cause().key()));
 
-        var listened = ReplicaApplier.replicaApplier(ClientFixtures.store(router), 1 << 20);
+        var listened = ReplicaApplier.replicaApplier(ClientFixtures.store(router), 1 << 20, SubmissionIds.submissionIds());
         var snapshot = source.captureReplicaSnapshot(ReplicaKeyFilter.includeAll()).unwrap();
 
         listened.beginBuffering();
-        listened.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        listened.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
 
         assertThat(seen).contains(new Key("a"));
     }
@@ -294,7 +295,7 @@ class ReplicaApplierTest {
         FeedFixtures.commit(source, 1, FeedFixtures.put("a", "1"));
 
         var snapshot = source.captureReplicaSnapshot(ReplicaKeyFilter.includeAll()).unwrap();
-        var replica = ReplicaApplier.replicaApplier(dispatched, 1 << 20);
+        var replica = ReplicaApplier.replicaApplier(dispatched, 1 << 20, SubmissionIds.submissionIds());
 
         replica.beginBuffering();
         assertThat(replica.accept(live(1, entry(TAG, 2, 2, "b", "2")))).isEqualTo(Step.BUFFERED);
@@ -335,7 +336,7 @@ class ReplicaApplierTest {
                                          AtomicReference<Result<Step>> outcome,
                                          AtomicReference<List<Object>> deliveredAtReturn,
                                          CountDownLatch returned) {
-        outcome.set(replica.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()));
+        outcome.set(replica.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()));
         deliveredAtReturn.set(List.copyOf(delivered));
         returned.countDown();
     }
@@ -398,7 +399,7 @@ class ReplicaApplierTest {
     /// equivalent mutant while NONE's lineage is empty (no lineage of a real tag equals it); the guard states the rule, this test pins it.
     @Test
     void admits_anySnapshot_whileNothingIsFollowed() {
-        var replica = ReplicaApplier.replicaApplier(laggingSource(4), 1 << 20);
+        var replica = ReplicaApplier.replicaApplier(laggingSource(4), 1 << 20, SubmissionIds.submissionIds());
 
         assertThat(verdict(replica.admits(TAG, 1))).isEqualTo(ADMITTED);
         assertThat(verdict(replica.admits(tag(0, "", ""), 0))).isEqualTo(ADMITTED);
@@ -415,10 +416,10 @@ class ReplicaApplierTest {
     }
 
     private static ReplicaApplier<StructuredKey, Object> following(ReplicaSnapshot snapshot) {
-        var replica = ReplicaApplier.replicaApplier(ClientFixtures.store(), 1 << 20);
+        var replica = ReplicaApplier.replicaApplier(ClientFixtures.store(), 1 << 20, SubmissionIds.submissionIds());
 
         replica.beginBuffering();
-        replica.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        replica.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
 
         return replica;
     }

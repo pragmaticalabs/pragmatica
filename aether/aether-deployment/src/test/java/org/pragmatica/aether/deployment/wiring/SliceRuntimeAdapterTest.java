@@ -509,6 +509,20 @@ class SliceRuntimeAdapterTest {
         assertThat(cluster.applied).as("an empty batch would be refused by the engine").isEmpty();
     }
 
+    /// After the node was asked to close nothing is submitted: the slice still leaves the store, its node-scoped rows stay for the departure sweep.
+    @Test
+    void forcedCleanup_submitsNoRelease_onceCloseWasRequested_andStillTakesTheSliceDown() {
+        store.withLoaded(ORDERS, new RuntimeFixtures.MixedSlice());
+        var cluster = new StubCluster();
+        var adapter = adapterOver(cluster);
+
+        adapter.bindCloseRequested(() -> true);
+
+        assertThat(adapter.run(new NodeFsmEffect.LocalOp(1, 0, Option.some(ORDERS), LocalStep.FORCED_CLEANUP, 0, Option.none())).await().unwrap()).isInstanceOf(LocalOutcome.Done.class);
+        assertThat(cluster.applied).as("no release after the close was requested").isEmpty();
+        assertThat(store.calls).containsExactly("deactivate " + ORDERS, "unload " + ORDERS);
+    }
+
     /// FER: a release the cluster refuses is logged; the slice is still taken down. The step is Done.
     @Test
     void forcedCleanup_stillTakesTheSliceDown_whenTheReleaseIsRefused() {
@@ -522,6 +536,8 @@ class SliceRuntimeAdapterTest {
             assertThat(store.calls).containsExactly("deactivate " + ORDERS, "unload " + ORDERS);
             assertThat(logs.entries()).as("the refusal is logged, not swallowed silently")
                                     .anySatisfy(line -> assertThat(line.message()).contains("Could not release the legs of " + ORDERS).contains("quorum paused"));
+            assertThat(logs.messages(Level.WARN)).as("#4334: the warning names the key left behind")
+                                               .anySatisfy(line -> assertThat(line).contains(cluster.applied.getFirst().getFirst().key().toString()));
         }
     }
 
@@ -536,6 +552,21 @@ class SliceRuntimeAdapterTest {
 
         assertThat(run(LocalStep.FORCED_CLEANUP)).isEqualTo(LocalOutcome.failed(deactivation));
         assertThat(store.calls).containsExactly("deactivate " + ORDERS, "unload " + ORDERS);
+    }
+
+    /// The FSM has already recorded the slice as not loaded, so a failed forced cleanup is visible to the operator only through this line.
+    @Test
+    void forcedCleanup_thatFails_isWarnedAbout_withTheArtifactTheNodeAndTheCause() {
+        store.unloadFailure = Causes.cause("class loader would not close");
+        store.withLoaded(ORDERS, new RuntimeFixtures.BareSlice());
+
+        try (var logs = LogCapture.capture(SliceRuntimeAdapter.class, Level.ALL, false)) {
+            assertThat(run(LocalStep.FORCED_CLEANUP)).isInstanceOf(LocalOutcome.Failed.class);
+            assertThat(logs.entries()).anySatisfy(line -> {
+                assertThat(line.level()).isEqualTo(Level.WARN);
+                assertThat(line.message()).contains("Forced cleanup of " + ORDERS).contains(SELF.id()).contains("class loader would not close");
+            });
+        }
     }
 
     /// Which legs a forced cleanup may remove: the node-scoped ones (this node's topic subscription row, its stream reference counts), and none of

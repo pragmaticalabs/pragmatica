@@ -28,6 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -78,7 +79,8 @@ class DeploymentManagerImplStatusTest {
 
             blip();
 
-            assertThat(manager.status(DEPLOYMENT_ID).isPresent()).as("a rolled-back deployment must stay addressable after activate()").isTrue();
+            assertThat(manager.status(DEPLOYMENT_ID).isSuccess()).as("a rolled-back deployment must stay addressable after activate()")
+                      .isTrue();
             assertThat(manager.status(DEPLOYMENT_ID).unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
         }
 
@@ -88,7 +90,8 @@ class DeploymentManagerImplStatusTest {
 
             blip();
 
-            assertThat(manager.status(DEPLOYMENT_ID).isPresent()).as("a completed deployment must stay addressable after activate()").isTrue();
+            assertThat(manager.status(DEPLOYMENT_ID).isSuccess()).as("a completed deployment must stay addressable after activate()")
+                      .isTrue();
             assertThat(manager.status(DEPLOYMENT_ID).unwrap().state()).isEqualTo(DeploymentState.COMPLETED);
         }
 
@@ -117,21 +120,25 @@ class DeploymentManagerImplStatusTest {
         void status_isAbsent_forAnIdNeverCommitted() {
             blip();
 
-            assertThat(manager.status("no-such-deployment").isEmpty()).as("the fallback must not fabricate a deployment").isTrue();
+            manager.status("no-such-deployment")
+                   .onSuccess(deployment -> Assertions.fail("fabricated " + deployment))
+                   .onFailure(cause -> assertThat(cause).isEqualTo(DeploymentError.DeploymentNotFound.deploymentNotFound("no-such-deployment")));
         }
 
-        /// A corrupt committed enum name must read as absent (404 at the route), never throw out of
+        /// A corrupt committed enum name must be reported as an unreadable record, never throw out of
         /// `status`, and must not abort `activate()` for the records around it.
         @Test
-        void status_isAbsentAndDoesNotThrow_forACorruptStoredState() {
+        void status_reportsTheRecordUnreadableAndDoesNotThrow_forACorruptStoredState() {
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
             commit(kvStore, List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey("corrupt-1"),
                                                                               corruptDeploymentValue())));
 
             blip();
 
-            assertThat(manager.status("corrupt-1").isEmpty()).as("a corrupt record is absent, not an exception").isTrue();
-            assertThat(manager.status(DEPLOYMENT_ID).isPresent()).as("its neighbour survives the restore").isTrue();
+            manager.status("corrupt-1")
+                   .onSuccess(deployment -> Assertions.fail("read as " + deployment))
+                   .onFailure(cause -> assertThat(cause).isInstanceOf(DeploymentError.DeploymentUnreadable.class));
+            assertThat(manager.status(DEPLOYMENT_ID).isSuccess()).as("its neighbour survives the restore").isTrue();
         }
 
         @Test
@@ -164,7 +171,7 @@ class DeploymentManagerImplStatusTest {
 
             commit(store,
                    List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                     AppBlueprintValue.appBlueprintValue(blueprint)),
+                                                                     AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                            new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(QUALIFIED_SLICE.base()),
                                                                      SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3))));
             SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
@@ -221,8 +228,9 @@ class DeploymentManagerImplStatusTest {
                                                DeploymentStrategy.BLUE_GREEN.name(),
                                                DeploymentState.DEPLOYED.name(),
                                                VersionRouting.ALL_OLD.toString(),
-                                               "",
-                                               "",
+                                               List.of(),
+                                               List.of(),
+                                               "0.01:500:false",
                                                CleanupPolicy.GRACE_PERIOD.name(),
                                                BASE.asString(),
                                                3,
@@ -240,8 +248,9 @@ class DeploymentManagerImplStatusTest {
                                                DeploymentStrategy.BLUE_GREEN.name(),
                                                "NO_SUCH_STATE",
                                                VersionRouting.ALL_OLD.toString(),
-                                               "",
-                                               "",
+                                               List.of(),
+                                               List.of(),
+                                               "0.01:500:false",
                                                CleanupPolicy.GRACE_PERIOD.name(),
                                                BASE.asString(),
                                                3,
@@ -253,20 +262,28 @@ class DeploymentManagerImplStatusTest {
         kvStore.process(kvStore.createBatch(commands));
     }
 
-    /// Only `apply` is reached by the manager; it commits into the shared store and acknowledges.
-    @SuppressWarnings("unchecked")
     static RabiaNode<KVCommand<AetherKey>> committingNode(KVStore<AetherKey, AetherValue> kvStore) {
+        return committingNode(kvStore, SliceTargetOverridePreservationTest.SELF);
+    }
+
+    /// Only `self` and `apply` are reached by the manager; `apply` commits into the shared store and acknowledges.
+    @SuppressWarnings("unchecked")
+    static RabiaNode<KVCommand<AetherKey>> committingNode(KVStore<AetherKey, AetherValue> kvStore, NodeId self) {
         return (RabiaNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(RabiaNode.class.getClassLoader(),
                                                                          new Class[]{RabiaNode.class},
                                                                          (_, method, args) -> applyCommitting(kvStore,
+                                                                                                              self,
                                                                                                               method.getName(),
                                                                                                               args));
     }
 
     @SuppressWarnings("unchecked")
-    private static Object applyCommitting(KVStore<AetherKey, AetherValue> kvStore, String methodName, Object[] args) {
+    private static Object applyCommitting(KVStore<AetherKey, AetherValue> kvStore,
+                                          NodeId self,
+                                          String methodName,
+                                          Object[] args) {
         if ("self".equals(methodName)) {
-            return SliceTargetOverridePreservationTest.SELF;
+            return self;
         }
 
         if (!"apply".equals(methodName)) {

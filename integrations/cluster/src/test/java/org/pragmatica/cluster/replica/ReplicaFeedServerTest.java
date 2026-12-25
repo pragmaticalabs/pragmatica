@@ -833,7 +833,7 @@ class ReplicaFeedServerTest {
         }
 
         private static SnapshotCache.Cached cached(long revision, long storedAt) {
-            return new SnapshotCache.Cached(new org.pragmatica.cluster.state.kvstore.ReplicaSnapshot(new byte[0], TAG, revision, List.of()), "h", storedAt);
+            return new SnapshotCache.Cached(new org.pragmatica.cluster.state.kvstore.ReplicaSnapshot(new byte[0], TAG, revision, List.of(), org.pragmatica.utility.ULID.NIL), "h", storedAt);
         }
     }
 }

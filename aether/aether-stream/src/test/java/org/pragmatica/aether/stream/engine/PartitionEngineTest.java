@@ -119,7 +119,7 @@ class PartitionEngineTest {
     }
 
     private static PartitionEvent synced(long offset) {
-        return localSyncDone(offset, NOW);
+        return localSyncDone(EPOCH, offset, NOW);
     }
 
     private static PartitionEvent acked(StorageId from, long offset) {
@@ -295,10 +295,20 @@ class PartitionEngineTest {
             assertThat(ownerIn(run(tooHigh.state(), synced(-1))).durableOffset()).isZero();
         }
 
+        /// A sync of the last epoch that ends late names records the log held then. The same offsets may hold other records now, not durable yet.
+        @Test
+        void step_countsNoSyncOfAnotherEpoch() {
+            var parked = run(owner(meta(1, SELF)), append(1)).state();
+
+            assertThat(run(parked, localSyncDone(epoch(2), 0, NOW))).isEqualTo(StepResult.stepResult(parked, List.of()));
+            assertThat(run(parked, localSyncDone(epoch(4), 0, NOW))).isEqualTo(StepResult.stepResult(parked, List.of()));
+            assertThat(run(parked, synced(0)).effects()).containsExactly(completed(published(0)));
+        }
+
         @Test
         void step_staysParked_whenTheLeaseLapsedBetweenTheLastAckAndTheSync() {
             var acked = run(owner(meta(2, SELF, B)), append(1), acked(B, 0)).state();
-            var lapsed = run(acked, localSyncDone(0, LAPSED));
+            var lapsed = run(acked, localSyncDone(EPOCH, 0, LAPSED));
 
             assertParked(lapsed, 0);
             assertThat(ownerIn(lapsed).highWatermark()).isEqualTo(-1);
@@ -574,7 +584,7 @@ class PartitionEngineTest {
             var raised = run(removed.state(),
                              metaCommitted(meta(SELF, EPOCH, REVISION + 2, 2, SELF, B), LAGGED),
                              appendRequested(REQUEST, raw(1), LATE, LAGGED),
-                             localSyncDone(1, LAGGED));
+                             localSyncDone(EPOCH, 1, LAGGED));
 
             assertParked(raised, 1);
             assertThat(ownerIn(raised).followers().get(B).durableOffset()).isGreaterThanOrEqualTo(ownerIn(raised).highWatermark());
@@ -816,9 +826,9 @@ class PartitionEngineTest {
     }
 
     @Test
-    void step_changesNothing_forAStateOtherThanOwner() {
-        var closed = closed(UID, PARTITION);
+    void step_changesNothing_whileUnproven() {
+        var unproven = unproven(UID, PARTITION, some(meta(1, SELF)));
 
-        assertThat(run(closed, append(1))).isEqualTo(StepResult.stepResult(closed, List.of()));
+        assertThat(run(unproven, append(1))).isEqualTo(StepResult.stepResult(unproven, List.of()));
     }
 }

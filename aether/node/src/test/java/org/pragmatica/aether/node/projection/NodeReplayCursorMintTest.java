@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.projection;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointVal
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -78,7 +78,7 @@ class NodeReplayCursorMintTest {
                                     () -> Result.success("group"),
                                     () -> Option.some(1),
                                     mock(PartitionBounds.class),
-                                    _ -> Promise.success(Unit.unit()),
+                                    _ -> Promise.success(List.of()),
                                     _ -> Promise.success(Option.<StreamCursorCheckpointValue>none()),
                                     mock(CommittedAssignments.class),
                                     incarnation::get,

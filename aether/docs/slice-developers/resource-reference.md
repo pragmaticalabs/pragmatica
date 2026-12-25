@@ -479,7 +479,7 @@ column. That owner also determines whose slices wait: while a datasource's migra
 
 #### Migration Script Types
 
-Migration scripts use Flyway-style naming: versioned (`V`), repeatable (`R`), undo (`U`), and baseline (`B`). They are applied automatically when a blueprint is deployed. Schema history is tracked per datasource in the `aether_schema_history` table.
+Migration scripts use Flyway-style naming: versioned (`V`), repeatable (`R`), undo (`U`), and baseline (`B`). They are applied automatically when a blueprint is deployed. Schema history is tracked per datasource in the `aether_schema_history` table. A migration refused while it runs adds, changes or removes no migration entry, but the layout of an old history table may already have been changed.
 
 #### Database Fence (PostgreSQL, MySQL/MariaDB)
 
@@ -972,7 +972,7 @@ Custom vendors can be added via `VendorMapping` SPI (ServiceLoader in `integrati
 |-------|------|---------|-------------|
 | `cache_name` | `String` | `"default"` | Logical cache name (shared name = shared cache instance). Sections sharing a name must agree on `mode`, `ttl_seconds` and `max_entries` (`strategy` itself may differ); a section that disagrees with an earlier one is refused at provisioning, naming the setting and both values. The key and cached value types are compared only between sections whose slice factory supplied type tokens (`[key, response]`), and the value type only between sections whose strategy stores the result (not `WRITE_AROUND`); the type each name is held to is the first such typed section's, whatever was provisioned before it. A section without type tokens (for example a single-`@Key`-parameter method such as the banking `getBalance`) is not checked on type (#697) |
 | `strategy` | `CacheStrategy` | `CACHE_ASIDE` | Caching strategy (see table below) |
-| `ttl_seconds` | `int` | `300` | Time-to-live for cached entries — honoured by the local store (`LOCAL`, and the L1 of `TIERED`) only. The DHT has no expiry primitive, so `DISTRIBUTED` entries (and `TIERED`'s L2) do not expire; tracked in #279 |
+| `ttl_seconds` | `int` | `300` | Time-to-live for cached entries, in the local store and in the DHT. A `DISTRIBUTED` entry (and `TIERED`'s L2) carries the writing node's wall-clock expiry and a read past it is a miss, so clock skew between nodes moves the expiry by that much |
 | `max_entries` | `int` | `10000` | Maximum number of entries in the local store — a hard cap with least-recently-used eviction (#279); `DISTRIBUTED` storage is bounded by the DHT, not by this field |
 | `mode` | `CacheMode` | `LOCAL` | Cache storage mode |
 | `backend` | `String` | follows `mode` | The store behind the mode: `memory` or `dht` (see Cache Backends). Absent, `LOCAL` uses `memory` and `DISTRIBUTED`/`TIERED` use `dht`, so a section without the key behaves as before. `[guess: key name and values, #3658]` |
@@ -994,6 +994,30 @@ Custom vendors can be added via `VendorMapping` SPI (ServiceLoader in `integrati
 | `LOCAL` | In-memory on local node | Fastest, no network overhead |
 | `DISTRIBUTED` | DHT across the cluster | Shared cache, survives node loss. A backend failure reads as a miss and the method runs — the cache is fail-open, so a DHT outage slows the slice rather than failing it (#279) |
 | `TIERED` | Local L1 + distributed L2 | Best of both: fast local reads, falls back to the distributed L2 on a local miss [gap: no cross-node invalidation yet, so a write on one node can leave a stale L1 entry on another — tracked in #279; don't rely on cross-node consistency] |
+
+### A backend that does not answer
+
+A cache call waits at most 5 seconds for each backend call. An unanswered `get` reads as a miss and the method runs; an
+unanswered `put` or `remove` is given up and the method's result is returned. The limit is fixed (there is no setting).
+It applies per backend call, so with a backend that answers nothing `CACHE_ASIDE` and `READ_THROUGH` can add up to
+15 seconds (`get`, `put`, then the `remove` that follows a failed put), `WRITE_THROUGH` up to 10, `WRITE_AROUND` up to 5,
+and `WRITE_BACK`, which does not wait, adds none. Each cache interceptor logs a `WARN` naming the cache and the
+operation at most once per 30 seconds; every case is logged at `DEBUG`.
+
+Giving up does not cancel the backend's work. A write that was given up can still be applied later, after a newer
+invalidation, and bring back a stale value. For a `put` the interceptor removes the key again once the backend reports
+that write finished. Stale reads remain possible between the late write and that removal; until the entry expires, if
+the backend never reports or reports before the write is applied; and in `TIERED` mode, where a late answer to a
+given-up `get` still copies the shared value into the local tier. Operator action: none clears a single key; wait out
+`ttl_seconds`.
+
+A given-up `remove` succeeds, and the old value stays served until the backend applies it, or until expiry if it never
+does. This covers a `WRITE_AROUND` invalidation and the `remove` after a failed or given-up `put`. In `TIERED` mode the
+local tier is cleared and the shared one is not: a read before the shared `remove` applies copies the old value back, and
+that copy is served until it expires (`ttl_seconds` from the copy), even after the shared entry is gone. The removal
+after a late `put` is one attempt: if it fails or is not answered, the stale value stays until expiry.
+
+These limits cover the cache interceptor only. The idempotency interceptor waits for its store as long as the store takes.
 
 ### Cache Backends
 
@@ -1487,10 +1511,9 @@ Exactly one of `interval` or `cron` must be specified; the other key can be left
 omitted key failed the section's bind, and the slice reached ACTIVE with no task published. A section
 with neither key fails the slice's activation (the slice reports FAILED) instead of activating without
 a task. `execution_mode` replaces the earlier `leaderOnly: boolean` design — see #272/#273
-[verified: `aether/resource/api/.../ScheduleConfig.java`, `ExecutionMode.java`; the interval-only,
-cron-only and neither-key shapes below are pinned by
-`aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/node/fsm/NodeDeploymentStateScheduledTaskPublishTest.java`
-through the node's real LOAD → ACTIVE chain, single-node].
+[mechanism: `ScheduleConfig`, `ExecutionMode`, and `SliceLegBuilders.scheduledPut`, which parses `cron` when `interval`
+is empty; publication and invalid strings are unit-tested by `SliceLegBuildersTest` and `SliceRuntimeAdapterTest`, not
+end to end].
 
 ### TOML Examples
 
@@ -1602,8 +1625,8 @@ shifts with the clock.
 
 The `interval`/`cron` string is **node-local configuration** (`ScheduleConfig`, resolved per node from its own config document), not something the blueprint DSL parser can see — blueprint validation happens strictly earlier and has no access to per-node config. The earliest point an invalid interval/cron string can be rejected is therefore **slice activation**, not blueprint validation.
 
-An invalid string (fails `CronExpression.parse` or `ScheduledTaskManager.IntervalParser.parse`) fails activation for that scheduled task before any KV write happens — the malformed schedule is never registered. The failure is observable the same way any other activation failure is: it surfaces as a WARNING-severity `DeploymentFailed` event (via the existing `ClusterEventAggregator.handleDeploymentFailed` path) naming the task, the offending string, and the parser's error message — no separate plumbing was added for this
-[verified: `NodeDeploymentStateScheduledTaskValidationTest`].
+An invalid string (fails `CronExpression.parse` or `ScheduledTaskManager.IntervalParser.parse`) fails activation before any scheduled task is written to the KV store — the malformed schedule is never registered. The failure is observable the same way any other activation failure is: it surfaces as a WARNING-severity `DeploymentFailed` event (via the existing `ClusterEventAggregator.handleDeploymentFailed` path) naming the task, the offending string, and the parser's error message — no separate plumbing was added for this
+[mechanism: `SliceLegBuilders.scheduledPut` fails the `BUILD_LEGS` step; unit-tested by `SliceRuntimeAdapterTest#buildLegs_failsTheStep_forAnInvalidScheduleString`, not end to end].
 
 ### Method Constraints
 

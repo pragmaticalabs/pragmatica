@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -343,7 +344,7 @@ public final class EmberCluster {
     private final AtomicReference<Option<TimeSpan>> communityAbsence = new AtomicReference<>(Option.none());
 
     /// The `timeouts.deployment.reconciliationInterval` every node created FROM NOW ON is configured with, in place of the default
-    /// (#3243). Both engines read this one setting: legacy through `ClusterDeploymentManager`'s tick, FSM2 through `Timing.withTick`.
+    /// (#3243). FSM2 reads it through `Timing.withTick`.
     /// [Option#none] keeps the default. Nodes already started keep theirs.
     private final AtomicReference<Option<TimeSpan>> reconciliationInterval = new AtomicReference<>(Option.none());
 
@@ -369,17 +370,11 @@ public final class EmberCluster {
     /// cannot admit each other's nodes; [#withClusterSecret] is the only sanctioned override.
     /// Exposed to tests via [#currentClusterSecret].
     private final AtomicReference<byte[]> clusterSecret = new AtomicReference<>(generateClusterSecret());
-    /// The engine the global selector names ([EngineSelector], `-Daether.deployment.engine`): read once per cluster. A value that names no
-    /// engine refuses [#start] instead of running the default.
+    /// The engine the global selector names ([EngineSelector], `-Daether.deployment.engine`): read once per cluster. FSM2 is the only engine
+    /// every node is constructed with; `legacy` (removed, #2768) or a value that names no engine refuses [#start] instead of running FSM2.
     private final Result<DeploymentEngine> selectedEngine = EngineSelector.fromSystemProperty();
-
-    /// The deployment engine every node of this cluster is constructed with (phase-3 design 8.2): the selector's engine (FSM2 when the
-    /// property is absent) unless a test says otherwise. The committed engine marker, minted by the first leader, then makes the choice
-    /// cluster-wide.
-    private final AtomicReference<DeploymentEngine> deploymentEngine = new AtomicReference<>(selectedEngine.or(DeploymentEngine.FSM2));
-
-    /// Per-node engine overrides (phase-3 design 8.2, W-29's misconfigured-newcomer arms), by NodeId; a node absent here takes [#deploymentEngine].
-    private final Map<String, DeploymentEngine> nodeEngines = new ConcurrentHashMap<>();
+    /// [#withSubmissionClock]: the submission clocks of the nodes that do not use the system clock.
+    private final Map<String, LongSupplier> submissionClocks = new ConcurrentHashMap<>();
     /// Per-node `[streaming]` overrides (#2923), keyed by node id; a node without an entry uses [#streamingConfig].
     private final Map<String, StreamingConfig> nodeStreamingConfigs = new ConcurrentHashMap<>();
 
@@ -660,7 +655,7 @@ public final class EmberCluster {
 
     /// TEST SEAM (#3243) — the periodic reconcile tick (`timeouts.deployment.reconciliationInterval`) of every node created after
     /// this call, so a test can set it beyond its own deadline and thereby exclude the tick as a producer of whatever it observes.
-    /// Applies to both deployment engines. Nodes already started keep their interval. Harness-scoped; production paths never call this.
+    /// Nodes already started keep their interval. Harness-scoped; production paths never call this.
     @Contract
     public void withReconciliationIntervalForNewNodes(TimeSpan interval) {
         reconciliationInterval.set(Option.some(interval));
@@ -704,26 +699,21 @@ public final class EmberCluster {
         nodeStreamingConfigs.put(nodeIdStr, config);
     }
 
-    /// Phase-3 design 8.2 — construct every node of this cluster with `engine`. MUST be called before [#start]. Harness-scoped: the engine
-    /// has no TOML key in phase 3.
+    /// TEST SEAM (#4334) — the node `nodeIdStr` mints its submission ids from `clock` (milliseconds since the epoch) instead of the system
+    /// clock, as a host whose clock is off does. MUST be called before that node is created. Harness-scoped; production paths never call this.
     @Contract
-    public void withDeploymentEngine(DeploymentEngine engine) {
-        deploymentEngine.set(engine);
+    public void withSubmissionClock(String nodeIdStr, LongSupplier clock) {
+        submissionClocks.put(nodeIdStr, clock);
     }
 
-    /// W-29 — construct the node `nodeIdStr` with `engine`, whatever the cluster's engine is: a misconfigured node of the other engine. MUST be
-    /// called before that node is created (before [#start] for an initial node, before [#addCoreNode] for a newcomer). Harness-scoped.
-    @Contract
-    public void withDeploymentEngine(String nodeIdStr, DeploymentEngine engine) {
-        nodeEngines.put(nodeIdStr, engine);
+    private ProtocolConfig protocolOf(NodeId nodeId) {
+        var protocol = ProtocolConfig.testConfig(participationMarker(nodeId), identityLedgerFile(nodeId));
+
+        return Option.option(submissionClocks.get(nodeId.id())).fold(() -> protocol, protocol::withSubmissionClock);
     }
 
     private StreamingConfig streamingConfigOf(NodeId nodeId) {
         return Option.option(nodeStreamingConfigs.get(nodeId.id())).or(streamingConfig::get);
-    }
-
-    private DeploymentEngine engineOf(NodeId nodeId) {
-        return Option.option(nodeEngines.get(nodeId.id())).or(deploymentEngine::get);
     }
 
     /// #715 — override this instance's cluster QUIC/SWIM identity secret. MUST be called before
@@ -1082,13 +1072,12 @@ public final class EmberCluster {
     }
 
     private Promise<Unit> startNodes(Set<String> heldBackNodeIds, Set<String> excludedFromGenesis) {
-        log.info("Starting Ember cluster with {} nodes on ports {}-{} ({} held back: {}), deployment engine {}",
+        log.info("Starting Ember cluster with {} nodes on ports {}-{} ({} held back: {})",
                  initialClusterSize,
                  basePort,
                  basePort + initialClusterSize - 1,
                  heldBackNodeIds.size(),
-                 heldBackNodeIds,
-                 deploymentEngine.get());
+                 heldBackNodeIds);
         int poolSize = 2 * targetClusterSize + additionalNodeSlots;
 
         genesisExcluded = Set.copyOf(excludedFromGenesis);
@@ -2281,8 +2270,7 @@ public final class EmberCluster {
         var certificateProvider = SelfSignedCertificateProvider.selfSignedCertificateProvider(clusterSecret.get()).unwrap();
         var quicTls = buildForgeQuicTls(nodeId, certificateProvider);
         var config = new AetherNodeConfig(topology,
-                                          ProtocolConfig.testConfig(participationMarker(nodeId),
-                                                                    identityLedgerFile(nodeId)),
+                                          protocolOf(nodeId),
                                           SliceActionConfig.sliceActionConfig(),
                                           sliceConfig.get(),
                                           mgmtPort,
@@ -2322,7 +2310,7 @@ public final class EmberCluster {
         // in-process node derives its bootstrap admin key exactly as a production node does rather
         // than falling back to a random one. An Ember harness that diverged here would be a fixture
         // encoding different behaviour from the code it exists to exercise.
-                                          Option.some(new String(clusterSecret.get(), StandardCharsets.UTF_8))).withDeploymentEngine(engineOf(nodeId));
+                                          Option.some(new String(clusterSecret.get(), StandardCharsets.UTF_8)));
 
         lastNodeConfig.set(Option.some(config));
         timeoutsByNodeId.put(nodeId.id(), nodeTimeouts);

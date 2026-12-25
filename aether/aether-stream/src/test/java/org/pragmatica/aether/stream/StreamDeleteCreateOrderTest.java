@@ -5,6 +5,7 @@
 package org.pragmatica.aether.stream;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -149,16 +151,16 @@ class StreamDeleteCreateOrderTest {
 
     /// The applier's answer, read as the fence reads it.
     @Test
-    void refusedByFence_readsTheReplacedValue_likeTheApplier() {
+    void answeredOutcome_readsTheReplacedValue_likeTheApplier() {
         var proposed = config().withIncarnation(7L);
 
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(5L)))).as("another non-zero life refuses").isTrue();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(7L)))).as("the same life is a rewrite").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(0L)))).as("a zero life fences nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(Option.none()))).as("nothing replaced").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of())).as("no answer says nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of("not an option"))).as("a foreign answer says nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(Option.some("not a config")))).as("a foreign value says nothing").isFalse();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(5L))).isFailure()).as("another non-zero life refuses").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(7L))).isSuccess()).as("the same life is a rewrite").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(0L))).isSuccess()).as("a zero life fences nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(Option.none())).isSuccess()).as("nothing replaced").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of()).isSuccess()).as("no answer says nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of("not an option")).isSuccess()).as("a foreign answer says nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(Option.some("not a config"))).isSuccess()).as("a foreign value says nothing").isTrue();
     }
 
     /// A failed submission settles its lane: the next create of the name is submitted, and no lane is left behind.
@@ -177,6 +179,27 @@ class StreamDeleteCreateOrderTest {
                                      .isTrue();
         assertThat(node.submitted()).as("both creates reached the engine").isEqualTo(2);
         assertThat(manager.commitLaneCount()).as("every lane settled").isZero();
+    }
+
+    /// #4334: the publish path does not read the commit's failure, so the log is the only trace of a refused `Put`.
+    @Test
+    void asyncConfigPublish_refused_isLoggedAtWarn_withTheStreamAndTheCause() {
+        wireNotifications();
+        node.failNext();
+
+        try (var logs = LogCapture.capture(StreamPartitionManager.class, Level.ALL, false)) {
+            manager.ensureStreamMaterialized(config());
+
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+
+            while (logs.messages().stream().noneMatch(line -> line.contains("not yet committed"))) {
+                spinOrFail(deadline, "the failed publish to be logged");
+            }
+
+            assertThat(logs.messages(Level.WARN)).anySatisfy(line -> assertThat(line).contains("not yet committed")
+                                                                                     .contains(config().name())
+                                                                                     .contains("commit rejected"));
+        }
     }
 
     private static Object replaced(long incarnation) {

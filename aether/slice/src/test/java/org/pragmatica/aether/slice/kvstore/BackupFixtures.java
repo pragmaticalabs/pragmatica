@@ -22,6 +22,7 @@ import org.pragmatica.aether.slice.SliceCodecsSlice;
 import org.pragmatica.aether.slice.SliceCodecsSliceApi;
 import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.blueprint.BlueprintCodecsSlice;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -95,6 +96,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
+import org.pragmatica.aether.slice.stream.StreamCodecsSlice;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.resource.ResourceCodecsSliceApi;
 import org.pragmatica.aether.slice.stream.StreamCodecsSliceApi;
@@ -131,6 +134,7 @@ final class BackupFixtures {
         codecs.addAll(ArtifactCodecsSlice.CODECS);
         codecs.addAll(SliceCodecsSlice.CODECS);
         codecs.addAll(SliceCodecsSliceApi.CODECS);
+        codecs.addAll(StreamCodecsSlice.CODECS);
         codecs.addAll(StreamCodecsSliceApi.CODECS);
         codecs.addAll(ResourceCodecsSliceApi.CODECS);
         codecs.addAll(DelegationCodecsSlice.CODECS);
@@ -174,7 +178,7 @@ final class BackupFixtures {
 
         return List.of(new Fixture(SliceTargetKey.sliceTargetKey(base),
                                    SliceTargetValue.sliceTargetValue(v1, 3, Option.some(owner))),
-                       new Fixture(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(blueprint(), true)),
+                       new Fixture(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(blueprint(), true, 1L)),
                        new Fixture(DeploymentOutcomeKey.deploymentOutcomeKey(owner),
                                    DeploymentOutcomeValue.failed(List.of("org.example:orders-slice:1.2.3", AWKWARD), AWKWARD, 1_700_000_000_000L)),
                        new Fixture(VersionRoutingKey.versionRoutingKey(base), VersionRoutingValue.versionRoutingValue(v1, v2)),
@@ -186,7 +190,8 @@ final class BackupFixtures {
                                                                    "CANARY",
                                                                    "ROUTING",
                                                                    "1:4",
-                                                                   "stages=10,50,100|pause=30s",
+                                                                   List.of(10, 50, 100),
+                                                                   List.of(5, 10, 0),
                                                                    "errorRate=0.01;latencyP99=250",
                                                                    "KEEP_OLD",
                                                                    "org.example:orders-slice,org.example:inventory-slice",
@@ -286,14 +291,27 @@ final class BackupFixtures {
         var node = NodeId.nodeId("core-3").unwrap();
         var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
         var storage = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
-        var address = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();
+        var address = StreamAddress.streamAddress("orders:events:1.0.0").unwrap();
         var retention = AetherValue.Streams.RetentionPolicy.retentionPolicy(Option.some(5L),
                                                                             Option.none(),
                                                                             Option.some(7L),
                                                                             true,
                                                                             AetherValue.Streams.RetentionCombinator.ALL);
 
+        var settings = AetherValue.Streams.StreamSettings.streamSettings(65_536L,
+                                                                         ConsistencyMode.STRONG,
+                                                                         StreamCompression.LZ4,
+                                                                         Option.some("orders-key"),
+                                                                         Option.some(StreamDeclaration.streamDeclaration(Option.none(),
+                                                                                                                         Option.none(),
+                                                                                                                         Option.none(),
+                                                                                                                         Option.some(1_024L))));
+
         return List.of(new Fixture(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(address),
+                                   AetherValue.Streams.StreamNameIndexValue.streamNameIndexValue(uid)),
+                       new Fixture(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(StreamAddress.streamAddress("topic:orders:events:1.0.0.dlq").unwrap()),
+                                   AetherValue.Streams.StreamNameIndexValue.streamNameIndexValue(uid)),
+                       new Fixture(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(StreamAddress.streamAddress("entity:orders:eu west.dlq").unwrap()),
                                    AetherValue.Streams.StreamNameIndexValue.streamNameIndexValue(uid)),
                        new Fixture(AetherKey.Streams.StreamDefKey.streamDefKey(uid),
                                    AetherValue.Streams.StreamDefValue.streamDefValue(address,
@@ -303,7 +321,9 @@ final class BackupFixtures {
                                                                                      "streams",
                                                                                      retention,
                                                                                      AetherValue.Streams.StreamLifecycleState.ACTIVE,
-                                                                                     17L)),
+                                                                                     17L,
+                                                                                     1_700_000_000_007L,
+                                                                                     settings)),
                        new Fixture(AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 2).unwrap(),
                                    AetherValue.Streams.PartitionMetaValue.partitionMetaValue(storage,
                                                                                              storage,
@@ -322,6 +342,7 @@ final class BackupFixtures {
                                                                                              AetherValue.Streams.GroupKind.DECLARATIVE)),
                        new Fixture(AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 1).unwrap(),
                                    AetherValue.Streams.EntityCheckpointValue.entityCheckpointValue(12L,
+                                                                                                   epoch,
                                                                                                    AetherValue.Streams.CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap(),
                                                                                                    99L)));
     }

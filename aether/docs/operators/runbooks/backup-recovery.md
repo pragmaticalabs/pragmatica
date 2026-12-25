@@ -62,6 +62,10 @@ NodeIds with empty state is not a supported restart mode (#1543).
    leader failover (the split resumes once both versions are ACTIVE on the new nodes); promote, rollback
    and complete work on it `[verified: DeploymentRestoreReloadTest, unit level]`.
 
+**Check the API keys after a restore.** A restore brings keys back as they were backed up, so check the key
+list afterwards (`aether cluster list-keys`) and revoke again any key that was revoked after that backup. If
+no stored ADMIN key is valid, see [below](#when-no-stored-admin-key-is-valid).
+
 **What the restore changes on the way in** (the only normalisation, in `BackupRestoreCoordinator.normalised`):
 
 | Entry | Restored as | Why |
@@ -197,6 +201,60 @@ configuration that enables it), it keeps the committed setting, commits nothing,
 once per leadership term). It raises `BACKUP_CONFIG_RESTORED` (INFO, only after the warning) when it stops leading. It does not
 refuse the decision: that would hold the restore gate closed and refuse every cluster-state write for as long as the node leads.
 Fix it by restarting the node with the cluster's `[backup]`, or by moving leadership to a node that has it.
+
+**Whether the cluster has a remote is one committed setting (#2981).** The leader commits it from its own `[backup]`: over no setting it
+writes what it has, over `NO_REMOTE` a leader with a remote writes `REMOTE`, and over `REMOTE` nobody writes. A first leader that lacks
+the remote by mistake therefore records `NO_REMOTE` until a node with the remote leads. Every node whose own `[backup]` differs logs
+`BACKUP_REMOTE_SETTING_DIFFERS` once per leadership `[verified: BackupRemoteRegistrarTest]`.
+Once the cluster is recorded as having a remote, this version has no command that turns it off; a cluster whose remote was removed on purpose keeps the warning.
+The setting is not part of a backup, so a cold start of the whole cluster clears it, and the first leader afterwards commits its own `[backup]` again.
+Restarting some of the nodes while the others keep the cluster running does not clear it.
+
+## When no stored ADMIN key is valid
+
+The leader creates the bootstrap admin key only when it finds no record of it and no `ADMIN` key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. The cluster has the record only while it keeps running or restores a backup that holds it.
+After a whole-cluster restart that brings no record back, the leader creates the key again, and because the key is
+derived from the cluster secret it is **the same key, valid as `ADMIN` again**, unless the cluster secret was changed.
+A restore of a backup taken before the revocation brings the key back as valid too
+(see [Check the API keys after a restore](#restarting-a-whole-cluster--a-regular-start-then-the-restore)).
+
+When the stored records include no valid `ADMIN` key, a node logs one `WARN` that names the way back. It logs it the
+first time it becomes leader after its start, not at the moment of the revocation:
+
+1. Declare a key with role ADMIN in the configuration file of **every node**, workers included:
+
+   ```toml
+   [app-http.api-keys.my-admin-key-value]
+   name = "recovery-admin"
+   roles = ["service"]
+   authorization_role = "ADMIN"
+   ```
+
+2. Bring every node up with that file. A node id never returns, so this is not a restart in place:
+   - with a valid key of role OPERATOR, stored or from the configuration files: replace the nodes one at a time, the
+     leader last. For each one, call `POST /api/v1/nodes/replace/<node-id>` with the body
+     `{"replacement": "<fresh id>"}`, then start the new node yourself under that id with the new file (see
+     [deployment](deployment.md)). Do not leave the body out: a node that the leader provisions does not get the file you
+     edited. The cluster keeps its quorum;
+   - without one: restart the whole cluster [as above](#restarting-a-whole-cluster--a-regular-start-then-the-restore).
+     The replacement call itself takes role OPERATOR, so there is no key to start it with.
+3. Create a stored ADMIN key with it (`POST /api/v1/cluster/keys`) and check that it works. The declared key stays
+   valid on every node that has it in its file, so take it out of the files at the next replacement of the nodes.
+
+**While only some nodes have the entry, the key is refused at times (`401 Invalid API key`), depending on which node
+owns the request.** This is not a wrong key: each node checks the key against its own file. The refusing node logs a
+`WARN` with the sending node and the request id, at most one per sending node per minute, with a count of the rest.
+To find the key id, first set the log level of `org.pragmatica.aether.audit` to DEBUG on the sending node (it is WARN
+by default), then take the request id of the next `WARN` and look for it in the sending node's `MGMT_ACCESS` lines.
+Raising the level does not bring back the line of a request that was already refused. A key that no node knows is refused by the node that
+receives the request, before any forward: this `WARN` appears only for a key that the receiving node accepts and the
+owning node does not.
+
+`[verified: EmberConfigAdminKeyRecoveryTest on three core nodes: the whole-cluster restart, and replacement one at a time
+by new nodes that have the entry. The call with a replacement id and starting that node by hand: read from the code, not
+run. Workers: from the code only]`
 
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 
@@ -339,6 +397,7 @@ offered for this case. One control run restored a backup written by rc5 into the
 | `BACKUP_COMMIT_FAILED` | The local repository cannot take a commit | Check disk, permissions, git |
 | `BACKUP_RESTORE_BLOCKED` | A cold start cannot read the backup, or the backup holds a value it may not install; cluster-state writes are refused. The warning names the failed step | No marker: fix what the step names, or restart with `restore = "fresh"` (for `document undecodable`, with a new or moved-aside backup repository: *Backups across releases*). Marker committed: the restore resumes once what the failed step names is readable again at the remote; if it cannot be repaired there, the whole-cluster cold start is the exit (see above). For `value inadmissible` under a marker the pinned commit does not change, so the cold start is the exit |
 | `BACKUP_RESTORE_SOURCE_LOCAL` | No remote: the restore reads one node's local repository | Configure `remote` |
+| `BACKUP_REMOTE_SETTING_DIFFERS` | `[backup]` of this node and the setting committed for the cluster (`REMOTE` or `NO_REMOTE`) disagree on whether there is a remote. A leader with a remote turns `NO_REMOTE` into `REMOTE`; no leader turns `REMOTE` back (#2981) | Give every node the same `[backup] remote` and restart the node the warning came from |
 | `BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED` | A restore withheld entity checkpoints; entity state restarts empty | None — this is the documented limit |
 | `BACKUP_RECOVERED` | A failing backup is current again | — |
 
