@@ -398,7 +398,7 @@ class DeploymentStartTargetsTest {
 
     /// A manager activated over the committed state, as on the node that has just become leader.
     private static DeploymentManager activeManager(KVStore<AetherKey, AetherValue> store) {
-        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store, timeSpan(15).minutes());
+        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 

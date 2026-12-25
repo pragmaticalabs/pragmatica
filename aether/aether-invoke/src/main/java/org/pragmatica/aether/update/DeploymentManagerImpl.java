@@ -52,7 +52,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.IdGenerator;
 
@@ -82,7 +81,6 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
-    private final TimeSpan applyDeadline;
     private final ConcurrentHashMap<String, TrackedDeployment> tracked = new ConcurrentHashMap<>();
     /// Starts reported failed whose record was not committed at that moment; each may still commit. Kept over a deactivation: the start can
     /// commit after the next activation has already restored the records.
@@ -104,12 +102,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
         }
     }
 
-    DeploymentManagerImpl(ClusterNode<KVCommand<AetherKey>> clusterNode,
-                          KVStore<AetherKey, AetherValue> kvStore,
-                          TimeSpan applyDeadline) {
+    DeploymentManagerImpl(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
         this.clusterNode = clusterNode;
         this.kvStore = kvStore;
-        this.applyDeadline = applyDeadline;
     }
 
     @Override
@@ -506,8 +501,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private DeploymentError applyOpen(BlueprintId blueprint, CommittedApply open) {
         return blueprintApplyOpen(blueprint,
                                   open.blueprint(),
-                                  open.apply().openedAt(),
-                                  applyDeadline);
+                                  open.apply().openedAt());
     }
 
     private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {

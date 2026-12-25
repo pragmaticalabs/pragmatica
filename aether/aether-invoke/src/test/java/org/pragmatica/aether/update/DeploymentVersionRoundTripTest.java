@@ -22,7 +22,6 @@ import org.pragmatica.messaging.MessageRouter;
 
 import java.util.List;
 
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.CapturingRabiaNode;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seed;
@@ -55,7 +54,7 @@ class DeploymentVersionRoundTripTest {
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
         seed(kvStore, DeploymentKey.deploymentKey(DEPLOYMENT_ID), deployedDeploymentValue());
 
-        manager = DeploymentManager.deploymentManager(rabiaNode, kvStore, timeSpan(15).minutes());
+        manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
     }
 

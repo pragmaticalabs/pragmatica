@@ -19,7 +19,6 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.messaging.MessageRouter;
 
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.update.DeploymentVersionRoundTripTest.BASE;
 import static org.pragmatica.aether.update.DeploymentVersionRoundTripTest.DEPLOYMENT_ID;
@@ -49,7 +48,7 @@ class DeploymentRestoreReloadTest {
         rabiaNode = new CapturingRabiaNode(SELF);
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
-        manager = DeploymentManager.deploymentManager(rabiaNode, kvStore, timeSpan(15).minutes());
+        manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
         manager.activate()
                .await()
                .onFailure(cause -> Assertions.fail(cause.message()));

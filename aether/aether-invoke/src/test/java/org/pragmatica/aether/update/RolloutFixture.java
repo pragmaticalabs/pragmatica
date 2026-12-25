@@ -23,7 +23,6 @@ import org.pragmatica.messaging.MessageRouter;
 
 import org.junit.jupiter.api.Assertions;
 
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// An active production `DeploymentManager` over a store in which `running` is the committed target and `blueprintId`
@@ -45,7 +44,7 @@ public final class RolloutFixture {
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(running.base()),
                                                                                                  SliceTargetValue.sliceTargetValue(running.version(), 1, blueprint.id()))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
-        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store, timeSpan(15).minutes());
+        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 

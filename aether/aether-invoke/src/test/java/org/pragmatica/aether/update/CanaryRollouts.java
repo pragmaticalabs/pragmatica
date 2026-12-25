@@ -37,7 +37,6 @@ import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.s
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seedLeaderAndOwner;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.stubDeserializer;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.stubSerializer;
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// A canary started with its own stages over a real `KVStore`, and the ways another manager comes to serve it.
@@ -83,8 +82,7 @@ final class CanaryRollouts {
 
     private static DeploymentManager activeManager(KVStore<AetherKey, AetherValue> store, NodeId self) {
         var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store, self),
-                                                          store,
-                                                          timeSpan(15).minutes());
+                                                          store);
 
         activate(manager);
 

@@ -1343,13 +1343,13 @@ class CrossBlueprintDependencyTest {
         assertRefusedForTheApplyOf(applying, startWithoutDraining(manager(), SHOP_V2));
     }
 
-    /// Red when: the answer leaves out the open apply, its opening time or the configured limit, or is not a conflict.
+    /// Red when: the answer leaves out the open apply or its opening time, or is not a conflict.
     @Test
-    void rolloutStart_overAnOpenApply_theRefusalNamesTheApplyAndItsLimit() {
-        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), 1_000L, timeSpan(15).minutes());
+    void rolloutStart_overAnOpenApply_theRefusalNamesTheApplyAndWhenItOpened() {
+        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), 1_000L);
 
         assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(refusal.message()).contains(SHOP_V2, SHOP, "1970-01-01T00:00:01Z", "15m");
+        assertThat(refusal.message()).contains(SHOP_V2, SHOP, "1970-01-01T00:00:01Z");
     }
 
     /// The apply commits after the start read the committed state and before it writes. Red when: both commit.
@@ -2106,7 +2106,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private DeploymentManager manager() {
-        var manager = DeploymentManager.deploymentManager(cluster, h.store, timeSpan(15).minutes());
+        var manager = DeploymentManager.deploymentManager(cluster, h.store);
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 

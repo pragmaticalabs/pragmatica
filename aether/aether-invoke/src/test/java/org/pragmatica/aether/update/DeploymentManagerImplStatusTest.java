@@ -68,7 +68,7 @@ class DeploymentManagerImplStatusTest {
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
         commit(kvStore, List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(DEPLOYMENT_ID),
                                                                           deployedDeploymentValue())));
-        manager = DeploymentManager.deploymentManager(committingNode(kvStore), kvStore, timeSpan(15).minutes());
+        manager = DeploymentManager.deploymentManager(committingNode(kvStore), kvStore);
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
     }
 
@@ -176,7 +176,7 @@ class DeploymentManagerImplStatusTest {
                            new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(QUALIFIED_SLICE.base()),
                                                                      SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3, blueprint.id()))));
             SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
-            realManager = DeploymentManager.deploymentManager(committingNode(store), store, timeSpan(15).minutes());
+            realManager = DeploymentManager.deploymentManager(committingNode(store), store);
             realManager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
 

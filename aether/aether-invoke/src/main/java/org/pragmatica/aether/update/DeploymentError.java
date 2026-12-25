@@ -15,7 +15,6 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.io.TimeSpan;
 
 
 /// Failure causes raised by the deployment domain, each projecting itself onto the HTTP status its
@@ -242,14 +241,12 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
     }
 
     /// 409 — an apply of a version of the blueprint is open: `applying`, since `openedAt`. Its success or its rollback would write
-    /// over what the rollout runs. Nothing was started. The apply ends by itself; `limit` is the configured bound of one apply, counted again
-    /// after a leader change, so no end time is promised.
-    record BlueprintApplyOpen(BlueprintId blueprint, BlueprintId applying, long openedAt, TimeSpan limit) implements DeploymentError {
+    /// over what the rollout runs. Nothing was started. The apply ends by itself.
+    record BlueprintApplyOpen(BlueprintId blueprint, BlueprintId applying, long openedAt) implements DeploymentError {
         public static BlueprintApplyOpen blueprintApplyOpen(BlueprintId blueprint,
                                                             BlueprintId applying,
-                                                            long openedAt,
-                                                            TimeSpan limit) {
-            return new BlueprintApplyOpen(blueprint, applying, openedAt, limit);
+                                                            long openedAt) {
+            return new BlueprintApplyOpen(blueprint, applying, openedAt);
         }
 
         @Override
@@ -257,7 +254,6 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
             return "No rollout of blueprint '" + blueprint.asString()
                  + "' was started: the apply of blueprint " + applying.asString()
                  + " is open (opened at " + Instant.ofEpochMilli(openedAt)
-                 + ", configured limit " + limit
                  + "). Start the rollout again once this apply has ended.";
         }
 

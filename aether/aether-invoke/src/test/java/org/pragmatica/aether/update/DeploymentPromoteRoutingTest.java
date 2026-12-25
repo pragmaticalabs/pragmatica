@@ -209,7 +209,7 @@ class DeploymentPromoteRoutingTest {
     }
 
     private DeploymentManager activeManager() {
-        var created = DeploymentManager.deploymentManager(recordingNode(), kvStore, timeSpan(15).minutes());
+        var created = DeploymentManager.deploymentManager(recordingNode(), kvStore);
 
         created.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
