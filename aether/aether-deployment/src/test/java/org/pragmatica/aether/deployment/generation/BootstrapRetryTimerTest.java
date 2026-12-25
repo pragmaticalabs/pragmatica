@@ -16,9 +16,11 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.react.ReactExecutor;
 
@@ -31,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,6 +51,9 @@ class BootstrapRetryTimerTest {
     private final RecordingClusterNode cluster = new RecordingClusterNode();
     private final ManualScheduler scheduler = new ManualScheduler();
     private final AtomicLong incarnation = new AtomicLong(INCARNATION);
+    private final AtomicLong leaderEpoch = new AtomicLong(1L);
+    /// The leader epoch moves right after each of this many next reads.
+    private final AtomicInteger leaderEpochMoves = new AtomicInteger();
 
     /// Real scheduler, no event after the failure: only the module's own timer can commit the record.
     @Test
@@ -219,39 +225,136 @@ class BootstrapRetryTimerTest {
         assertThat(scheduler.pending()).hasSize(1);
     }
 
-    /// More failures of each kind than the budget holds, then a success: the record is still committed.
     @Test
-    void timeoutBackpressureAndPause_takeNoAttemptFromTheBudget() {
-        for (var cause : List.of(new ConsensusError.ApplyTimeout(1L),
-                                 new ConsensusError.BackpressureExceeded(1, 1),
-                                 new ConsensusError.QuorumPaused(SELF))) {
-            var module = module();
-            var failures = 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS;
-
-            cluster.batches.clear();
-            cluster.committed.clear();
-            cluster.failCoreWrites(failures, cause);
-            module.onLeaderGained();
-            for (var pass = 0; pass < failures; pass++) {
-                scheduler.fireNext();
-            }
-
-            assertThat(committedCoreIncarnation()).as("committed after %d x %s", failures, cause.message())
-                                                  .isEqualTo(Option.some(INCARNATION));
-        }
+    void timeoutBackpressureAndPause_keepRetrying_untilTheWriteSucceeds() {
+        retriesUntilTheWriteSucceeds(new ConsensusError.ApplyTimeout(1L));
+        retriesUntilTheWriteSucceeds(new ConsensusError.BackpressureExceeded(1, 1));
+        retriesUntilTheWriteSucceeds(new ConsensusError.QuorumPaused(SELF));
     }
 
     @Test
-    void otherFailures_spendTheBudget_andEndTheRetries() {
-        var module = module();
+    void otherFailures_keepRetrying_untilTheWriteSucceeds() {
+        retriesUntilTheWriteSucceeds(new ConsensusError.NodeInactive(SELF));
+        retriesUntilTheWriteSucceeds(new ConsensusError.SnapshotOutcomeUnknown(SELF, 1L));
+        retriesUntilTheWriteSucceeds(Causes.cause("a failure the module does not know"));
+    }
 
-        cluster.failCoreWrites(Integer.MAX_VALUE);
+    private void retriesUntilTheWriteSucceeds(Cause cause) {
+        var module = module();
+        var failures = 12;
+
+        cluster.batches.clear();
+        cluster.committed.clear();
+        cluster.failCoreWrites(failures, cause);
         module.onLeaderGained();
-        while (!scheduler.pending().isEmpty()) {
+        for (var pass = 0; pass < failures; pass++) {
+            assertThat(scheduler.pending()).as("a retry is pending after failure %d: %s", pass + 1, cause.message()).hasSize(1);
             scheduler.fireNext();
         }
 
-        assertThat(cluster.batches).hasSize(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
+        assertThat(cluster.batches).hasSize(failures + 1);
+        assertThat(committedCoreIncarnation()).as("committed after %d x %s", failures, cause.message())
+                                              .isEqualTo(Option.some(INCARNATION));
+        assertThat(scheduler.pending()).as("nothing is left to retry").isEmpty();
+    }
+
+    /// The failed write was committed after all: the retry reads the record again and has nothing to write.
+    @Test
+    void failedWriteCommittedLate_theRetryLeavesTheRecordAlone() {
+        var module = module();
+
+        cluster.failCoreWrites(1, new ConsensusError.ApplyTimeout(1L));
+        module.onLeaderGained();
+        cluster.committed.add(cluster.batches.getFirst());
+        scheduler.fireNext();
+
+        assertThat(cluster.batches).as("only the write that was answered with a timeout").hasSize(1);
+        assertThat(scheduler.pending()).isEmpty();
+    }
+
+    /// An event during the backoff writes at once. That write takes the place of the pending retry, and its failure goes on with the
+    /// backoff.
+    @Test
+    void eventDuringTheBackoff_replacesThePendingRetry_andItsFailureContinuesTheBackoff() {
+        var module = module();
+
+        cluster.failCoreWrites(3);
+        module.onLeaderGained();
+        scheduler.fireNext();
+        var replaced = scheduler.pending().getFirst();
+
+        module.retryIfNeeded();
+
+        assertThat(cluster.batches).as("the event writes at once").hasSize(3);
+        assertThat(replaced.isCancelled()).as("the retry pending before the event").isTrue();
+        assertThat(scheduler.pending()).hasSize(1);
+        assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 2_000L);
+    }
+
+    @Test
+    void incarnationCommitDuringTheBackoff_replacesThePendingRetry_andItsFailureContinuesTheBackoff() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        cluster.failCoreWrites(2);
+        module.onLeaderGained();
+        var replaced = scheduler.pending().getFirst();
+
+        incarnation.set(INCARNATION);
+        module.onIncarnationCommitted();
+
+        assertThat(replaced.isCancelled()).as("the retry pending before the commit").isTrue();
+        assertThat(scheduler.pending()).hasSize(1);
+        assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L);
+    }
+
+    /// A success ends the run of failures: the first failure after it starts the backoff again.
+    @Test
+    void failureAfterASuccess_startsTheBackoffAgain() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        cluster.failCoreWrites(2);
+        module.onLeaderGained();
+        scheduler.fireNext();
+        scheduler.fireNext();
+        assertThat(committedCoreIncarnation()).as("the provisional record is committed").isEqualTo(Option.some(Epoch.NO_INCARNATION));
+
+        incarnation.set(INCARNATION);
+        cluster.failCoreWrites(1);
+        module.onIncarnationCommitted();
+
+        assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 500L);
+    }
+
+    @Test
+    void leaderEpochMovesWhilePlanningTheFirstWrite_theSkippedWriteIsRetried() {
+        var module = module();
+
+        leaderEpochMoves.set(1);
+        module.onLeaderGained();
+        assertThat(cluster.batches).as("the write is skipped").isEmpty();
+        assertThat(scheduler.pending()).as("one retry is pending").hasSize(1);
+
+        scheduler.fireNext();
+
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
+    }
+
+    @Test
+    void leaderEpochMovesWhilePlanningARetry_theSkippedWriteIsRetried() {
+        var module = module();
+
+        cluster.failCoreWrites(1);
+        module.onLeaderGained();
+        leaderEpochMoves.set(1);
+        scheduler.fireNext();
+        assertThat(cluster.batches).as("the retry's write is skipped").hasSize(1);
+        assertThat(scheduler.pending()).as("one retry is pending").hasSize(1);
+
+        scheduler.fireNext();
+
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
     }
 
     @Test
@@ -290,7 +393,7 @@ class BootstrapRetryTimerTest {
     private BootstrapModule module(NodeId self) {
         return BootstrapModule.bootstrapModule(() -> true,
                                                this::generationEpoch,
-                                               () -> Option.<Long>none(),
+                                               this::currentLeaderEpoch,
                                                HlcClock.hlcClock(new NodeId("test-self")),
                                                () -> Set.of(self),
                                                this::committedKv,
@@ -303,7 +406,7 @@ class BootstrapRetryTimerTest {
     private BootstrapModule productionModule() {
         return BootstrapModule.bootstrapModule(() -> true,
                                                this::generationEpoch,
-                                               () -> Option.<Long>none(),
+                                               this::currentLeaderEpoch,
                                                HlcClock.hlcClock(new NodeId("test-self")),
                                                () -> Set.of(SELF),
                                                this::committedKv,
@@ -314,6 +417,12 @@ class BootstrapRetryTimerTest {
 
     private Epoch generationEpoch() {
         return Epoch.epoch(incarnation.get(), RABIA_TERM, 0L);
+    }
+
+    private Option<Long> currentLeaderEpoch() {
+        var moves = leaderEpochMoves.getAndUpdate(left -> Math.max(0, left - 1)) > 0;
+
+        return Option.some(moves ? leaderEpoch.getAndIncrement() : leaderEpoch.get());
     }
 
     private Option<Long> committedCoreIncarnation() {

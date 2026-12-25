@@ -351,22 +351,20 @@ class BootstrapModuleTest {
                 .noneMatch(p -> p.key() instanceof DhtPartitionOwnershipKey);
         }
 
-        /// H2 (v2691): a provisional mint spends an attempt like any core write. Two failed core writes before it make the
-        /// provisional mint the LAST attempt; the incarnation commit must still rewrite the record, so it re-opens the
-        /// budget. Red if the commit only re-drives (`retryIfNeeded` with the budget spent): the record stays at incarnation 0.
+        /// H2 (v2691): the provisional mints reached their cap before the KV snapshot showed one of them. The incarnation commit must
+        /// still rewrite the record, so it clears the count. Red if the commit only re-drives (`retryIfNeeded` with the cap
+        /// reached): the record stays at incarnation 0.
         @Test
-        void incarnationCommit_afterAProvisionalMintSpentTheLastAttempt_stillRewritesTheRecord() {
+        void incarnationCommit_afterTheProvisionalMintsReachedTheirCap_stillRewritesTheRecord() {
             var fixture = newFixture(/* initialCoreSize */ 1);
             fixture.incarnation.set(Epoch.NO_INCARNATION);
-            fixture.cluster.failCoreWrites(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS - 1);
             fixture.module.onLeaderGained();
-            for (var pass = 1; pass < BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
+            for (var pass = 0; pass < BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
                 fixture.module.retryIfNeeded();
             }
             var provisional = lastCoreOwnershipPut(fixture.cluster.batches);
             fixture.kv.put(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID), provisional);
-            fixture.module.retryIfNeeded();
-            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("two failed core writes, then the provisional mint: the budget is spent")
+            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("the provisional mints reached their cap")
                                                                       .isEqualTo(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
             assertThat(provisional.ownerEpoch().incarnation()).isEqualTo(Epoch.NO_INCARNATION);
 
@@ -379,6 +377,27 @@ class BootstrapModuleTest {
             assertThat(rewritten.ownerNodeId()).isEqualTo(SELF);
             assertThat(rewritten.ownershipTerm()).isEqualTo(2L);
             assertThat(rewritten.ownerEpoch()).isEqualTo(Epoch.epoch(FIXTURE_INCARNATION, FIXTURE_RABIA_TERM, 2L));
+        }
+
+        /// Failed writes do not count as provisional mints: after three of them and one mint, the cap still leaves room for the rest.
+        @Test
+        void incarnationNone_threeFailuresThenAMint_countAsOneProvisionalMint() {
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            var failures = 3;
+            fixture.incarnation.set(Epoch.NO_INCARNATION);
+            fixture.cluster.failCoreWrites(failures);
+            fixture.module.onLeaderGained();
+            for (var pass = 0; pass < failures; pass++) {
+                fixture.module.retryIfNeeded();
+            }
+            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("three failed writes, then the first mint").isEqualTo(failures + 1L);
+
+            for (var pass = 0; pass < 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS; pass++) {
+                fixture.module.retryIfNeeded();
+            }
+
+            assertThat(corePartitionPutCount(fixture.cluster.batches)).as("three failed writes and as many mints as the cap allows")
+                                                                      .isEqualTo(failures + (long) BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
         }
 
         /// N4 (v2691): a provisional mint through the retry path (the leader-change write failed) does not complete the
