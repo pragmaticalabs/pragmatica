@@ -1433,8 +1433,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var stopPromise = oldServer != null
                           ? oldServer.stop()
                           : Promise.unitPromise();
-
-        return stopPromise.flatMap(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
+        // #4645: the old server's stop is bounded and can fail. FER (degrade forward): the failure is logged and the new
+        // server is started anyway, because without it the node accepts no peer until the next renewal. Guarantee earned:
+        // the rebuild is attempted whatever the stop's outcome; an old channel that still holds the port fails the bind,
+        // which the rotation reports.
+        return stopPromise.onFailure(cause -> log.warn("Stopping the old QUIC server did not complete, starting the new one anyway: {}",
+                                                       cause.message()))
+                          .fold(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
     }
 
     /// The release a re-check performs when it finds the network stopped, at both sites ([#startOnPort] #1461, [#rebuildAndStart]
@@ -1510,8 +1515,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// #3635: a failed start releases what it built, server AND client, before the failure is reported: both own an
     /// event-loop group, and the fields are overwritten by the next `startOnPort`, so an unreleased pair is orphaned for
     /// the life of the process. The fields are cleared and both releases are INITIATED here; the client's group then
-    /// terminates after Netty's default 2 s quiet period, which a failed start does not wait for (the server's own group was
-    /// already terminated by its failed bind). A retry therefore finds the fields empty and builds its own pair. A release
+    /// terminates on its own time, which a failed start does not wait for (the server's own group was already terminated by
+    /// its failed bind). A retry therefore finds the fields empty and builds its own pair. A release
     /// failure is logged; the start's own cause is what the caller sees.
     private Promise<Unit> onStartFailed(Cause cause) {
         log.error("Failed to start QUIC server: {}", cause.message());

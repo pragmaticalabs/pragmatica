@@ -1,5 +1,6 @@
-package org.pragmatica.aether.example.composition;
+package org.pragmatica.aether.example.composition.io;
 
+import org.pragmatica.aether.example.composition.ValidateOrder;
 import org.pragmatica.aether.example.composition.shared.Money;
 import org.pragmatica.aether.example.composition.shared.OrderId;
 import org.pragmatica.aether.resource.db.Sql;

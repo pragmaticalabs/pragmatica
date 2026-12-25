@@ -33,6 +33,9 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// stepped and is counted `result=closed`, a `close()` whose wait expires still shuts down and says so, and a bounded op also arms the
 /// overrun watch.
 class CloseAndOverrunProbeTest {
+    /// Stop wait for the tests whose wait must expire: they assert what happens after it, not how long it is.
+    private static final long SHORT_STOP_WAIT_MS = 400L;
+
     /// A runtime over the real FsmMailbox/FsmTimers/FsmRuntime that records what it steps and counts.
     static final class Probe extends FsmRuntime<String, String, Unit> {
         final List<String> steps = Collections.synchronizedList(new ArrayList<>());
@@ -149,18 +152,18 @@ class CloseAndOverrunProbeTest {
         assertThat(probe.counts).as("design 7 2c: result=closed").anyMatch(c -> c.endsWith(":closed"));
     }
 
-    /// Close's own wait is bounded (5 s); when it expires with the consumer busy, the shutdown (timer cancel, local-runtime close)
+    /// Close's own wait is bounded; when it expires with the consumer busy, the shutdown (timer cancel, local-runtime close)
     /// must still happen, or be reported.
     @Test
     void closeWhoseWaitExpires_stillRunsTheShutdown() throws Exception {
         var clock = new ManualTimerService();
-        var probe = new Probe(clock);
+        var probe = new Probe(clock, SHORT_STOP_WAIT_MS);
 
         probe.start();
         probe.deliver("block");
         assertThat(probe.blocking.await(5, TimeUnit.SECONDS)).isTrue();
 
-        probe.close(); // waits 5 s for the marker, then 5 s for the join
+        probe.close(); // returns when the stop wait expires; an expired wait does not join
         probe.release.countDown();
 
         await().atMost(Duration.ofSeconds(5)).until(() -> probe.closingRan);
@@ -215,7 +218,7 @@ class CloseAndOverrunProbeTest {
     @Test
     void closeWhoseWaitExpires_warns_andShutsDownOnce() throws Exception {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false)) {
-            var probe = new Probe(new ManualTimerService());
+            var probe = new Probe(new ManualTimerService(), SHORT_STOP_WAIT_MS);
 
             probe.start();
             probe.deliver("block");

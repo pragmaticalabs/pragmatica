@@ -1,4 +1,4 @@
-package conduit.adapter.password;
+package conduit.io.password;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Option;

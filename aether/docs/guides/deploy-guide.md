@@ -8,12 +8,27 @@ Aether provides a unified deployment system through a single `aether deploy` com
 
 | Strategy | Flag | What it does |
 |----------|------|--------------|
-| Immediate | *(default)* | Replaces the version; no rollout |
+| Immediate | *(default)* | Replaces the version; no rollout; changed slices are [down meanwhile](#what-a-plain-publish-does-to-traffic) |
 | Canary | `--canary` | Old and new side by side; `promote` advances through stages |
 | Blue-Green | `--blue-green` | Old and new side by side; one `promote` |
 | Rolling | `--rolling` | Old and new side by side; one `promote` |
 
 The three rollout strategies share a lifecycle: **start** -> **promote** -> **complete** (or **rollback**). Read the next section before relying on any of them to limit what the new version receives.
+
+## What a plain publish does to traffic
+
+`aether deploy <coordinates>` with no strategy flag is a plain publish. **It does not keep the old version serving while the new one loads.** The old version of each slice whose version changes is ordered to unload as soon as the new version is committed as the target, so expect those slices to be down from the publish until the new version serves.
+
+- Slices whose version does not change are not unloaded.
+- More instances do not help: every instance of the old version is ordered to unload at the same time.
+- HTTP callers get `503` ("Route is declared and still loading", with `Retry-After`) or `404`.
+
+If the new version cannot start, the slices stay down until a rollback has loaded the old version again (`ALL_OR_NOTHING` atomicity, the default):
+
+- A load that fails for good (not retryable, or out of retries) is rolled back. An apply that is still unresolved when `apply_deadline` passes (15 minutes by default) is rolled back then. An open schema migration pauses that clock, for up to `apply_schema_pause_max` (2 hours by default). See [Timeout Configuration](../reference/timeout-configuration.md).
+- **The rollback needs a previous version to return to.** The publish records one when you publish the same blueprint coordinates again, or when a blueprint `groupId:artifactId:<v>` is committed, where `<v>` is the version currently targeted for the first slice in the new blueprint's load order. Otherwise the rollback removes the new blueprint and the old version is **not** loaded again.
+
+A canary, blue-green or rolling deployment keeps the old version loaded until you `complete` it.
 
 ## What a rollout does to traffic
 
