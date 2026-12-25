@@ -213,6 +213,8 @@ cases() {  # <target>, after its first build
     mv "$file" "$dir/routes.saved"
     refused "$target" "file removed" "$gate" "$path/routes.toml was removed"
     mv "$dir/routes.saved" "$file"
+    # Maven keeps the copy of the deleted routes-base.toml, and a later compilation would read it.
+    accepted "$target" "file restored, clean" -o clean package
 
     routes "$dir" "$other" authenticated
     if [ "$target" = terra ]; then
@@ -234,6 +236,7 @@ cases() {  # <target>, after its first build
         "$dir/$edited/pom.xml"
     routes "$dir" "$edited" authenticated
     accepted "$target" "filtered resources, clean" -o clean package
+    # Maven filters and copies again whatever the time stamps say.
     routes "$dir" "$edited" public
     touch -t 202001010000 "$file"
     refused "$target" "filtered, changed, with an older time stamp" "$gate" "$edited: org/example/$edited/routes.toml was changed"
