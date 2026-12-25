@@ -148,8 +148,7 @@ class ConfigRefusalTest {
 
     private static org.pragmatica.jbct.slice.SliceManifest manifest(String sliceName, String configFile) {
         return new org.pragmatica.jbct.slice.SliceManifest(sliceName, "", "demo", java.util.List.of(), java.util.List.of(), java.util.List.of(),
-                                                           java.util.List.of(), "demo:base", "base", java.util.List.of(), configFile, java.util.List.of(),
-                                                           java.util.List.of());
+                                                           java.util.List.of(), "demo:base", "base", java.util.List.of(), configFile, java.util.List.of());
     }
 
     @Test

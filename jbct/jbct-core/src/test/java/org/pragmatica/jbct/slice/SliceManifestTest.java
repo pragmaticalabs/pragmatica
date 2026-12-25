@@ -4,10 +4,8 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,43 +93,5 @@ class SliceManifestTest {
 
         assertEquals(List.of("com.example.plain.Plain", "com.example.plain.Req", "com.example.plain.Resp"),
                      manifest.allImplClasses());
-    }
-
-    @Test
-    void load_readsMessageFormats_ofEveryBindingThatCarriesOne() {
-        var manifest = """
-            slice.name=Orders
-            publish.topics.count=2
-            publish.topic.0.config=orders
-            publish.topic.0.messageType=x.Order
-            publish.topic.0.format.fingerprint=f1
-            publish.topic.0.format.lines=ROOT x.Order\\nTAG x.Order 7
-            publish.topic.1.config=old
-            publish.topic.1.messageType=x.Old
-            stream.publishers.count=1
-            stream.publisher.0.config=feed
-            stream.publisher.0.eventType=x.Event
-            stream.publisher.0.format.fingerprint=f2
-            stream.publisher.0.format.lines=ROOT x.Event
-            stream.access.count=1
-            stream.access.0.config=look
-            stream.access.0.eventType=x.Event
-            stream.access.0.format.fingerprint=f2
-            stream.access.0.format.lines=ROOT x.Event
-            reactive.count=1
-            reactive.0.config=orders
-            reactive.0.category=subscription
-            reactive.0.messageType=x.Order
-            reactive.0.format.fingerprint=f1
-            reactive.0.format.lines=ROOT x.Order
-            """;
-
-        SliceManifest.load(new ByteArrayInputStream(manifest.getBytes(StandardCharsets.UTF_8)))
-                     .onFailure(cause -> Assertions.fail(cause.message()))
-                     .onSuccess(loaded -> assertThat(loaded.messageFormats())
-                                                                          .containsExactly(new SliceManifest.MessageFormatRef(false, "orders", "x.Order", "f1", List.of("ROOT x.Order", "TAG x.Order 7")),
-                                                                                           new SliceManifest.MessageFormatRef(true, "feed", "x.Event", "f2", List.of("ROOT x.Event")),
-                                                                                           new SliceManifest.MessageFormatRef(true, "look", "x.Event", "f2", List.of("ROOT x.Event")),
-                                                                                           new SliceManifest.MessageFormatRef(false, "orders", "x.Order", "f1", List.of("ROOT x.Order"))));
     }
 }
