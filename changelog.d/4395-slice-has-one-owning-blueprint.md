@@ -22,5 +22,7 @@
 - A publish that is under way when a rollout of another version starts does not send its slice target again, so that the re-sent target cannot
   replace the version being rolled out. [verified: CrossBlueprintDependencyTest]
 - A version that is only registered keeps no slice target when a deployment is rolled back to it. [verified: CrossBlueprintDependencyTest]
+- New operator warning `rollout-dropped-target` (INFO): the start of a rolling update drops the version of an earlier publish that has not taken the
+  slice yet, and names it, because the rolling update decides which version the slice runs. [verified: CrossBlueprintDependencyTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
   targets may name none.
