@@ -208,8 +208,8 @@ public sealed interface NodeCodecs {
         return new TypeCodec<>(Currency.class,
                                deterministicTag("org.pragmatica.lang.vo.Currency"),
                                (codec, buf, val) -> writeString(buf, val.code()),
-                               (codec, buf) -> Currency.currency(readString(buf))
-                                                       .getOrThrow(IllegalArgumentException::new, "Currency"));
+                               (codec, buf) -> Currency.currency(readString(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                             "Currency"));
     }
 
     // Read through the factory: the peer's JDK may give a currency other fraction digits, and an amount this node cannot
@@ -221,9 +221,8 @@ public sealed interface NodeCodecs {
                                    codec.write(buf, val.amount());
                                    codec.write(buf, val.currency());
                                },
-                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf),
-                                                           codec.<Currency> read(buf))
-                                                    .getOrThrow(IllegalArgumentException::new, "Money"));
+                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf), codec.<Currency> read(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                                                                "Money"));
     }
 
     private static TypeCodec<MethodName> methodNameCodec() {

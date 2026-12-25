@@ -25,6 +25,9 @@ import org.pragmatica.lang.utils.Causes;
 /// [#multiply] and [#convert] take the mode explicitly, with no default; [RoundingMode#UNNECESSARY] makes a
 /// result that would need rounding a failure.
 ///
+/// An amount, factor or rate has at most 1000 integer and 1000 fraction digits; anything longer is refused, so an
+/// input such as `1e999999999` cannot make the factory allocate every digit.
+///
 /// Amounts in different currencies do not mix: [#add], [#subtract] and [#compare] give
 /// [MoneyError.CurrencyMismatch], and [#convert] is the only crossing.
 ///
@@ -34,8 +37,7 @@ import org.pragmatica.lang.utils.Causes;
 /// **Prefer this over a hand-rolled money value object** — see the package doc for the full catalog of built-in
 /// value objects.
 public record Money(BigDecimal amount, Currency currency) {
-    // Bounds what untrusted input can make the factory allocate: rescaling `1e999999999` would materialise every digit.
-    // PostgreSQL's NUMERIC(p, s) has the same maximum precision.
+    // The same number as the maximum precision of PostgreSQL's NUMERIC(p, s).
     private static final int DIGIT_LIMIT = 1_000;
 
     /// The database columns of a [Money]: the amount and the ISO 4217 code. The amount column must be at least as wide
@@ -102,7 +104,8 @@ public record Money(BigDecimal amount, Currency currency) {
         enum General implements MoneyError {
             NUMBER_MISSING("Money amount or factor must not be null"),
             CURRENCY_MISSING("Money currency must not be null"),
-            NUMBER_OUT_OF_RANGE("Money amount or factor must not have more than " + DIGIT_LIMIT + " integer or fraction digits");
+            NUMBER_OUT_OF_RANGE("Money amount or factor must not have more than " + DIGIT_LIMIT
+                               + " integer or fraction digits");
             private final String message;
             General(String message) {
                 this.message = message;
@@ -195,8 +198,7 @@ public record Money(BigDecimal amount, Currency currency) {
     }
 
     private static Result<Money> fromColumns(Columns columns) {
-        return Currency.currency(columns.currency())
-                       .flatMap(currency -> money(columns.amount(), currency));
+        return Currency.currency(columns.currency()).flatMap(currency -> money(columns.amount(), currency));
     }
 
     private static Result<Money> rounded(BigDecimal value, Currency currency, RoundingMode mode) {
@@ -213,7 +215,8 @@ public record Money(BigDecimal amount, Currency currency) {
     private static Result<Money> exact(BigDecimal amount, Currency currency) {
         return inRange(amount).filter(value -> MoneyError.ExcessDigits.excessDigits(value, currency),
                                       value -> fits(value, currency))
-                      .map(value -> new Money(value.setScale(currency.fractionDigits()), currency));
+                      .map(value -> new Money(value.setScale(currency.fractionDigits()),
+                                              currency));
     }
 
     private static boolean fits(BigDecimal value, Currency currency) {
@@ -222,8 +225,8 @@ public record Money(BigDecimal amount, Currency currency) {
     }
 
     private static Result<Currency> withMinorUnit(Currency currency) {
-        return Verify.ensure(currency, Verify.Is::notNull, MoneyError.General.CURRENCY_MISSING)
-                     .filter(MoneyError.NoMinorUnit::noMinorUnit, Money::hasMinorUnit);
+        return Verify.ensure(currency, Verify.Is::notNull, MoneyError.General.CURRENCY_MISSING).filter(MoneyError.NoMinorUnit::noMinorUnit,
+                                                                                                       Money::hasMinorUnit);
     }
 
     private static boolean hasMinorUnit(Currency currency) {
@@ -231,8 +234,8 @@ public record Money(BigDecimal amount, Currency currency) {
     }
 
     private static Result<BigDecimal> inRange(BigDecimal value) {
-        return Verify.ensure(value, Verify.Is::notNull, MoneyError.General.NUMBER_MISSING)
-                     .filter(MoneyError.General.NUMBER_OUT_OF_RANGE, Money::withinLimit);
+        return Verify.ensure(value, Verify.Is::notNull, MoneyError.General.NUMBER_MISSING).filter(MoneyError.General.NUMBER_OUT_OF_RANGE,
+                                                                                                  Money::withinLimit);
     }
 
     private static boolean withinLimit(BigDecimal value) {
