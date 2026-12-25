@@ -703,7 +703,7 @@ public final class DistributedDHTClient implements DHTClient {
                                             Option<Promise<StorageEngine.Displaced>> localWrite,
                                             Cause cause,
                                             boolean fenced) {
-        return !stamp.repair() && (cause instanceof DHTError.WriteIndeterminate || fenced)
+        return ! stamp.repair() && (cause instanceof DHTError.WriteIndeterminate || fenced)
                ? localWrite.map(local -> rollBackLocalAccept(key, stamp, local))
                            .or(Promise.success(false))
                            .fold(_ -> toldApart(cause, stamp).<T> promise())
