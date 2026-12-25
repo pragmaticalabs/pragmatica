@@ -26,11 +26,13 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.SlicePair;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.deployment.SeamPoller;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceMethod;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
@@ -41,8 +43,8 @@ import io.micrometer.core.instrument.Counter;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.StreamTripwireSupport.awaitUntil;
 
-/// #4049: quorum is lost a second time while the nodes still register their slices again after the first loss. After the last return the slice
-/// keeps being served: calls from a node that serves it succeed. Two stronger claims do not hold yet and are disabled beside it: that every
+/// #4049: quorum is lost a second time while the nodes still register their slices again after the first loss. After the last return a
+/// node serves the slice again, and calls from a node that serves it succeed. Two stronger claims do not hold yet and are disabled beside it: that every
 /// node serves again within a minute (#4509), and that every node notices each loss in time (#4508).
 ///
 /// The gate holds the reactivation in the bridge registration, the call of [Slice#codec] made there, so the second cut always falls inside it.
@@ -75,6 +77,22 @@ class EmberQuorumFlapServesAgainTest {
     /// second cut waits as long: a peer seen too briefly to be admitted again is not reported lost in time (#4508).
     private static final long SETTLE_MS = 10_000L;
     private static final long SERVING_WINDOW_MS = 10_000L;
+    /// Estimate, not derived: the reconcile (queued at once), its commits and the load of the slice. 125 ms were seen for a load on an idle host;
+    /// the rest is room for a busy one.
+    private static final long RELOAD_ESTIMATE_MS = 5_000L;
+    /// How long no node may serve after [#SETTLE_MS]: a leader that changed then has to be elected and to take the cores back before it places
+    /// the slice again. The sum, 18 s at the defaults Ember runs with:
+    /// - election, 7 s: the grace for the KV sync (3 s), the base delay (2 s) and 1 s per rank, for the last of [#CORES] cores (rank 2). One
+    ///   attempt: a failed proposal and its retry are not counted. 4.2 to 4.5 s were seen;
+    /// - the leader's next sample of the core view, 5 s: a core that is not listed cannot join;
+    /// - the leader's next ping, 1 s (`timeouts.cluster.pingInterval`): the answer of a listed core joins it;
+    /// - [#RELOAD_ESTIMATE_MS], the only estimate.
+    private static final long SERVES_AGAIN_BOUND_MS = LeaderElectionDefaults.DEFAULT_KV_SYNC_GRACE_DELAY.millis()
+                                                      + LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY.millis()
+                                                      + (CORES - 1) * LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY.millis()
+                                                      + SeamPoller.INTERVAL_MS
+                                                      + 1_000L
+                                                      + RELOAD_ESTIMATE_MS;
     private static final String REGISTERING_THREAD = "local-op-REGISTER_BRIDGE";
     private static final Artifact SLICE = Artifact.artifact("org.example:quorum-flap-slice:1.0.0").unwrap();
     private static final MethodName ANSWER = MethodName.methodName("answer").unwrap();
@@ -141,6 +159,7 @@ class EmberQuorumFlapServesAgainTest {
 
         awaitUntil(() -> !servingNodes().isEmpty(), STATE_BOUND_MS, "a node serves the slice after the second return");
         StreamTripwireSupport.sleepQuietly(SETTLE_MS);
+        awaitUntil(() -> !servingNodes().isEmpty(), SERVES_AGAIN_BOUND_MS, "a node serves the slice once the views settled");
         assertCallsKeepSucceeding();
         assertThat(servingNodes()).as("at least one instance serves: %s", clusterView()).isNotEmpty();
         assertThat(ids(cluster.allNodes())).as("no node stopped itself in a cut shorter than the split timeout").containsAll(ids(nodes));
