@@ -790,13 +790,14 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                   ExpandedBlueprint expanded) {
         var running = runningSlices(rows, expanded);
 
-        return Option.from(rows.values().stream()
-                                        .filter(AppBlueprintValue.class::isInstance)
-                                        .map(AppBlueprintValue.class::cast)
-                                        .filter(candidate -> !candidate.registerOnly())
-                                        .filter(candidate -> sameApplication(candidate, expanded))
-                                        .filter(candidate -> declaresAny(candidate, running))
-                                        .max(Comparator.comparingLong(AppBlueprintValue::publishedAt)));
+        return Option.from(rows.values()
+                               .stream()
+                               .filter(AppBlueprintValue.class::isInstance)
+                               .map(AppBlueprintValue.class::cast)
+                               .filter(candidate -> !candidate.registerOnly())
+                               .filter(candidate -> sameApplication(candidate, expanded))
+                               .filter(candidate -> declaresAny(candidate, running))
+                               .max(Comparator.comparingLong(AppBlueprintValue::publishedAt)));
     }
 
     /// The slices of the new version, each at the version its committed target runs.
@@ -810,9 +811,7 @@ class BlueprintServiceInstance implements BlueprintService {
     }
 
     private static Option<Artifact> runningVersion(Map<AetherKey, AetherValue> rows, ArtifactBase base) {
-        return committedRow(rows,
-                            AetherKey.SliceTargetKey.sliceTargetKey(base),
-                            AetherValue.SliceTargetValue.class).map(target -> base.withVersion(target.currentVersion()));
+        return committedRow(rows, AetherKey.SliceTargetKey.sliceTargetKey(base), AetherValue.SliceTargetValue.class).map(target -> base.withVersion(target.currentVersion()));
     }
 
     private static boolean sameApplication(AppBlueprintValue candidate, ExpandedBlueprint expanded) {
