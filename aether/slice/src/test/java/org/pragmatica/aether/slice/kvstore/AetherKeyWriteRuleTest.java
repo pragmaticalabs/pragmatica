@@ -26,6 +26,7 @@ import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -111,6 +112,24 @@ class AetherKeyWriteRuleTest {
         softly.assertAll();
     }
 
+    @Test
+    void valueType_coversExactlyTheValueTypesOfTheRule() {
+        keyTypes().forEach(this::valueType_coversTheValueTypesOf);
+    }
+
+    private void valueType_coversTheValueTypesOf(Class<? extends AetherKey> keyType) {
+        var key = guarded(mock(keyType));
+        var declared = key.valueType();
+        var listed = AetherKeyWriteRule.writeRuleOf(key).valueTypes();
+
+        if (listed.size() == 1) {
+            assertThat(declared).as(keyType.getSimpleName()).isEqualTo(listed.getFirst());
+        } else {
+            assertThat(declared.getPermittedSubclasses()).as(keyType.getSimpleName())
+                      .containsExactlyInAnyOrderElementsOf(listed);
+        }
+    }
+
     private void putForeign(SoftAssertions softly, Class<? extends AetherKey> keyType) {
         var key = guarded(mock(keyType));
         var store = store();
@@ -183,6 +202,8 @@ class AetherKeyWriteRuleTest {
 
     /// Gives a guarding key something to be guarded by, which the empty store does not hold.
     private static <K extends AetherKey> K guarded(K key) {
+        doCallRealMethod().when(key).valueType();
+
         if (key instanceof HolderGuarded holder) {
             var guard = mock(StructuredKey.class);
 
