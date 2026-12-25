@@ -225,12 +225,16 @@ type carrying an anchor, or one with the use-case shape.
 - `JBCT-IO-01`: a reference to an I/O type occurs only in I/O code. The list: `java.io`, `java.nio` (not
   `java.nio.charset`), `java.net`, `java.sql`, `javax.net`, Spring, `jakarta.persistence`/`ws`/`servlet`,
   `javax.persistence`/`servlet`, Jackson, jOOQ, Hibernate, Reactor, Micrometer and `org.pragmatica.aether.resource`.
-  The reference is judged, not the import; an on-demand import of a listed package is flagged.
-- `JBCT-IO-02`: `lift(...)` occurs only in I/O code.
+  The reference is judged, not the import, in any position (type, annotation, call, constant, class literal, method
+  reference); comments, literals, member names and names the file declares itself are not references. An on-demand
+  import of a listed package is flagged, unless every top-level type suppresses the rule.
+- `JBCT-IO-02`: `lift(...)` occurs only in I/O code. It goes by name, so a domain method called `lift`
+  (`ban.lift(account)`) is flagged too, as it is by `JBCT-ARCH-02`.
 - `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:
   another `lift` or a call on an injected dependency after a `flatMap`, `andThen` or `flatMapWith`, or a fork-join.
   One operation is a leaf, with its transforms and with the parsing of its own raw result
-  (`lift(..).flatMap(this::parse)`).
+  (`lift(..).flatMap(this::parse)`). A record component, field or factory parameter typed as data (primitive, array,
+  JDK value type, container, `Option`) is not a dependency.
 - `JBCT-IO-04`: a use case or value object names an `io` type but never calls its factories: no static call,
   constructor or method reference on it.
 
@@ -240,8 +244,11 @@ step.
 
 **Known limits.** The rules are syntax-only. `JBCT-IO-03` does not flag what syntax cannot tell: a step behind
 `this::helper`, an unqualified or static call, a call on the value flowing through the chain or on a local, a
-zero-argument call in a later step, a composition that is not on the returned chain, or a stream pipeline. A held codec
-or mapper counts as a dependency, so a later step calling it is flagged. `JBCT-IO-04` does not see a type bound by an on-demand import, a
+zero-argument call in a later step, or a stream pipeline. It reads the last statement only: a composition returned from
+an early `if` or inside a `switch` arm is not flagged. A held codec, mapper or project value object counts as a
+dependency, so a later step calling it is flagged. `JBCT-IO-01` does not judge a statically imported name that the file
+also declares (as a method for a call, as a variable otherwise), nor a qualified name without a capitalised type
+segment. `JBCT-IO-04` does not see a type bound by an on-demand import, a
 static on-demand import, or a call with explicit type arguments.
 
 ### Architecture / layering rules
