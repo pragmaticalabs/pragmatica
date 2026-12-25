@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.jbct.slice;
+
+import javax.tools.Diagnostic;
+import javax.tools.JavaFileObject;
+import javax.tools.StandardLocation;
+import java.io.IOException;
+import java.io.StringReader;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
+
+import com.google.testing.compile.Compilation;
+import com.google.testing.compile.CompilationSubject;
+import com.google.testing.compile.JavaFileObjects;
+import org.junit.jupiter.api.Test;
+import org.pragmatica.serialization.MessageFormat;
+
+import static com.google.testing.compile.Compiler.javac;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// The slice manifest carries the written format of every topic and stream message type, and the build warns about each
+/// component whose content the format cannot see.
+class MessageFormatManifestTest {
+    private static final String ITEM = "public record Item(String sku, int count) {}";
+    private static final String KIND = "public enum Kind { NEW, OLD, UNKNOWN }";
+    private static final String PAY = "public sealed interface Pay { record Card(String no) implements Pay {} record Cash(int sum) implements Pay {} }";
+    private static final String ORDER = "public record Order(String from, String to, java.util.List<Item> items, Kind kind, Pay pay) {}";
+
+    @Test
+    void everyBinding_carriesTheFormatOfItsMessageType() throws IOException {
+        var manifest = manifest(ORDER, ITEM, KIND, PAY);
+        var format = format(manifest, "publish.topic.0.");
+
+        assertThat(format.lines()).contains("ROOT sample.Order",
+                                            "SHAPE sample.Order (from:java.lang.String,to:java.lang.String,items:java.util.List<sample.Item>,kind:sample.Kind,pay:sample.Pay)",
+                                            "SHAPE sample.Item (sku:java.lang.String,count:int)",
+                                            "ENUM sample.Kind NEW=0,OLD=1,UNKNOWN=2",
+                                            "VARIANTS sample.Pay sample.Pay.Card,sample.Pay.Cash");
+        assertThat(format.fingerprint()).isEqualTo(MessageFormat.messageFormat(format.lines()).fingerprint());
+        assertThat(List.of(format(manifest, "stream.publisher.0."),
+                           format(manifest, "stream.access.0."),
+                           format(manifest, "reactive.0."),
+                           format(manifest, "reactive.1."))).containsOnly(format);
+    }
+
+    @Test
+    void fingerprint_changes_whenComponentIsAddedRemovedOrReordered() throws IOException {
+        var item = fingerprint(ORDER, ITEM, KIND, PAY);
+
+        assertThat(fingerprint(ORDER, "public record Item(String sku, int count, int extra) {}", KIND, PAY)).isNotEqualTo(item);
+        assertThat(fingerprint(ORDER, "public record Item(String sku) {}", KIND, PAY)).isNotEqualTo(item);
+        assertThat(fingerprint(ORDER, "public record Item(int count, String sku) {}", KIND, PAY)).isNotEqualTo(item);
+    }
+
+    @Test
+    void fingerprint_changes_whenEnumConstantIsAdded() throws IOException {
+        assertThat(fingerprint(ORDER, ITEM, "public enum Kind { NEW, OLD, GONE, UNKNOWN }", PAY)).isNotEqualTo(fingerprint(ORDER, ITEM, KIND, PAY));
+    }
+
+    @Test
+    void fingerprint_changes_whenReachableTypeBecomesVariant() throws IOException {
+        var order = "public record Order(Pay pay, Card card) {}";
+        var card = "public record Card(String no) %s {}";
+        var cash = "public record Cash(int sum) implements Pay {}";
+
+        assertThat(fingerprint(order, card.formatted("implements Pay"), cash, "public sealed interface Pay permits Cash, Card {}"))
+            .isNotEqualTo(fingerprint(order, card.formatted(""), cash, "public sealed interface Pay permits Cash {}"));
+    }
+
+    @Test
+    void fingerprint_changes_whenTypeArgumentChanges() throws IOException {
+        var order = "public record Order(Box<%s> box) {}";
+        var box = "public record Box<T>(java.util.List<T> content) {}";
+
+        assertThat(fingerprint(order.formatted("Long"), box)).isNotEqualTo(fingerprint(order.formatted("Integer"), box));
+    }
+
+    @Test
+    void fingerprint_staysTheSame_whenNestedComponentIsRenamed() throws IOException {
+        assertThat(fingerprint(ORDER, "public record Item(String code, int amount) {}", KIND, PAY)).isEqualTo(fingerprint(ORDER, ITEM, KIND, PAY));
+    }
+
+    @Test
+    void swappedComponents_keepTheFingerprintAndAreRefused() throws IOException {
+        var before = format(manifest(ORDER, ITEM, KIND, PAY), "publish.topic.0.");
+        var swapped = format(manifest(ORDER.replace("String from, String to", "String to, String from"), ITEM, KIND, PAY), "publish.topic.0.");
+
+        assertThat(swapped.fingerprint()).isEqualTo(before.fingerprint());
+        assertThat(swapped.compatibleWith(List.of(before)).isFailure()).isTrue();
+    }
+
+    @Test
+    void build_warnsAboutOpenComponents_withThePathToEach() {
+        var warnings = warnings("public record Order(java.util.List<Line> items, Object note, Object other) {}",
+                                "public record Line(Number price, java.util.List<?> rest) {}");
+
+        assertThat(warnings).contains("Slice Orders: topic 'orders': a change in Order.items.price is not detected: a value of any class can be there.",
+                                      "Slice Orders: topic 'orders': a change in Order.items.rest is not detected: a value of any class can be there.",
+                                      "Slice Orders: topic 'orders': a change in Order.note is not detected: a value of any class can be there.",
+                                      "Slice Orders: topic 'orders': a change in Order.other is not detected: a value of any class can be there.",
+                                      "Slice Orders: stream 'feed': a change in Order.items.price is not detected: a value of any class can be there.");
+        assertThat(warnings).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void build_warnsAboutTypeTheRuntimeEncodes() {
+        assertThat(warnings("public record Order(Line line) {}", "public record Line(org.pragmatica.lang.vo.Money price) {}"))
+            .contains("Slice Orders: topic 'orders': a change in Order.line.price is not detected: org.pragmatica.lang.vo.Money is written by the runtime's own codec.");
+    }
+
+    @Test
+    void build_warnsAboutHandWrittenCodec() {
+        assertThat(warnings("public record Order(Line line) {}", "public record Line(Tag tag) {}", "public final class Tag {}"))
+            .contains("Slice Orders: topic 'orders': a change in Order.line.tag is not detected: the codec of sample.Tag is written by hand.");
+    }
+
+    @Test
+    void build_isSilent_whenEveryComponentIsSeen() {
+        assertThat(warnings(ORDER, ITEM, KIND, PAY)).noneMatch(warning -> warning.contains("is not detected"));
+    }
+
+    private static MessageFormat format(Properties manifest, String prefix) {
+        return MessageFormat.storedFormat(manifest.getProperty(prefix + "format.fingerprint"),
+                                          manifest.getProperty(prefix + "format.lines"))
+                            .getOrThrow("no format at " + prefix);
+    }
+
+    private static String fingerprint(String... types) throws IOException {
+        return format(manifest(types), "publish.topic.0.").fingerprint();
+    }
+
+    private static List<String> warnings(String... types) {
+        return compile(types).diagnostics()
+                             .stream()
+                             .filter(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.WARNING)
+                             .map(diagnostic -> diagnostic.getMessage(Locale.ROOT))
+                             .filter(message -> message.contains("a change in"))
+                             .toList();
+    }
+
+    private static Properties manifest(String... types) throws IOException {
+        var compilation = compile(types);
+        var properties = new Properties();
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        properties.load(new StringReader(compilation.generatedFile(StandardLocation.CLASS_OUTPUT, "META-INF/slice/Orders.manifest")
+                                                    .orElseThrow()
+                                                    .getCharContent(false)
+                                                    .toString()));
+
+        return properties;
+    }
+
+    private static Compilation compile(String... types) {
+        var sources = new ArrayList<JavaFileObject>();
+
+        for (var type : types) {
+            sources.add(source(type.replaceFirst("^public (sealed interface|final class|record|enum) (\\w+).*$", "$2"), type));
+        }
+
+        sources.add(qualifier("Topic", "Publisher", "orders"));
+        sources.add(qualifier("Feed", "StreamPublisher", "feed"));
+        sources.add(qualifier("Look", "StreamAccess", "feed"));
+        sources.add(handler("OnOrder", "Subscriber", "orders"));
+        sources.add(handler("OnFeed", "StreamSubscriber", "feed"));
+        sources.add(source("Orders",
+                           """
+            @org.pragmatica.aether.slice.annotation.Slice
+            public interface Orders {
+                @OnOrder org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onOrder(Order order);
+                @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(Order order);
+                static Orders orders(@Topic org.pragmatica.aether.slice.Publisher<Order> topic,
+                                     @Feed org.pragmatica.aether.slice.StreamPublisher<Order> feed,
+                                     @Look org.pragmatica.aether.slice.StreamAccess<Order> look) { return null; }
+            }
+            """));
+
+        return javac().withProcessors(new SliceProcessor()).compile(sources);
+    }
+
+    private static JavaFileObject qualifier(String name, String type, String config) {
+        return annotation(name, type, config, "PARAMETER");
+    }
+
+    private static JavaFileObject handler(String name, String type, String config) {
+        return annotation(name, type, config, "METHOD");
+    }
+
+    private static JavaFileObject annotation(String name, String type, String config, String target) {
+        return source(name,
+                      """
+            @org.pragmatica.aether.slice.annotation.ResourceQualifier(type = org.pragmatica.aether.slice.%s.class, config = "%s")
+            @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+            @java.lang.annotation.Target(java.lang.annotation.ElementType.%s)
+            public @interface %s {}
+            """.formatted(type, config, target, name));
+    }
+
+    private static JavaFileObject source(String name, String body) {
+        return JavaFileObjects.forSourceString("sample." + name, "package sample;\n" + body);
+    }
+}

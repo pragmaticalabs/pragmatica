@@ -25,9 +25,11 @@ import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,6 +44,7 @@ import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.lang.Option;
+import org.pragmatica.serialization.MessageFormat;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
 
@@ -63,6 +66,8 @@ final class CodecOverrideGenerator {
     private static final int MAX_CLOSURE_DEPTH = 64;
     private static final int MAX_REPORTED_STEPS = 5;
     private static final String STEP_SEPARATOR = " -> ";
+    private static final String ANY_CLASS = "a value of any class can be there";
+    private static final String NO_GENERATED_CODEC = "no codec is generated for it";
     private static final String PATCH = "org.pragmatica.lang.Patch";
     private static final String OBJECT = "java.lang.Object";
     private static final String OWN_PACKAGES = "org.pragmatica.";
@@ -89,6 +94,10 @@ final class CodecOverrideGenerator {
                                                                    "java.net.URI",
                                                                    "java.net.InetAddress",
                                                                    "String");
+
+    /// The closure walk of each slice whose factory was generated, for [#messageFormat] to continue from.
+    private final Map<String, Walk> closures = new HashMap<>();
+    private final Set<String> reportedUnchecked = new HashSet<>();
 
     CodecOverrideGenerator(GeneratorContext context) {
         this.processingEnv = context.processingEnv();
@@ -352,9 +361,55 @@ final class CodecOverrideGenerator {
         // Last: a type already reachable from a method signature keeps the entry that walk produced.
         collectResourceTypeArgumentCodecEntries(model, seen, entries, requiredTypes);
         // #4004: after every named type, so that the entries above keep their order in the generated file.
-        collectClosure(model, proxyMethodsCache, Walk.walk(model, seen, entries, requiredTypes));
+        var closure = Walk.walk(model, seen, entries, requiredTypes);
+
+        collectClosure(model, proxyMethodsCache, closure);
+        closures.put(sliceKey(model), closure);
 
         return new CodecPlan(entries, requiredTypes);
+    }
+
+    private static String sliceKey(SliceModel model) {
+        return model.packageName() + "." + model.simpleName();
+    }
+
+    /// The format of a message type of `address` (`topic 'orders'`), from the walk that generates the codecs. A component
+    /// whose content the walk cannot see is a warning: a change in it leaves the fingerprint as it is.
+    MessageFormat messageFormat(SliceModel model, String address, TypeMirror type) {
+        var closure = Option.option(closures.get(sliceKey(model))).or(() -> Walk.walk(model,
+                                                                                      new LinkedHashSet<>(),
+                                                                                      new ArrayList<>(),
+                                                                                      new ArrayList<>()));
+        var walk = closure.forMessage();
+
+        walk.format().lines().add(MessageFormat.rootLine(formatName(type)));
+        follow(Reach.root(type, formatName(type)), walk);
+        walk.format().unchecked().forEach((path, reason) -> warnUnchecked(model, address, path, reason));
+
+        return MessageFormat.messageFormat(walk.format().lines());
+    }
+
+    private void warnUnchecked(SliceModel model, String address, String path, String reason) {
+        var message = "Slice %s: %s: a change in %s is not detected: %s.".formatted(model.simpleName(),
+                                                                                    address,
+                                                                                    path,
+                                                                                    reason);
+
+        if (reportedUnchecked.add(message)) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, message);
+        }
+    }
+
+    /// What a walk learns about the written format: the named lines of the types it reached, and the paths whose content
+    /// it cannot see, each with the reason.
+    private record FormatRecord(Set<String> lines, Map<String, String> unchecked) {
+        static FormatRecord formatRecord() {
+            return new FormatRecord(new HashSet<>(), new LinkedHashMap<>());
+        }
+
+        void leaveUnchecked(Reach reach, String reason) {
+            unchecked.putIfAbsent(reach.location(), reason);
+        }
     }
 
     /// State of one closure walk: the slice, the plan being filled (shared with the collectors of the named types),
@@ -366,12 +421,33 @@ final class CodecOverrideGenerator {
                         List<TypeRef> requiredTypes,
                         Set<String> visited,
                         Set<String> warned,
-                        AtomicBoolean endless) {
+                        AtomicBoolean endless,
+                        FormatRecord format) {
         static Walk walk(SliceModel model,
                          Set<TypeRef> seen,
                          List<CodecTypeEntry> entries,
                          List<TypeRef> requiredTypes) {
-            return new Walk(model, seen, entries, requiredTypes, new HashSet<>(), new HashSet<>(), new AtomicBoolean());
+            return new Walk(model,
+                            seen,
+                            entries,
+                            requiredTypes,
+                            new HashSet<>(),
+                            new HashSet<>(),
+                            new AtomicBoolean(),
+                            FormatRecord.formatRecord());
+        }
+
+        /// A walk of one message type: it follows every type again, repeats no warning of this one and adds nothing to
+        /// the plan the factory was generated from.
+        Walk forMessage() {
+            return new Walk(model,
+                            new HashSet<>(seen),
+                            new ArrayList<>(),
+                            new ArrayList<>(),
+                            new HashSet<>(),
+                            warned,
+                            endless,
+                            FormatRecord.formatRecord());
         }
     }
 
@@ -542,16 +618,27 @@ final class CodecOverrideGenerator {
     private void followBounds(Reach reach, WildcardType wildcard, Walk walk) {
         Option.option(wildcard.getExtendsBound()).onPresent(bound -> follow(reach.narrowed(bound), walk));
         Option.option(wildcard.getSuperBound()).onPresent(bound -> follow(reach.narrowed(bound), walk));
+        if (wildcard.getExtendsBound() == null) {
+            walk.format().leaveUnchecked(reach, ANY_CLASS);
+        }
     }
 
     private void followDeclared(Reach reach, DeclaredType type, Walk walk) {
-        if (! (type.asElement() instanceof TypeElement te) || !walk.visited().add(type.toString())) {
+        if (! (type.asElement() instanceof TypeElement te) || !walk.visited().add(visitKey(reach, type, te))) {
             return;
         }
 
         var name = qualifiedTypeOf(type);
 
+        if (type.getTypeArguments().size() < te.getTypeParameters().size()) {
+            walk.format().leaveUnchecked(reach, "it is used without type arguments");
+        }
+
         if (isProvidedByRuntime(name)) {
+            if (isOpaqueToFormat(te)) {
+                walk.format().leaveUnchecked(reach, te.getQualifiedName() + " is written by the runtime's own codec");
+            }
+
             followArguments(reach, type, walk);
         } else if (te.getKind() == ElementKind.RECORD) {
             followRecord(reach, type, te, name, walk);
@@ -562,6 +649,21 @@ final class CodecOverrideGenerator {
             followContents(reach, te, walk);
             followOtherType(reach, te, name, walk);
         }
+    }
+
+    /// A record or an enum is described once. Any other type is followed again at each component that names it, because
+    /// what the format cannot see is reported with its path.
+    private static String visitKey(Reach reach, DeclaredType type, TypeElement te) {
+        return te.getKind() == ElementKind.RECORD || te.getKind() == ElementKind.ENUM
+               ? type.toString()
+               : reach.trail() + " " + type;
+    }
+
+    /// A framework value the runtime encodes, whose content is not in its name. Platform values have a fixed encoding, and
+    /// what a container holds is named by its type arguments.
+    private static boolean isOpaqueToFormat(TypeElement te) {
+        return te.getTypeParameters()
+                 .isEmpty() && !PlatformTypes.isPlatformClass(te.getQualifiedName().toString());
     }
 
     /// A subtype of a registered type (`class Items extends ArrayList<Leaf>`) is written by that type's codec, so what
@@ -603,7 +705,41 @@ final class CodecOverrideGenerator {
             warnNoCodec(reach, name, walk);
         }
 
+        walk.format().lines().add(MessageFormat.shapeLine(formatName(type), formatComponents(type, te)));
         te.getRecordComponents().forEach(component -> followComponent(reach, type, te, component, walk));
+    }
+
+    private List<String> formatComponents(DeclaredType owner, TypeElement te) {
+        return te.getRecordComponents()
+                 .stream()
+                 .map(component -> MessageFormat.component(component.getSimpleName().toString(),
+                                                           formatName(usedType(owner, component))))
+                 .toList();
+    }
+
+    /// A type as the format lines name it: canonical, with its type arguments, without annotations.
+    private static String formatName(TypeMirror type) {
+        return switch (type) {
+            case ArrayType array -> formatName(array.getComponentType()) + "[]";
+            case DeclaredType declared -> declared.asElement() + formatArguments(declared.getTypeArguments());
+            case WildcardType wildcard -> "?" + formatBound("+", wildcard.getExtendsBound()) + formatBound("-",
+                                                                                                           wildcard.getSuperBound());
+            default -> type.getKind().name().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static String formatBound(String direction, TypeMirror bound) {
+        return Option.option(bound)
+                     .map(type -> direction + formatName(type))
+                     .or("");
+    }
+
+    private static String formatArguments(List<? extends TypeMirror> arguments) {
+        return arguments.isEmpty()
+               ? ""
+               : arguments.stream()
+                          .map(CodecOverrideGenerator::formatName)
+                          .collect(Collectors.joining(",", "<", ">"));
     }
 
     private boolean canNameComponents(TypeElement te, String packageName) {
@@ -652,21 +788,43 @@ final class CodecOverrideGenerator {
         // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. It is not warned
         // about.
         if (PATCH.equals(fqn)) {
+            walk.format().leaveUnchecked(reach, NO_GENERATED_CODEC);
+
             return;
         }
 
         if (!te.getPermittedSubclasses().isEmpty() && !PlatformTypes.isPlatformClass(fqn)) {
+            walk.format()
+                .lines()
+                .add(MessageFormat.variantsLine(formatName(reach.type()),
+                                                formatNames(te.getPermittedSubclasses())));
             te.getPermittedSubclasses()
               .forEach(variant -> follow(reach.step(variant,
                                                     "variant of " + te.getSimpleName()),
                                          walk));
         } else {
-            registeredSupertype(te.asType()).onPresent(supertype -> warnReadAsSupertype(reach, supertype, walk))
+            registeredSupertype(reach.type()).onPresent(supertype -> followWrittenAs(reach, supertype, walk))
                                .onEmpty(() -> followUnregistered(reach, te, name, walk));
         }
     }
 
+    private static List<String> formatNames(List<? extends TypeMirror> types) {
+        return types.stream()
+                    .map(CodecOverrideGenerator::formatName)
+                    .toList();
+    }
+
+    private void followWrittenAs(Reach reach, TypeMirror supertype, Walk walk) {
+        walk.format().lines().add(MessageFormat.writtenAsLine(formatName(reach.type()), formatName(supertype)));
+        warnReadAsSupertype(reach, supertype, walk);
+    }
+
     private void followUnregistered(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        walk.format()
+            .leaveUnchecked(reach,
+                            isAbstract(te) || OBJECT.equals(te.getQualifiedName().toString())
+                            ? ANY_CLASS
+                            : "the codec of " + te.getQualifiedName() + " is written by hand");
         if (!isLeftUnwarned(te)) {
             warnNoCodec(reach, name, walk);
         }
@@ -750,10 +908,12 @@ final class CodecOverrideGenerator {
                                  TypeElement te,
                                  RecordComponentElement component,
                                  Walk walk) {
-        var used = ((ExecutableType) types.asMemberOf(owner, component.getAccessor())).getReturnType();
-
-        follow(reach.member(used, te, component.getSimpleName()),
+        follow(reach.member(usedType(owner, component), te, component.getSimpleName()),
                walk);
+    }
+
+    private TypeMirror usedType(DeclaredType owner, RecordComponentElement component) {
+        return ((ExecutableType) types.asMemberOf(owner, component.getAccessor())).getReturnType();
     }
 
     /// Returns whether the type has a codec: a type the generated factory cannot see gets none.
@@ -765,11 +925,21 @@ final class CodecOverrideGenerator {
             return false;
         }
 
+        describe(te, walk);
         if (walk.seen().add(name)) {
             walk.entries().add(buildCodecEntryFromElement(te, name));
         }
 
         return true;
+    }
+
+    private static void describe(TypeElement te, Walk walk) {
+        var name = te.getQualifiedName().toString();
+
+        walk.format().lines().add(MessageFormat.tagLine(name, CodecTagSpace.hashedTag(name)));
+        if (te.getKind() == ElementKind.ENUM) {
+            walk.format().lines().add(MessageFormat.enumLine(name, constantNames(te)));
+        }
     }
 
     private boolean isVisibleFrom(TypeElement te, String packageName) {
@@ -790,6 +960,7 @@ final class CodecOverrideGenerator {
     private void warnNoCodec(Reach reach, TypeRef name, Walk walk) {
         var type = types.erasure(reach.type()).toString();
 
+        walk.format().leaveUnchecked(reach, NO_GENERATED_CODEC);
         if (!isPlacedForTheNode(reach, name, walk) && walk.warned().add(type)) {
             processingEnv.getMessager()
                          .printMessage(Diagnostic.Kind.WARNING,
@@ -1120,12 +1291,7 @@ final class CodecOverrideGenerator {
     /// To make it mandatory for slice enums too, turn the warning below into a
     /// `Diagnostic.Kind.ERROR` — the generator already emits the correct call for both shapes.
     private boolean declaresUnknownSentinel(TypeElement te) {
-        var constants = te.getEnclosedElements()
-                          .stream()
-                          .filter(enclosed -> enclosed.getKind() == ElementKind.ENUM_CONSTANT)
-                          .map(enclosed -> enclosed.getSimpleName()
-                                                   .toString())
-                          .toList();
+        var constants = constantNames(te);
 
         if (!constants.isEmpty() && "UNKNOWN".equals(constants.getLast())) {
             return true;
@@ -1142,6 +1308,15 @@ final class CodecOverrideGenerator {
                                    te);
 
         return false;
+    }
+
+    private static List<String> constantNames(TypeElement te) {
+        return te.getEnclosedElements()
+                 .stream()
+                 .filter(enclosed -> enclosed.getKind() == ElementKind.ENUM_CONSTANT)
+                 .map(enclosed -> enclosed.getSimpleName()
+                                          .toString())
+                 .toList();
     }
 
     private CodecTypeEntry buildCodecEntryFromElement(TypeElement te, TypeRef qualifiedName) {

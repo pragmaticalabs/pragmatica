@@ -83,7 +83,8 @@ public class SliceProcessor extends AbstractProcessor {
         this.manifestGenerator = new ManifestGenerator(filer,
                                                        versionResolver,
                                                        options,
-                                                       factoryGenerator::provisionedResources);
+                                                       factoryGenerator::provisionedResources,
+                                                       factoryGenerator::messageFormat);
         this.errorDiscovery = new ErrorTypeDiscovery(processingEnv);
         this.routeGenerator = new RouteSourceGenerator(filer, processingEnv.getMessager(), elements, types);
         this.errorsStrict = Boolean.parseBoolean(options.getOrDefault(ERRORS_STRICT_OPTION, "false"));

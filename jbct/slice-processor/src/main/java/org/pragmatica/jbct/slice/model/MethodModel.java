@@ -260,6 +260,11 @@ public record MethodModel(String name,
     /// For single: parameter type T.
     /// For batch: element type T from List<T>.
     public Option<String> streamConsumerEventType() {
+        return streamConsumerEvent().map(TypeMirror::toString);
+    }
+
+    /// The type [#streamConsumerEventType] names.
+    public Option<TypeMirror> streamConsumerEvent() {
         if (!hasStreamSubscriptions() || parameters.size() != 1) {
             return Option.none();
         }
@@ -268,10 +273,10 @@ public record MethodModel(String name,
 
         if (paramType instanceof DeclaredType dt) {
             if (dt.asElement().toString().equals("java.util.List") && !dt.getTypeArguments().isEmpty()) {
-                return Option.some(dt.getTypeArguments().getFirst().toString());
+                return Option.some(dt.getTypeArguments().getFirst());
             }
 
-            return Option.some(dt.toString());
+            return Option.some(dt);
         }
 
         return Option.none();

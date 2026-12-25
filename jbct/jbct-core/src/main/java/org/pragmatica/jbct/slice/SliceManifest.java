@@ -35,9 +35,21 @@ public record SliceManifest(String sliceName,
                             String implArtifactId,
                             List<SliceDependency> dependencies,
                             String configFile,
-                            List<ResourceConfigRef> resourceConfigRefs) {
+                            List<ResourceConfigRef> resourceConfigRefs,
+                            List<MessageFormatRef> messageFormats) {
     /// A config section reference from a @ResourceQualifier annotation.
     public record ResourceConfigRef(String resourceType, String configSection) {}
+
+    /// The written format of the message type of a topic (or, with `stream`, of a stream): its fingerprint and named lines.
+    public record MessageFormatRef(boolean stream,
+                                   String configSection,
+                                   String messageType,
+                                   String fingerprint,
+                                   List<String> lines) {
+        public MessageFormatRef {
+            lines = List.copyOf(lines);
+        }
+    }
 
     public SliceManifest {
         implClasses = List.copyOf(implClasses);
@@ -46,6 +58,7 @@ public record SliceManifest(String sliceName,
         messageClasses = List.copyOf(messageClasses);
         dependencies = List.copyOf(dependencies);
         resourceConfigRefs = List.copyOf(resourceConfigRefs);
+        messageFormats = List.copyOf(messageFormats);
     }
 
     /// Dependency information for blueprint generation.
@@ -109,7 +122,35 @@ public record SliceManifest(String sliceName,
                                  implArtifactId,
                                  dependencies,
                                  configFile,
-                                 resourceConfigRefs);
+                                 resourceConfigRefs,
+                                 parseMessageFormats(props));
+    }
+
+    private static List<MessageFormatRef> parseMessageFormats(Properties props) {
+        return Stream.of(indexedPrefixes(props, "publish.topics.count", "publish.topic."),
+                         indexedPrefixes(props, "stream.publishers.count", "stream.publisher."),
+                         indexedPrefixes(props, "stream.access.count", "stream.access."),
+                         indexedPrefixes(props, "reactive.count", "reactive."))
+                     .flatMap(prefixes -> prefixes)
+                     .filter(prefix -> props.containsKey(prefix + "format.fingerprint"))
+                     .map(prefix -> parseMessageFormat(props, prefix))
+                     .toList();
+    }
+
+    private static Stream<String> indexedPrefixes(Properties props, String countKey, String prefix) {
+        return IntStream.range(0,
+                               parseCount(props.getProperty(countKey, "0")).or(0))
+                        .mapToObj(index -> prefix + index + ".");
+    }
+
+    private static MessageFormatRef parseMessageFormat(Properties props, String prefix) {
+        var eventType = getPropertyOrEmpty(props, prefix + "eventType");
+
+        return new MessageFormatRef(!eventType.isEmpty(),
+                                    getPropertyOrEmpty(props, prefix + "config"),
+                                    eventType + getPropertyOrEmpty(props, prefix + "messageType"),
+                                    getPropertyOrEmpty(props, prefix + "format.fingerprint"),
+                                    getPropertyOrEmpty(props, prefix + "format.lines").lines().toList());
     }
 
     /// Message/event classes the manifest declares for serializer registration: topic publisher
