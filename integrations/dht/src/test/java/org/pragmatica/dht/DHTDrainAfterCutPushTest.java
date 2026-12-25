@@ -70,10 +70,12 @@ class DHTDrainAfterCutPushTest {
     }
 
     /// Which of the two nodes that hold no serving copy hears first that `second` was removed. `last` gains the key by that removal
-    /// and catches up from then on; until then it counts itself as serving.
+    /// and catches up from then on; until then it counts itself as serving. In the third order what `last` pulls from `stale` is
+    /// slow, so `last` is still catching up when the newcomer asks it.
     enum RemovalHeardFirstBy {
         NEWCOMER,
-        LAST
+        LAST,
+        LAST_WHOSE_ROUND_STAYS_OPEN
     }
 
     @Test
@@ -117,6 +119,11 @@ class DHTDrainAfterCutPushTest {
     }
 
     @Test
+    void read_nonLeaderDrained_missedOverwrite_lastStillCatchingUp_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
+    }
+
+    @Test
     void read_nonLeaderDrained_missedFirstPut_newcomerHearsFirst_isTheAcknowledgedWrite() {
         readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.NEWCOMER);
     }
@@ -124,6 +131,11 @@ class DHTDrainAfterCutPushTest {
     @Test
     void read_nonLeaderDrained_missedFirstPut_lastHearsFirst_isTheAcknowledgedWrite() {
         readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.LAST);
+    }
+
+    @Test
+    void read_nonLeaderDrained_missedFirstPut_lastStillCatchingUp_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
     }
 
     @Test
@@ -137,6 +149,11 @@ class DHTDrainAfterCutPushTest {
     }
 
     @Test
+    void read_nonLeaderDrained_missedRemove_lastStillCatchingUp_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.NOT_LEADER, Missed.REMOVE, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
+    }
+
+    @Test
     void read_leaderDrained_missedOverwrite_newcomerHearsFirst_isTheAcknowledgedWrite() {
         readsAfterTheSecondDrain(Drainer.LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.NEWCOMER);
     }
@@ -144,6 +161,11 @@ class DHTDrainAfterCutPushTest {
     @Test
     void read_leaderDrained_missedOverwrite_lastHearsFirst_isTheAcknowledgedWrite() {
         readsAfterTheSecondDrain(Drainer.LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.LAST);
+    }
+
+    @Test
+    void read_leaderDrained_missedOverwrite_lastStillCatchingUp_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.OVERWRITE, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
     }
 
     @Test
@@ -157,6 +179,11 @@ class DHTDrainAfterCutPushTest {
     }
 
     @Test
+    void read_leaderDrained_missedFirstPut_lastStillCatchingUp_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.FIRST_PUT, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
+    }
+
+    @Test
     void read_leaderDrained_missedRemove_newcomerHearsFirst_isTheAcknowledgedWrite() {
         readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE, RemovalHeardFirstBy.NEWCOMER);
     }
@@ -164,6 +191,11 @@ class DHTDrainAfterCutPushTest {
     @Test
     void read_leaderDrained_missedRemove_lastHearsFirst_isTheAcknowledgedWrite() {
         readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE, RemovalHeardFirstBy.LAST);
+    }
+
+    @Test
+    void read_leaderDrained_missedRemove_lastStillCatchingUp_isTheAcknowledgedWrite() {
+        readsAfterTheSecondDrain(Drainer.LEADER, Missed.REMOVE, RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN);
     }
 
     /// The entry itself is compared by version, so a tombstone that did not arrive is not taken for one that did.
@@ -365,6 +397,10 @@ class DHTDrainAfterCutPushTest {
 
         void secondLeaves(RemovalHeardFirstBy heardFirst) {
             halt(second);
+            if (heardFirst == RemovalHeardFirstBy.LAST_WHOSE_ROUND_STAYS_OPEN) {
+                hold(stale, last);
+            }
+
             if (heardFirst == RemovalHeardFirstBy.NEWCOMER) {
                 removedOn(second, newcomer, stale, last);
             } else {
@@ -376,13 +412,18 @@ class DHTDrainAfterCutPushTest {
         }
 
         void stalePullArrives() {
-            Option.option(heldEntries.remove(new Link(stale, newcomer)))
+            release(stale, newcomer);
+        }
+
+        private void release(NodeId from, NodeId to) {
+            Option.option(heldEntries.remove(new Link(from, to)))
                   .or(List.of())
-                  .forEach(message -> deliver(stale, newcomer, message));
+                  .forEach(message -> deliver(from, to, message));
         }
 
         /// Catch-up ticks, each later than the round timeout after the previous one, until both nodes that gained the key serve it.
         void roundsDecide() {
+            release(stale, last);
             for (var tick = 0; tick < 4; tick++) {
                 roundClock.addAndGet(DHTAntiEntropy.CATCH_UP_ROUND_TIMEOUT.nanos() + 1);
                 members.get(newcomer).antiEntropy().catchUpNow();
