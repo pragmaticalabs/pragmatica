@@ -1854,7 +1854,9 @@ class CrossBlueprintDependencyTest {
     void rolloutActive_theDeleteRequestOfAnotherVersionIsRefused() {
         registerAVersionWithOtherSlices();
 
-        assertInRollout(requestDelete(SHOP_V3), SHOP_V3, startOfTheNextShop());
+        var started = startOfTheNextShop();
+
+        assertInRollout(requestDelete(SHOP_V3), SHOP_V3, started);
     }
 
     /// Red when: the delete watches only the slices of its own version.
