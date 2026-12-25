@@ -581,10 +581,11 @@ public record GitBackupRepository(Path dir,
     /// the remote URL.
     private Result<String> git(String... args) {
         var command = List.of(args);
+        var name = command.getFirst();
 
         return run(command).flatMap(result -> result.exitCode() == 0
                                               ? success(result.text())
-                                              : BackupRepositoryError.GitFailed.FACTORY.apply(command.getFirst(),
+                                              : BackupRepositoryError.GitFailed.FACTORY.apply(name,
                                                                                               result.exitCode(),
                                                                                               result.text().strip())
                                                                                        .result());
