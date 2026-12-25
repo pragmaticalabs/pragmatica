@@ -37,7 +37,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// orders them, and run it with each of the two writer ids greater. There the order is (reading, writer id), computed by
 /// this test from the version's parts, never by asking the version. Invariant: every acknowledged write, X or W, is held
 /// — itself or anything newer — by at least 2 replicas; and once every replica has been offered every other replica's
-/// copy (anti-entropy), all three hold the same entry.
+/// copy (anti-entropy), all three hold the same entry. Only the 10 ms sweeps test that last part: some of their schedules
+/// reach the exchange with two different entries. In the 70 ms sweeps no schedule does, so those only check that
+/// acknowledged writes are held.
 class DHTSameEpochSweepTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, timeSpan(500).millis());
     /// The pause after issuing and after each delivery. Against the fixture's evidence bound (operationTimeout / 10 = 50 ms):

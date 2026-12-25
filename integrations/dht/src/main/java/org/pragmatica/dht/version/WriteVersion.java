@@ -31,9 +31,9 @@ import org.pragmatica.serialization.Codec;
 /// writer's own versions differ because the node stamps every write from one clock, which never answers the same
 /// reading twice while the process runs.
 ///
-/// The reading is an opaque [Reading]: no code outside this package can take the number out of it, so nothing can
-/// order or match writes by the number alone. The answers a caller may need (expiry, digest input, wire size, text)
-/// are methods here.
+/// The reading is an opaque [Reading] with no public accessor for its number, so code outside this package does not
+/// order or match writes by the number alone by accident. The number is not hidden: [#toString] prints it and
+/// [#digestBytes] contains it. The answers a caller may need (expiry, digest input, wire size, text) are methods here.
 @Codec
 public record WriteVersion(Reading reading, NodeId writer) implements Comparable<WriteVersion> {
     /// The version of an entry or an answer no writer stamped: older than every stamped one.
