@@ -318,8 +318,8 @@ class QuicClusterNetworkLifecycleTest {
         assertThat(awaitPortFree(port)).as("control: UDP port %d free after stop", port).isTrue();
     }
 
-    /// #3635, F1: stop() lands while the rotation is stopping the old server (Netty's 2 s quiet period), so the rebuild
-    /// starts after the stop. It builds nothing and the rotation fails with `NETWORK_STOPPED`; before, it bound a new
+    /// #3635, F1: stop() lands while the rotation is stopping the old server (held open by a busy loop of its group,
+    /// released only after stop() was called), so the rebuild starts after the stop. It builds nothing and the rotation fails with `NETWORK_STOPPED`; before, it bound a new
     /// server and built a new client that no later stop() could release. Mutation that reddens it: drop the first
     /// `closed` check in `rebuildAndStart` (a second pair is built, even though the re-check releases it).
     @Test
@@ -333,8 +333,21 @@ class QuicClusterNetworkLifecycleTest {
         var passedFirstCheck = new AtomicBoolean();
 
         network.beforeRebuildForTests(() -> passedFirstCheck.set(true));
-        var rotation = network.rotateCertificate(serverSsl("stop-during-rotated"), clientSsl("stop-during-rotated"));
-        network.stop().await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
+        var release = new CountDownLatch(1);
+        Promise<Unit> rotation;
+        Promise<Unit> stop;
+
+        holdLastLoop(built.getFirst().server(), release);
+
+        try {
+            rotation = network.rotateCertificate(serverSsl("stop-during-rotated"), clientSsl("stop-during-rotated"));
+            assertThat(rotation.isResolved()).as("control: the rotation is still stopping the old server").isFalse();
+            stop = network.stop();
+        } finally {
+            release.countDown();
+        }
+
+        stop.await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
         var outcome = rotation.await(AWAIT);
 
         assertThat(passedFirstCheck.get()).as("control: stop() landed before the first check, so the rebuild never got past it (the seam is run only after it)").isFalse();
@@ -478,7 +491,7 @@ class QuicClusterNetworkLifecycleTest {
         return RELEASE_FAILED.promise();
     }
 
-    /// Netty's default shutdown has a 2 s quiet period, so a client group terminates shortly AFTER its close was initiated.
+    /// A client group terminates on its own time, shortly AFTER its close was initiated.
     private static void assertTerminatesSoon(io.netty.channel.EventLoopGroup group, String what) throws InterruptedException {
         assertThat(group.terminationFuture().await(AWAIT.millis(), java.util.concurrent.TimeUnit.MILLISECONDS)).as("%s terminates", what).isTrue();
     }
