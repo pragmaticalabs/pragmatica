@@ -442,8 +442,10 @@ class ScheduledStateWriteOrderTest {
         node.fire();
         assertThat(node.ctx().stateWrites.waitingFor(node.stateKey)).as("premise: the fire waits").isEqualTo(1);
         var injectedAt = node.injectFailing();
+
         settle.accept(node);
-        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
+        awaitUntil(() -> node.ctx().stateWrites
+                             .pendingRowCount() == 0);
         assertInjectIsNewest(node, injectedAt);
         assertThat(node.row().totalExecutions()).as("the fire is counted").isEqualTo(1);
     }
@@ -506,11 +508,15 @@ class ScheduledStateWriteOrderTest {
         var injectedAt = Time.millis();
 
         node.commit(node.stateKey,
-                    ScheduledTaskStateValue.failureState(Option.none(), 0L, injectedAt, "inject failed")
+                    ScheduledTaskStateValue.failureState(Option.none(),
+                                                         0L,
+                                                         injectedAt,
+                                                         "inject failed")
                                            .boundTo(Option.some(token)));
         node.releaseClaim();
         node.loseHeld();
-        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
+        awaitUntil(() -> node.ctx().stateWrites
+                             .pendingRowCount() == 0);
         assertInjectIsNewest(node, injectedAt);
         assertThat(node.lostWrites).as("the held skip and the refused fire").hasValue(2);
     }
@@ -523,10 +529,39 @@ class ScheduledStateWriteOrderTest {
         node.holdAnswers();
         node.fire();
         assertThat(node.row().totalExecutions()).as("premise: applied").isEqualTo(1);
-        node.commit(node.stateKey, ScheduledTaskStateValue.successState(Option.some(node.row()), 0L, Time.millis()));
+        node.commit(node.stateKey,
+                    ScheduledTaskStateValue.successState(Option.some(node.row()),
+                                                         0L,
+                                                         Time.millis()));
         node.commitHeld();
-        awaitUntil(() -> node.ctx().stateWrites.pendingRowCount() == 0);
+        awaitUntil(() -> node.ctx().stateWrites
+                             .pendingRowCount() == 0);
         assertThat(node.lostWrites).hasValue(0);
+    }
+
+    /// Named limit: a worker's store is fed after a core has answered its writes, so a run started by hand there can be built
+    /// on an older row, which then is the committed one. The next completed run records its own status. The runs the older row
+    /// did not have stay missing from the total.
+    @Test
+    void manualRunBuiltOnALaggingStore_putsTheOlderCountersBack_andTheNextRunRestoresOnlyTheStatus() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.fire();
+        var older = node.row();
+
+        node.fire();
+        node.fire();
+        node.lagging = Option.some(older);
+        node.injectFailing();
+        awaitUntil(() -> node.ctx().stateWrites
+                             .pendingRowCount() == 0);
+        assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(node.row().totalExecutions()).as("four runs, the older row counted one").isEqualTo(2);
+        node.lagging = Option.none();
+        node.fire();
+        assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
+        assertThat(node.row().consecutiveFailures()).isZero();
+        assertThat(node.row().totalExecutions()).as("five runs, two stay uncounted").isEqualTo(3);
     }
 
     private static void assertInjectIsNewest(Node node, long injectedAt) {
@@ -564,6 +599,8 @@ class ScheduledStateWriteOrderTest {
         final AtomicInteger lostWrites = new AtomicInteger();
         final CopyOnWriteArrayList<Runnable> heldClaims = new CopyOnWriteArrayList<>();
         volatile boolean holding;
+        /// Set while this node's store is behind the cluster: the row its scheduler reads.
+        volatile Option<ScheduledTaskStateValue> lagging = Option.none();
         /// The outcome row is applied when submitted, only its answer is held.
         volatile boolean holdingAnswers;
         /// A claim is applied, its answer is held.
@@ -590,8 +627,8 @@ class ScheduledStateWriteOrderTest {
                                                                 stub,
                                                                 SELF,
                                                                 this::write,
-                                                                key -> applier.getTyped(key,
-                                                                                        ScheduledTaskStateValue.class),
+                                                                key -> lagging.orElse(() -> applier.getTyped(key,
+                                                                                                             ScheduledTaskStateValue.class)),
                                                                 new ScheduledTaskManagerTest.TestLeaderManager(SELF),
                                                                 timeSpan(30).seconds(),
                                                                 lostWriteCounter(),
