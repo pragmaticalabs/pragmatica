@@ -7,6 +7,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeLeaseKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
@@ -26,13 +29,8 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import io.netty.buffer.ByteBuf;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-
 import static org.mockito.Mockito.mock;
 import static org.assertj.core.api.Assertions.assertThat;
-
 
 /// Membership Wave 1, lane L2, through the real `KVStore` applier.
 ///
@@ -102,19 +100,13 @@ class NodeRecordKeyFenceTest {
 
     private boolean leaderTransactionPut(NodeRecordKey key, NodeRecordValue value) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(key, Option.none(), Option.option(value));
-        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key,
-                                                                             "tx",
-                                                                             LEADER,
-                                                                             List.of(),
-                                                                             List.of(mutation));
+        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key, "tx", LEADER, List.of(), List.of(mutation));
 
-        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command)))
-                                                   .getFirst()).accepted();
+        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command))).getFirst()).accepted();
     }
 
     private boolean stored(StructuredKey key) {
-        return store.get(key)
-                    .isPresent();
+        return store.get(key).isPresent();
     }
 
     @Test
@@ -124,9 +116,11 @@ class NodeRecordKeyFenceTest {
         apply(new KVCommand.Put<>(plain, NodeLeaseValue.nodeLeaseValue(1)));
         assertThat(published).as("control: a put under a plain key is published").hasSize(1);
         published.clear();
+
         var key = NodeRecordKey.nodeRecordKey(NODE);
 
         apply(new KVCommand.Put<>(key, record(NodePhase.RESERVED)));
+
         assertThat(stored(key)).as("a bare put of a node record is dropped").isFalse();
         assertThat(published).as("and publishes nothing").isEmpty();
     }
@@ -135,9 +129,7 @@ class NodeRecordKeyFenceTest {
     void leaderTransactionNodeRecordWrite_isApplied() {
         var key = NodeRecordKey.nodeRecordKey(NODE);
 
-        assertThat(leaderTransactionPut(key,
-                                        record(NodePhase.RESERVED))).as("the leader transaction commits the record")
-                  .isTrue();
+        assertThat(leaderTransactionPut(key, record(NodePhase.RESERVED))).as("the leader transaction commits the record").isTrue();
         assertThat(stored(key)).isTrue();
     }
 
@@ -148,6 +140,7 @@ class NodeRecordKeyFenceTest {
 
         apply(new KVCommand.Put<>(lease, NodeLeaseValue.nodeLeaseValue(1)));
         apply(new KVCommand.Put<>(observed, mock(AetherValue.SliceObservedValue.class)));
+
         assertThat(stored(NodeRecordKey.nodeRecordKey(NODE))).as("precondition: no node record is committed").isFalse();
         assertThat(stored(lease)).as("INERT: the lease put is applied").isTrue();
         assertThat(stored(observed)).as("INERT: the observed put is applied").isTrue();
@@ -160,6 +153,7 @@ class NodeRecordKeyFenceTest {
 
         apply(new KVCommand.Put<>(lease, new BoundValue("42")));
         apply(new KVCommand.Put<>(observed, new BoundValue("42")));
+
         assertThat(stored(lease)).as("live arm: a holder-bound lease write is refused with no record").isFalse();
         assertThat(stored(observed)).as("live arm: a holder-bound observed write is refused with no record").isFalse();
     }

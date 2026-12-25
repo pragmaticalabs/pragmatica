@@ -112,18 +112,9 @@ class DrainLedgerTransitionFenceTest {
 
     /// A first ledger by the production step (G36: a first write is the step from EMPTY and carries no ends).
     private static DrainLedger productionAccept() {
-        var accept = Input.Accept.accept(HEAD,
-                                         7L,
-                                         Origin.OPERATOR,
-                                         HEAD_ACCEPT,
-                                         TargetRole.WORKER,
-                                         Budget.budget(Set.of(), Set.of()),
-                                         Floor.none(),
-                                         0L);
+        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()), Floor.none(), 0L);
 
-        return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(),
-                                                               accept)
-                                                        .unwrap()).next();
+        return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(), accept).unwrap()).next();
     }
 
     /// The production END of the unstarted entry of `from`: an empty queue and one end. DEAD is a fact kind (it ends an entry of any origin; P11a G35 E1
@@ -131,9 +122,7 @@ class DrainLedgerTransitionFenceTest {
     private static DrainLedger productionEnd(DrainLedger from) {
         var end = Input.End.end(HEAD, EndKind.DEAD);
 
-        return ((Transition.Next) DrainLedgerTransitions.apply(Option.option(from),
-                                                               end)
-                                                        .unwrap()).next();
+        return ((Transition.Next) DrainLedgerTransitions.apply(Option.option(from), end).unwrap()).next();
     }
 
     private DrainLedger commitInitial(DrainLedger initial) {
@@ -222,8 +211,7 @@ class DrainLedgerTransitionFenceTest {
 
         assertThat(replace(committed,
                            ledger(List.of(),
-                                  List.of(otherTarget)))).as("the end names another target")
-                  .isFalse();
+                                  List.of(otherTarget)))).as("the end names another target").isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 

@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey;
@@ -37,13 +40,8 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import io.netty.buffer.ByteBuf;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-
 import static org.mockito.Mockito.mock;
 import static org.assertj.core.api.Assertions.assertThat;
-
 
 /// Streams Wave 1 lane K, the applier fences of `AetherKey.Streams` through a real `KVStore` with the real keys and values.
 ///
@@ -103,25 +101,17 @@ class StreamKeysFenceTest {
 
     private boolean leaderWrite(StructuredKey key, Object value) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(key, Option.none(), Option.option(value));
-        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key,
-                                                                             "tx-" + sequence++,
-                                                                             LEADER,
-                                                                             List.of(),
-                                                                             List.of(mutation));
+        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key, "tx-" + sequence++, LEADER, List.of(), List.of(mutation));
 
-        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command)))
-                                                   .getFirst()).accepted();
+        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command))).getFirst()).accepted();
     }
 
     private void fencedPut(StructuredKey key, Object value) {
-        apply(new KVCommand.FencedWrite<StructuredKey, Object>("fw-" + sequence++,
-                                                               List.of(new KVCommand.Put<StructuredKey, Object>(key,
-                                                                                                                value))));
+        apply(new KVCommand.FencedWrite<StructuredKey, Object>("fw-" + sequence++, List.of(new KVCommand.Put<StructuredKey, Object>(key, value))));
     }
 
     private boolean stored(StructuredKey key) {
-        return store.get(key)
-                    .isPresent();
+        return store.get(key).isPresent();
     }
 
     private static ConsumerGroupValue group(long generation) {
@@ -140,10 +130,10 @@ class StreamKeysFenceTest {
     void cursorPut_withTheCommittedGeneration_isAdmitted() {
         var key = cursorKey(UID, GROUP);
 
-        assertThat(leaderWrite(ConsumerGroupKey.consumerGroupKey(UID, GROUP),
-                               group(1))).as("precondition: the group commits")
-                  .isTrue();
+        assertThat(leaderWrite(ConsumerGroupKey.consumerGroupKey(UID, GROUP), group(1))).as("precondition: the group commits").isTrue();
+
         apply(new KVCommand.Put<>(key, cursor(1)));
+
         assertThat(stored(key)).as("control: the matching generation is admitted").isTrue();
     }
 
@@ -153,6 +143,7 @@ class StreamKeysFenceTest {
 
         leaderWrite(ConsumerGroupKey.consumerGroupKey(UID, GROUP), group(1));
         apply(new KVCommand.Put<>(key, cursor(2)));
+
         assertThat(stored(key)).as("a cursor stamped with generation 2 beside a committed generation 1").isFalse();
     }
 
@@ -161,8 +152,8 @@ class StreamKeysFenceTest {
         var key = cursorKey(UID, GROUP);
 
         apply(new KVCommand.Put<>(key, cursor(1)));
-        assertThat(stored(key)).as("no group is committed, so there is no assignment for the cursor to belong to")
-                  .isFalse();
+
+        assertThat(stored(key)).as("no group is committed, so there is no assignment for the cursor to belong to").isFalse();
     }
 
     @Test
@@ -172,6 +163,7 @@ class StreamKeysFenceTest {
         leaderWrite(ConsumerGroupKey.consumerGroupKey(UID, OTHER_GROUP), group(1));
         leaderWrite(ConsumerGroupKey.consumerGroupKey(OTHER_UID, GROUP), group(1));
         apply(new KVCommand.Put<>(key, cursor(1)));
+
         assertThat(stored(key)).as("the guard names the group of THIS uid and group, never a neighbour's").isFalse();
     }
 
@@ -180,8 +172,7 @@ class StreamKeysFenceTest {
         var key = cursorKey(UID, GROUP);
 
         assertThat(key.guardKey()).isEqualTo(ConsumerGroupKey.consumerGroupKey(UID, GROUP));
-        assertThat(key.guardKey()).as("not the legacy consumer-group key")
-                  .isNotInstanceOf(AetherKey.ConsumerGroupKey.class);
+        assertThat(key.guardKey()).as("not the legacy consumer-group key").isNotInstanceOf(AetherKey.ConsumerGroupKey.class);
     }
 
     @Test
@@ -191,27 +182,28 @@ class StreamKeysFenceTest {
         apply(new KVCommand.Put<>(plain, "control"));
         assertThat(published).as("control: a plain key publishes").hasSize(1);
         published.clear();
-        var keys = List.<StructuredKey> of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
-                                           StreamDefKey.streamDefKey(UID),
-                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                           ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+
+        var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
+                                          StreamDefKey.streamDefKey(UID),
+                                          StreamNameIndexKey.streamNameIndexKey(ADDRESS),
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
 
         keys.forEach(key -> apply(new KVCommand.Put<>(key, declaredValue(key))));
+
         assertThat(keys).as("a bare put under a leader-authorized key").noneMatch(this::stored);
         assertThat(published).as("and publishes nothing").isEmpty();
     }
 
     @Test
     void leaderTransaction_writesTheControlPlaneKeys_andABareRemoveIsRefused() {
-        var keys = List.<StructuredKey> of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
-                                           StreamDefKey.streamDefKey(UID),
-                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                           ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+        var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
+                                          StreamDefKey.streamDefKey(UID),
+                                          StreamNameIndexKey.streamNameIndexKey(ADDRESS),
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
 
-        keys.forEach(key -> assertThat(leaderWrite(key,
-                                                   declaredValue(key))).as(key.toString())
-                                      .isTrue());
+        keys.forEach(key -> assertThat(leaderWrite(key, declaredValue(key))).as(key.toString()).isTrue());
         keys.forEach(key -> apply(new KVCommand.Remove<StructuredKey>(key, Option.none())));
+
         assertThat(keys).as("a bare Remove of a leader-authorized key").allMatch(this::stored);
     }
 
@@ -222,22 +214,20 @@ class StreamKeysFenceTest {
 
     private void commitNodeRecordHolding(long bootToken) {
         var value = AetherValue.NodeRecordValue.nodeRecordValue(1L,
-                                                                NodePhase.ACTIVE,
-                                                                NodeRecordRole.CORE,
-                                                                Option.none(),
-                                                                Option.none(),
-                                                                Option.none(),
-                                                                Option.some(BootToken.bootToken(bootToken)),
-                                                                Option.none(),
-                                                                Option.none(),
-                                                                Option.none(),
-                                                                0L,
-                                                                0,
-                                                                Option.none());
+                                                               NodePhase.ACTIVE,
+                                                               NodeRecordRole.CORE,
+                                                               Option.none(),
+                                                               Option.none(),
+                                                               Option.none(),
+                                                               Option.some(BootToken.bootToken(bootToken)),
+                                                               Option.none(),
+                                                               Option.none(),
+                                                               Option.none(),
+                                                               0L,
+                                                               0,
+                                                               Option.none());
 
-        assertThat(leaderWrite(NodeRecordKey.nodeRecordKey(NODE),
-                               value)).as("precondition: the node record commits")
-                  .isTrue();
+        assertThat(leaderWrite(NodeRecordKey.nodeRecordKey(NODE), value)).as("precondition: the node record commits").isTrue();
     }
 
     private static String token(long bootToken) {
@@ -251,27 +241,28 @@ class StreamKeysFenceTest {
     @Test
     void holderPut_boundToASupersededBootToken_isRefused() {
         commitNodeRecordHolding(8L);
-        fencedPut(holderKey(),
-                  StreamHolderValue.streamHolderValue(1_000L, 1L, Option.some(token(7L))));
-        assertThat(stored(holderKey())).as("the node record names token 8; a put bound to 7 is a removed incarnation's late write")
-                  .isFalse();
+
+        fencedPut(holderKey(), StreamHolderValue.streamHolderValue(1_000L, 1L, Option.some(token(7L))));
+
+        assertThat(stored(holderKey())).as("the node record names token 8; a put bound to 7 is a removed incarnation's late write").isFalse();
     }
 
     @Test
     void holderPut_boundToTheLiveBootToken_isAdmitted() {
         commitNodeRecordHolding(8L);
-        fencedPut(holderKey(),
-                  StreamHolderValue.streamHolderValue(1_000L, 1L, Option.some(token(8L))));
+
+        fencedPut(holderKey(), StreamHolderValue.streamHolderValue(1_000L, 1L, Option.some(token(8L))));
+
         assertThat(stored(holderKey())).as("control: the live token is admitted").isTrue();
     }
 
     @Test
     void holderPut_boundToNone_passes() {
         commitNodeRecordHolding(8L);
-        fencedPut(holderKey(),
-                  StreamHolderValue.streamHolderValue(1_000L, 1L, Option.none()));
-        assertThat(stored(holderKey())).as("a value bound to no holder is not gated (the HolderGuarded contract)")
-                  .isTrue();
+
+        fencedPut(holderKey(), StreamHolderValue.streamHolderValue(1_000L, 1L, Option.none()));
+
+        assertThat(stored(holderKey())).as("a value bound to no holder is not gated (the HolderGuarded contract)").isTrue();
     }
 
     @Test
