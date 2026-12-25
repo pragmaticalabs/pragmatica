@@ -19,7 +19,7 @@
   is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.
   [verified: CrossBlueprintDependencyTest]
-- A publish that a rollout of another version overtook no longer sends its slice target again. Before, it took a slice from the version rolled out,
+- A publish that is under way when a rollout of another version starts no longer sends its slice target again. Before, it took a slice from the version rolled out,
   and the end of its own apply then removed the target, which stopped the slice. [verified: CrossBlueprintDependencyTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
   targets may name none.

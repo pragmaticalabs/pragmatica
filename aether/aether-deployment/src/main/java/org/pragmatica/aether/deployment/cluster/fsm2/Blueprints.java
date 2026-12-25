@@ -830,8 +830,18 @@ public sealed interface Blueprints {
     }
 
     // -- C7: VersionRouting ----------------------------------------------------------------------------------------
+    /// #4395: a rollout decides the target of its slice, and its start commits the routing and the target together. A put still pending then was
+    /// built over the target the start replaced: sent again, it would take the slice from the rolled-out version, also after the rollout ends.
+    /// The routing tells this, not the publish stamps: they follow node clocks, so they can order a valid publish before the one it replaces.
     static ClusterModel onRoutingPut(ClusterModel m, Ctx ctx, VersionRoutingKey key, VersionRoutingValue value) {
+        var base = key.artifactBase();
+
         Indexer.indexRouting(m, key, value);
+        m.pendingTargetPuts.get(base)
+                           .onPresent(pending -> forgetPending(m,
+                                                               ctx,
+                                                               base.withVersion(pending.currentVersion()),
+                                                               "a rollout took the slice over"));
 
         return Reconcile.request(m, ctx);
     }
@@ -890,9 +900,8 @@ public sealed interface Blueprints {
     /// A target put that has not committed is watched. Once the artifact has waited for the bound, the operator is told
     /// once, and the put is re-submitted at most once per bound while the blueprint is still desired (6.2: 1 per 2 min).
     /// A put whose target committed, or whose blueprint is gone, is forgotten and the wait ends. So is a put over a target that committed
-    /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it. For the same
-    /// reason a put whose blueprint a later publish or rollout overtook ([#overtaker]) is forgotten (#4395): it would take the slice from the
-    /// version that runs, and the end of the overtaken apply would then remove the target.
+    /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it.
+    /// A put a rollout overtook is not here any more: [#onRoutingPut] forgot it.
     static ClusterModel sweepAwaited(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget();
 
@@ -928,10 +937,6 @@ public sealed interface Blueprints {
 
         if (!ownerMayWriteTarget(m, base, pending)) {
             return forgetPending(m, ctx, artifact, "the committed target does not name its blueprint");
-        }
-
-        if (ownerOvertaken(m, base, pending)) {
-            return forgetPending(m, ctx, artifact, "a later version of its blueprint took the slice over");
         }
 
         var existing = m.awaitedTargets.get(artifact).or(new AwaitedTarget(ctx.nowMs(), false, ctx.nowMs()));
@@ -1002,12 +1007,6 @@ public sealed interface Blueprints {
     private static boolean ownerMayWriteTarget(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
         return m.blueprints.get(pending.owningBlueprint())
                            .filter(value -> mayWriteTarget(m, value, base))
-                           .isPresent();
-    }
-
-    private static boolean ownerOvertaken(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
-        return m.blueprints.get(pending.owningBlueprint())
-                           .flatMap(value -> overtaker(m, value, base))
                            .isPresent();
     }
 
