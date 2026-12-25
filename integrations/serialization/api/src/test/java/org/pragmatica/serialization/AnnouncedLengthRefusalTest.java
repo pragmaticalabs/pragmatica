@@ -1,5 +1,6 @@
 package org.pragmatica.serialization;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
@@ -41,6 +42,29 @@ class AnnouncedLengthRefusalTest {
     @Test
     void read_mapCountBeyondTheFrame_isRefused() {
         assertRefused(Map.of(), "Map count");
+    }
+
+    @Test
+    void read_mapCountAtHalfOfTheBytesLeft_isRead() {
+        var written = Unpooled.buffer();
+        var map = Map.of(true, false, false, true);
+
+        codec.write(written, map);
+
+        assertEquals(map, codec.read(written));
+    }
+
+    @Test
+    void read_mapCountOneAboveHalfOfTheBytesLeft_isRefused() {
+        var frame = announcing(Map.of(), 3);
+
+        for (var element : List.of(true, false, false, true)) {
+            codec.write(frame, element);
+        }
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> codec.read(frame));
+
+        assertTrue(thrown.getMessage().contains("Map count 3"), thrown.getMessage());
     }
 
     private void assertRefused(Object empty, String subject) {

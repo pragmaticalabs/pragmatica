@@ -407,7 +407,7 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Map readMap(SliceCodec codec, ByteBuf buf) {
-        var len = readLength(buf, 0, "Map count");
+        var len = readEntryCount(buf);
         var map = new LinkedHashMap(len);
 
         for (int i = 0; i < len; i++) {
@@ -420,6 +420,19 @@ public sealed interface FrameworkCodecs {
         refuseCollapsed("Map", "keys", len, map.size());
 
         return Map.copyOf(map);
+    }
+
+    /// A map entry is a key and a value, so it takes at least two bytes.
+    private static int readEntryCount(ByteBuf buf) {
+        var count = readLength(buf, 0, "Map count");
+
+        if (count > buf.readableBytes() / 2) {
+            throw new IllegalArgumentException("Map count " + count
+                                              + " is more than half of the " + buf.readableBytes()
+                                              + " bytes left in the frame");
+        }
+
+        return count;
     }
 
     /// Values distinct where they are sent can be equal where they arrive (a `String` keeps no unpaired surrogate), and a
