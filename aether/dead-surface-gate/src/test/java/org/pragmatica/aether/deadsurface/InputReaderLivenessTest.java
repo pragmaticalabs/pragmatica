@@ -54,19 +54,19 @@ class InputReaderLivenessTest {
     private static final int LISTED_CEILING = 5;
 
     private static final List<Unread> LISTED = List.of(Unread.unread("org.pragmatica.aether.api.routes.StreamApiRoutes$GroupCreateRequest#initialPosition",
-                                                                     "UNFILED",
+                                                                     "#4576",
                                                                      "The consumer group create route never reads it"),
                                                        Unread.unread("org.pragmatica.aether.cli.AetherCli#configPath",
-                                                                     "UNFILED",
-                                                                     "The value is read by name from ParseResult; the annotated field is only written"),
+                                                                     "#4571",
+                                                                     "The value is read by name from ParseResult; #4571 changes this field and removes this entry"),
                                                        Unread.unread("org.pragmatica.aether.cli.OutputOptions#noColor",
                                                                      "#4069",
                                                                      "Read only by a method nothing calls"),
                                                        Unread.unread("org.pragmatica.aether.cli.deploy.DeployCommand#waitForCompletion",
-                                                                     "UNFILED",
+                                                                     "#4577",
                                                                      "deploy --wait is accepted and nothing waits"),
                                                        Unread.unread("org.pragmatica.aether.cli.deploy.DeployCommand#timeoutSeconds",
-                                                                     "UNFILED",
+                                                                     "#4577",
                                                                      "deploy --timeout is accepted and never applied"));
 
     @Test
