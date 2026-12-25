@@ -648,6 +648,21 @@ class AhsePartitionStorageRestartTest {
         }
     }
 
+    /// The log was not reopened and no index entry lies above the damage: only what the log has appended tells the damage from its end.
+    @Test
+    void aReadOfDamageInALogThatWasNotReopened_failsTyped_andIsNoShorterAnswer() throws IOException {
+        try (var storage = StreamsFixture.over(root).open()) {
+            storage.sync(appendAs(OLD, storage, RECORDS)).await().unwrap();
+            damageLastByteOfRecord(2);
+
+            assertAll(() -> assertUnreadable(storage, 0L, 10),
+                      () -> assertUnreadable(storage, 2L, 10),
+                      () -> assertUnreadable(storage, 3L, 10),
+                      () -> assertUnreadable(storage, 4L, 10),
+                      () -> assertThat(answeredOffsets(storage, 0L, 2)).as("below the damage").containsExactly(0L, 1L));
+        }
+    }
+
     /// Records of 1 KiB, so an index entry names only every 63rd record: from the damage up to the next entry nothing says where a
     /// record begins.
     @Test
@@ -838,6 +853,13 @@ class AhsePartitionStorageRestartTest {
         }
 
         return StreamsFixture.over(root).open();
+    }
+
+    /// Changes the last payload byte of record `index` in a log of [#FRESH] records.
+    private void damageLastByteOfRecord(int index) throws IOException {
+        try (var channel = FileChannel.open(largestFile(root.resolve("logs")), StandardOpenOption.WRITE)) {
+            channel.write(ByteBuffer.wrap(new byte[]{99}), (index + 1L) * (FRAME_HEADER_BYTES + FRESH.length) - 1);
+        }
     }
 
     private static List<Long> answeredOffsets(PartitionStorage storage, long fromOffset, int maxRecords) {
