@@ -284,6 +284,20 @@ class SecondPublishTest {
         assertThat(targetOf(BILLING)).as("target of billing, #4505 changes it").isEqualTo(Option.none());
     }
 
+    /// 1.0.0 runs orders and billing, 2.0.0 takes billing over and 3.0.0 declares orders only, so its failure brings back 1.0.0. Red when:
+    /// the rollback gives billing back to 1.0.0.
+    @Test
+    void failedVersion_rollingBackToAnOlderOne_leavesTheSliceALaterVersionRuns() {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        assertThat(ownerOf(BILLING)).as("control: 2.0.0 runs billing").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        publish(SHOP_V3, ORDERS_V3);
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(ownerOf(BILLING)).as("billing stays with 2.0.0").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
     // -- the running version published again without the slices it runs ------------------------------------------------------
     /// 1.0.0 runs orders and is published again declaring only stock, so no target of a declared slice names a predecessor. Red when: the
     /// failure of stock takes the running orders away, or 1.0.0 comes back with other content than it had.
@@ -447,6 +461,27 @@ class SecondPublishTest {
                   .contains("blueprint-rejected");
         assertThat(storedSlices(SHOP_V2)).as("slices of the refused blueprint still stored").isEmpty();
         assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The predecessor of a publish may belong to another application, which has no open apply and is free to publish while the rollback of
+    /// the refusal is in flight. Red when: the rollback puts back the value it recorded over that publish.
+    @Test
+    void refusedPublish_rolledBackAfterTheOtherApplicationPublishedAgain_keepsThatPublish() {
+        runs(PAYMENTS_BEFORE, STOCK);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        h.clearLog();
+        publish(SHOP, STOCK);
+        var rollback = h.submits(ClusterModel.SubmitKind.ROLLBACK).getFirst();
+
+        runs(PAYMENTS_BEFORE, STOCK, BILLING);
+        h.holdKinds = Set.of();
+        h.settleHeld(rollback,
+                     h.applyHeld(rollback.correlationId()));
+        h.advanceBySeconds(60);
+        nodesFollowTheirGoals();
+        assertRolledBackAsRefused(SHOP);
+        assertThat(storedSlices(PAYMENTS_BEFORE)).as("the newer publish of payments")
+                  .containsExactlyInAnyOrder(STOCK, BILLING);
     }
 
     /// 1.0.0 runs and is published again with a slice payments deploys. The engine keeps the earlier value of 1.0.0 beside the committed one.
