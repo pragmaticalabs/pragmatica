@@ -2398,7 +2398,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     private Promise<Unit> provisionWorker(AetherValue.TopologyEntry entry,
                                           NodeId minted,
-                                          List<NodeId> members,
+                                          Set<NodeId> members,
                                           NodeRole role) {
         workerJoins.creating(workerSubject(entry.sourceName(), entry.role()),
                              minted);
