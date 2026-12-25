@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.jar.Attributes;
@@ -26,6 +27,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
@@ -59,6 +61,9 @@ class BlueprintApplyRecordTest {
     private static final BlueprintId OTHER_ID = BlueprintId.blueprintId("org.example:other:1.0.0").unwrap();
     private static final long ONE_HOUR_MS = 3_600_000L;
     private static final Artifact SLICE = Artifact.artifact("org.example:app-slice:1.0.0").unwrap();
+    /// The slice version that runs before the publish.
+    private static final Artifact PRIOR_SLICE = Artifact.artifact("org.example:app-slice:0.9.0").unwrap();
+    private static final Artifact NEW_SLICE = Artifact.artifact("org.example:added-slice:1.0.0").unwrap();
     private static final AetherKey APPLY = AetherKey.DeploymentApplyKey.deploymentApplyKey(ID);
     private static final AetherKey PRIOR_APPLY = AetherKey.DeploymentApplyKey.deploymentApplyKey(PRIOR_ID);
     private static final AetherKey BLUEPRINT = AetherKey.AppBlueprintKey.appBlueprintKey(ID);
@@ -81,6 +86,17 @@ class BlueprintApplyRecordTest {
             artifact = "org.example:app-slice:1.0.0"
             instances = 3
             """;
+    private static final String NEW_SLICE_FIRST_DSL = """
+            id = "org.example:app:1.0.0"
+
+            [[slices]]
+            artifact = "org.example:added-slice:1.0.0"
+            instances = 3
+
+            [[slices]]
+            artifact = "org.example:app-slice:1.0.0"
+            instances = 3
+            """;
 
     @TempDir
     Path tempDir;
@@ -91,9 +107,10 @@ class BlueprintApplyRecordTest {
     @BeforeEach
     void setUp() throws IOException {
         store = new KVStore<>(MessageRouter.mutable(), NO_WRITES, NO_READS);
-        var jar = writeJar();
+        writeJar(SLICE);
+        writeJar(NEW_SLICE);
 
-        repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
+        repository = artifact -> Result.lift(Causes::fromThrowable, () -> jarOf(artifact).toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
     }
 
     /// A cluster that applies into the REAL store; `drop` removes the commands it matches before they are applied (a write that does not land).
@@ -278,11 +295,11 @@ class BlueprintApplyRecordTest {
     /// Otherwise the blueprint of the committed target's prior version.
     @Test
     void aNewVersion_capturesTheBlueprintOfTheCommittedTargetsPriorVersion() {
-        var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()), 1L);
+        var prior = priorBlueprint("completed", false);
 
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior))));
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()),
-                                                                    SliceTargetValue.sliceTargetValue(Artifact.artifact("org.example:app-slice:0.9.0").unwrap().version(), 2, 1)))));
+                                                                    SliceTargetValue.sliceTargetValue(PRIOR_SLICE.version(), 2, 1)))));
 
         BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await();
 
@@ -340,15 +357,121 @@ class BlueprintApplyRecordTest {
         assertThat(previous()).isEqualTo(Option.some(prior));
     }
 
-    /// A registration deploys nothing and its apply never closes: it is recorded itself.
+    // -- #4534: which earlier version is the predecessor ------------------------------------------------------------------------
+    /// #4534: the version of the application and the version of its slice have nothing in common: the slice finds the application version.
     @Test
-    void aPublishOverARegistration_recordsTheRegistration() {
-        var registration = priorBlueprint("registered", true);
+    void aSliceVersionThatDiffersFromTheApplicationVersion_recordsTheVersionThatDeclaresIt() {
+        var ran = stored(appVersion("0.5.0", "ran", false, 1L, PRIOR_SLICE));
 
-        targetPriorVersion(registration, new DeploymentApplyValue("registered", Option.none(), 1L));
-        BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await();
+        run(PRIOR_SLICE);
 
-        assertThat(previous()).isEqualTo(Option.some(registration));
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.some(ran));
+    }
+
+    /// #4534: the first slice of the new version never ran, its second one did.
+    @Test
+    void aVersionWhoseFirstSliceIsNew_recordsTheVersionThatRanTheSecond() {
+        var ran = stored(appVersion("0.9.0", "ran", false, 1L, PRIOR_SLICE));
+
+        run(PRIOR_SLICE);
+
+        assertThat(predecessorOf(NEW_SLICE_FIRST_DSL)).isEqualTo(Option.some(ran));
+    }
+
+    /// #4534: application 0.9.0 is not what runs, although slice 0.9.0 is: application 0.9.5 declares that slice.
+    @Test
+    void anOlderApplicationVersionEqualToTheRunningSliceVersion_isNotTaken() {
+        stored(appVersion("0.9.0", "older", false, 1L, sliceVersion("0.5.0")));
+        var ran = stored(appVersion("0.9.5", "ran", false, 2L, PRIOR_SLICE));
+
+        run(PRIOR_SLICE);
+
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.some(ran));
+    }
+
+    /// #4534: a version published later that declares the slice at another version than the running one is not what runs.
+    @Test
+    void aNewerVersionThatDeclaresTheSliceAtAnotherVersion_isNotTaken() {
+        var ran = stored(appVersion("0.5.0", "ran", false, 1L, PRIOR_SLICE));
+
+        stored(appVersion("0.9.0", "newer", false, 2L, sliceVersion("0.6.0")));
+        run(PRIOR_SLICE);
+
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.some(ran));
+    }
+
+    /// #4534: two versions declare the running slice: the one published last is taken, also when its version is the lower one.
+    @Test
+    void twoVersionsThatDeclareTheRunningSlice_theOnePublishedLastIsRecorded() {
+        stored(appVersion("0.6.0", "first", false, 1L, PRIOR_SLICE));
+        var last = stored(appVersion("0.5.0", "last", false, 2L, PRIOR_SLICE));
+
+        run(PRIOR_SLICE);
+
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.some(last));
+    }
+
+    /// #4534: a version that was only registered never ran: the version before it that did is taken.
+    @Test
+    void aRegisteredVersionThatDeclaresTheRunningSlice_isNotTaken() {
+        var ran = stored(appVersion("0.5.0", "ran", false, 1L, PRIOR_SLICE));
+
+        stored(appVersion("0.9.0", "registered", true, 2L, PRIOR_SLICE));
+        run(PRIOR_SLICE);
+
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.some(ran));
+    }
+
+    /// #4534: with nothing but a registration before it, a publish records none.
+    @Test
+    void aPublishAfterOnlyARegistrationOfAnotherVersion_recordsNone() {
+        targetPriorVersion(priorBlueprint("registered", true), new DeploymentApplyValue("registered", Option.none(), 1L));
+
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.none());
+    }
+
+    /// Control: no earlier version of the application declares a slice of the new one, and what runs belongs to another application.
+    @Test
+    void aVersionThatSharesNoSliceWithAnEarlierOne_recordsNone() {
+        stored(appVersion("0.5.0", "ran", false, 1L, NEW_SLICE));
+        stored(AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OTHER_ID, List.of(resolved(PRIOR_SLICE))), false, "other", 2L));
+        run(PRIOR_SLICE);
+        run(NEW_SLICE);
+
+        assertThat(predecessorOf(DSL)).isEqualTo(Option.none());
+    }
+
+    private Option<AppBlueprintValue> predecessorOf(String dsl) {
+        BlueprintService.blueprintService(new Node(), store, repository, true)
+                        .publish(dsl)
+                        .await()
+                        .onFailure(cause -> assertThat(cause.message()).isNull());
+
+        return previous();
+    }
+
+    private AppBlueprintValue stored(AppBlueprintValue value) {
+        put(AetherKey.AppBlueprintKey.appBlueprintKey(value.blueprint().id()), value);
+
+        return value;
+    }
+
+    private void run(Artifact slice) {
+        put(AetherKey.SliceTargetKey.sliceTargetKey(slice.base()), SliceTargetValue.sliceTargetValue(slice.version(), 2, 1));
+    }
+
+    private static AppBlueprintValue appVersion(String version, String attempt, boolean registerOnly, long publishedAt, Artifact slice) {
+        var id = BlueprintId.blueprintId("org.example:app:" + version).unwrap();
+
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved(slice))), registerOnly, attempt, publishedAt);
+    }
+
+    private static ResolvedSlice resolved(Artifact slice) {
+        return ResolvedSlice.resolvedSlice(slice, 2, 1, false, Set.of()).unwrap();
+    }
+
+    private static Artifact sliceVersion(String version) {
+        return Artifact.artifact("org.example:app-slice:" + version).unwrap();
     }
 
     /// The rollback of the open version commits while the publish reads: the publish takes the version and its apply from one state of the store,
@@ -395,7 +518,7 @@ class BlueprintApplyRecordTest {
     }
 
     private static AppBlueprintValue priorBlueprint(String attempt, boolean registerOnly) {
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()), registerOnly, attempt, 1L);
+        return appVersion("0.9.0", attempt, registerOnly, 1L, PRIOR_SLICE);
     }
 
     /// `prior` is stored with `apply`, and the committed target runs its version.
@@ -403,7 +526,7 @@ class BlueprintApplyRecordTest {
         put(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior);
         put(PRIOR_APPLY, apply);
         put(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()),
-            SliceTargetValue.sliceTargetValue(Artifact.artifact("org.example:app-slice:0.9.0").unwrap().version(), 2, 1));
+            SliceTargetValue.sliceTargetValue(PRIOR_SLICE.version(), 2, 1));
     }
 
     private void put(AetherKey key, AetherValue value) {
@@ -559,22 +682,22 @@ class BlueprintApplyRecordTest {
         return store.get(AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(ID)).map(v -> ((DeploymentOutcomeValue) v).outcomeVersion() + 1).or(1L);
     }
 
-    private Path writeJar() throws IOException {
+    private Path jarOf(Artifact slice) {
+        return tempDir.resolve(slice.artifactId().id() + "-" + slice.version().withQualifier() + ".jar");
+    }
+
+    private void writeJar(Artifact slice) throws IOException {
         var manifest = new Manifest();
         var attributes = manifest.getMainAttributes();
 
         attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
-        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, SLICE.asString());
+        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, slice.asString());
         attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, "org.example.app.AppSlice");
         attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
 
-        var target = tempDir.resolve("app-slice-1.0.0.jar");
-
-        try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
+        try (var out = new JarOutputStream(Files.newOutputStream(jarOf(slice)), manifest)) {
             out.putNextEntry(new ZipEntry("org/example/app/"));
             out.closeEntry();
         }
-
-        return target;
     }
 }

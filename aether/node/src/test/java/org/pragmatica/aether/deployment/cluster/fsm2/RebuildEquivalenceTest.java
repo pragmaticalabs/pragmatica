@@ -133,6 +133,7 @@ class RebuildEquivalenceTest {
     private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
     private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
     private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
+    private static final Artifact BILLING_FAILING = artifact("org.example:billing:8.0.0");
     private static final long ONE_HOUR_MS = 3_600_000L;
     private static final String BILLING_NEXT_DSL = """
             id = "org.example:app:1.0.0"
@@ -1791,6 +1792,30 @@ class RebuildEquivalenceTest {
         assertPublished(h, "0.9.0", true);
         assertPublished(h, "1.0.0", false);
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertThat(walked).as("applies that name a version that never completed").isEmpty();
+    }
+
+    /// #4534: application 1.0.0 runs slice 7.0.0 and 2.0.0 brings slice 8.0.0, so no application version equals a slice version. 2.0.0 fails: 1.0.0 stays.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_sliceVersionsUnlikeTheApplicationVersions_keepsTheVersionThatRan(boolean takeover) {
+        var h = world();
+        var walked = everyApplyWalked(h);
+        publishFound(h, "1.0.0", "a1", BILLING_NEXT);
+
+        play(h, SETTLED, List.of(BILLING_NEXT));
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 has completed")
+                  .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        publishFound(h, "2.0.0", "a2", BILLING_FAILING);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        awaitRolledBack(h, "2.0.0", List.of(BILLING_NEXT));
+        play(h, LONG_ENOUGH, List.of(BILLING_NEXT));
+        assertPublished(h, "1.0.0", true);
+        assertPublished(h, "2.0.0", false);
+        assertTarget(h, BILLING_NEXT, 1, Option.some(app("1.0.0")));
         assertThat(walked).as("applies that name a version that never completed").isEmpty();
     }
 
