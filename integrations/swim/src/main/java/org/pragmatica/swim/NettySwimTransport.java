@@ -470,7 +470,7 @@ public final class NettySwimTransport implements SwimTransport {
     /// read as clean: those are correctly red, not a regression.
     private Result<Unit> stopChannel() {
         detachReceiver();
-        receiveExecutor.getAndSet(none()).onPresent(ExecutorService::shutdownNow);
+        receiveExecutor.getAndSet(none()).onPresent(NettySwimTransport::shutdownReceive);
         nettyResolver.getAndSet(none()).onPresent(DnsNameResolver::close);
         var channelClosed = channel.getAndSet(none()).map(NettySwimTransport::closeChannel).or(SHUTDOWN_OK);
         var groupStopped = externalGroup.isPresent()
@@ -481,6 +481,19 @@ public final class NettySwimTransport implements SwimTransport {
                             .onSuccess(_ -> LOG.info("SWIM transport stopped"))
                             .onFailure(cause -> LOG.warn("SWIM transport shutdown did NOT complete: {}",
                                                          cause.message()));
+    }
+
+    /// Leaves the caller's interrupt status as found: `shutdownNow` interrupts the receive thread, and a stop can run ON that thread (a
+    /// node stop begun by the gossip-key divergence gate runs inline from a decrypt). That thread goes on to stop the node's storage,
+    /// where a left-over interrupt would fail every wait and close the files being written.
+    @Contract
+    private static void shutdownReceive(ExecutorService executor) {
+        var interruptedBefore = Thread.currentThread().isInterrupted();
+
+        executor.shutdownNow();
+        if (!interruptedBefore) {
+            Thread.interrupted();
+        }
     }
 
     /// Leaves the shared port exactly as found: only the receiver THIS transport attached is detached, and a newer
