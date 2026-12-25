@@ -1,0 +1,16 @@
+# What a documentation-only change still runs in the test groups (ci.yml, test-group). `<module> <Class,...>` runs those test
+# classes; `<module> *` runs the whole module, for a module whose document is named by a source surefire does not run by name.
+# `excuse <module> <Class> <literal>` records a literal that names no document of this repository.
+# test_ci_docs_only.py fails when a test source of a grouped module names a document and is neither listed nor excused.
+aether/aether-config ClusterBootstrapSpecTemplatesTest,NodeLayerNearMissTest,PreflightRuleRegistryTest
+aether/aether-stream DeletedSeamsTripwireTest
+aether/node ConfigurationDocExamplesTest,ManagementCurlPathsDocsTest,ManagementErrorStatusesDocTest,OperatorWarningCodeDocsTest
+aether/slice RepositoryBlueprintsTest
+cli-docs-gate *
+jbct/jbct-init AiToolsInstallerCopyTest,AiToolsInstallerPinTest,AiToolsUpdaterPinTest,SliceProjectInitializerTest
+jbct/jbct-parser *
+script-gate *
+
+excuse aether/pg-tools/pg-codegen SchemaLoaderTest "README.md"  # a file name expected in a test resource listing
+excuse aether/resource/db-jooq-async AsyncJooqConnectorLiveQueryTest "docs"  # a jOOQ column name
+excuse integrations/storage ContentStoreObjectTest "docs/" "docs/item-0" "docs/item-2" "docs/item-4" "docs/item-6"  # object names in an in-memory store

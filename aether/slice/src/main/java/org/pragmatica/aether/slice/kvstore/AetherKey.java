@@ -13,6 +13,7 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
@@ -3454,9 +3455,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> STREAM_HOLDER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams holder key format: %s");
 
-        /// Resolves a human address to the active stream uid (spec 3.2), whose value is [AetherValue.Streams.StreamNameIndexValue]. Cluster state,
-        /// backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped, whatever its value, so only a leader transaction writes it.
-        record StreamNameIndexKey(ResourceAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
+        /// Resolves a stream address of any kind to the active stream uid, whose value is [AetherValue.Streams.StreamNameIndexValue]. The address
+        /// stands in the key unescaped: no address contains a `/`. Cluster state, backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped,
+        /// whatever its value, so only a leader transaction writes it.
+        record StreamNameIndexKey(StreamAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "name-index/";
 
             @Override
@@ -3469,7 +3471,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
-            public static StreamNameIndexKey streamNameIndexKey(ResourceAddress address) {
+            public static StreamNameIndexKey streamNameIndexKey(StreamAddress address) {
                 return new StreamNameIndexKey(address);
             }
 
@@ -3805,8 +3807,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseLong(digits).mapError(_ -> error));
         }
 
-        private static Result<ResourceAddress> address(String text, Cause error) {
-            return ResourceAddress.resourceAddress(text).mapError(_ -> error);
+        private static Result<StreamAddress> address(String text, Cause error) {
+            return StreamAddress.streamAddress(text).mapError(_ -> error);
         }
 
         private static Result<NodeId> node(String escaped, Cause error) {

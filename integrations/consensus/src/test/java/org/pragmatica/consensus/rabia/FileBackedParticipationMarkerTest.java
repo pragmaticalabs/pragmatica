@@ -19,11 +19,19 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.consensus.rabia.ParticipationMarker.Participation;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -192,6 +200,143 @@ class FileBackedParticipationMarkerTest {
             assertThat(marker.recordParticipation().isSuccess())
                 .as("UNKNOWN already denies the relaxation, so a failed write must NOT block activation")
                 .isTrue();
+        }
+    }
+
+    /// #4547: the rename is durable only once the directory holding it is forced.
+    @Nested
+    class TheDirectoryEntryIsForced {
+        @AfterEach
+        void restoreSeam() {
+            FileBackedParticipationMarker.forceSeam = (_, force) -> force.get();
+        }
+
+        @Test
+        void recordParticipation_forcesTheDirectoryAfterTheRename_beforeTheStateFlips(@TempDir Path dir) {
+            var file = dir.resolve(MARKER);
+            var marker = ParticipationMarker.fileBacked(file, true);
+            var seen = new ArrayList<String>();
+
+            FileBackedParticipationMarker.forceSeam = (directory, force) -> {
+                seen.add(directory + " " + content(file) + " " + marker.resolve());
+
+                return force.get();
+            };
+
+            assertThat(marker.recordParticipation().isSuccess()).isTrue();
+            assertThat(seen).containsExactly(dir + " aether-participation-v1:participated NEVER_PARTICIPATED");
+        }
+
+        @Test
+        void recordParticipation_failsAndStaysNeverParticipated_whenTheDirectoryForceFails(@TempDir Path dir) {
+            var marker = ParticipationMarker.fileBacked(dir.resolve(MARKER), true);
+
+            failEveryForce();
+
+            assertThat(marker.recordParticipation().isFailure())
+                .as("a failed force is a failed write, so activation is refused")
+                .isTrue();
+            assertThat(marker.resolve()).isEqualTo(Participation.NEVER_PARTICIPATED);
+        }
+
+        /// The `never` marker is on disk although unforced, so the node must not vote unrecorded: the
+        /// next boot could read `never`. Asked twice: the refusal does not wear off.
+        @Test
+        void recordParticipation_keepsFailing_whenEveryDirectoryForceFails(@TempDir Path dir) {
+            failEveryForce();
+
+            var marker = ParticipationMarker.fileBacked(dir.resolve(MARKER), true);
+
+            assertThat(marker.recordParticipation().isFailure()).isTrue();
+            assertThat(marker.recordParticipation().isFailure()).isTrue();
+            assertThat(marker.resolve()).isEqualTo(Participation.NEVER_PARTICIPATED);
+        }
+
+        @Test
+        void recordParticipation_succeeds_whenOnlyTheForceOfTheNeverMarkerFailed(@TempDir Path dir) {
+            var file = dir.resolve(MARKER);
+
+            failEveryForce();
+
+            var marker = ParticipationMarker.fileBacked(file, true);
+
+            restoreSeam();
+
+            assertThat(marker.recordParticipation().isSuccess()).isTrue();
+            assertThat(content(file)).isEqualTo("aether-participation-v1:participated");
+        }
+
+        /// A non-empty directory where the marker belongs makes the rename itself fail: nothing on disk
+        /// says `never`, so the node may join.
+        @Test
+        void recordParticipation_doesNotBlock_whenTheRenameOfTheNeverMarkerFailed(@TempDir Path dir) throws IOException {
+            var file = dir.resolve(MARKER);
+
+            Files.createDirectories(file.resolve("occupied"));
+
+            var marker = ParticipationMarker.fileBacked(file, true);
+
+            assertThat(marker.resolve()).isEqualTo(Participation.UNKNOWN);
+            assertThat(marker.recordParticipation().isSuccess()).isTrue();
+        }
+
+        @Test
+        void anExistingMarker_hasItsDirectoryForcedWhenRead(@TempDir Path dir) {
+            var file = dir.resolve(MARKER);
+            ParticipationMarker.fileBacked(file, true);
+            var seen = new ArrayList<Path>();
+
+            FileBackedParticipationMarker.forceSeam = (directory, force) -> {
+                seen.add(directory);
+
+                return force.get();
+            };
+            ParticipationMarker.fileBacked(file, false);
+
+            assertThat(seen).containsExactly(dir.toAbsolutePath());
+        }
+
+        @Test
+        void aDirectoryCreatedForTheMarker_hasItsOwnEntryForced(@TempDir Path dir) throws IOException {
+            var file = dir.resolve("fresh")
+                          .resolve(MARKER);
+
+            assertThat(forcedDuring(() -> ParticipationMarker.fileBacked(file, true)))
+                .as("the parent holding the created directory is forced")
+                .contains(dir.toAbsolutePath());
+        }
+
+        private void failEveryForce() {
+            FileBackedParticipationMarker.forceSeam = (_, _) -> Causes.cause("directory force failed").result();
+        }
+
+        private static String content(Path file) {
+            return Result.lift(Causes::fromThrowable, () -> Files.readString(file)).or("<unreadable>");
+        }
+
+        /// Every path the JVM forced while `action` ran, from the JDK's own `jdk.FileForce` event.
+        private static List<Path> forcedDuring(Runnable action) throws IOException {
+            var dump = Files.createTempFile("file-force", ".jfr");
+
+            try (var recording = new Recording()) {
+                recording.enable("jdk.FileForce").withThreshold(Duration.ZERO);
+                recording.start();
+                action.run();
+                recording.stop();
+                recording.dump(dump);
+
+                var forced = new ArrayList<Path>();
+
+                for (var event : RecordingFile.readAllEvents(dump)) {
+                    if (event.getEventType().getName().equals("jdk.FileForce")) {
+                        forced.add(Path.of(event.getString("path")).toAbsolutePath());
+                    }
+                }
+
+                return forced;
+            } finally {
+                Files.deleteIfExists(dump);
+            }
         }
     }
 

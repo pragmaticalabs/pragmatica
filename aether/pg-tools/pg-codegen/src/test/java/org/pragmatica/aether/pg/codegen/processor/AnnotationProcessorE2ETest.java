@@ -448,6 +448,95 @@ class AnnotationProcessorE2ETest {
             assertThat(generated).contains("email =");
             assertThat(generated).doesNotContain("SET $");
         }
+
+        @Test
+        void updateRecordExpansion_numbersFollowingParameterAfterExpandedFields() throws Exception {
+            var source = """
+                package test;
+
+                import org.pragmatica.aether.pg.codegen.annotation.Query;
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Promise;
+                import org.pragmatica.lang.Unit;
+
+                @PgSql
+                public interface UpdateByIdRepo {
+
+                    record UpdateRequest(String name, String email) { static UpdateRequest updateRequest(String name, String email) { return new UpdateRequest(name, email); } }
+
+                    @Query("UPDATE users SET :request WHERE id = :id")
+                    Promise<Unit> updateUser(long id, UpdateRequest request);
+                }
+                """;
+
+            var result = compileWithProcessor(source, "test/UpdateByIdRepo.java");
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+
+            var generated = result.generatedSource("test.UpdateByIdRepoFactory");
+            assertThat(generated).contains("SET name = $1, email = $2 WHERE id = $3");
+            assertThat(generated).contains("request.name(), request.email(), id)");
+        }
+
+        @Test
+        void updateRecordExpansion_bindsFieldAndParameterOfTheSameNameSeparately() throws Exception {
+            var source = """
+                package test;
+
+                import org.pragmatica.aether.pg.codegen.annotation.Query;
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Promise;
+                import org.pragmatica.lang.Unit;
+
+                @PgSql
+                public interface UpdateSameNameRepo {
+
+                    record UpdateRequest(long id, String name) { static UpdateRequest updateRequest(long id, String name) { return new UpdateRequest(id, name); } }
+
+                    @Query("UPDATE users SET :request WHERE id = :id")
+                    Promise<Unit> updateUser(long id, UpdateRequest request);
+                }
+                """;
+
+            var result = compileWithProcessor(source, "test/UpdateSameNameRepo.java");
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+
+            var generated = result.generatedSource("test.UpdateSameNameRepoFactory");
+            assertThat(generated).contains("SET id = $1, name = $2 WHERE id = $3");
+            assertThat(generated).contains("request.id(), request.name(), id)");
+        }
+
+        @Test
+        void recordExpansion_bindsTheSameFieldOfTwoRecordsSeparately() throws Exception {
+            var source = """
+                package test;
+
+                import org.pragmatica.aether.pg.codegen.annotation.Query;
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Promise;
+                import org.pragmatica.lang.Unit;
+
+                @PgSql
+                public interface UpsertTwoRecordsRepo {
+
+                    record Created(long id, String name) { static Created created(long id, String name) { return new Created(id, name); } }
+
+                    record Changed(String name, String email) { static Changed changed(String name, String email) { return new Changed(name, email); } }
+
+                    @Query("INSERT INTO users VALUES(:created) ON CONFLICT (id) DO UPDATE SET :changed")
+                    Promise<Unit> upsertUser(Created created, Changed changed);
+                }
+                """;
+
+            var result = compileWithProcessor(source, "test/UpsertTwoRecordsRepo.java");
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+
+            var generated = result.generatedSource("test.UpsertTwoRecordsRepoFactory");
+            assertThat(generated).contains("(id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = $3, email = $4");
+            assertThat(generated).contains("created.id(), created.name(), changed.name(), changed.email())");
+        }
     }
 
     @Nested

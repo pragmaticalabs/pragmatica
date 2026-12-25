@@ -642,7 +642,7 @@ class SwimStopLifetimeTest {
     }
 
     /// Records each enqueue and returns a future that records its cancel. It never runs anything: the test fires wrappers.
-    private static final class FakeScheduler implements OwnerLifetime.Seam {
+    static final class FakeScheduler implements OwnerLifetime.Seam {
         record Task(Runnable wrapper, TimeSpan delay, Option<TimeSpan> period, FakeFuture future) {}
 
         private final List<Task> tasks = Collections.synchronizedList(new ArrayList<>());
@@ -699,7 +699,7 @@ class SwimStopLifetimeTest {
         }
     }
 
-    private static final class FakeFuture implements ScheduledFuture<Object> {
+    static final class FakeFuture implements ScheduledFuture<Object> {
         private volatile boolean cancelled;
 
         @Override

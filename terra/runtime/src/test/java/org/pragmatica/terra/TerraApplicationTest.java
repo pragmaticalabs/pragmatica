@@ -6,6 +6,7 @@ package org.pragmatica.terra;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CopyOnWriteArrayList;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -15,6 +16,7 @@ import org.pragmatica.aether.resource.interceptor.MetricsMethodInterceptor;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.config.source.MapConfigSource;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -45,6 +47,44 @@ class TerraApplicationTest {
         assertThat(app.slice(Second.class).unwrap().first()).isSameAs(app.slice(First.class).unwrap());
         assertThat(app.close().await(timeSpan(5).seconds()).isSuccess()).isTrue();
         assertThat(app.close().await(timeSpan(5).seconds()).isSuccess()).isTrue();
+    }
+
+    /// #2794: Terra reads configuration once, so a `Watched` section is refused and the refusal names the alternative.
+    @Test void start_watchedSection_refusedNamingInstanceRestart() {
+        var factory = new Factory<>("g:watching:1", First.class, List.of(),
+            ctx -> ctx.config().watched("app", _ -> Result.success(1)).map(_ -> new First(1)).async());
+        var result = TerraApplication.start(new TerraBlueprint(List.of(factory.artifact())), List.of(factory), _ -> CONFIG, NO_RESOURCES)
+            .await(timeSpan(5).seconds());
+        assertThat(result.<String>fold(cause -> cause.message(), _ -> "accepted"))
+            .contains("Terra does not support Watched/Live configuration: restart the instance after a configuration change");
+    }
+
+    /// The facade that refuses `Watched` still answers every plain read.
+    @Test void config_plainReads_unaffectedByTheWatchedRefusal() {
+        var provider = ConfigurationProvider.builder()
+            .withSource(MapConfigSource.mapConfigSource("test", Map.of("app.name", "demo", "app.port", "8", "app.big", "9",
+                                                                        "app.ratio", "0.5", "app.on", "true", "app.tags", "a,b")).unwrap())
+            .build();
+        var seen = new AtomicReference<String>();
+        var factory = new Factory<>("g:reading:1", First.class, List.of(), ctx -> {
+            var config = ctx.config();
+            seen.set(String.join("|",
+                                 config.requireString("app", "name").unwrap(),
+                                 config.requireInt("app", "port").unwrap().toString(),
+                                 config.requireLong("app", "big").unwrap().toString(),
+                                 config.requireDouble("app", "ratio").unwrap().toString(),
+                                 config.requireBoolean("app", "on").unwrap().toString(),
+                                 config.requireStringList("app", "tags").unwrap().toString(),
+                                 config.getString("app", "name").unwrap(),
+                                 config.getInt("app", "port").unwrap().unwrap().toString(),
+                                 config.getLong("app", "big").unwrap().unwrap().toString(),
+                                 config.getDouble("app", "ratio").unwrap().unwrap().toString(),
+                                 config.getBoolean("app", "on").unwrap().unwrap().toString()));
+            return Promise.success(new First(1));
+        });
+        TerraApplication.start(new TerraBlueprint(List.of(factory.artifact())), List.of(factory), _ -> provider, NO_RESOURCES)
+            .await(timeSpan(5).seconds()).unwrap();
+        assertThat(seen.get()).isEqualTo("demo|8|9|0.5|true|[a, b]|demo|8|9|0.5|true");
     }
 
     @Test void start_missingDependency_refusesBeforeConstruction() {

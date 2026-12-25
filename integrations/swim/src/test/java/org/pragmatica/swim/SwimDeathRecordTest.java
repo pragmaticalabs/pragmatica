@@ -18,18 +18,19 @@
 package org.pragmatica.swim;
 
 import java.net.InetSocketAddress;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.swim.SwimMember.MemberState;
 import org.pragmatica.swim.SwimMessage.Ack;
 import org.pragmatica.swim.SwimMessage.Announce;
@@ -40,7 +41,6 @@ import org.pragmatica.swim.SwimProtocolTombstoneTest.RecordingObservationSink;
 import org.pragmatica.swim.SwimProtocolTombstoneTest.RecordingTransport;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.swim.SwimConfig.swimConfig;
 
@@ -59,6 +59,9 @@ class SwimDeathRecordTest {
     private static final long TOKEN_A = 0x3028AL;
     private static final long OTHER_TOKEN = 0x3028BL;
     private static final long DEATH_INCARNATION = 1L;
+
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     private final AtomicBoolean booting = new AtomicBoolean(false);
     private BootTokens tokens;
@@ -127,8 +130,8 @@ class SwimDeathRecordTest {
         driveToFaultyResident(token);
         protocol.start();
 
-        await().atMost(Duration.ofSeconds(4))
-               .until(() -> !protocol.members().containsKey(NODE_A) && !protocol.tombstonedForTest(NODE_A));
+        time.until(() -> !protocol.members().containsKey(NODE_A) && !protocol.tombstonedForTest(NODE_A),
+                   timeSpan(4).seconds());
     }
 
     private boolean hasRecord() {
@@ -240,7 +243,7 @@ class SwimDeathRecordTest {
     void deathRecord_differentNonZeroToken_isAnotherProcess_admittedAndClears() {
         // A record whose token differs from the one the registry admits: only reachable when the record and the
         // registry disagree, so it is seeded directly. A different non-zero token is a new process (clear (b)).
-        protocol.putDeathRecordForTest(NODE_A, DEATH_INCARNATION, OTHER_TOKEN, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, DEATH_INCARNATION, OTHER_TOKEN, 0L);
 
         gossip(3L, updateOfA(MemberState.ALIVE, DEATH_INCARNATION, TOKEN_A));
 
@@ -295,8 +298,8 @@ class SwimDeathRecordTest {
         driveToFaultyResident(0L);
         assertThat(hasRecord()).as("a death whose token was unknown at the edge writes no record").isFalse();
         protocol.start();
-        await().atMost(Duration.ofSeconds(4))
-               .until(() -> !protocol.members().containsKey(NODE_A) && !protocol.tombstonedForTest(NODE_A));
+        time.until(() -> !protocol.members().containsKey(NODE_A) && !protocol.tombstonedForTest(NODE_A),
+                   timeSpan(4).seconds());
 
         gossip(3L, updateOfA(MemberState.ALIVE, DEATH_INCARNATION, 0L));
 
@@ -310,8 +313,8 @@ class SwimDeathRecordTest {
         gossip(3L, updateOfA(MemberState.FAULTY, DEATH_INCARNATION, TOKEN_A));
         assertThat(tokens.tokenOf(NODE_A)).as("precondition: the token is learned after the edge").isEqualTo(TOKEN_A);
         protocol.start();
-        await().atMost(Duration.ofSeconds(4))
-               .until(() -> !protocol.members().containsKey(NODE_A) && !protocol.tombstonedForTest(NODE_A));
+        time.until(() -> !protocol.members().containsKey(NODE_A) && !protocol.tombstonedForTest(NODE_A),
+                   timeSpan(4).seconds());
 
         gossip(4L, updateOfA(MemberState.ALIVE, DEATH_INCARNATION, 0L));
 
@@ -326,16 +329,29 @@ class SwimDeathRecordTest {
         var cap = 4096;
 
         for (var i = 0; i < cap; i++) {
-            protocol.putDeathRecordForTest(new NodeId("dead-" + i), 1L, TOKEN_A, 1_000L + i);
+            protocol.putDeathRecordForTest(new NodeId("dead-" + i), 1L, TOKEN_A, 10_000L - i);
         }
 
         assertThat(protocol.deathRecordCountForTest()).isEqualTo(cap);
 
-        protocol.putDeathRecordForTest(new NodeId("dead-new"), 1L, TOKEN_A, 1_000_000L);
+        protocol.putDeathRecordForTest(new NodeId("dead-new"), 1L, TOKEN_A, 0L);
 
         assertThat(protocol.deathRecordCountForTest()).as("the cap holds").isEqualTo(cap);
         assertThat(protocol.deathRecordForTest(new NodeId("dead-0")).isPresent()).as("the oldest is evicted").isFalse();
         assertThat(protocol.deathRecordForTest(new NodeId("dead-1")).isPresent()).as("only the oldest").isTrue();
         assertThat(protocol.deathRecordForTest(new NodeId("dead-new")).isPresent()).as("the newest is kept").isTrue();
+    }
+
+    /// The records a test writes and the ones the protocol writes are aged on one clock, the protocol's.
+    @Test
+    void deathRecord_capReachedByARealDeath_evictsTheOldestWrittenRecord_notTheRealOne() {
+        for (var i = 0; i < 4096; i++) {
+            protocol.putDeathRecordForTest(new NodeId("dead-" + i), 1L, TOKEN_A, 10_000L - i);
+        }
+
+        driveToFaultyResident(TOKEN_A);
+
+        assertThat(protocol.deathRecordForTest(NODE_A).isPresent()).as("the death that just happened is the newest").isTrue();
+        assertThat(protocol.deathRecordForTest(new NodeId("dead-0")).isPresent()).as("the oldest is evicted").isFalse();
     }
 }
