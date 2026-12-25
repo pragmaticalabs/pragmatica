@@ -369,6 +369,29 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after the failure").isEqualTo("1.0.0 of " + SHOP + " on 2 nodes");
     }
 
+    /// A named limit (ruling C-4505-DROP am2): the scaled count lives in the target only, so an attempt with a maximum below it loses it.
+    /// Red when: the rollback keeps the attempt's maximum, or leaves a count other than the narrowed one.
+    @Test
+    void runningVersionPublishedAgain_withALowerMaximum_thatFails_getsItsBoundsBack_andKeepsTheLoweredCount() {
+        publishDocument(dsl(SHOP, ORDERS) + "maxInstances = 7\n");
+        nodesFollowTheirGoals();
+        assertThat(statusOf(SHOP)).as("control: completed").isEqualTo("SUCCEEDED");
+        h.seed(new SliceTargetKey(ORDERS.base()),
+               target(ORDERS).unwrap().withInstances(5));
+        h.drain();
+        nodesFollowTheirGoals();
+        assertThat(target(ORDERS).unwrap().targetInstances()).as("control: scaled up").isEqualTo(5);
+        publishDocument(dsl(SHOP, STOCK, ORDERS) + "maxInstances = 3\n");
+        assertThat(target(ORDERS).unwrap().targetInstances()).as("control: lowered by the attempt").isEqualTo(3);
+        fail(STOCK);
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        var restored = target(ORDERS).unwrap();
+
+        assertThat(restored.maxInstances().or(0)).as("old maximum").isEqualTo(7);
+        assertThat(restored.minInstances()).as("old minimum").isEqualTo(2);
+        assertThat(restored.targetInstances()).as("count").isEqualTo(3);
+    }
+
     /// 1.0.0 completed with billing, whose target is gone, and 2.0.0 runs orders. Red when: the failure of 1.0.0, published again with other
     /// content, puts billing back beside 2.0.0.
     @Test
@@ -542,7 +565,11 @@ class SecondPublishTest {
     }
 
     private void publish(String id, Artifact... slices) {
-        accepted(service.publish(dsl(id, slices)).await());
+        publishDocument(dsl(id, slices));
+    }
+
+    private void publishDocument(String document) {
+        accepted(service.publish(document).await());
         h.drain();
     }
 
