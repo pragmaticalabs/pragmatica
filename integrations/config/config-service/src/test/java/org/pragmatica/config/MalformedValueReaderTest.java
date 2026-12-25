@@ -188,7 +188,7 @@ class MalformedValueReaderTest {
             assertThat(service.config("good", OptionalPort.class).unwrap().port()).isEqualTo(Option.some(8443));
             service.config("bad", OptionalPort.class)
                    .onSuccess(bound -> Assertions.fail("must refuse, bound " + bound))
-                   .onFailure(cause -> assertThat(cause.message().split("80x", -1)).hasSize(2));
+                   .onFailure(cause -> assertThat(cause.message().split("bad.port", -1)).hasSize(2));
         }
 
         @Test
