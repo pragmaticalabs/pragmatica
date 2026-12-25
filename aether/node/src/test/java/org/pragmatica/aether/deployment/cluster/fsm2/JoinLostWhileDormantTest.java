@@ -143,4 +143,14 @@ class JoinLostWhileDormantTest {
         w.h.deliver(answer(w, w.h.model().incarnation()));
         assertThat(w.present(LOST_GOAL)).as("the answer after the listing joins it").isTrue();
     }
+
+    // Red when: a pong that carries no boot token is taken as the core's own answer.
+    @Test
+    void answerWithoutABootToken_isIgnored() {
+        var w = returnedWhileDormant();
+
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, 0L, w.h.model().incarnation()));
+        w.h.advance(FLAP_TEST_BOUND_MS);
+        assertThat(w.present(LOST_GOAL)).isFalse();
+    }
 }
