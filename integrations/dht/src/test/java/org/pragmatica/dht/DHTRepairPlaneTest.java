@@ -346,9 +346,10 @@ class DHTRepairPlaneTest {
             assertThat(newcomer.node().getLocal(keys.get(41)).await().unwrap().unwrap()).isEqualTo(value(MIB, 541));
         }
 
-        /// Pages leave one after another, each once the previous is acked: with no ack coming back from the newcomer only the first
-        /// page's keys leave for it (the reachable former replica is sent every key in the second part, #4457) — the page is split on silence (#3345 P1) and its parts resent every `resendAfter` (#2034) — and when the budget
-        /// expires every key, sent and unsent, is reported at risk.
+        /// Pages leave one after another, each once the previous is acked: with no ack coming back from the newcomer only the first page's
+        /// keys leave for it (the reachable former replica is sent every key in the second part, #4457) — the page is split on silence (#3345
+        /// P1) and its parts resent every `resendAfter` (#2034) — and when the budget expires every key, sent and unsent, is reported at
+        /// risk.
         @Test
         void unackedPush_reportsEveryPlannedKeyAtRisk_andOnlyTheFirstPagesKeysLeave() {
             var cluster = new RepairCluster(PAIR, "leaver", "r1", "r2");

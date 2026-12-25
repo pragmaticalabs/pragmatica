@@ -38,15 +38,14 @@ import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
 import static org.pragmatica.dht.NeverClosedStorage.neverClosed;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
-/// #1818 L1 (v1820 r4's probe): the drain set reaches the pusher and each receiver in separate leader pings,
-/// so a receiver may not yet know a co-drainer the pusher excluded. A newcomer the pusher legitimately targets
-/// must still take the copy: a refusal that never clears loses it. Real rings of 5–9 nodes,
-/// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
-/// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
-/// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
-/// and the push would go on to the next node (#3256). A push goes to every replica left (#4457), so only a drain of more nodes than there
-/// are replicas can lose a key: the control and its exact-set counterpart drain one more. The receiver's use of the carried leaving set is pinned apart, with one drainer
-/// more than the replication factor: with fewer, a first surviving target accepts even without it.
+/// #1818 L1 (v1820 r4's probe): the drain set reaches the pusher and each receiver in separate leader pings, so a receiver may not
+/// yet know a co-drainer the pusher excluded. A newcomer the pusher legitimately targets must still take the copy: a refusal that
+/// never clears loses it. Real rings of 5–9 nodes, under-replicated keys (one responsible replica lacks each, as run 7's joiners left
+/// them), two or three concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the positive
+/// control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy and the
+/// push would go on to the next node (#3256). A push goes to every replica left (#4457), so only a drain of more nodes than there are
+/// replicas can lose a key: the control and its exact-set counterpart drain one more. The receiver's use of the carried leaving set
+/// is pinned apart, with one drainer more than the replication factor: with fewer, a first surviving target accepts even without it.
 class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
