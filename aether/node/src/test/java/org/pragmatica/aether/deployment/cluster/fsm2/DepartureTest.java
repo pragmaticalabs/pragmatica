@@ -46,10 +46,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DepartureTest {
     private static final long TOKEN_2 = 0x2222L;
     private static final Admission OTHER_PROCESS = Admission.admission(process(0x9999L));
+
     private static final Retry ONE_ATTEMPT = Retry.retry()
-                                                 .attempts(1)
-                                                 .strategy(BackoffStrategy.fixed()
-                                                                          .interval(TimeSpan.timeSpan(1).millis()));
+                                                  .attempts(1)
+                                                  .strategy(BackoffStrategy.fixed().interval(TimeSpan.timeSpan(1).millis()));
 
     /// core-2 holds an ACTIVE instance of ORDERS (goal and row at gen 1), and routes for it.
     private MbWorld world() {
@@ -137,8 +137,8 @@ class DepartureTest {
         assertThat(submits).hasSize(1);
         assertThat(submits.getFirst().transaction().mutations()).hasSize(1);
         assertThat(submits.getFirst().kind()).isEqualTo(SubmitKind.DEPARTURE);
-        assertThat(w.present(new ActivationDirectiveKey(worker))).as("the departure put alone leaves the directive").isTrue();
-
+        assertThat(w.present(new ActivationDirectiveKey(worker))).as("the departure put alone leaves the directive")
+                  .isTrue();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.applyHeld(submits.getFirst().correlationId());
         assertThat(w.recordOf(worker).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.DEPARTED));
@@ -147,10 +147,10 @@ class DepartureTest {
         w.h.drain();
         w.h.advance(w.h.settings.timing().tick() * 3);
         w.h.drain();
-
         assertThat(w.h.submits(SubmitKind.CLEANUP)).as("C17b follows the committed record").isNotEmpty();
         assertThat(w.present(new ActivationDirectiveKey(worker))).as("C17b retired the worker's directive").isFalse();
-        assertThat(w.recordOf(worker).isPresent()).as("C17b retired the record with the directive (#3193 ruling 6b6de53d51 item 3)").isFalse();
+        assertThat(w.recordOf(worker).isPresent()).as("C17b retired the record with the directive (#3193 ruling 6b6de53d51 item 3)")
+                  .isFalse();
     }
 
     // NT-92 (a, b)
@@ -315,7 +315,8 @@ class DepartureTest {
         w.activate();
         w.h.advance(ms(bounds().coreRemoval()) + 31_000L);
         assertThat(w.recordOf(CORE_2).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.DEPARTED));
-        assertThat(w.recordOf(CORE_2).map(v -> v.process().bootToken())).as("the departure keeps the record's known token")
+        assertThat(w.recordOf(CORE_2).map(v -> v.process()
+                                                .bootToken())).as("the departure keeps the record's known token")
                   .isEqualTo(Option.some(TOKEN_2));
     }
 
@@ -356,8 +357,7 @@ class DepartureTest {
                                            new ClusterInput.WorkerLeave(worker));
         w.h.deliver(new ClusterInput.WorkerJoin(worker, w.admit(worker, 0x9999L)));
         w.h.drain();
-        assertThat(w.h.warns("join-refused-process")).as("the record after the race: " + w.recordOf(worker))
-                  .isEmpty();
+        assertThat(w.h.warns("join-refused-process")).as("the record after the race: " + w.recordOf(worker)).isEmpty();
     }
 
     // #4226 P2b ruling section 3 item 5
@@ -401,11 +401,10 @@ class DepartureTest {
         assertThat(stateEpochToken(w, worker)).as("the departure ends the admitted process, not the refused one")
                   .isEqualTo(Option.some("DEPARTED:1:" + TOKEN_2));
         retirementOver(w.h).retire(worker, IncarnationPair.incarnationPair(1L, process(TOKEN_2))).await();
-        w.h.drain();
-        assertThat(w.recordOf(worker)).as("the retirement decided on (1, X) removes the record")
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
+        assertThat(w.recordOf(worker)).as("the retirement decided on (1, X) ends with the record removed, by C17b (#3374)")
                   .isEqualTo(Option.none());
-        assertThat(w.present(new ActivationDirectiveKey(worker))).as("and its directive")
-                  .isFalse();
+        assertThat(w.present(new ActivationDirectiveKey(worker))).as("and its directive").isFalse();
     }
 
     // C-4226-DEPTOKEN (PR #4299), the refusal survives the departure
@@ -470,8 +469,10 @@ class DepartureTest {
         var departure = heldOf(w, SubmitKind.DEPARTURE);
 
         w.h.holdKinds = Set.of();
-        w.h.settleHeld(admission, w.h.applyHeld(admission.correlationId()));
-        w.h.settleHeld(departure, w.h.applyHeld(departure.correlationId()));
+        w.h.settleHeld(admission,
+                       w.h.applyHeld(admission.correlationId()));
+        w.h.settleHeld(departure,
+                       w.h.applyHeld(departure.correlationId()));
     }
 
     private static ClusterEffect.Submit heldOf(MbWorld w, SubmitKind kind) {
@@ -483,7 +484,9 @@ class DepartureTest {
     }
 
     private static Option<String> stateEpochToken(MbWorld w, NodeId node) {
-        return w.recordOf(node).map(value -> value.state() + ":" + value.epoch() + ":" + value.process().bootToken());
+        return w.recordOf(node)
+                .map(value -> value.state() + ":" + value.epoch() + ":" + value.process()
+                                                                               .bootToken());
     }
 
     // NT-112 (cluster half)

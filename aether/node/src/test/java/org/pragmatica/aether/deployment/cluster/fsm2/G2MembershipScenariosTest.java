@@ -43,7 +43,7 @@ class G2MembershipScenariosTest {
     /// together or that drive R-4.3.3 through a seeded directive removal.
     private static MbWorld workerWorld() {
         return workerWorldBase().c17bLost()
-                                .activate();
+                              .activate();
     }
 
     /// A worker world with the real path: C17b commits right after DEPARTED, and retires the directive.
@@ -56,10 +56,7 @@ class G2MembershipScenariosTest {
         var w = MbWorld.world(CORE_1);
 
         w.admit(W1, TOKEN);
-        w.community("east-w-0", 5, CommunityState.ACTIVE)
-         .directive(W1,
-                    Fixtures.worker("east-w-0"))
-         .activate();
+        w.community("east-w-0", 5, CommunityState.ACTIVE).directive(W1, Fixtures.worker("east-w-0")).activate();
 
         return w;
     }
@@ -105,25 +102,30 @@ class G2MembershipScenariosTest {
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.advance(30_000L);
         assertThat(stateOf(w)).as("the departure is re-derived").isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.h.loseKinds = Set.of();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
-        w.h.drain();
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
         assertThat(w.present(new ActivationDirectiveKey(W1))).isFalse();
         assertThat(w.recordOf(W1).isEmpty()).as("no record of the terminated id").isTrue();
         assertThat(footprintPresent(w)).isFalse();
         assertThat(w.present(new SliceObservedKey(W1, ORDERS))).isFalse();
     }
 
-    // G2 P3 departure_directiveRemoveFailed_removed (the analogue: the R-4.3.3 that follows the confirmed directive removal)
-    // Red when: a failed R-4.3.3 is not derived again, so the record and the rows of a node whose directive is already gone persist.
+    // G2 P3 departure_directiveRemoveFailed_removed (the analogue: the C17b that follows the confirmed directive removal, #3374)
+    // Red when: a failed C17b is not derived again, so the record and the rows of a node whose directive is already gone persist.
     @Test
     void departure_directiveRemoveFailed_removed() {
         var w = workerWorld();
 
         w.h.deliver(new ClusterInput.WorkerLeave(W1));
         assertThat(stateOf(w)).as("precondition: departed").isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.h.loseKinds = Set.of();
         w.h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
+        w.h.clearLog();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
-        w.h.drain();
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
+        assertThat(w.h.submits(SubmitKind.CLEANUP)).as("control: C17b, the one remover of a departed worker (#3374), was submitted")
+                  .isNotEmpty();
         w.h.held.clear();
         assertThat(w.recordOf(W1).isPresent()).as("control: the removal write failed").isTrue();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
@@ -185,6 +187,7 @@ class G2MembershipScenariosTest {
         w.h.holdKinds = Set.of(SubmitKind.CLEANUP);
         w.h.deliver(new ClusterInput.WorkerLeave(W1));
         assertThat(w.counts(W1)).as("precondition: departed").isFalse();
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
         var c17b = w.h.held.values().stream().filter(s -> s.kind() == SubmitKind.CLEANUP).findFirst();
 
         assertThat(c17b.isPresent()).as("control: C17b is in flight").isTrue();
