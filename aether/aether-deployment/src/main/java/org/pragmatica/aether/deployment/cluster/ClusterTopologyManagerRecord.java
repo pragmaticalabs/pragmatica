@@ -2818,10 +2818,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// behind others. Registered before the write, so no end of the wait is missed. Called under the monitor.
     @Contract
     private void awaitCommand(NodeId targetNodeId, DrainAttempt entry) {
-        drainSink.queue()
-                 .awaitCommand(targetNodeId,
-                               entry.acceptId(),
-                               end -> waitEnded(targetNodeId, entry.seq(), end));
+        drainSink.queue().awaitCommand(targetNodeId, entry.acceptId(), end -> waitEnded(targetNodeId, entry.seq(), end));
     }
 
     /// The wait of the attempt `seq` is over. Called under a membership guard at times, so it takes no monitor: the two ends that act on the entry run on
@@ -2838,7 +2835,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private static void offThread(Runnable act) {
-        SharedScheduler.schedule(act, TimeSpan.timeSpan(0).nanos());
+        SharedScheduler.schedule(act,
+                                 TimeSpan.timeSpan(0).nanos());
     }
 
     @Override

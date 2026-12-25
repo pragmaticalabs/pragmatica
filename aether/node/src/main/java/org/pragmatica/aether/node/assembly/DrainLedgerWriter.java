@@ -303,7 +303,14 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       BootTokens tokens,
                                                       DrainCommandRegistry registry,
                                                       Supplier<Option<MembershipFsm>> membership) {
-        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry, membership, Rederiving.rederiving(), noPinListener());
+        return new DrainLedgerWriter(ledger,
+                                     authority,
+                                     apply,
+                                     tokens,
+                                     registry,
+                                     membership,
+                                     Rederiving.rederiving(),
+                                     noPinListener());
     }
 
     /// As above, with the node's leadership identity (`leaderManager::leadershipGeneration`): the term the pins are stamped with is the tenure only while
@@ -660,8 +667,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     }
 
     private Option<OpenDrain> pinnedEntry() {
-        return headOf(ledger.get()).filter(head -> !heldDead(head.target(),
-                                                             head.incarnation()));
+        return headOf(ledger.get()).filter(head -> !heldDead(head.target(), head.incarnation()));
     }
 
     private static DrainCommandRegistry.Head pinOf(OpenDrain head) {

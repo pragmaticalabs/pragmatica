@@ -153,7 +153,8 @@ final class TopologyDrains {
     /// left the ledger ends too.
     @Contract
     private void pinned(Option<OpenDrain> head) {
-        head.onPresent(entry -> endWait(entry.acceptId(), WaitEnd.COMMANDED));
+        head.flatMap(entry -> Option.option(waits.remove(entry.acceptId())))
+            .onPresent(ended -> ended.accept(WaitEnd.COMMANDED));
         held.values().forEach(this::endWaitIfEnded);
     }
 
@@ -161,16 +162,17 @@ final class TopologyDrains {
     @Contract
     private void endWaitIfEnded(Held entry) {
         if (entry.committed() && !writer.holdsEntryOf(entry.attempt())) {
-            endWait(entry.attempt(),
-                    writer.lifeEnded(entry.target(), entry.life())
-                    ? WaitEnd.TARGET_GONE
-                    : WaitEnd.WITHDRAWN);
+            Option.option(waits.remove(entry.attempt())).onPresent(ended -> endUncommanded(entry, ended));
         }
     }
 
+    /// The entry ended while it waited: the ledger holds nothing of the attempt, so it leaves with no END.
     @Contract
-    private void endWait(AcceptId attempt, WaitEnd end) {
-        Option.option(waits.remove(attempt)).onPresent(ended -> ended.accept(end));
+    private void endUncommanded(Held entry, Consumer<WaitEnd> ended) {
+        held.remove(entry.attempt(), entry);
+        ended.accept(writer.lifeEnded(entry.target(), entry.life())
+                     ? WaitEnd.TARGET_GONE
+                     : WaitEnd.WITHDRAWN);
     }
 
     /// The attempt leaves, and its wait with it.
