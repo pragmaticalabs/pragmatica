@@ -32,6 +32,7 @@ import org.pragmatica.aether.config.AetherConfig;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.JvmVulnerabilityGate;
 import org.pragmatica.aether.config.SecurityMode;
+import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.aether.forge.load.ConfigurableLoadRunner;
 import org.pragmatica.aether.forge.load.LoadConfigLoader;
@@ -305,6 +306,7 @@ public final class ForgeServer {
                                                         forgeConfig.coreMax());
 
         applyApiVersioning(clusterInstance);
+        applyTimeouts(clusterInstance, System::exit);
         applyAppHttpSecurity(clusterInstance);
         applyForgeDataDir(clusterInstance);
         var entryPointMetrics = EntryPointMetrics.entryPointMetrics();
@@ -341,6 +343,14 @@ public final class ForgeServer {
         siblingAppConfig(exit).map(AetherConfig::appHttp)
                         .onPresent(appHttp -> clusterInstance.withApiVersioningDetection(appHttp.apiVersioningDetection(),
                                                                                          appHttp.apiVersionHeaderName()));
+    }
+
+    /// #4685 — `forge run` honours `[timeouts]` from the sibling `aether.toml`, through the same record a production node gets.
+    /// A file that sets no timeout away from its default leaves the harness values (a 1 s topology reconciliation) alone.
+    void applyTimeouts(EmberCluster clusterInstance, IntConsumer exit) {
+        siblingAppConfig(exit).map(AetherConfig::timeouts)
+                        .filter(timeouts -> !timeouts.equals(TimeoutsConfig.timeoutsConfig()))
+                        .onPresent(clusterInstance::withTimeouts);
     }
 
     /// The sibling `aether.toml`, or none when there is no such file. One that exists and does not load is refused (#909): the cause is logged

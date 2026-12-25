@@ -14,10 +14,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.JwtConfig;
 import org.pragmatica.aether.config.JwtKeyMode;
 import org.pragmatica.aether.config.SecurityMode;
+import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.ember.EmberConfig;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -192,5 +194,42 @@ class ForgeServerSiblingConfigWiringTest {
 
         assertThat(ember.appHttpConfigFor(8070).securityMode()).isEqualTo(SecurityMode.NONE);
         assertThat(ember.appHttpConfigFor(8070).jwtConfig().isPresent()).isFalse();
+    }
+
+    private static final String WITH_TIMEOUT = VALID + "\n[timeouts.deployment]\nloading = \"321s\"\n";
+
+    /// #4685: a `[timeouts]` key set in the sibling `aether.toml` is in the record the nodes are created with, through the
+    /// path `forge run` takes, so dropping the call in `initializeComponents` turns this red too.
+    @Test
+    void initializeComponents_handsTheSiblingTimeoutsToTheNodes(@TempDir Path dir) throws Exception {
+        var timeouts = initializedCluster(serverWithSibling(dir, WITH_TIMEOUT)).timeoutsForNewNodes();
+
+        assertThat(timeouts.deployment().loading()).isEqualTo(TimeSpan.timeSpan(321).seconds());
+        assertThat(timeouts.cluster()).as("an unset section keeps its defaults").isEqualTo(TimeoutsConfig.timeoutsConfig().cluster());
+    }
+
+    @Test
+    void applyTimeouts_leavesTheHarnessValues_whenTheSiblingSetsNoTimeouts(@TempDir Path dir) throws Exception {
+        var ember = EmberCluster.emberCluster();
+        var harness = ember.timeoutsForNewNodes();
+        var exits = new ArrayList<Integer>();
+
+        serverWithSibling(dir, VALID).applyTimeouts(ember, exits::add);
+
+        assertThat(exits).isEmpty();
+        assertThat(ember.timeoutsForNewNodes()).isEqualTo(harness);
+    }
+
+    /// The server keeps its cluster private and only `start` builds it, which also boots the nodes: this runs the building step alone.
+    @SuppressWarnings("unchecked")
+    private static EmberCluster initializedCluster(ForgeServer server) throws ReflectiveOperationException {
+        var initialize = ForgeServer.class.getDeclaredMethod("initializeComponents", Option.class);
+        var cluster = ForgeServer.class.getDeclaredField("cluster");
+
+        initialize.setAccessible(true);
+        initialize.invoke(server, Option.none());
+        cluster.setAccessible(true);
+
+        return ((Option<EmberCluster>) cluster.get(server)).unwrap();
     }
 }

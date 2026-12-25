@@ -364,6 +364,11 @@ public final class EmberCluster {
     /// [#withDhtReplication] runs the production shape instead (#1777: a non-FULL DHT resolves its factors from
     /// committed state, and a worker from its projection).
     private final AtomicReference<DHTConfig> dhtReplication = new AtomicReference<>(DHTConfig.FULL);
+
+    /// #4685: the `[timeouts]` record of the sibling `aether.toml`, handed over by [#withTimeouts]. None by default: the
+    /// nodes then run the compiled defaults. [#timeoutsForNewNodes] applies the test seams on top of it.
+    private final AtomicReference<Option<TimeoutsConfig>> configuredTimeouts = new AtomicReference<>(Option.none());
+
     /// #715 — this instance's own cluster QUIC/SWIM identity secret. Defaults to a fresh
     /// `SecureRandom` value so distinct `EmberCluster` instances never share cluster identity and
     /// cannot admit each other's nodes; [#withClusterSecret] is the only sanctioned override.
@@ -672,6 +677,23 @@ public final class EmberCluster {
     @Contract
     public void withPingIntervalForNewNodes(TimeSpan interval) {
         pingInterval.set(Option.some(interval));
+    }
+
+    /// #4685 — the `[timeouts]` record Forge read from the sibling `aether.toml`, for every node created afterwards. It replaces the
+    /// harness record whole, so an unset key has the compiled default a production node gives it; the `with*ForNewNodes` seams still win.
+    @Contract
+    public void withTimeouts(TimeoutsConfig timeouts) {
+        configuredTimeouts.set(Option.some(timeouts));
+    }
+
+    /// The [TimeoutsConfig] a node created now gets.
+    public TimeoutsConfig timeoutsForNewNodes() {
+        var base = raisedSwimTimeouts.get()
+                   ? RAISED_TIMEOUTS
+                   : configuredTimeouts.get().or(TimeoutsConfig::timeoutsConfig);
+
+        return withReconciliation(withAbsence(base, coreAbsence.get(), communityAbsence.get(), pingInterval.get()),
+                                  reconciliationInterval.get());
     }
 
     /// TEST SEAM (#1777) — the DHT replication EVERY node is created with, in place of FULL. MUST be called before
@@ -2230,14 +2252,7 @@ public final class EmberCluster {
         var helloTimeout = raised
                            ? RAISED_HELLO_TIMEOUT
                            : TopologyConfig.DEFAULT_HELLO_TIMEOUT;
-        var baseTimeouts = raised
-                           ? RAISED_TIMEOUTS
-                           : TimeoutsConfig.timeoutsConfig();
-        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts,
-                                                          coreAbsence.get(),
-                                                          communityAbsence.get(),
-                                                          pingInterval.get()),
-                                              reconciliationInterval.get());
+        var nodeTimeouts = timeoutsForNewNodes();
         Option<MembershipConfig> membership = raised
                                               ? RAISED_MEMBERSHIP
                                               : Option.empty();
