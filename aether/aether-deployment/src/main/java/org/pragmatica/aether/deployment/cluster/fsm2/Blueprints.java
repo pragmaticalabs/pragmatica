@@ -903,7 +903,7 @@ public sealed interface Blueprints {
                                       long bound) {
         var artifact = base.withVersion(pending.currentVersion());
 
-        if (permits(m, artifact) || !m.blueprintsByArtifact.containsKey(artifact) || !ownerPublished(m, pending)) {
+        if (permits(m, artifact) || !m.blueprintsByArtifact.containsKey(artifact) || !ownerDeclares(m, pending, artifact)) {
             endAwaited(m,
                        ctx,
                        artifact,
@@ -962,14 +962,21 @@ public sealed interface Blueprints {
 
     private static Option<ResolvedSlice> declaredSlice(ClusterModel m, BlueprintId owner, Artifact artifact) {
         return m.blueprints.get(owner)
+                           .filter(value -> !value.registerOnly())
                            .flatMap(value -> Option.from(declared(value.blueprint()).stream()
                                                                  .filter(slice -> slice.artifact()
                                                                                        .equals(artifact))
                                                                  .findFirst()));
     }
 
-    /// The blueprint that declared the pending put is still published: a re-send is witnessed on it (CF-5), so a put whose owner is
-    /// gone is not re-sent at all.
+    /// The blueprint that declared the pending put still deploys `artifact`: a re-send is witnessed on it (CF-5), so a put whose owner is
+    /// gone, was published again without the slice, or is only registered now is not re-sent at all.
+    private static boolean ownerDeclares(ClusterModel m, SliceTargetValue pending, Artifact artifact) {
+        return pending.owningBlueprint()
+                      .flatMap(owner -> declaredSlice(m, owner, artifact))
+                      .isPresent();
+    }
+
     private static boolean ownerPublished(ClusterModel m, SliceTargetValue pending) {
         return pending.owningBlueprint()
                       .filter(m.blueprints::containsKey)

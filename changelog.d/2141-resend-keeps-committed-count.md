@@ -1,3 +1,4 @@
 ### Fixed (2026-12-25 — #2141: the leader's re-send of a pending slice target could overwrite a newer instance count)
 - **A re-sent target keeps the committed instance count.** While a new version's target put waited, a count committed on the running version (an autoscaler's) was written back to the pending one by the re-send. The re-send is now declared again over the committed target. [verified: `TargetRedriveTest#aCountCommittedOnTheRunningVersionWhileThePutWaits_survivesTheResend`]
 - A target committed between a re-send and its commit is refused by the put's expected value, as before. [verified: `TargetRedriveTest#aTargetCommittedBetweenTheResendAndItsCommit_isKept`]
+- A pending target is no longer re-sent once its blueprint is only registered or no longer declares the slice. [verified: `TargetRedriveTest#aPutWhoseOwnerIsOnlyRegisteredByNow_isNotSentAgain`]
