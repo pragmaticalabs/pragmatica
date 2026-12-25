@@ -9,9 +9,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
@@ -434,10 +432,13 @@ class DrainLedgerTransitionFenceTest {
                               List.of(endOfHead(triple.kind(), triple.authorized()))));
     }
 
+    /// Outside the `AetherKey` family, so the write rule table states no value type for it.
+    private record PlainKey() implements StructuredKey {}
+
     /// A non-`DrainLedger` value is unaffected: a leader transaction replaces then removes a plain key's value.
     @Test
     void leaderTransaction_overANonLedgerValue_isUnaffected() {
-        var plainKey = SliceTargetKey.sliceTargetKey(ArtifactBase.artifactBase("com.example:svc").unwrap());
+        var plainKey = new PlainKey();
         var first = mutateKey(plainKey, Option.none(), Option.option("one"));
         var second = mutateKey(plainKey, Option.option("one"), Option.option("two"));
         var third = mutateKey(plainKey, Option.option("two"), Option.none());

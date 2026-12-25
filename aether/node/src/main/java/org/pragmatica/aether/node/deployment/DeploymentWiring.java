@@ -55,6 +55,7 @@ import org.pragmatica.aether.deployment.wiring.SuspicionReportSender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.node.AetherNodeConfig;
+import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.leader.LeaderNotification;
@@ -621,6 +622,18 @@ public final class DeploymentWiring {
 
     private void nodeDraining(NodeId node) {
         system.onPresent(fsm2 -> fsm2.onNodeDraining(node));
+    }
+
+    /// B12: a core answered this node's ping (#4509). On a core, the cluster interpreter's `CoreAnswered` (CI-15d); on a worker a counted drop
+    /// (a worker runs no cluster FSM). The pong's `incarnation` is the answering node's boot token.
+    public Consumer<ClusterSyncPong> coreAnswer() {
+        return worker
+               ? droppedHook("B12.CoreAnswered")
+               : recorded("B12.CoreAnswered", "fsm2:Fsm2System.onCoreAnswered", this::coreAnswered);
+    }
+
+    private void coreAnswered(ClusterSyncPong pong) {
+        system.onPresent(fsm2 -> fsm2.onCoreAnswered(pong.sender(), pong.incarnation()));
     }
 
     /// B10: membership admitted a worker (the direct admission call and the `WorkerJoinDecision` route). On a core, the cluster
