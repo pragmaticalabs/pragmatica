@@ -21,6 +21,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.PinnedSessionBound;
+import org.pragmatica.aether.resource.db.RowDecodeError;
 import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.lang.Cause;
@@ -285,7 +286,8 @@ public final class JdbcSqlConnector implements SqlConnector {
             return DatabaseConnectorError.ResultNotFound.INSTANCE.result();
         }
 
-        var result = mapper.map(new JdbcRowAccessor(rs));
+        var result = mapper.map(new JdbcRowAccessor(rs))
+                           .mapError(RowDecodeError::rejected);
 
         if (rs.next()) {
             return DatabaseConnectorError.multipleResults(countRemaining(rs) + 2).result();
@@ -300,6 +302,7 @@ public final class JdbcSqlConnector implements SqlConnector {
         }
 
         return mapper.map(new JdbcRowAccessor(rs))
+                     .mapError(RowDecodeError::rejected)
                      .map(Option::some);
     }
 
@@ -308,7 +311,7 @@ public final class JdbcSqlConnector implements SqlConnector {
         var accessor = new JdbcRowAccessor(rs);
 
         while (rs.next()) {
-            results.add(mapper.map(accessor));
+            results.add(mapper.map(accessor).mapError(RowDecodeError::rejected));
         }
 
         return Result.firstFailureOf(results);

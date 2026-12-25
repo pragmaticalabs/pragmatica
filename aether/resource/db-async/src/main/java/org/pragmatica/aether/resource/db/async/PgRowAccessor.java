@@ -25,7 +25,7 @@ final class PgRowAccessor implements RowAccessor {
             return option(row.getString(column)).toResult(DatabaseConnectorError.queryFailed("getString(" + column + ")",
                                                                                              "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getString(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getString(" + column + ")", e).result();
         }
     }
 
@@ -35,7 +35,7 @@ final class PgRowAccessor implements RowAccessor {
             return option(row.getInt(column)).toResult(DatabaseConnectorError.queryFailed("getInt(" + column + ")",
                                                                                           "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getInt(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getInt(" + column + ")", e).result();
         }
     }
 
@@ -45,7 +45,7 @@ final class PgRowAccessor implements RowAccessor {
             return option(row.getLong(column)).toResult(DatabaseConnectorError.queryFailed("getLong(" + column + ")",
                                                                                            "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getLong(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getLong(" + column + ")", e).result();
         }
     }
 
@@ -55,7 +55,7 @@ final class PgRowAccessor implements RowAccessor {
             return option(row.getDouble(column)).toResult(DatabaseConnectorError.queryFailed("getDouble(" + column + ")",
                                                                                              "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getDouble(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getDouble(" + column + ")", e).result();
         }
     }
 
@@ -66,7 +66,7 @@ final class PgRowAccessor implements RowAccessor {
                                                                                              + ")",
                                                                                               "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getBoolean(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getBoolean(" + column + ")", e).result();
         }
     }
 
@@ -76,7 +76,7 @@ final class PgRowAccessor implements RowAccessor {
             return option(row.getBytes(column)).toResult(DatabaseConnectorError.queryFailed("getBytes(" + column + ")",
                                                                                             "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getBytes(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getBytes(" + column + ")", e).result();
         }
     }
 
@@ -90,8 +90,7 @@ final class PgRowAccessor implements RowAccessor {
                                                                             + ")",
                                                                              "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getObject(" + column + ", " + type.getSimpleName() + ")",
-                                                      e)
+            return DatabaseConnectorError.readFailed("getObject(" + column + ", " + type.getSimpleName() + ")", e)
                                          .result();
         }
     }
@@ -101,8 +100,7 @@ final class PgRowAccessor implements RowAccessor {
         try {
             return Result.success(option(row.get(column, type)));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed("getOptional(" + column + ", " + type.getSimpleName() + ")",
-                                                      e)
+            return DatabaseConnectorError.readFailed("getOptional(" + column + ", " + type.getSimpleName() + ")", e)
                                          .result();
         }
     }

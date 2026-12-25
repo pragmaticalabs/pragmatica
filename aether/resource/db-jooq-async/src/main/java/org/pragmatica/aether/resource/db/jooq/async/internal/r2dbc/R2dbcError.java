@@ -16,6 +16,8 @@
  */
 package org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc;
 
+import org.jooq.exception.DataTypeException;
+import org.jooq.exception.MappingException;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.SqlStates;
@@ -165,7 +167,19 @@ public sealed interface R2dbcError extends Cause {
 
     private static R2dbcError classify(Option<R2dbcException> driver, Throwable throwable, boolean queryContext) {
         return driver.map(e -> classifyDriver(e, queryContext))
-                     .or(() -> databaseFailure(throwable));
+                     .or(() -> driverless(throwable));
+    }
+
+    private static R2dbcError driverless(Throwable throwable) {
+        return throwable instanceof DataTypeException || throwable instanceof MappingException
+               ? conversionFailed(throwable)
+               : databaseFailure(throwable);
+    }
+
+    /// A row which could not be converted to its record type. The error's text may quote the stored value, so only
+    /// its class is kept.
+    static R2dbcError conversionFailed(Throwable error) {
+        return new QueryFailed("Row conversion failed: " + error.getClass().getSimpleName());
     }
 
     private static R2dbcError classifyDriver(R2dbcException e, boolean queryContext) {

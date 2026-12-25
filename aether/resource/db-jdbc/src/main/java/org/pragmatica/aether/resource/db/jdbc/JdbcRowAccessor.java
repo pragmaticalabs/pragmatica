@@ -32,7 +32,7 @@ final class JdbcRowAccessor implements RowAccessor {
         try {
             return option(rs.getString(column)).toResult(nullValue("getString(" + column + ")"));
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getString(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getString(" + column + ")", e).result();
         }
     }
 
@@ -45,7 +45,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getInt(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getInt(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getInt(" + column + ")", e).result();
         }
     }
 
@@ -58,7 +58,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getLong(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getLong(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getLong(" + column + ")", e).result();
         }
     }
 
@@ -71,7 +71,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getDouble(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getDouble(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getDouble(" + column + ")", e).result();
         }
     }
 
@@ -84,7 +84,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getBoolean(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getBoolean(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getBoolean(" + column + ")", e).result();
         }
     }
 
@@ -93,7 +93,7 @@ final class JdbcRowAccessor implements RowAccessor {
         try {
             return option(rs.getBytes(column)).toResult(nullValue("getBytes(" + column + ")"));
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getBytes(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getBytes(" + column + ")", e).result();
         }
     }
 
@@ -123,7 +123,7 @@ final class JdbcRowAccessor implements RowAccessor {
 
             return Result.success(stored.map(Timestamp::toInstant).map(type::cast));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed(context, e).result();
+            return DatabaseConnectorError.readFailed(context, e).result();
         }
     }
 
@@ -132,7 +132,7 @@ final class JdbcRowAccessor implements RowAccessor {
         try {
             return Result.success(option(rs.getObject(column, type)));
         } catch (Exception e) {
-            return DatabaseConnectorError.queryFailed(context, e).result();
+            return DatabaseConnectorError.readFailed(context, e).result();
         }
     }
 

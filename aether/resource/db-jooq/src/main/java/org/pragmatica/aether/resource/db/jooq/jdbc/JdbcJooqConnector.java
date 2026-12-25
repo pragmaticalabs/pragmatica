@@ -26,6 +26,8 @@ import org.jooq.Query;
 import org.jooq.Record;
 import org.jooq.ResultQuery;
 import org.jooq.SQLDialect;
+import org.jooq.exception.DataTypeException;
+import org.jooq.exception.MappingException;
 import org.jooq.impl.DSL;
 
 import static org.pragmatica.lang.Option.option;
@@ -191,7 +193,14 @@ public final class JdbcJooqConnector implements JooqConnector {
 
     static DatabaseConnectorError mapException(Throwable throwable, String sql) {
         return sqlException(throwable).map(e -> mapSqlException(e, sql))
-                           .or(() -> DatabaseConnectorError.databaseFailure(throwable));
+                           .or(() -> driverless(throwable, sql));
+    }
+
+    /// A row conversion failure may quote the stored value, so it is answered by the error's class only.
+    private static DatabaseConnectorError driverless(Throwable throwable, String sql) {
+        return throwable instanceof DataTypeException || throwable instanceof MappingException
+               ? DatabaseConnectorError.readFailed(sql, throwable)
+               : DatabaseConnectorError.databaseFailure(throwable);
     }
 
     /// jOOQ reports a JDBC failure as a `DataAccessException` whose cause is the `SQLException` carrying the SQLSTATE.

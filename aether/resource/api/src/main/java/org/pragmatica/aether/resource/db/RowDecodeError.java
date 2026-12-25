@@ -53,6 +53,20 @@ public sealed interface RowDecodeError extends Cause {
         }
     }
 
+    /// A row which the row mapper or the record's factory rejected. `cause` is that rejection; it may quote the row,
+    /// so it is named by type only. A caller wanting a business answer maps it after the query.
+    record RowRejected(Cause cause) implements RowDecodeError {
+        @Override
+        public String message() {
+            return "Failed to decode row: " + withoutText(cause);
+        }
+
+        @Override
+        public String toString() {
+            return message();
+        }
+    }
+
     /// The optional composite `field` is neither wholly NULL nor complete: some column holds a value while the
     /// required `columns` hold none.
     record PartialComposite(String field, List<String> columns) implements RowDecodeError {
@@ -84,6 +98,22 @@ public sealed interface RowDecodeError extends Cause {
             case RowDecodeError decode -> decode.message();
             case CompositeCause composite -> composite.stream().map(RowDecodeError::withoutText).collect(Collectors.joining("; "));
             default -> cause.getClass().getSimpleName();
+        };
+    }
+
+    /// The failure of a row mapper as a caller sees it: a failed column read or decode stays as it is, any other
+    /// cause is a [RowRejected]. The JDBC and PostgreSQL async connectors apply it to every row mapper they run.
+    static Cause rejected(Cause cause) {
+        return namesNoRowValue(cause)
+               ? cause
+               : new RowRejected(cause);
+    }
+
+    private static boolean namesNoRowValue(Cause cause) {
+        return switch (cause) {
+            case RowDecodeError _, DatabaseConnectorError _ -> true;
+            case CompositeCause composite -> composite.stream().allMatch(RowDecodeError::namesNoRowValue);
+            default -> false;
         };
     }
 

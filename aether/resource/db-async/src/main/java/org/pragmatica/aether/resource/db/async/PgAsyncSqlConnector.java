@@ -15,6 +15,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.PinnedSessionBound;
+import org.pragmatica.aether.resource.db.RowDecodeError;
 import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.lang.Cause;
@@ -195,7 +196,7 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         var results = new ArrayList<Result<T>>(rs.size());
 
         for (var row : rs) {
-            results.add(mapper.map(new PgRowAccessor(row)));
+            results.add(mapper.map(new PgRowAccessor(row)).mapError(RowDecodeError::rejected));
         }
 
         return Result.firstFailureOf(results).async();
@@ -203,6 +204,7 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
 
     private static <T> Promise<T> mapRow(PgRow row, RowMapper<T> mapper) {
         return mapper.map(new PgRowAccessor(row))
+                     .mapError(RowDecodeError::rejected)
                      .async();
     }
 
