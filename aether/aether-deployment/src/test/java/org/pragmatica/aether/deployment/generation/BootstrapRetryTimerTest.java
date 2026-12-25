@@ -19,8 +19,10 @@ import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.react.ReactExecutor;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -48,7 +50,7 @@ class BootstrapRetryTimerTest {
 
     /// Real scheduler, no event after the failure: only the module's own timer can commit the record.
     @Test
-    void singleNode_firstRewriteAfterTheIncarnationCommitFails_noFurtherEvent_recordIsStillCommitted() throws InterruptedException {
+    void singleNode_firstRewriteAfterTheIncarnationCommitFails_noFurtherEvent_recordIsStillCommitted() {
         var module = productionModule();
 
         incarnation.set(Epoch.NO_INCARNATION);
@@ -230,17 +232,11 @@ class BootstrapRetryTimerTest {
         assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 500L);
     }
 
-    private boolean rewrittenWithin(long millis) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-
-        while (System.nanoTime() < deadline) {
-            if (committedCoreIncarnation().equals(Option.some(INCARNATION))) {
-                return true;
-            }
-            Thread.sleep(20L);
-        }
-
-        return false;
+    private boolean rewrittenWithin(long millis) {
+        return PollUntil.pollUntil(this::committedCoreIncarnation,
+                                   Option.some(INCARNATION)::equals,
+                                   Duration.ofMillis(millis))
+                        .met();
     }
 
     private BootstrapModule module() {
