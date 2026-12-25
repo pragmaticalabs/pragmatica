@@ -1,0 +1,558 @@
+package org.pragmatica.aether.deployment.cluster.fsm2;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+
+import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.slice.SliceManifest;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.repository.Location;
+import org.pragmatica.aether.slice.repository.Repository;
+import org.pragmatica.aether.update.CleanupPolicy;
+import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.aether.update.DeploymentState;
+import org.pragmatica.aether.update.DeploymentStrategy;
+import org.pragmatica.aether.update.HealthThresholds;
+import org.pragmatica.aether.update.StrategyConfig;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #4534: a publish of an application is refused while a deployment of the same application is open, and a deployment that fails or is refused
+/// by the engine gives the application back the version it ran before.
+///
+/// Faked: consensus, and the nodes that would run the slices. The blueprints go through the production `BlueprintService`, the rollout through
+/// the production `DeploymentManager`, both over the store the production cluster FSM reads. No test reads the apply record.
+class SecondPublishTest {
+    private static final String SHOP = "org.example:shop:1.0.0";
+    private static final String SHOP_V2 = "org.example:shop:2.0.0";
+    private static final String SHOP_V3 = "org.example:shop:3.0.0";
+    private static final String PAYMENTS_BEFORE = "org.example:payments:0.9.0";
+    private static final String PAYMENTS = "org.example:payments:1.0.0";
+    private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
+    private static final Artifact STOCK = artifact("org.example:stock:1.0.0");
+    private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
+    private static final List<Artifact> SLICES = List.of(ORDERS, ORDERS_V2, ORDERS_V3, BILLING, STOCK);
+
+    @TempDir
+    Path tempDir;
+
+    private FsmHarness h;
+    private ClusterNode<KVCommand<AetherKey>> cluster;
+    private BlueprintService service;
+
+    /// What another client commits between the read and the write of the next batch.
+    private Runnable beforeTheNextWrite = () -> {};
+
+    @BeforeEach
+    void setUp() throws IOException {
+        var jars = Map.of(ORDERS,
+                          jar(ORDERS, ""),
+                          ORDERS_V2,
+                          jar(ORDERS_V2, ""),
+                          ORDERS_V3,
+                          jar(ORDERS_V3, ""),
+                          STOCK,
+                          jar(STOCK, ""),
+                          BILLING,
+                          jar(BILLING, ""),
+                          artifact(SHOP),
+                          blueprintJar(SHOP, ORDERS),
+                          artifact(SHOP_V2),
+                          blueprintJar(SHOP_V2, ORDERS_V2),
+                          artifact(SHOP_V3),
+                          blueprintJar(SHOP_V3, ORDERS_V3),
+                          artifact(PAYMENTS),
+                          blueprintJar(PAYMENTS, BILLING, STOCK));
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable,
+                                                        () -> jars.get(artifact)
+                                                                  .toUri()
+                                                                  .toURL())
+                                                  .flatMap(url -> Location.location(artifact, url))
+                                                  .async();
+
+        h = LcSupport.active();
+        cluster = new StoreNode();
+        service = BlueprintService.blueprintService(cluster, h.store, repository, true);
+    }
+
+    // -- the refusal ------------------------------------------------------------------------------------------------------
+    /// Neither version was published before, so neither publish reads a record the other one writes. Red when: both commit.
+    @ParameterizedTest(name = "from an artifact: {0}")
+    @ValueSource(booleans = {false, true})
+    void firstPublishesOfTwoVersions_atOnce_exactlyOneCommits(boolean fromArtifact) {
+        var accepted = new ArrayList<String>();
+
+        beforeTheNextWrite = () -> publishAny(SHOP, ORDERS, fromArtifact).onSuccess(_ -> accepted.add(SHOP));
+        publishAny(SHOP_V2, ORDERS_V2, fromArtifact).onSuccess(_ -> accepted.add(SHOP_V2));
+        assertThat(accepted).as("accepted publishes").containsExactly(SHOP);
+        assertThat(Stream.of(SHOP, SHOP_V2).filter(id -> !storedSlices(id).isEmpty())).as("stored versions")
+                  .containsExactly(SHOP);
+    }
+
+    /// 1.0.0 has completed, 2.0.0 is open, 3.0.0 was never published. Red when: one of them is registered, or the answer does not name the open
+    /// deployment.
+    @ParameterizedTest
+    @ValueSource(strings = {SHOP, SHOP_V2, SHOP_V3})
+    void registerOnlyPublish_whileADeploymentIsOpen_isRefused(String id) {
+        openTheSecondVersion();
+        assertRefusedForTheOpenDeployment(() -> service.publishFromArtifact(id, true)
+                                                       .await());
+    }
+
+    /// Red when: a second deployment of the application starts beside or over the open one, or the answer does not name the open one.
+    @ParameterizedTest
+    @ValueSource(strings = {SHOP, SHOP_V2, SHOP_V3})
+    void deployingPublish_whileADeploymentIsOpen_isRefused(String id) {
+        openTheSecondVersion();
+        assertRefusedForTheOpenDeployment(() -> service.publishFromArtifact(id, false)
+                                                       .await());
+    }
+
+    /// Red when: a registration that read the state before another version's deployment opened is stored beside it.
+    @Test
+    void deploymentOpened_betweenTheReadAndTheWriteOfARegistration_theRegistrationIsRefused() {
+        runs(SHOP, ORDERS);
+        beforeTheNextWrite = () -> accepted(publishAny(SHOP_V2, ORDERS_V2, false));
+        var registered = service.publishFromArtifact(SHOP_V3, true).await();
+
+        assertOpen(SHOP_V2);
+        assertThat(registered.isSuccess()).as("3.0.0 was registered beside the open deployment of 2.0.0").isFalse();
+        assertThat(storedSlices(SHOP_V3)).isEmpty();
+    }
+
+    /// Red when: the registration of the version the open deployment would go back to is taken for a newer publish, so nothing comes back.
+    @Test
+    void registrationOfThePredecessor_whileADeploymentIsOpen_thePredecessorStillComesBack() {
+        openTheSecondVersion();
+        service.publishFromArtifact(SHOP, true).await();
+        h.drain();
+        fail(ORDERS_V2);
+        assertThat(runningOrders()).as("orders after 2.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// Red when: an ended deployment, completed or rolled back, goes on refusing the publishes of its application.
+    @Test
+    void publish_afterTheDeploymentEnded_isAccepted() {
+        openTheSecondVersion();
+        fail(ORDERS_V2);
+        assertThat(statusOf(SHOP_V2)).as("control: 2.0.0 ended").isEqualTo("ROLLED_BACK");
+        runs(SHOP_V3, ORDERS_V3);
+        runs(SHOP_V3, ORDERS_V3);
+        assertThat(runningOrders()).isEqualTo("3.0.0 of " + SHOP_V3 + " on 3 nodes");
+    }
+
+    /// Red when: an open deployment refuses the publish of another application.
+    @Test
+    void publishOfAnotherApplication_whileADeploymentIsOpen_isAccepted() {
+        openTheSecondVersion();
+        runs(PAYMENTS_BEFORE, BILLING);
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS_BEFORE)));
+    }
+
+    // -- the version that comes back --------------------------------------------------------------------------------------
+    /// 1.0.0 and then 2.0.0 completed, so 2.0.0 runs when 1.0.0 is published again. Red when: the failure of that publish brings back the
+    /// earlier record of 1.0.0, or nothing, and not 2.0.0.
+    @Test
+    void olderVersionPublishedAgain_thatFails_theVersionThatRanComesBack() {
+        runs(SHOP, ORDERS);
+        runs(SHOP_V2, ORDERS_V2);
+        assertThat(runningOrders()).as("control: 2.0.0 runs").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+        publish(SHOP, ORDERS);
+        fail(ORDERS);
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 1.0.0 failed").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+    }
+
+    /// Blueprint 2.0.0 deploys orders 1.0.0, so a look-up of the predecessor by the version of the slice finds no blueprint. The target of orders
+    /// names 2.0.0 as its owner. Red when: the failure of 3.0.0 leaves the application without the version it ran.
+    @Test
+    void versionThatFails_afterABlueprintNumberedUnlikeItsSlice_theOwnerOfTheTargetComesBack() {
+        runs(SHOP_V2, ORDERS);
+        assertThat(runningOrders()).as("control: 2.0.0 runs").isEqualTo("1.0.0 of " + SHOP_V2 + " on 3 nodes");
+        publish(SHOP_V3, ORDERS_V3);
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP_V2 + " on 3 nodes");
+    }
+
+    /// 2.0.0 declares no slice 1.0.0 runs, so no target of a slice it declares names a predecessor. Red when: the failure of 2.0.0 takes the
+    /// running version away.
+    @Test
+    void versionThatFails_withoutASliceOfTheRunningVersion_theRunningVersionStays() {
+        runs(SHOP, ORDERS);
+        publish(SHOP_V2, STOCK);
+        fail(STOCK);
+        assertThat(statusOf(SHOP_V2)).as("control: 2.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(targetOf(STOCK)).as("target of the slice only 2.0.0 declares").isEqualTo(Option.none());
+        assertThat(runningOrders()).as("orders after 2.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    // -- a publish the engine refuses after its commit ------------------------------------------------------------------------
+    /// Payments deploys STOCK while its target is not committed yet, so the publish of 2.0.0 is accepted and only the engine refuses it. Red
+    /// when: that ends 2.0.0 in another way than a rollback, or its blueprint stays stored.
+    @Test
+    void publishRefusedByTheEngine_isRolledBackToItsPredecessor_withTheRefusalAsCause() {
+        runs(SHOP, ORDERS);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        publish(PAYMENTS_BEFORE, STOCK);
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        publish(SHOP_V2, ORDERS_V2, STOCK);
+        h.holdKinds = Set.of();
+        h.settleHeld(put,
+                     h.applyHeld(put.correlationId()));
+        nodesFollowTheirGoals();
+        assertThat(ownerOf(STOCK)).as("control: payments owns the slice")
+                  .isEqualTo(Option.some(blueprintId(PAYMENTS_BEFORE)));
+        assertThat(h.warns("blueprint-rejected")).as("control: refused by the engine").isNotEmpty();
+        assertThat(statusOf(SHOP_V2)).as("end of the refused publish").isEqualTo("ROLLED_BACK");
+        assertThat(outcomeOf(SHOP_V2).map(DeploymentOutcomeValue::cause).or("")).as("its cause")
+                  .contains("blueprint-rejected");
+        assertThat(storedSlices(SHOP_V2)).as("slices of the refused blueprint still stored").isEmpty();
+        assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The start of payments 1.0.0 adds STOCK, and 2.0.0 of the shop, which declares it too, is published between the read and the write of that
+    /// start: neither refuses the other. Red when: the shop waits for the rollout of payments before it goes back to 1.0.0, or its rollback
+    /// changes a record of that rollout.
+    @Test
+    void rollbackOfARefusedPublish_whileAnotherApplicationRollsOutASliceItDeclares_doesNotWait() {
+        runs(SHOP, ORDERS);
+        runs(PAYMENTS_BEFORE, BILLING);
+        accepted(service.publishFromArtifact(PAYMENTS, true).await());
+        h.drain();
+        var manager = manager();
+
+        beforeTheNextWrite = () -> accepted(service.publish(dsl(SHOP_V2, ORDERS_V2, STOCK)).await());
+        var rollout = startWithoutDraining(manager, PAYMENTS).onFailure(cause -> Assertions.fail(cause.message()))
+                                          .unwrap();
+        var before = recordsOfTheRollout(rollout);
+
+        assertOpen(SHOP_V2);
+        assertThat(before).as("control: target, routing, blueprint and record of the rollout")
+                  .doesNotContain(Option.none());
+        assertThat(ownerOf(STOCK)).as("control: payments holds the slice").isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        h.drain();
+        h.advanceBySeconds(16 * 60);
+        assertThat(rolloutActive(rollout)).as("control: the rollout still runs").isTrue();
+        assertThat(statusOf(SHOP_V2)).as("end of 2.0.0 during the rollout of payments").isEqualTo("ROLLED_BACK");
+        assertThat(recordsOfTheRollout(rollout)).as("records of the rollout").isEqualTo(before);
+        nodesFollowTheirGoals();
+        assertThat(runningOrders()).as("orders after the rollback").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    // -- helpers ----------------------------------------------------------------------------------------------------------
+    /// 1.0.0 has completed and 2.0.0 is open: no node reports its slice.
+    private void openTheSecondVersion() {
+        runs(SHOP, ORDERS);
+        publish(SHOP_V2, ORDERS_V2);
+        assertOpen(SHOP_V2);
+    }
+
+    private void runs(String id, Artifact slice) {
+        publish(id, slice);
+        nodesFollowTheirGoals();
+        assertThat(statusOf(id)).as("control: %s completed", id).isEqualTo("SUCCEEDED");
+    }
+
+    private void publish(String id, Artifact... slices) {
+        accepted(service.publish(dsl(id, slices)).await());
+        h.drain();
+    }
+
+    private Result<?> publishAny(String id, Artifact slice, boolean fromArtifact) {
+        return fromArtifact
+               ? service.publishFromArtifact(id, false)
+                        .await()
+               : service.publish(dsl(id, slice))
+                        .await();
+    }
+
+    private static void accepted(Result<?> published) {
+        published.onFailure(cause -> Assertions.fail("control: not accepted: " + cause.message()));
+    }
+
+    /// A node reports that it can never run the slice.
+    private void fail(Artifact slice) {
+        var holder = CORES.stream()
+                          .filter(core -> h.store.get(new SliceDesiredKey(core, slice))
+                                                 .isPresent())
+                          .findFirst()
+                          .orElseThrow();
+
+        LcSupport.node(h, holder, 11).fails(slice, true);
+        h.drain();
+        h.advanceBySeconds(60);
+        nodesFollowTheirGoals();
+    }
+
+    private void assertOpen(String id) {
+        assertThat(statusOf(id)).as("control: the deployment of %s is open", id).isEqualTo("IN_PROGRESS");
+    }
+
+    private void assertRefusedForTheOpenDeployment(Supplier<Result<?>> publish) {
+        var attempt = outcomeOf(SHOP_V2).map(DeploymentOutcomeValue::attemptId).unwrap();
+        var before = recordsOfTheShop();
+        var published = publish.get();
+
+        published.onSuccess(_ -> Assertions.fail("accepted while the deployment of " + SHOP_V2 + " is open"))
+                 .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(HttpStatusAware.class,
+                                                                              refusal -> assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT)))
+                 .onFailure(cause -> assertThat(cause.message()).as("open blueprint and attempt in the answer")
+                                               .contains(SHOP_V2, attempt));
+        assertThat(recordsOfTheShop()).as("records of the application").isEqualTo(before);
+    }
+
+    /// The blueprint and the outcome of every version, as committed.
+    private List<Option<AetherValue>> recordsOfTheShop() {
+        return Stream.of(SHOP, SHOP_V2, SHOP_V3)
+                     .map(Fixtures::blueprintId)
+                     .flatMap(id -> Stream.of(h.store.get(new AppBlueprintKey(id)),
+                                              h.store.get(new DeploymentOutcomeKey(id))))
+                     .toList();
+    }
+
+    private List<Option<AetherValue>> recordsOfTheRollout(Deployment rollout) {
+        return List.of(h.store.get(new SliceTargetKey(STOCK.base())),
+                       h.store.get(new VersionRoutingKey(STOCK.base())),
+                       h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS))),
+                       h.store.get(new DeploymentKey(rollout.deploymentId())));
+    }
+
+    private String statusOf(String id) {
+        return outcomeOf(id).map(outcome -> outcome.status()
+                                                   .name())
+                        .or("none");
+    }
+
+    /// The version and the owner the target of orders names, and how many nodes run that version.
+    private String runningOrders() {
+        return target(ORDERS).map(this::describe)
+                     .or("no target");
+    }
+
+    private String describe(SliceTargetValue target) {
+        var version = target.currentVersion().withQualifier();
+        var owner = target.owningBlueprint().map(BlueprintId::asString).or("nobody");
+
+        return version + " of " + owner + " on " + running(artifact("org.example:orders:" + version)).size() + " nodes";
+    }
+
+    private DeploymentManager manager() {
+        var manager = DeploymentManager.deploymentManager(cluster, h.store, timeSpan(15).minutes());
+
+        manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+
+        return manager;
+    }
+
+    private static Result<Deployment> startWithoutDraining(DeploymentManager manager, String blueprint) {
+        return manager.start(blueprint,
+                             artifact(blueprint).version(),
+                             DeploymentStrategy.BLUE_GREEN,
+                             new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
+                             HealthThresholds.DEFAULT,
+                             CleanupPolicy.IMMEDIATE,
+                             3);
+    }
+
+    private boolean rolloutActive(Deployment started) {
+        return h.store.getTyped(new DeploymentKey(started.deploymentId()),
+                                DeploymentValue.class)
+                      .map(value -> DeploymentState.valueOf(value.state()).isActive())
+                      .or(false);
+    }
+
+    /// The nodes execute their goals and drop their observed row once it reports UNLOADED. Without them the FSM collects the goal of an
+    /// unloaded slice at once, and an unload leaves no trace to assert on.
+    private void nodesFollowTheirGoals() {
+        for (var round = 0; round < 10; round++) {
+            CORES.forEach(this::followGoals);
+            h.drain();
+            CORES.forEach(this::dropUnloaded);
+            h.drain();
+            h.advanceBySeconds(5);
+        }
+    }
+
+    private void followGoals(NodeId core) {
+        var node = LcSupport.node(h, core, 11);
+
+        SLICES.forEach(node::follows);
+    }
+
+    private void dropUnloaded(NodeId core) {
+        SLICES.stream()
+              .filter(artifact -> observed(core, artifact).equals(Option.some(SliceObservedState.UNLOADED)))
+              .forEach(artifact -> h.seedRemove(new SliceObservedKey(core, artifact)));
+    }
+
+    private List<NodeId> running(Artifact artifact) {
+        return CORES.stream()
+                    .filter(core -> observed(core, artifact).equals(Option.some(SliceObservedState.ACTIVE)))
+                    .toList();
+    }
+
+    private Option<SliceObservedState> observed(NodeId core, Artifact artifact) {
+        return h.store.getTyped(new SliceObservedKey(core, artifact),
+                                SliceObservedValue.class)
+                      .map(SliceObservedValue::state);
+    }
+
+    private List<Artifact> storedSlices(String blueprint) {
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)),
+                                AppBlueprintValue.class)
+                      .map(value -> value.blueprint()
+                                         .loadOrder()
+                                         .stream()
+                                         .map(ResolvedSlice::artifact)
+                                         .toList())
+                      .or(List.of());
+    }
+
+    private Option<SliceTargetValue> target(Artifact artifact) {
+        return h.store.getTyped(new SliceTargetKey(artifact.base()), SliceTargetValue.class);
+    }
+
+    private Option<Version> targetOf(Artifact artifact) {
+        return target(artifact).map(SliceTargetValue::currentVersion);
+    }
+
+    private Option<BlueprintId> ownerOf(Artifact artifact) {
+        return target(artifact).flatMap(SliceTargetValue::owningBlueprint);
+    }
+
+    private Option<DeploymentOutcomeValue> outcomeOf(String blueprint) {
+        return h.store.getTyped(new DeploymentOutcomeKey(blueprintId(blueprint)), DeploymentOutcomeValue.class);
+    }
+
+    private static String dsl(String id, Artifact... slices) {
+        return "id = \"" + id
+             + "\"\n" + Stream.of(slices)
+                              .map(slice -> "\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
+                              .collect(Collectors.joining());
+    }
+
+    private Path jar(Artifact artifact, String dependencies) throws IOException {
+        var name = artifact.artifactId().id() + "-" + artifact.version().withQualifier();
+        var sliceClass = "org.example.Slice";
+        var manifest = new Manifest();
+        var attributes = manifest.getMainAttributes();
+
+        attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, artifact.asString());
+        attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, sliceClass);
+        attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
+        var target = tempDir.resolve(name + ".jar");
+
+        try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
+            out.putNextEntry(new ZipEntry("META-INF/dependencies/" + sliceClass));
+            out.write(dependencies.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+
+        return target;
+    }
+
+    /// Applies each batch into the harness's store; the FSM reads the notifications at the next drain.
+    private final class StoreNode implements ClusterNode<KVCommand<AetherKey>> {
+        @Override
+        public NodeId self() {
+            return FsmHarness.SELF;
+        }
+
+        @Override
+        public TopologyManager topologyManager() {
+            return null;
+        }
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
+            var before = beforeTheNextWrite;
+
+            beforeTheNextWrite = () -> {};
+            before.run();
+            Promise<List<R>> committed = Promise.success(h.store.process(h.store.createBatch(batch)));
+
+            return committed;
+        }
+    }
+
+    private Path blueprintJar(String id, Artifact... slices) throws IOException {
+        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id()
+                                    + "-" + artifact(id).version()
+                                    + ".jar");
+
+        try (var out = new JarOutputStream(Files.newOutputStream(target))) {
+            out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
+            out.write(dsl(id, slices).getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+
+        return target;
+    }
+}
