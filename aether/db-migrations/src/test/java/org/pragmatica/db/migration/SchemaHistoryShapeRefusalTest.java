@@ -100,10 +100,5 @@ class SchemaHistoryShapeRefusalTest {
         public <T> Promise<T> transactional(TransactionCallback<T> callback) {
             return callback.execute(this);
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     }
 }
