@@ -51,6 +51,9 @@ import static org.pragmatica.lang.Option.some;
 /// resource it names is only handed on to a step factory of the project; any other use in that factory is flagged
 /// ([SliceResources]). A parameter whose annotation is declared outside the run is a WARNING, not an error: the run
 /// cannot tell whether it is a resource qualifier, and judges neither the parameter nor its uses.
+///
+/// Not seen (#2527): a hand-off is not followed into its target. Where a project type or the factory's own overload gives
+/// the resource back, as in `Box.box(db)` with a generic holder `Box`, a later `held.value().query(id)` is not flagged.
 /// Also allowed: `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation declaration, the
 /// annotation only.
 ///

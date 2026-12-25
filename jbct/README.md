@@ -240,13 +240,17 @@ type carrying an anchor, or one with the use-case shape.
   qualifier (`@Sql`, `@PgSql`, `@Jooq`, `@Http`, `@Jwt`, `@Notify`, or a `@ResourceQualifier` annotation declared in the
   sources of the run) is not a reference. The factory only hands it on, as a whole argument, to its own overload or to
   `x(...)` of a type `X` under `basePackage` (written `X.x(db)` or statically imported; a step or generated factory);
-  any other use of a parameter of an I/O type is flagged, as is a call on it in a business method. The type is resolved
-  by the imports, else as one of the same package; a name an on-demand import from another package may bind is flagged.
+  any other use of a parameter of an I/O type is flagged, as is a call on it in a business method (but see the limit
+  below). A record, enum or interface declared in the factory cannot see the parameter, so its name there is not judged.
+  The type is resolved by the imports, else as one of the same package; where an on-demand import from outside
+  `basePackage` and the JDK (`java.*`, `javax.*`) may bind it, the use is flagged.
   `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation declaration are metadata and not flagged;
   the rest of the declaration is judged. A parameter of an I/O type with an annotation declared outside the run (a
   qualifier of a dependency, or of a module the run does not include) is a warning naming the annotation, "declared
   outside this run, not checked", in place of the error; neither it nor its uses are judged. Not seen: calls on a
-  parameter typed as your own persistence interface outside `io`.
+  parameter typed as your own persistence interface outside `io`; and a hand-off is not followed into its target, so a
+  call on the resource is not flagged once a project type or the factory's own overload gives it back (a generic
+  holder, `Box.box(db)`, then `held.value().query(id)`).
 - `JBCT-IO-02`: `lift(...)` occurs only in I/O code. It goes by name, so a domain method called `lift`
   (`ban.lift(account)`) is flagged too.
 - `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:

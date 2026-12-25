@@ -620,6 +620,11 @@ class IoReferenceRuleTest {
         assertEquals(List.of(),
                      slice("@Sql SqlConnector db", body),
                      "#2527: a hand-off is now followed into its target; expect line 9 here and drop the limit from README.md, changelog.d/2527-io-rules.md");
+        for (var rule : List.of("JBCT-IO-02", "JBCT-IO-03", "JBCT-IO-04")) {
+            assertEquals(List.of(),
+                         IoFixtures.lines(rule, rooted("com.acme"), SLICE.formatted("@Sql SqlConnector db", body)),
+                         "a hidden call gives no untrue message under another rule: " + rule);
+        }
     }
 
     @ParameterizedTest
