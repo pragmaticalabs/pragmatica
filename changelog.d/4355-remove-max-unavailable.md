@@ -1,0 +1,2 @@
+### Removed (2026-12-24 — #4355: remove the `[cluster.core] max_unavailable` configuration key)
+- **BREAKING: `[cluster.core] max_unavailable` is refused.** It bounded a rolling restart that no command performs. `aether cluster bootstrap` and a configuration apply refuse a file carrying it: delete the line. `aether cluster init` no longer writes it. A configuration the cluster already stores with the key is still read. A part-way bootstrap from a file carrying the key cannot be resumed: destroy the cluster, then bootstrap.

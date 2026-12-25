@@ -232,7 +232,6 @@ public final class ClusterBootstrapConfigValidator {
 
         topology.min().onPresent(min -> validateCoreMin(min, derivedCount, errors));
         topology.max().onPresent(max -> validateCoreMax(max, derivedCount, errors));
-        validateMaxUnavailable(topology.maxUnavailable(), derivedCount, errors);
     }
 
     private static void validateCoreMin(int min, int derivedCount, List<String> errors) {
@@ -268,19 +267,6 @@ public final class ClusterBootstrapConfigValidator {
                       + " must be <= " + ConsensusTierBounds.MAXIMUM_CORE_NODES
                       + ". core_topology.max is the ceiling a scale may grow the CONSENSUS tier to;"
                       + " capacity beyond it is added as workers.");
-        }
-    }
-
-    private static void validateMaxUnavailable(int maxUnavailable, int derivedCount, List<String> errors) {
-        if (maxUnavailable < 1) {
-            errors.add("REQ-3.3.7: maxUnavailable " + maxUnavailable + " must be >= 1");
-        }
-
-        var limit = (derivedCount - 1) / 2;
-
-        if (maxUnavailable > limit) {
-            errors.add("REQ-3.3.7: maxUnavailable " + maxUnavailable
-                      + " must be <= (derivedCoreCount - 1) / 2 = " + limit);
         }
     }
 
