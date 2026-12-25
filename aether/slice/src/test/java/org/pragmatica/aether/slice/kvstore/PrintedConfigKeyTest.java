@@ -40,6 +40,14 @@ class PrintedConfigKeyTest {
     }
 
     @Test
+    void printedValue_masksTheSegment_andKeepsTheKeyExact() {
+        var value = ConfigValue.configValue(KEY, "admin");
+
+        assertThat(value.toString()).contains("key=" + MASKED).contains("value=admin").doesNotContain(SEGMENT);
+        assertThat(value.key()).isEqualTo(KEY);
+    }
+
+    @Test
     void storedForm_isExact_andParsesBackToTheSameKey() {
         var clusterWide = ConfigKey.forKey(KEY);
         var nodeScoped = ConfigKey.forKey(KEY, NODE);

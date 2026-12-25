@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.config;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// Every configuration error names a key in its printed form: the secret segment masked, any other key as it is.
+class PrintedConfigErrorKeyTest {
+    private static final String SEGMENT = "planted-segment";
+    private static final String KEY = "app-http.api-keys." + SEGMENT + ".roles";
+    private static final String MASKED = "app-http.api-keys.<redacted>.roles";
+
+    @Test
+    void errorText_masksTheSegment() {
+        assertThat(errorsNaming(KEY)).allSatisfy(error -> assertThat(error.message() + error.clientMessage() + error)
+            .contains(MASKED)
+            .doesNotContain(SEGMENT));
+    }
+
+    @Test
+    void errorText_keepsAnOrdinaryKey() {
+        assertThat(errorsNaming("database.pool.size")).allSatisfy(error -> assertThat(error.message()).contains("database.pool.size"));
+    }
+
+    private static List<ConfigError> errorsNaming(String key) {
+        return Stream.<ConfigError> of(ConfigError.sectionNotFound(key),
+                                       ConfigError.missingField(key, "Owner.field"),
+                                       ConfigError.typeMismatch(key, "integer", "abc"),
+                                       ConfigError.secretResolutionFailed(key, "path", Causes.cause("unavailable")),
+                                       ConfigError.unknownKey(key, List.of("extra"), Map.of()),
+                                       ConfigError.unsupportedType(key, "Option<List>"))
+                     .toList();
+    }
+}

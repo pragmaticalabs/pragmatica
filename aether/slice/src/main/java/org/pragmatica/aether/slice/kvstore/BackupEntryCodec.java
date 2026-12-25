@@ -83,6 +83,7 @@ import org.pragmatica.lang.parse.Text;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.SliceCodec;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
@@ -532,7 +533,7 @@ public record BackupEntryCodec(SliceCodec codec) {
     }
 
     private static Result<AetherKey> ensureRoundTrips(AetherKey key) {
-        return success(key).filter(BackupError.KeyNotRoundTrippable.FACTORY.apply(key.asString()),
+        return success(key).filter(BackupError.KeyNotRoundTrippable.FACTORY.apply(printedKey(key.asString())),
                                    BackupEntryCodec::isRoundTrippable);
     }
 
@@ -541,7 +542,7 @@ public record BackupEntryCodec(SliceCodec codec) {
     }
 
     private static Result<AetherValue> ensureHeldType(AetherKey key, AetherValue value) {
-        return success(value).filter(BackupError.ValueTypeRefused.FACTORY.apply(key.asString(),
+        return success(value).filter(BackupError.ValueTypeRefused.FACTORY.apply(printedKey(key.asString()),
                                                                                 value.getClass().getSimpleName()),
                                      candidate -> isHeldBy(key, candidate));
     }
@@ -553,7 +554,7 @@ public record BackupEntryCodec(SliceCodec codec) {
     }
 
     private Result<String> encodeValue(AetherKey key, AetherValue value) {
-        return Result.lift(cause -> BackupError.ValueEncodingFailed.FACTORY.apply(key.asString(),
+        return Result.lift(cause -> BackupError.ValueEncodingFailed.FACTORY.apply(printedKey(key.asString()),
                                                                                   Causes.fromThrowable(cause)),
                            () -> codec.encode(value))
                      .map(Base64.getEncoder()::encodeToString);
@@ -751,11 +752,11 @@ public record BackupEntryCodec(SliceCodec codec) {
         var separator = line.indexOf(SEPARATOR);
 
         if (separator <= 0) {
-            return BackupError.MalformedEntry.FACTORY.apply(lineNumber, line).result();
+            return BackupError.MalformedEntry.FACTORY.apply(lineNumber, printedKey(line)).result();
         }
 
         return unescape(line.substring(separator + 1)).toResult(BackupError.MalformedEntry.FACTORY.apply(lineNumber,
-                                                                                                         line))
+                                                                                                         printedKey(line)))
                        .flatMap(key -> decodeKeyAndValue(lineNumber,
                                                          key,
                                                          line.substring(0, separator)));
@@ -771,7 +772,7 @@ public record BackupEntryCodec(SliceCodec codec) {
         return isHeldBy(key, value)
                ? success(NumberedEntry.numberedEntry(lineNumber, key, value))
                : BackupError.ValueTypeMismatch.FACTORY.apply(lineNumber,
-                                                             key.asString(),
+                                                             printedKey(key.asString()),
                                                              value.getClass().getSimpleName())
                                                       .result();
     }
@@ -779,26 +780,31 @@ public record BackupEntryCodec(SliceCodec codec) {
     private static Result<AetherKey> decodeKey(int lineNumber, String key) {
         return singleCandidate(lineNumber,
                                key,
-                               parseCandidates(key)).filter(BackupError.NonCanonicalKey.FACTORY.apply(lineNumber, key),
+                               parseCandidates(key)).filter(BackupError.NonCanonicalKey.FACTORY.apply(lineNumber,
+                                                                                                      printedKey(key)),
                                                             parsed -> parsed.asString()
                                                                             .equals(key))
-                              .filter(BackupError.KeyNotBackedUp.FACTORY.apply(lineNumber, key),
+                              .filter(BackupError.KeyNotBackedUp.FACTORY.apply(lineNumber,
+                                                                               printedKey(key)),
                                       BackupEntryCodec::isBackedUp);
     }
 
     private static Result<AetherKey> singleCandidate(int lineNumber, String key, List<ClusterStateKey> candidates) {
         return switch (candidates.size()) {
-            case 0 -> BackupError.UnrecognisedKey.FACTORY.apply(lineNumber, key).result();
+            case 0 -> BackupError.UnrecognisedKey.FACTORY.apply(lineNumber, printedKey(key)).result();
             case 1 -> success(candidates.getFirst());
-            default -> BackupError.AmbiguousKey.FACTORY.apply(lineNumber, key).result();
+            default -> BackupError.AmbiguousKey.FACTORY.apply(lineNumber, printedKey(key)).result();
         };
     }
 
     private Result<AetherValue> decodeValue(int lineNumber, String key, String encodedValue) {
         return Text.decodeBase64(encodedValue)
                    .flatMap(this::readValue)
-                   .mapError(cause -> BackupError.ValueDecodingFailed.FACTORY.apply(lineNumber, key, cause))
-                   .filter(BackupError.ValueNotCanonical.FACTORY.apply(lineNumber, key),
+                   .mapError(cause -> BackupError.ValueDecodingFailed.FACTORY.apply(lineNumber,
+                                                                                    printedKey(key),
+                                                                                    cause))
+                   .filter(BackupError.ValueNotCanonical.FACTORY.apply(lineNumber,
+                                                                       printedKey(key)),
                            this::isCanonical)
                    .map(EncodedValue::value);
     }
@@ -832,7 +838,8 @@ public record BackupEntryCodec(SliceCodec codec) {
             checked.add(map.putIfAbsent(entry.key(), entry.value()) == null
                         ? success(entry)
                         : BackupError.DuplicateKey.FACTORY.apply(entry.lineNumber(),
-                                                                 entry.key().asString()).result());
+                                                                 printedKey(entry.key().asString()))
+                                                          .result());
         }
 
         return Result.allOf(checked).map(_ -> Map.copyOf(map));

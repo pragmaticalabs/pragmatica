@@ -745,6 +745,21 @@ class BackupEntryCodecTest {
                                                                                .isInstanceOf(BackupError.MalformedEntry.class);
         }
 
+        @Test
+        void decode_refusedLine_printsTheKeyMasked() {
+            var good = FIXTURES.getFirst().value();
+            var key = "app-http.api-keys.planted-segment";
+            var failures = failures(CODEC.decode(sealedDocument(line(good, "") + "config/" + key + "\\escape",
+                                                                "!!!notbase64 config/" + key,
+                                                                line(good, "no-such-section/" + key),
+                                                                line(good, "config/" + key))));
+
+            assertThat(failures).hasSize(4)
+                                .extracting(Cause::message)
+                                .allMatch(message -> message.contains("app-http.api-keys.<redacted>"))
+                                .noneMatch(message -> message.contains("planted-segment"));
+        }
+
         /// Hostile input surfaces as a failure value, never as an exception out of `decode`.
         @Test
         void decode_hostileInput_neverThrows() {

@@ -9,18 +9,20 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Result.success;
 
 
-/// Error types for configuration operations.
+/// Error types for configuration operations. The factories take keys as written and keep their printed form
+/// ([org.pragmatica.config.toml.PrintedKey]).
 public sealed interface ConfigError extends Cause {
     /// Config section not found in configuration.
     record SectionNotFound(String section) implements ConfigError {
         public static Result<SectionNotFound> sectionNotFound(String section) {
-            return success(new SectionNotFound(section));
+            return success(new SectionNotFound(printedKey(section)));
         }
 
         @Override
@@ -51,7 +53,7 @@ public sealed interface ConfigError extends Cause {
     }
 
     static MissingField missingField(String key, String owner) {
-        return new MissingField(key, owner);
+        return new MissingField(printedKey(key), owner);
     }
 
     /// Failed to parse configuration section.
@@ -91,7 +93,7 @@ public sealed interface ConfigError extends Cause {
     /// Type mismatch in configuration section.
     record TypeMismatch(String section, String expected, String actual) implements ConfigError {
         public static Result<TypeMismatch> typeMismatch(String section, String expected, String actual) {
-            return success(new TypeMismatch(section, expected, actual));
+            return success(new TypeMismatch(printedKey(section), expected, actual));
         }
 
         @Override
@@ -151,7 +153,7 @@ public sealed interface ConfigError extends Cause {
         public static Result<SecretResolutionFailed> secretResolutionFailed(String key,
                                                                             String secretPath,
                                                                             Cause underlying) {
-            return success(new SecretResolutionFailed(key, secretPath, underlying));
+            return success(new SecretResolutionFailed(printedKey(key), secretPath, underlying));
         }
 
         @Override
@@ -186,7 +188,7 @@ public sealed interface ConfigError extends Cause {
         public static Result<UnknownKey> unknownKey(String section,
                                                     List<String> keys,
                                                     Map<String, String> suggestions) {
-            return success(new UnknownKey(section, keys, suggestions));
+            return success(new UnknownKey(printedKey(section), keys, suggestions));
         }
 
         @Override
@@ -218,7 +220,7 @@ public sealed interface ConfigError extends Cause {
     /// `SliceLoadingFailure.Fatal.ConfigurationFailed`, never at node boot.
     record UnsupportedType(String key, String declaredType) implements ConfigError {
         public static Result<UnsupportedType> unsupportedType(String key, String declaredType) {
-            return success(new UnsupportedType(key, declaredType));
+            return success(new UnsupportedType(printedKey(key), declaredType));
         }
 
         @Override

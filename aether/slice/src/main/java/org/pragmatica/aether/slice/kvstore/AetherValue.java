@@ -62,6 +62,7 @@ import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -1649,6 +1650,15 @@ public sealed interface AetherValue {
     record ConfigValue(String key, String value, long updatedAt) implements AetherValue {
         public static ConfigValue configValue(String key, String value) {
             return new ConfigValue(key, value, System.currentTimeMillis());
+        }
+
+        /// Names the key in its printed form ([PrintedKey]); the component keeps the key itself.
+        @Override
+        public String toString() {
+            return "ConfigValue[key=" + PrintedKey.printedKey(key)
+                 + ", value=" + value
+                 + ", updatedAt=" + updatedAt
+                 + "]";
         }
     }
 
