@@ -419,7 +419,8 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private void submitCodecSwap(Channel channel, QuicSslContext renewed, Promise<Unit> promise) {
         Result.lift(QuicClusterServerInstance::codecSwapFailed,
                     () -> channel.eventLoop()
-                                 .execute(() -> promise.resolve(swapCodec(channel.pipeline(), renewed))))
+                                 .execute(() -> promise.resolve(swapCodec(channel.pipeline(),
+                                                                          renewed))))
               .onFailure(promise::fail);
     }
 
@@ -427,19 +428,20 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// codec that is built and never added to a pipeline leaks its native configuration; a closed channel has lost its codec.
     private Result<Unit> swapCodec(ChannelPipeline pipeline, QuicSslContext renewed) {
         return option(pipeline.get(QUIC_CODEC)).toResult(rotationFailed("Server channel is closed"))
-                                               .flatMap(_ -> replaceCodec(pipeline, renewed));
+                     .flatMap(_ -> replaceCodec(pipeline, renewed));
     }
 
     private Result<Unit> replaceCodec(ChannelPipeline pipeline, QuicSslContext renewed) {
-        return Result.lift(QuicClusterServerInstance::codecSwapFailed,
-                           () -> buildQuicCodec(renewed)).flatMap(codec -> installCodec(pipeline, codec));
+        return Result.lift(QuicClusterServerInstance::codecSwapFailed, () -> buildQuicCodec(renewed)).flatMap(codec -> installCodec(pipeline,
+                                                                                                                                    codec));
     }
 
     /// Netty links and initializes the new codec before it tells the old one that it was removed, and the old one closes its
     /// connections only then.
     private static Result<Unit> installCodec(ChannelPipeline pipeline, ChannelHandler codec) {
         return Result.lift(QuicClusterServerInstance::codecSwapFailed,
-                           () -> pipeline.replace(QUIC_CODEC, QUIC_CODEC, codec)).mapToUnit();
+                           () -> pipeline.replace(QUIC_CODEC, QUIC_CODEC, codec))
+                     .mapToUnit();
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty bootstrap pattern with side-effecting handlers

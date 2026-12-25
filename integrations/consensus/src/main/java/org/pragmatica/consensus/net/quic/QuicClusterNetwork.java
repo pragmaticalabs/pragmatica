@@ -1444,7 +1444,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
                      .flatMap(current -> renewCertificates(current, newServerSsl, newClientSsl));
     }
 
-    private Promise<Unit> renewCertificates(QuicClusterServer current, QuicSslContext newServerSsl, QuicSslContext newClientSsl) {
+    private Promise<Unit> renewCertificates(QuicClusterServer current,
+                                            QuicSslContext newServerSsl,
+                                            QuicSslContext newClientSsl) {
         // #3635: the one client serves every rotation; dials that start from here use the new cert.
         option(client).onPresent(dialer -> dialer.renewSslContext(newClientSsl));
         beforeCertificateSwap.run();
@@ -1452,7 +1454,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
         return current.renewSslContext(newServerSsl)
                       .fold(this::rotationOutcome)
                       .onSuccess(_ -> log.info("QUIC server now serves the renewed certificate"))
-                      .onFailure(cause -> log.error("Failed to renew the QUIC server's certificate: {}", cause.message()));
+                      .onFailure(cause -> log.error("Failed to renew the QUIC server's certificate: {}",
+                                                    cause.message()));
     }
 
     /// A stop() that raced the rotation is what the caller must act on, whether the swap ran before the channel closed or not.
