@@ -136,36 +136,24 @@ class GeneratedSliceComplianceTest {
     /// project; the annotation belongs to a step factory. The generated `jbct.toml` is what judges here, so this also shows
     /// that the gates above run the I/O rules at all.
     @Test
-    void resourceAnnotationOnSliceFactory_generatedProject_isIoError_stepFactoryFormIsClean() throws Exception {
+    void resourceAnnotationOnSliceFactory_generatedProject_isClean_useInTheSliceIsIoError() throws Exception {
         generateScaffold();
 
         assertThat(errorRules(readerSlice("static Reader reader(@Sql SqlConnector db) {\n        return Promise::success;\n    }")))
-                  .contains("JBCT-IO-01");
-        assertThat(errorRules(readerSlice("""
-                                          interface LoadValue {
-                                                  Promise<String> load(String key);
-
-                                                  static LoadValue loadValue(@Sql SqlConnector db) {
-                                                      return Promise::success;
-                                                  }
-                                              }
-
-                                              static Reader reader(LoadValue loadValue) {
-                                                  return loadValue::load;
-                                              }""")))
                   .isEmpty();
+        assertThat(errorRules(readerSlice("static Reader reader(@Sql SqlConnector db) {\n        return db::lookup;\n    }")))
+                  .contains("JBCT-IO-01");
+        assertThat(errorRules(readerSlice("static Reader reader(SqlConnector db) {\n        return Promise::success;\n    }")))
+                  .contains("JBCT-IO-01");
     }
 
-    /// The form `jbct add-persistence` documents: the persistence interface carries `@PgSql` itself, so the slice factory takes
-    /// it unannotated. Annotating the parameter is the old form, and an error.
+    /// The form `jbct add-persistence` documents: `@PgSql` on the slice factory parameter.
     @Test
-    void addedPersistence_documentedInjection_isClean_annotatedParameterIsIoError() throws Exception {
+    void addedPersistence_documentedInjection_isClean() throws Exception {
         generateScaffoldWithEveryAdd();
 
-        assertThat(errorRules(readerSlice("static Reader reader(SamplePersistence persistence) {\n        return Promise::success;\n    }")))
-                  .isEmpty();
         assertThat(errorRules(readerSlice("static Reader reader(@PgSql SamplePersistence persistence) {\n        return Promise::success;\n    }")))
-                  .contains("JBCT-IO-01");
+                  .isEmpty();
     }
 
     private Path readerSlice(String members) throws Exception {

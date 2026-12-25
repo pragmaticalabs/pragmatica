@@ -232,6 +232,13 @@ type carrying an anchor, or one with the use-case shape.
   reference): an unused import is not a finding; comments, literals, member names and names the file declares itself
   are not references. An on-demand import of a listed package is flagged, unless every top-level type suppresses the
   rule.
+  Exception: the static factory of a `@Slice` interface may take a resource. A parameter annotated with a resource
+  qualifier (`@Sql`, `@PgSql`, `@Jooq`, `@Http`, `@Jwt`, `@Notify`, or a `@ResourceQualifier` annotation declared in the
+  sources of the run) is not a reference. The factory only hands it on, as a bare argument, to a step or generated
+  factory (`Type.type(db)`) or to its own overload; any other use of a parameter of a resource type is flagged, as is a
+  call on it in a business method. `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation
+  declaration are metadata and not flagged; the rest of the declaration is judged. Not seen: a qualifier declared only
+  in a dependency, and calls on a parameter typed as your own persistence interface outside `io`.
 - `JBCT-IO-02`: `lift(...)` occurs only in I/O code. It goes by name, so a domain method called `lift`
   (`ban.lift(account)`) is flagged too.
 - `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:

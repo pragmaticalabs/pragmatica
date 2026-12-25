@@ -48,6 +48,8 @@ import static org.pragmatica.lang.Option.some;
 ///
 /// Allowed (C-2527-SLICE): a resource-qualified parameter of a slice's own factory, its annotation and type. The
 /// resource it names is only handed on to a step factory; any other use in that factory is flagged ([SliceResources]).
+/// Also allowed: `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation declaration, the
+/// annotation only.
 ///
 /// Business mode only, and only for a judged file ([IoCode]): test roots are not judged.
 public class CstIoReferenceRule implements CstLintRule {
