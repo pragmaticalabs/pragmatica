@@ -173,6 +173,8 @@ class ResourceHealthMonitorTest {
 
         assertThat(provide(source, "a", "store", "warn").isSuccess()).isTrue();
         assertThat(provide(source, "b", "store", "required").isSuccess()).isTrue();
+        // The load of a slice that requires the resource asks once itself.
+        shared.checks.set(0);
         shared.answer = () -> dead("gone");
         ticks(target, 3);
         assertThat(shared.checks).hasValue(3);
@@ -236,6 +238,24 @@ class ResourceHealthMonitorTest {
         ticks(monitor, 1);
         assertThat(changes).containsExactly(UNHEALTHY, RELEASED);
         assertThat(monitor.snapshot()).isEmpty();
+    }
+
+    /// The running check still answers for the released resource; its answer must not follow the RELEASED report.
+    @Test
+    void tick_reportsReleasedOnce_whenUnhealthyResourceIsReleasedDuringCheck() {
+        var running = Promise.<ResourceHealth> promise();
+
+        open("a");
+        factory.answer = () -> dead("gone");
+        ticks(monitor, 3);
+        factory.answer = () -> running;
+        ticks(monitor, 1);
+        release("a");
+        ticks(monitor, 1);
+        assertThat(changes).containsExactly(UNHEALTHY);
+        running.succeed(ResourceHealth.Unhealthy.unhealthy(Causes.cause("gone")));
+        ticks(monitor, 2);
+        assertThat(changes).containsExactly(UNHEALTHY, RELEASED);
     }
 
     @Test
