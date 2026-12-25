@@ -143,6 +143,21 @@ class SwimMutualDeathRejoinTest {
                                           .isEqualTo(MemberState.ALIVE);
     }
 
+    /// Each verdict was reached at the peer's current incarnation, and the two Pings of the healed link cross: each is answered with a death
+    /// notice, each end refutes, and neither has yet shown its new incarnation to the other. The refuting end has to ask once more.
+    @Test
+    void peersHeldDeadAtTheirCurrentIncarnation_readmitEachOtherWhenTheirLinkIsUp() {
+        holdDead(nodeA, NODE_B, ADDR_B, REFUTED_INCARNATION);
+        holdDead(nodeB, NODE_A, ADDR_A, REFUTED_INCARNATION);
+
+        linkUpAtBothEnds();
+        runRounds();
+
+        assertBothAliveToEachOther();
+        assertThat(List.of(nodeA.selfIncarnation(), nodeB.selfIncarnation())).as("one refutation each")
+                                                                             .containsOnly(REFUTED_INCARNATION + 1);
+    }
+
     private void linkUpAtBothEnds() {
         nodeA.recordTransportHint(NODE_B, new TransportObservation.PeerReachable(NODE_B));
         nodeB.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
@@ -173,12 +188,16 @@ class SwimMutualDeathRejoinTest {
     /// The verdict arrives by gossip, so the member gets the residency stamp of a real FAULTY edge; a FAULTY member without one is swept by the
     /// next tick.
     private void holdDead(SwimProtocol observer, NodeId peer, InetSocketAddress address) {
+        holdDead(observer, peer, address, DEATH_INCARNATION);
+    }
+
+    private void holdDead(SwimProtocol observer, NodeId peer, InetSocketAddress address, long incarnation) {
         observer.onMessage(ADDR_C,
                            new Ping(NODE_C,
                                     1L,
-                                    List.of(MembershipUpdate.membershipUpdate(peer, MemberState.FAULTY, DEATH_INCARNATION, address))));
+                                    List.of(MembershipUpdate.membershipUpdate(peer, MemberState.FAULTY, incarnation, address))));
         deliverAll();
-        observer.putDeathRecordForTest(peer, DEATH_INCARNATION, tokenOf(address), 0L);
+        observer.putDeathRecordForTest(peer, incarnation, tokenOf(address), 0L);
         assertThat(stateAt(observer, peer)).as("precondition: the peer is held dead").isEqualTo(MemberState.FAULTY);
     }
 
