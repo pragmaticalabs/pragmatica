@@ -5,4 +5,4 @@
 - A write that times out or is refused is not repeated, so the task's counters can miss that run or skipped tick. It is counted in `aether_scheduled_state_writes_lost_total` and logged once per row until a write of that row lands again.
 - The result of `/inject` is written by the same scheduler, in the same order as its fires, so an earlier fire whose write still waits no longer replaces it. A failed inject answers after its row write has settled, and a successful inject whose write is lost answers with that failure.
 - Accepted limit: a write of the same row by another node that is in flight at that moment can still put the outcome back to UNKNOWN and drop a late answer's counters, until the next run of the task completes. The task's schedule is not affected.
-- Named limit: If a task's run was started by hand on a worker node, its status and counters can briefly go back to an older run, until the next completed run.
+- Named limit: If a task's run was started by hand on a worker node, its status and counters can briefly go back to an older run; the next completed run restores the status, the missed runs stay uncounted.
