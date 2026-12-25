@@ -203,7 +203,8 @@ public sealed interface SliceTargetFence {
     }
 
     /// `others`, then the owner of every written target put as [AppBlueprintValue#activated] where it was only registered: a version that owns
-    /// a target runs, so its row says so from the same commit on. The puts go last, so a subscriber reads them against the new targets.
+    /// a target runs, so its row says so from the same commit on. The puts go last, so a subscriber reads them against the new targets. A row
+    /// `others` writes is left to that write.
     private static List<Mutation<AetherKey, AetherValue>> withActivations(KVStore<AetherKey, AetherValue> store,
                                                                           List<TargetWrite> writes,
                                                                           List<Mutation<AetherKey, AetherValue>> others) {
@@ -216,6 +217,9 @@ public sealed interface SliceTargetFence {
                                    .map(SliceTargetValue.class::cast)
                                    .map(SliceTargetValue::owningBlueprint)
                                    .distinct()
+                                   .filter(owner -> others.stream()
+                                                          .noneMatch(other -> other.key()
+                                                                                   .equals(AppBlueprintKey.appBlueprintKey(owner))))
                                    .flatMap(owner -> activation(store, owner).stream()))
                      .toList();
     }
