@@ -47,6 +47,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -126,7 +127,11 @@ final class DrainE4World {
     private final ClusterTopologyManagerRecord ctm;
 
     private DrainE4World(boolean wireSubmit, boolean wireLiveness, boolean wireReader) {
-        ctm = newCtm();
+        this(wireSubmit, wireLiveness, wireReader, ClusterTopologyManagerRecord.DEFAULT_E4_READ_TIMEOUT);
+    }
+
+    private DrainE4World(boolean wireSubmit, boolean wireLiveness, boolean wireReader, TimeSpan readTimeout) {
+        ctm = newCtm(readTimeout);
         if (wireReader) {
             ctm.setDrainLedgerReader(this::ledgerSeenBy);
         }
@@ -150,6 +155,11 @@ final class DrainE4World {
 
     static DrainE4World drainE4World() {
         return new DrainE4World(true, true, true);
+    }
+
+    /// Everything wired, with the bound on one E4 by-id read supplied: for a test that waits the bound out.
+    static DrainE4World drainE4WorldWithReadTimeout(TimeSpan readTimeout) {
+        return new DrainE4World(true, true, true, readTimeout);
     }
 
     /// The ledger reader seam left at its unset default (it answers an empty ledger, which says nothing about a drain). Everything else is wired.
@@ -592,8 +602,28 @@ final class DrainE4World {
         return new InstanceInfo(new InstanceId(ID), status, List.of(), InstanceType.ON_DEMAND, Map.of(), Option.none(), Option.none(), poweredOff);
     }
 
-    private ClusterTopologyManagerRecord newCtm() {
-        var snapshotSource = new GenerationSnapshotSource() {
+    /// A manager built through the factory production calls, with this world's collaborators. It is never activated: it pins what a shipped node is built with.
+    ClusterTopologyManager shippedCtm() {
+        var snapshotSource = silentSnapshotSource();
+
+        return ClusterTopologyManager.clusterTopologyManager(observer(snapshotSource),
+                                                             new RecordingLifecycle(),
+                                                             autoHeal(),
+                                                             DeploymentMap.deploymentMap(),
+                                                             snapshotSource,
+                                                             Option::none,
+                                                             _ -> Promise.success(List.of()),
+                                                             () -> ClusterPhase.NORMAL,
+                                                             DrainSink.synchronous(_ -> {},
+                                                                                   _ -> {}),
+                                                             _ -> {},
+                                                             Option::none,
+                                                             Option::none,
+                                                             MembershipLiveness.UNWIRED);
+    }
+
+    private static GenerationSnapshotSource silentSnapshotSource() {
+        return new GenerationSnapshotSource() {
             @Override
             public Option<MembershipView> currentMembershipView() {
                 return Option.none();
@@ -604,19 +634,30 @@ final class DrainE4World {
                 return 0L;
             }
         };
+    }
+
+    private static TopologyObserver observer(GenerationSnapshotSource snapshotSource) {
         var info = NodeInfo.nodeInfo(SELF,
                                      NodeAddress.nodeAddress("localhost", 5000)
                                                 .unwrap());
         var config = new TopologyConfig(SELF, 1, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(info));
         var router = MessageRouter.mutable();
-        var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router)
-                                       .unwrap();
-        var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis())
-                                     .unwrap();
 
-        return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
+        return TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router)
+                               .unwrap();
+    }
+
+    private static AutoHealConfig autoHeal() {
+        return AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis())
+                             .unwrap();
+    }
+
+    private ClusterTopologyManagerRecord newCtm(TimeSpan readTimeout) {
+        var snapshotSource = silentSnapshotSource();
+
+        return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer(snapshotSource),
                                                                          new RecordingLifecycle(),
-                                                                         autoHeal,
+                                                                         autoHeal(),
                                                                          DeploymentMap.deploymentMap(),
                                                                          snapshotSource,
                                                                          Option::none,
@@ -629,7 +670,8 @@ final class DrainE4World {
                                                                          Option::none,
                                                                          () -> Option.some(new AutoHealStateValue(autoHealEnabled.get(), "test", 0L, 0L, Map.of())),
                                                                          MembershipLiveness.UNWIRED,
-                                                                         ActivationTenure.activationTenure());
+                                                                         ActivationTenure.activationTenure(),
+                                                                         readTimeout);
     }
 
     /// `passed` is set when the held step goes on, by the release or by the wait running out: false proves the step is still held.
