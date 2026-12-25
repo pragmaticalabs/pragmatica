@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.mockito.Mockito.doReturn;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -133,11 +134,15 @@ class AetherKeyWriteRuleTest {
     private void putForeign(SoftAssertions softly, Class<? extends AetherKey> keyType) {
         var key = guarded(mock(keyType));
         var store = store();
-        AetherValue foreign = mock(AetherValue.class);
+        // A real value type that the table lists for another key only: the drop is decided by the type, not by the class being unknown.
+        var foreign = key instanceof AetherKey.QuorumHeartbeatKey
+                      ? mock(AetherValue.SpokesmanValue.class)
+                      : mock(AetherValue.QuorumHeartbeatValue.class);
 
         put(store, key, foreign);
         softly.assertThat(store.get(key).isEmpty())
-              .as("foreign value stored under %s", keyType.getSimpleName())
+              .as("foreign value stored under %s",
+                  keyType.getSimpleName())
               .isTrue();
     }
 
@@ -203,7 +208,6 @@ class AetherKeyWriteRuleTest {
     /// Gives a guarding key something to be guarded by, which the empty store does not hold.
     private static <K extends AetherKey> K guarded(K key) {
         doCallRealMethod().when(key).valueType();
-
         if (key instanceof HolderGuarded holder) {
             var guard = mock(StructuredKey.class);
 
@@ -218,7 +222,8 @@ class AetherKeyWriteRuleTest {
 
         if (key instanceof AssignmentGuarded assignment) {
             var authority = mock(AetherKey.SliceTargetKey.class);
-
+            // The seeded authority is a tombstone, so the mocked key declares that type.
+            doReturn(AetherValue.ConsumerGroupTombstone.class).when(authority).valueType();
             when(assignment.guardKey()).thenReturn(authority);
         }
 

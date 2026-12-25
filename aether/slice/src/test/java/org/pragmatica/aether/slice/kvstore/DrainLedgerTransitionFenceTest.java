@@ -9,9 +9,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
@@ -114,9 +112,18 @@ class DrainLedgerTransitionFenceTest {
 
     /// A first ledger by the production step (G36: a first write is the step from EMPTY and carries no ends).
     private static DrainLedger productionAccept() {
-        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()), Floor.none(), 0L);
+        var accept = Input.Accept.accept(HEAD,
+                                         7L,
+                                         Origin.OPERATOR,
+                                         HEAD_ACCEPT,
+                                         TargetRole.WORKER,
+                                         Budget.budget(Set.of(), Set.of()),
+                                         Floor.none(),
+                                         0L);
 
-        return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(), accept).unwrap()).next();
+        return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(),
+                                                               accept)
+                                                        .unwrap()).next();
     }
 
     /// The production END of the unstarted entry of `from`: an empty queue and one end. DEAD is a fact kind (it ends an entry of any origin; P11a G35 E1
@@ -124,7 +131,9 @@ class DrainLedgerTransitionFenceTest {
     private static DrainLedger productionEnd(DrainLedger from) {
         var end = Input.End.end(HEAD, EndKind.DEAD);
 
-        return ((Transition.Next) DrainLedgerTransitions.apply(Option.option(from), end).unwrap()).next();
+        return ((Transition.Next) DrainLedgerTransitions.apply(Option.option(from),
+                                                               end)
+                                                        .unwrap()).next();
     }
 
     private DrainLedger commitInitial(DrainLedger initial) {
@@ -213,7 +222,8 @@ class DrainLedgerTransitionFenceTest {
 
         assertThat(replace(committed,
                            ledger(List.of(),
-                                  List.of(otherTarget)))).as("the end names another target").isFalse();
+                                  List.of(otherTarget)))).as("the end names another target")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 
@@ -434,10 +444,13 @@ class DrainLedgerTransitionFenceTest {
                               List.of(endOfHead(triple.kind(), triple.authorized()))));
     }
 
+    /// Outside the `AetherKey` family, so the write rule table states no value type for it.
+    private record PlainKey() implements StructuredKey {}
+
     /// A non-`DrainLedger` value is unaffected: a leader transaction replaces then removes a plain key's value.
     @Test
     void leaderTransaction_overANonLedgerValue_isUnaffected() {
-        var plainKey = SliceTargetKey.sliceTargetKey(ArtifactBase.artifactBase("com.example:svc").unwrap());
+        var plainKey = new PlainKey();
         var first = mutateKey(plainKey, Option.none(), Option.option("one"));
         var second = mutateKey(plainKey, Option.option("one"), Option.option("two"));
         var third = mutateKey(plainKey, Option.option("two"), Option.none());
