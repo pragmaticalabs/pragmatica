@@ -49,6 +49,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
+import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.net.WriteOutcome;
@@ -316,9 +317,12 @@ class DepartedWorkerFenceTest {
         when(config.topology()).thenReturn(new TopologyConfig(CORE, 5, timeSpan(1).seconds(), timeSpan(10).seconds(), coreNodes));
         var clusterNode = (WorkerNode<KVCommand<AetherKey>>) Mockito.mock(WorkerNode.class);
         var topologyObserver = Mockito.mock(TopologyObserver.class);
+        var leaderManager = Mockito.mock(LeaderManager.class);
         var router = MessageRouter.DelegateRouter.delegate();
 
         router.replaceDelegate(MessageRouter.mutable());
+        when(leaderManager.leader()).thenReturn(Option.none());
+        when(clusterNode.leaderManager()).thenReturn(leaderManager);
         when(clusterNode.topologyManager()).thenReturn(topologyObserver);
         when(clusterNode.network()).thenReturn(coreNetwork);
         when(clusterNode.voterConfiguration()).thenReturn(Option.none());
