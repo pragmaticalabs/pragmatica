@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.CompilationSubject;
@@ -144,6 +146,43 @@ class MessageFormatManifestTest {
         var part = "public record Part<K>(java.util.List<K> items) implements Body<%s> {}";
 
         assertThat(fingerprint(order, body, part.formatted("K"))).isNotEqualTo(fingerprint(order, body, part.formatted("java.util.List<K>")));
+    }
+
+    @Test
+    void build_isSilent_whenTheVariantBindsANestedArgument() throws IOException {
+        var order = "public record Order(Body<java.util.List<String>> body) {}";
+        var body = "public sealed interface Body<T> { record Part<K>(java.util.List<K> items) implements Body<java.util.List<K>> {} }";
+
+        assertThat(warnings(order, body)).isEmpty();
+        assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("SHAPE sample.Body.Part<java.lang.String> (items:java.util.List<java.lang.String>)");
+    }
+
+    /// Each use of `Chain` in its variant has a longer argument than the one before, so naming every variant as used has
+    /// no end. The type compiles and has a codec, so the format must not refuse it.
+    @Test
+    void build_warnsAboutSealedTypeThatExpandsInItsVariant() throws IOException {
+        var order = "public record Order(Chain<String> chain, Leaf leaf) {}";
+        var chain = "public sealed interface Chain<T> { record Link<K>(java.util.List<Chain<java.util.List<K>>> next) implements Chain<K> {} }";
+        var compilation = compile(order, chain, LEAF);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: its variants expand without end.");
+        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Chain<java.lang.String> sample.Chain.Link<?>",
+                                                                                     "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<?>>>)",
+                                                                                     "SHAPE sample.Leaf (amount:int)");
+    }
+
+    /// A long chain of types is not an endless one: every variant here leads back to `Node`.
+    @Test
+    void build_isSilent_whenManyVariantsNestTheSealedType() {
+        var order = "public record Order(Node node) {}";
+        var variants = IntStream.range(0, 40)
+                                .mapToObj(index -> "record Node" + index + "(Node next) implements Node {}")
+                                .collect(Collectors.joining(" "));
+        var compilation = compile(order, "public sealed interface Node { " + variants + " }");
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertThat(warnings(compilation)).isEmpty();
     }
 
     @Test
