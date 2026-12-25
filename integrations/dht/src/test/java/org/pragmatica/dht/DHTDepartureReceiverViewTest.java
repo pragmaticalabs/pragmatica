@@ -2,6 +2,7 @@ package org.pragmatica.dht;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.KeyStamp;
@@ -10,6 +11,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.testlogging.LogCapture;
 
 import java.lang.reflect.InvocationTargetException;
@@ -47,6 +49,10 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// and the push would go on to the next node (#3256). The receiver's use of the carried leaving set is pinned apart, with one drainer
 /// more than the replication factor: with fewer, a first surviving target accepts even without it.
 class DHTDepartureReceiverViewTest {
+    /// The departure window runs on this clock: a push that waits it out costs no real time.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
