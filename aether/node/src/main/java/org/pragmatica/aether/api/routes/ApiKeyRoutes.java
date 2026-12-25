@@ -15,6 +15,8 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
+import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
@@ -103,8 +105,10 @@ public final class ApiKeyRoutes implements RouteSource {
 
     @SuppressWarnings("unchecked")
     Promise<Object> handleCreateKey(CreateKeyRequest request) {
+        var origin = RequestOrigin.current();
+
         return validateCreateRequest(request).async()
-                                    .flatMap(this::createKey);
+                                    .flatMap(valid -> createKey(valid, origin));
     }
 
     /// #954: a request naming no key id or no key hash used to reach the consensus Put and fail there, answering
@@ -122,7 +126,7 @@ public final class ApiKeyRoutes implements RouteSource {
     }
 
     @SuppressWarnings("unchecked")
-    private Promise<Object> createKey(CreateKeyRequest request) {
+    private Promise<Object> createKey(CreateKeyRequest request, RequestOrigin origin) {
         var role = request.authorizationRole() == null || request.authorizationRole().isBlank()
                    ? ApiKeyValue.DEFAULT_ROLE
                    : request.authorizationRole().toUpperCase(Locale.ROOT);
@@ -138,7 +142,9 @@ public final class ApiKeyRoutes implements RouteSource {
         var node = nodeSupplier.get();
 
         return isAccepted(node, write).flatMap(accepted -> accepted
-                                                           ? created(request.keyId())
+                                                           ? created(request.keyId()).onSuccess(_ -> emitKeyChanged(request.keyId(),
+                                                                                                                    "create",
+                                                                                                                    origin))
                                                            : resentAnswer(node, keyValue));
     }
 
@@ -260,6 +266,7 @@ public final class ApiKeyRoutes implements RouteSource {
     /// says so, because an error an operator cannot act on is a dead end.
     @SuppressWarnings("unchecked")
     Promise<Object> handleRevokeKey(String keyId, RevokeKeyRequest request) {
+        var origin = RequestOrigin.current();
         var node = nodeSupplier.get();
         var key = ApiKeyKey.apiKeyKey(keyId);
         var existing = node.kvStore().get(key);
@@ -287,10 +294,14 @@ public final class ApiKeyRoutes implements RouteSource {
         log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}", keyId, request.immediate(), gracePeriod);
 
         return isAccepted(node, write).flatMap(accepted -> accepted
-                                                           ? Promise.success(new RevokeKeyResponse(keyId,
-                                                                                                   "REVOKED",
-                                                                                                   revoked.gracePeriodMs()))
+                                                           ? revokedNow(keyId, revoked, origin)
                                                            : heldState(node, key, keyId));
+    }
+
+    private Promise<Object> revokedNow(String keyId, ApiKeyValue revoked, RequestOrigin origin) {
+        emitKeyChanged(keyId, "revoke", origin);
+
+        return Promise.success(new RevokeKeyResponse(keyId, "REVOKED", revoked.gracePeriodMs()));
     }
 
     /// The answer to a revocation the store refused: another write ended the key at least as early, so read what holds
@@ -303,6 +314,12 @@ public final class ApiKeyRoutes implements RouteSource {
                                                                                held.status(),
                                                                                held.gracePeriodMs())))
                    .or(() -> new RevocationRefusedError(keyId).promise());
+    }
+
+    /// The event names the key by id only; the hash never leaves the KV entry.
+    @Contract
+    private void emitKeyChanged(String keyId, String action, RequestOrigin origin) {
+        nodeSupplier.get().route(OperationalEvent.ConfigChanged.configChanged(keyId, "api-key", action, origin));
     }
 
     private Promise<List<AuditEntry>> handleListAudit() {

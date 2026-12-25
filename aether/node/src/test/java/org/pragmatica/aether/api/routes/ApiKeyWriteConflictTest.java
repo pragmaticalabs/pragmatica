@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyAuditKey;
@@ -34,8 +35,11 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 
@@ -48,13 +52,14 @@ class ApiKeyWriteConflictTest {
     private final List<Runnable> competing = new ArrayList<>();
     private KVStore<AetherKey, AetherValue> kvStore;
     private ApiKeyRoutes routes;
+    private ManageableNode node;
     private boolean loseNextAnswer;
     private boolean refuseWrites;
 
     @BeforeEach
     void setUp() {
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
-        var node = mock(ManageableNode.class);
+        node = mock(ManageableNode.class);
 
         when(node.kvStore()).thenReturn(kvStore);
         when(node.isLeader()).thenReturn(true);
@@ -189,6 +194,37 @@ class ApiKeyWriteConflictTest {
         assertConflict(routes.handleCreateKey(createRequest("hash")));
         assertThat(committed()).isEqualTo(revoked);
         assertThat(audits()).isEmpty();
+    }
+
+    @Test
+    void create_thatWrites_emitsExactlyOneEvent() {
+        routes.handleCreateKey(createRequest("new-hash"))
+              .await()
+              .onFailure(cause -> fail("creating a new key failed: " + cause.message()));
+        verify(node).route(any(OperationalEvent.ConfigChanged.class));
+    }
+
+    /// The second create is answered from the held record: nothing is written, so nothing is announced.
+    @Test
+    void create_resent_emitsNoSecondEvent() {
+        routes.handleCreateKey(createRequest("new-hash"))
+              .await()
+              .onFailure(cause -> fail("creating a new key failed: " + cause.message()));
+        routes.handleCreateKey(createRequest("new-hash"))
+              .await()
+              .onFailure(cause -> fail("the resent create failed: " + cause.message()));
+        verify(node).route(any(OperationalEvent.ConfigChanged.class));
+    }
+
+    @Test
+    void revoke_losingToAnotherWrite_emitsNoEvent() {
+        store(active(-1));
+        competing.add(() -> store(active(-1).withRevoked(0)));
+        routes.handleRevokeKey(KEY_ID,
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+              .await()
+              .onFailure(cause -> fail("revocation failed: " + cause.message()));
+        verify(node, never()).route(any());
     }
 
     /// A key that still reads as active was not ended, whatever refused the write.

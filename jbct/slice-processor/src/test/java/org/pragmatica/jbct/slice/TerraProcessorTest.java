@@ -64,6 +64,29 @@ class TerraProcessorTest {
         com.google.testing.compile.CompilationSubject.assertThat(compilation).hadErrorContaining("Terra supports only");
     }
 
+    /// #2794: a configuration callback is refused and the refusal names the supported alternative.
+    @Test void process_configUpdateCallback_refusedNamingInstanceRestart() {
+        var compilation = compile("sample.Server", """
+            package sample;
+            import java.lang.annotation.*;
+            import org.pragmatica.aether.slice.annotation.*;
+            import org.pragmatica.lang.*;
+            @Slice public interface Server {
+                @Retention(RetentionPolicy.RUNTIME) @Target({ElementType.PARAMETER, ElementType.METHOD})
+                @ResourceQualifier(type=ConfigurationSection.class, config="app.server")
+                @interface AppConfig {}
+                record ServerConfig(String host) {
+                    public static Result<ServerConfig> serverConfig(String host) { return Result.success(new ServerConfig(host)); }
+                }
+                @AppConfig Promise<Unit> onConfig(ServerConfig config);
+                static Server server(@AppConfig ServerConfig config) { return null; }
+            }
+            """);
+        com.google.testing.compile.CompilationSubject.assertThat(compilation).failed();
+        com.google.testing.compile.CompilationSubject.assertThat(compilation)
+            .hadErrorContaining("Terra does not support live configuration callbacks: restart the instance after a configuration change");
+    }
+
     @Test void process_plainInterfaceSubscriber_retainsInjectedStepAndBindsIt() throws Exception {
         var compilation = compile("sample.Flow", """
             package sample;

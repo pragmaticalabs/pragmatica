@@ -64,7 +64,8 @@ public final class TerraManagement {
         return terraManagement(config, standard);
     }
 
-    /// Endpoint ids are Spring's form (`[a-z][a-zA-Z0-9]*`) and unique.
+    /// Endpoint ids are Spring's form (`[a-z][a-zA-Z0-9]*`) and unique. A `config` naming an endpoint that cannot be
+    /// acted on over `endpoints` is refused; the default include list is `health`.
     public static Result<TerraManagement> terraManagement(ManagementConfig config, List<ManagementEndpoint> endpoints) {
         var ids = endpoints.stream().map(ManagementEndpoint::id).toList();
 
@@ -72,7 +73,8 @@ public final class TerraManagement {
             return new ManagementConfig.InvalidManagementConfig("Management endpoint ids must be unique and match [a-z][a-zA-Z0-9]*: " + ids).result();
         }
 
-        return Result.success(new TerraManagement(config, endpoints));
+        return config.serving(ids)
+                     .map(served -> new TerraManagement(served, endpoints));
     }
 
     /// The `build.*` entries of `META-INF/build-info.properties` on `loader`, for [#terraManagement]; empty when absent.
@@ -265,6 +267,9 @@ public final class TerraManagement {
     }
 
     private record MediaRange(String type, double quality) {
+        // RFC 9110 `qvalue`, plus `.2`, which older Java HTTP clients send.
+        private static final String QUALITY = "0(\\.[0-9]{0,3})?|1(\\.0{0,3})?|\\.[0-9]{1,3}";
+
         // Total: the limit -1 keeps empty fields, so the split of any text (`;`, `;;`, empty) has a first element and an
         // unparseable range is a range of type "" that [#produces] matches to nothing (#3724 F1).
         static MediaRange mediaRange(String text) {
@@ -272,15 +277,21 @@ public final class TerraManagement {
             var quality = Arrays.stream(parts)
                                 .skip(1)
                                 .map(String::trim)
-                                .filter(param -> param.startsWith("q="))
+                                .filter(param -> param.regionMatches(true, 0, "q=", 0, 2))
                                 .map(param -> param.substring(2))
-                                .filter(value -> value.matches("[01](\\.[0-9]{0,3})?"))
-                                .mapToDouble(Double::parseDouble)
+                                .mapToDouble(MediaRange::weight)
                                 .findFirst()
                                 .orElse(1.0);
 
             return new MediaRange(parts[0].trim().toLowerCase(Locale.ROOT),
                                   quality);
+        }
+
+        // An invalid value weighs nothing, so its range matches nothing, like a range weighted 0.
+        private static double weight(String value) {
+            return value.matches(QUALITY)
+                   ? Double.parseDouble(value)
+                   : 0.0;
         }
 
         Option<String> produces() {
