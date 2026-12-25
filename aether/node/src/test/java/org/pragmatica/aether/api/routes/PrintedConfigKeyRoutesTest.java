@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -39,6 +40,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.json.JsonMapper;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -156,6 +158,56 @@ class PrintedConfigKeyRoutesTest {
         assertThat(body).contains("/api/v1/config/" + MASKED).doesNotContain(SEGMENT);
     }
 
+    /// The listings hide a value when its key contains one of four words, whether or not the runtime owns the key.
+    @Test
+    void listings_hideTheValueOfAKeyNamedLikeASecret() {
+        for (var key : List.of("database.password", "client.secret_text", "cache.key_prefix", "push.Token")) {
+            assertThat(listings(Map.of(key, "planted-value"))).allSatisfy(listing -> assertThat(listing).containsOnly(Map.entry(key, "<redacted>")));
+        }
+    }
+
+    /// `cloud.credentials.region_id` contains none of the four words; the runtime owns it as a secret.
+    @Test
+    void listings_hideTheValueOfARuntimeSecretWhateverItsName() {
+        assertThat(listings(Map.of("cloud.credentials.region_id", "planted-value")))
+            .allSatisfy(listing -> assertThat(listing).containsOnly(Map.entry("cloud.credentials.region_id", "<redacted>")));
+    }
+
+    @Test
+    void listings_showAnOrdinaryValue_inTheOrderOfTheKeys() {
+        assertThat(listings(Map.of("server.port", "8070", "database.url", "db-1", "retention.days", "7")))
+            .allSatisfy(listing -> assertThat(listing).containsExactly(Map.entry("database.url", "db-1"),
+                                                                       Map.entry("retention.days", "7"),
+                                                                       Map.entry("server.port", "8070")));
+    }
+
+    @Test
+    void listings_keepOneEntryPerKey_whenKeysPrintTheSame() {
+        assertThat(listings(Map.of(KEY, "first", "app-http.api-keys.planted-segment-2.name", "second")))
+            .allSatisfy(listing -> assertThat(listing).containsExactly(Map.entry(MASKED, "<redacted>"),
+                                                                       Map.entry(MASKED + " (2)", "<redacted>")));
+    }
+
+    /// `GET /config` and `GET /config/overrides` over the same stored values, read as a client reads them.
+    private List<Map<String, String>> listings(Map<String, String> stored) {
+        var manager = manager(Promise.success(List.of()));
+
+        stored.forEach((key, value) -> manager.onConfigPut(new ValuePut<>(new KVCommand.Put<>(ConfigKey.forKey(key),
+                                                                                             ConfigValue.configValue(key, value)),
+                                                                          Option.none())));
+
+        return Stream.of(ManagementRoute.CONFIG_LIST, ManagementRoute.CONFIG_OVERRIDES)
+                     .map(route -> String.valueOf(answer(manager, route, List.of(), "")))
+                     .map(PrintedConfigKeyRoutesTest::parsed)
+                     .toList();
+    }
+
+    private static Map<String, String> parsed(String json) {
+        return JsonMapper.defaultJsonMapper()
+                         .readString(json, new TypeToken<LinkedHashMap<String, String>>() {})
+                         .unwrap();
+    }
+
     private static void assertMasked(LogCapture log, int lines) {
         assertThat(log.messages()).noneMatch(line -> line.contains(SEGMENT))
                                   .filteredOn(line -> line.contains(MASKED))
@@ -163,13 +215,18 @@ class PrintedConfigKeyRoutesTest {
     }
 
     private void call(DynamicConfigManager manager, ManagementRoute which, List<String> pathParams, Object body) {
-        routes(manager).filter(candidate -> candidate.name().equals(which.name()))
-                       .findFirst()
-                       .orElseThrow()
-                       .handler()
-                       .handle(new StubRequestContext(pathParams, body))
-                       .await()
-                       .onFailure(cause -> org.junit.jupiter.api.Assertions.fail(which.name() + ": " + cause.message()));
+        answer(manager, which, pathParams, body);
+    }
+
+    private Object answer(DynamicConfigManager manager, ManagementRoute which, List<String> pathParams, Object body) {
+        return routes(manager).filter(candidate -> candidate.name().equals(which.name()))
+                              .findFirst()
+                              .orElseThrow()
+                              .handler()
+                              .handle(new StubRequestContext(pathParams, body))
+                              .await()
+                              .fold(cause -> org.junit.jupiter.api.Assertions.fail(which.name() + ": " + cause.message()),
+                                    value -> (Object) value);
     }
 
     private Stream<Route<?>> routes(DynamicConfigManager manager) {
