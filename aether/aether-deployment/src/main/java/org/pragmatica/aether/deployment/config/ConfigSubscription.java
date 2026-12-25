@@ -305,7 +305,7 @@ final class ConfigSubscription<T> implements Watched.Subscription {
                                       phase,
                                       target,
                                       lastAsOf,
-                                      cause.message());
+                                      cause);
     }
 
     /// The first good delivery after a failure.

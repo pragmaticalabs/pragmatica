@@ -247,7 +247,7 @@ class ClusterEventAggregatorTest {
     @Test
     void populatedDetailsMap_survivesPartitionTransportRoundTrip() {
         var h = Harness.create();
-        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "update", "operator-x"));
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "update", RequestOrigin.requestOrigin("operator-x", "req-1")));
 
         var events = h.events();
         assertThat(events).hasSize(1);
@@ -256,7 +256,24 @@ class ClusterEventAggregatorTest {
         assertThat(decoded.details()).containsEntry("key", "retention")
                                      .containsEntry("scope", "node")
                                      .containsEntry("action", "update")
-                                     .containsEntry("requestedBy", "operator-x");
+                                     .containsEntry("requestedBy", "operator-x")
+                                     .containsEntry("requestId", "req-1");
+    }
+
+    /// #2356: every management event carries the request correlation id into its details.
+    @Test
+    void managementEvents_carryTheRequestCorrelationId() {
+        var h = Harness.create();
+        var origin = RequestOrigin.requestOrigin("op", "req-1");
+
+        raiseDeploy(h);
+        raiseDelete(h);
+        raiseAccessDenied(h);
+        h.aggregator()
+         .onNodeLifecycleChanged(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged("n1", "DRAINING", origin));
+
+        assertThat(h.events()).hasSize(4)
+                  .allSatisfy(event -> assertThat(event.details()).containsEntry("requestId", "req-1"));
     }
 
     /// #1777 R1b (owner rule): a DHT replication change entering and leaving the overdue condition reaches the
@@ -624,7 +641,7 @@ class ClusterEventAggregatorTest {
     @Test
     void owner_emits() {
         var h = Harness.create(Harness.defaultRetention(), OWNER);
-        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "update", "op"));
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "update", RequestOrigin.requestOrigin("op", "req-1")));
         assertThat(h.events()).hasSize(1);
     }
 
@@ -732,23 +749,23 @@ class ClusterEventAggregatorTest {
     }
 
     private static void raiseConfigSet(Harness h) {
-        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "set", "api"));
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "set", RequestOrigin.requestOrigin("api", "req-1")));
     }
 
     private static void raiseConfigRemove(Harness h) {
-        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "cluster", "remove", "api"));
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "cluster", "remove", RequestOrigin.requestOrigin("api", "req-1")));
     }
 
     private static void raiseDeploy(Harness h) {
-        h.aggregator().onBlueprintDeployed(OperationalEvent.BlueprintDeployed.blueprintDeployed("org.example:app:1.0.0", "api"));
+        h.aggregator().onBlueprintDeployed(OperationalEvent.BlueprintDeployed.blueprintDeployed("org.example:app:1.0.0", RequestOrigin.requestOrigin("api", "req-1")));
     }
 
     private static void raiseDelete(Harness h) {
-        h.aggregator().onBlueprintDeleted(OperationalEvent.BlueprintDeleted.blueprintDeleted("org.example:app:1.0.0", "api"));
+        h.aggregator().onBlueprintDeleted(OperationalEvent.BlueprintDeleted.blueprintDeleted("org.example:app:1.0.0", RequestOrigin.requestOrigin("api", "req-1")));
     }
 
     private static void raiseAccessDenied(Harness h) {
-        h.aggregator().onAccessDenied(OperationalEvent.AccessDenied.accessDenied("viewer", "POST", "/api/config", "role", "viewer"));
+        h.aggregator().onAccessDenied(OperationalEvent.AccessDenied.accessDenied("viewer", "POST", "/api/config", "role", "viewer", "req-1"));
     }
 
     private static void raiseInjectedAlert(Harness h) {
@@ -1236,7 +1253,7 @@ class ClusterEventAggregatorTest {
     @Test
     void nonLeader_suppressesCanonicalEvent() {
         var h = Harness.create(Harness.defaultRetention(), OWNER, () -> false, NOT_LEADER);
-        h.aggregator().onNodeLifecycleChanged(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged("n1", "READY", "op"));
+        h.aggregator().onNodeLifecycleChanged(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged("n1", "READY", RequestOrigin.requestOrigin("op", "req-1")));
         assertThat(h.events()).isEmpty();
     }
 
@@ -1244,7 +1261,7 @@ class ClusterEventAggregatorTest {
     @Test
     void leader_emitsCanonicalEvent_evenWhenNotOwner() {
         var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> false, LEADER);
-        h.aggregator().onNodeLifecycleChanged(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged("n1", "READY", "op"));
+        h.aggregator().onNodeLifecycleChanged(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged("n1", "READY", RequestOrigin.requestOrigin("op", "req-1")));
         assertThat(h.events()).hasSize(1);
         assertThat(h.events().getFirst()).isInstanceOf(ClusterEvent.NodeLifecycleChanged.class);
     }
@@ -3222,6 +3239,9 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.STREAM_OWNER_CATCHUP_PROGRESSING,
                 OperatorWarningCode.STREAM_DIVERGENT_TAIL_CUT_RESUMED,
                 OperatorWarningCode.STREAM_CATCHUP_SOURCE_ANSWERING_RESTORED,
+                OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED,
+                OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED,
+                OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED,
                 OperatorWarningCode.HTTP_TLS_ROTATION_RESTORED,
                 OperatorWarningCode.CLUSTER_TLS_RENEWAL_RESTORED,
                 OperatorWarningCode.CONSENSUS_QUORUM_COMPLETE,
@@ -3347,6 +3367,9 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.STREAM_OWNER_CATCHUP_STALLED,
                 OperatorWarningCode.STREAM_DIVERGENT_TAIL_CUT_REFUSED,
                 OperatorWarningCode.STREAM_CATCHUP_SOURCE_NOT_ANSWERING,
+                OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED,
+                OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED,
+                OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED,
                 OperatorWarningCode.HTTP_TLS_ROTATION_REFUSED,
                 OperatorWarningCode.CLUSTER_TLS_RENEWAL_REFUSED,
                 OperatorWarningCode.CONSENSUS_QUORUM_INCOMPLETE,

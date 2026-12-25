@@ -326,7 +326,7 @@ record PlacementReconciler(NodeId self,
                      .filter(AetherValue.ClusterConfigValue.class::isInstance)
                      .map(AetherValue.ClusterConfigValue.class::cast)
                      .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                     .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option());
+                     .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option());
     }
 
     @Override
@@ -780,7 +780,7 @@ record PlacementReconciler(NodeId self,
                                                                               .fold(result -> result.fold(cause -> cause instanceof CapacityControlledLifecycle.AdmissionFailure
                                                                                                                    ? deferCapacity(requested,
                                                                                                                                    leader,
-                                                                                                                                   cause.message())
+                                                                                                                                   OperatorWarnings.recordedText(cause))
                                                                                                                    : definitiveRefusal(cause)
                                                                                                                      ? capacityRefused(config,
                                                                                                                                        requested,
@@ -788,7 +788,7 @@ record PlacementReconciler(NodeId self,
                                                                                                                      : uncertain(requested,
                                                                                                                                  leader,
                                                                                                                                  PlacementOperationPhase.CREATE_UNCERTAIN,
-                                                                                                                                 cause.message()),
+                                                                                                                                 OperatorWarnings.recordedText(cause)),
                                                                                                           Promise::success))
                                                                     : Promise.unitPromise());
     }

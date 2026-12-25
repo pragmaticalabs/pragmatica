@@ -169,7 +169,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<Function<DrainLedgerTransitions.Input, Promise<Unit>>> drainLedgerSubmit,
                                     AtomicReference<Option<MembershipLiveness.ProcessLiveness>> processLiveness,
                                     Set<E4Key> e4Sightings,
-                                    ConcurrentMap<NodeId, E4Issue> e4Issues) implements ClusterTopologyManager {
+                                    ConcurrentMap<NodeId, E4Issue> e4Issues,
+                                    TimeSpan e4ReadTimeout) implements ClusterTopologyManager {
     private static final Logger log = LoggerFactory.getLogger(ClusterTopologyManager.class);
     private static final int MINIMUM_CLUSTER_SIZE = 3;
     private static final int MAX_CONSECUTIVE_PROVISIONING_FAILURES = 3;
@@ -311,6 +312,42 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                      Supplier<Option<AutoHealStateValue>> autoHealStateReader,
                                                                      MembershipLiveness liveness,
                                                                      ActivationTenure tenure) {
+        return clusterTopologyManagerRecord(observer,
+                                            lifecycleManager,
+                                            config,
+                                            deploymentMap,
+                                            snapshotSource,
+                                            clusterConfigReader,
+                                            commandApplier,
+                                            phaseSupplier,
+                                            clock,
+                                            drainSink,
+                                            drainCommandClear,
+                                            resolvedLocalConfig,
+                                            autoHealStateReader,
+                                            liveness,
+                                            tenure,
+                                            DEFAULT_E4_READ_TIMEOUT);
+    }
+
+    /// The canonical factory with the E4 by-id read bound supplied, so that a test need not wait out [#DEFAULT_E4_READ_TIMEOUT]. Production never calls it
+    /// directly: every other factory passes the default.
+    static ClusterTopologyManagerRecord clusterTopologyManagerRecord(TopologyObserver observer,
+                                                                     NodeLifecycleManager lifecycleManager,
+                                                                     AutoHealConfig config,
+                                                                     DeploymentMap deploymentMap,
+                                                                     GenerationSnapshotSource snapshotSource,
+                                                                     Supplier<Option<ClusterConfigValue>> clusterConfigReader,
+                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> commandApplier,
+                                                                     Supplier<ClusterPhase> phaseSupplier,
+                                                                     LongSupplier clock,
+                                                                     DrainSink drainSink,
+                                                                     Consumer<NodeId> drainCommandClear,
+                                                                     Supplier<Option<TomlDocument>> resolvedLocalConfig,
+                                                                     Supplier<Option<AutoHealStateValue>> autoHealStateReader,
+                                                                     MembershipLiveness liveness,
+                                                                     ActivationTenure tenure,
+                                                                     TimeSpan e4ReadTimeout) {
         return new ClusterTopologyManagerRecord(observer,
                                                 lifecycleManager,
                                                 config,
@@ -369,7 +406,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(_ -> NO_LEDGER_WRITER.promise()),
                                                 new AtomicReference<>(Option.none()),
                                                 ConcurrentHashMap.newKeySet(),
-                                                new ConcurrentHashMap<>());
+                                                new ConcurrentHashMap<>(),
+                                                e4ReadTimeout);
     }
 
     @Override
@@ -1414,7 +1452,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                   org.pragmatica.utility.warning.OperatorWarningCode.PROVISION_ADMISSION_DEFERRED,
                                                                   ADMISSION_SUBJECT,
                                                                   "Core replacement is deferred by capacity admission ({}); it is not asked again for the refusal backoff; it never counts toward the provisioning circuit",
-                                                                  cause.message());
+                                                                  cause);
         }
     }
 
@@ -1429,7 +1467,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void recordInventoryWait(Cause cause) {
         var waits = inventoryWaitCount.incrementAndGet();
 
-        inventoryWaitRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        inventoryWaitRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         if (waits % INVENTORY_WAIT_LOG_EVERY == 1) {
             log.warn("CTM: provisioning waits for a complete inventory ({} waits so far): {}", waits, cause.message());
         }
@@ -1688,7 +1726,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private static Option<ClusterBootstrapConfig> parseConfig(String toml) {
-        return ClusterBootstrapConfigParser.parse(toml).option();
+        return ClusterBootstrapConfigParser.parseStored(toml).option();
     }
 
     /// RFC-0017 stage 5 — the instance type for a provision of `intendedRole`, resolved from the
@@ -1721,7 +1759,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// provisioning timeout), but never counted by a breaker.
     @Contract
     private void recordRefusal(String key, Cause cause) {
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         breakers.refuseUntil(key,
                              nowMs() + autoHealConfig.provisioningTimeout().millis());
     }
@@ -1754,7 +1792,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                    OperatorWarningCode.CORE_REPLACEMENT_SOURCE_UNRESOLVED,
                                    SOURCE_SUBJECT,
                                    "Core replacement refused, nothing was provisioned: {}",
-                                   cause.message());
+                                   cause);
         }
     }
 
@@ -1780,9 +1818,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Override
     public Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
         return committedToml().fold(() -> Result.success(ProvisionContext.DEFAULT_SOURCE_NAME),
-                                    toml -> ClusterBootstrapConfigParser.parse(toml).fold(cause -> new ReplacementConfigUnparseable(cause.message()).<SourceName> result(),
-                                                                                          config -> soleSourceDeclaring(config,
-                                                                                                                        intendedRole).map(SourceProfile::name)));
+                                    toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(cause -> new ReplacementConfigUnparseable(cause.message()).<SourceName> result(),
+                                                                                                config -> soleSourceDeclaring(config,
+                                                                                                                              intendedRole).map(SourceProfile::name)));
     }
 
     private static Result<SourceProfile> soleSourceDeclaring(ClusterBootstrapConfig config, NodeRole role) {
@@ -2349,9 +2387,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// never consult user-data, so an absent render is correct there.
     private Result<Option<String>> renderReplacementUserData(ProvisionContext context, NodeRole intendedRole) {
         return committedToml().fold(() -> Result.success(Option.none()),
-                                    toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> renderFromConfig(config,
-                                                                                                                        context,
-                                                                                                                        intendedRole)));
+                                    toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> renderFromConfig(config,
+                                                                                                                              context,
+                                                                                                                              intendedRole)));
     }
 
     private Result<Option<String>> renderFromConfig(ClusterBootstrapConfig config,
@@ -2502,7 +2540,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                               nowMs(),
                                               autoHealConfig.provisioningTimeout().millis());
 
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         if (failures >= MAX_CONSECUTIVE_PROVISIONING_FAILURES) {
             log.warn("CTM v2: provisioning circuit for source {} TRIPPED after {} consecutive failures — suspending provisioning for {}ms (last: {})",
                      source,
@@ -2837,7 +2875,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           REAP_CHAIN,
                                                           node,
                                                           () -> confirmedUnlessJoined(node, carried)))
-                               .mapError(cause -> Causes.cause("instance of " + node.id() + ": " + cause.message()));
+                               .mapError(cause -> ReapFailed.reapFailed(node, cause));
     }
 
     /// Row 5 of the am1 facts (C-CTM4138-1.am2 (4), mechanism: REORDER). The departure from the membership IS the confirmation of an EXTERNAL node, so its
@@ -4138,6 +4176,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String EXTERNAL_STATE = "external node: no provider to check";
     private static final String UNKNOWN_INSTANCE = "unknown";
 
+    /// A reap failed. `message()` is the log's, with the origin's full text; the mark and the warnings keep `clientMessage()`, which derives from
+    /// the origin's (#4109).
+    private record ReapFailed(NodeId node, Cause origin) implements Cause {
+        static ReapFailed reapFailed(NodeId node, Cause origin) {
+            return new ReapFailed(node, origin);
+        }
+
+        @Override
+        public String message() {
+            return "instance of " + node.id() + ": " + origin.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "instance of " + node.id() + ": " + origin.clientMessage();
+        }
+    }
+
     /// What the by-id read answered. `Skipped`: the operator attested `unknown`, there is no id to read.
     private sealed interface ByIdRead {
         record Skipped() implements ByIdRead {}
@@ -4201,7 +4257,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// The bound on one E4 by-id read (#3413 G26 r2 M1): a read that has not answered by then completes as a failed read, which removes its marker and
     /// grants nothing, so the next tick issues one fresh read.
-    private static final TimeSpan E4_READ_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+    static final TimeSpan DEFAULT_E4_READ_TIMEOUT = TimeSpan.timeSpan(30).seconds();
 
     /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails. Total, and it reads nothing from a provider.
     /// The clauses: a tenure is in force (`e != 0`); the ledger holds an entry of `target` that is started (only the head can be) with a process token
@@ -4435,7 +4491,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var key = issue.key();
 
         return readInstance(key.id(),
-                            key.source()).timeout(E4_READ_TIMEOUT)
+                            key.source()).timeout(e4ReadTimeout)
                            .fold(result -> e4Completed(head,
                                                        issue,
                                                        answered(key, result)));
@@ -4502,7 +4558,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     private static String stateSeen(org.pragmatica.lang.Result<List<org.pragmatica.aether.environment.InstanceInfo>> labelled,
                                     ByIdRead byId) {
-        var byLabels = labelled.fold(cause -> "provider unreachable: " + cause.message(),
+        var byLabels = labelled.fold(cause -> "provider unreachable: " + OperatorWarnings.recordedText(cause),
                                      listed -> listed.isEmpty()
                                                ? "no instance listed"
                                                : describe(listed));
@@ -4511,7 +4567,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             case ByIdRead.Skipped _ -> byLabels;
             case ByIdRead.NotFound(var id) -> byLabels + "; by id " + id + ": not found";
             case ByIdRead.Found(var info) -> byLabels + "; by id " + info.id().value() + ": " + statusName(info);
-            case ByIdRead.Failed(var id, var cause) -> byLabels + "; by id " + id + ": unreachable: " + cause.message();
+            case ByIdRead.Failed(var id, var cause) -> byLabels + "; by id " + id + ": unreachable: " + OperatorWarnings.recordedText(cause);
         };
     }
 
@@ -4953,7 +5009,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               ? "External node {} joined again but its capacity reservation had been released meanwhile and cannot be admitted again ({}): the node is refused and is being drained; admit it again once capacity allows"
                                                               : "External node {} joined again but its capacity reservation could not be reconciled with the ledger ({}): check the reservation and the ledger",
                                                               nodeId.id(),
-                                                              cause.message());
+                                                              cause);
     }
 
     /// A node is known to be EXTERNAL (started by an operator, not provisioned or admitted by the cluster) only through what the cluster committed about it: an
@@ -5162,7 +5218,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int retriesLeft,
                                 org.pragmatica.lang.Cause cause) {
         var before = retriesLeft <= 0
-                     ? raiseMark(nodeId, carried, "after " + FAILED_REAP_RETRIES + " attempts: " + cause.message())
+                     ? raiseMark(nodeId,
+                                 carried,
+                                 "after " + FAILED_REAP_RETRIES + " attempts: " + OperatorWarnings.recordedText(cause))
                      : marks.answered(nodeId,
                                       carried,
                                       held -> held.withRetryDue(true))

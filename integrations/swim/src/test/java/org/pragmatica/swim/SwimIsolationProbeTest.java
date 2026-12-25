@@ -193,7 +193,7 @@ class SwimIsolationProbeTest {
         holder = SwimTestProtocols.swimProtocol(config(), holderTransport, new RecordingListener(), NODE_A, ADDR_A, () -> false)
                              .unwrap();
         holder.setBootTokens(BootTokens.bootTokens(TOKEN_A));
-        holder.putDeathRecordForTest(SELF_ID, 1L, SELF_TOKEN, System.currentTimeMillis());
+        holder.putDeathRecordForTest(SELF_ID, 1L, SELF_TOKEN, 0L);
 
         protocol.probeRoundForTest();
         var isolationPing = transport.firstPingTo(ADDR_A);

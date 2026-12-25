@@ -4,10 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
@@ -41,11 +43,15 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,12 +73,15 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
 
     private static final String ATTESTED = "i-gone";
 
+    private static final String SENTINEL = "/srv/secret/SENTINEL-4109";
+
     private static final UnconfirmedTerminationValue MARK = new UnconfirmedTerminationValue("test mark", false, false);
 
     private static final UnconfirmedTerminationKey MARK_KEY = new UnconfirmedTerminationKey(RETIRED);
 
     private KVStore<AetherKey, AetherValue> kvStore;
     private Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> commandApplier;
+    private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -127,12 +136,54 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         assertThat(kvStore.get(MARK_KEY).isPresent()).as("the mark survives the refusal").isTrue();
     }
 
+    /// #4109: a forced clear records what the provider reads showed, and the listing's failure is in it as client text only.
+    @Test
+    void clearUnconfirmed_forcedWhenTheListingFails_theClearedEventCarriesClientTextOnly() {
+        var provider = new StubProvider(notFound(), Option.some(failureNamingAPath()));
+
+        assertThat(forcedClearEvent(provider)).doesNotContain(SENTINEL)
+                                              .contains("provider unreachable: Instance listing failed; by id " + ATTESTED + ": not found");
+    }
+
+    /// #4109: the same for the forced clear's by-id read.
+    @Test
+    void clearUnconfirmed_forcedWhenTheByIdReadFails_theClearedEventCarriesClientTextOnly() {
+        var provider = new StubProvider(failureNamingAPath(), Option.none());
+
+        assertThat(forcedClearEvent(provider)).doesNotContain(SENTINEL)
+                                              .contains("by id " + ATTESTED + ": unreachable: Instance listing failed");
+    }
+
+    private String forcedClearEvent(ComputeProvider provider) {
+        var ctm = newCtm(provider, MembershipLiveness.UNWIRED);
+
+        assertThat(ctm.clearUnconfirmed(RETIRED, "alice", ATTESTED, true).await().isSuccess()).as("a forced clear proceeds").isTrue();
+        await().atMost(Duration.ofSeconds(10))
+               .until(() -> cleared().isPresent());
+
+        return cleared().unwrap().message();
+    }
+
+    private Option<OperatorWarning> cleared() {
+        return Option.from(events.stream()
+                                 .filter(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)
+                                 .findFirst());
+    }
+
+    private static EnvironmentError failureNamingAPath() {
+        return EnvironmentError.listInstancesFailed(new IllegalStateException(SENTINEL));
+    }
+
+    private static EnvironmentError notFound() {
+        return EnvironmentError.instanceNotFound(InstanceId.instanceId(ATTESTED).unwrap());
+    }
+
     private static ComputeProvider notFoundProvider() {
-        return new StubProvider(EnvironmentError.instanceNotFound(InstanceId.instanceId(ATTESTED).unwrap()));
+        return new StubProvider(notFound(), Option.none());
     }
 
     private static ComputeProvider failingProvider() {
-        return new StubProvider(EnvironmentError.provisionFailed(new IllegalStateException("by-id read failed")));
+        return new StubProvider(EnvironmentError.provisionFailed(new IllegalStateException("by-id read failed")), Option.none());
     }
 
     /// SWIM reports the retired node healthy: [MembershipLiveness#demonstrablyLive] is true for it.
@@ -174,6 +225,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
                                                                                   kvStore::get,
                                                                                   commandApplier));
         manager.setUnconfirmedMarks(() -> Map.of(RETIRED, MARK));
+        manager.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
         manager.activate();
 
         return manager;
@@ -200,8 +252,8 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         }
     }
 
-    /// A provider whose listing is empty and whose by-id read always answers `byIdFailure`.
-    private record StubProvider(EnvironmentError byIdFailure) implements ComputeProvider {
+    /// A provider whose listing is empty unless `listingFailure` is set, and whose by-id read always answers `byIdFailure`.
+    private record StubProvider(EnvironmentError byIdFailure, Option<EnvironmentError> listingFailure) implements ComputeProvider {
         @Override
         public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return EnvironmentError.operationNotSupported("createFrom").promise();
@@ -214,7 +266,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
 
         @Override
         public Promise<List<InstanceInfo>> listInstances() {
-            return Promise.success(List.of());
+            return listingFailure.fold(() -> Promise.success(List.of()), EnvironmentError::promise);
         }
 
         @Override

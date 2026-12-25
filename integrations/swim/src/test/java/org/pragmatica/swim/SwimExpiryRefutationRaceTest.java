@@ -96,7 +96,7 @@ class SwimExpiryRefutationRaceTest {
             var protocol = suspectedProtocol(new StoreHook());
             var ready = new AtomicInteger();
             var go = new AtomicBoolean(false);
-            var expiry = new Thread(() -> spinThen(ready, go, () -> protocol.expireSuspectMembersForTest(farFuture())),
+            var expiry = new Thread(() -> spinThen(ready, go, () -> protocol.expireSuspectMembersForTest(FAR_FUTURE_MS)),
                                     "race-expiry");
             var refuter = new Thread(() -> spinThen(ready, go, () -> protocol.onMessage(ADDR_A, aliveOfNodeA(1, 10L))),
                                      "race-refuter");
@@ -120,7 +120,7 @@ class SwimExpiryRefutationRaceTest {
     private static void runRaceInsideStore(SwimProtocol protocol, StoreHook hook, List<Ping> refutation)
         throws InterruptedException {
         hook.armed.set(true);
-        var expiry = new Thread(() -> protocol.expireSuspectMembersForTest(farFuture()), "race-expiry");
+        var expiry = new Thread(() -> protocol.expireSuspectMembersForTest(FAR_FUTURE_MS), "race-expiry");
 
         hook.expiryThread.set(expiry);
         expiry.start();
@@ -182,10 +182,6 @@ class SwimExpiryRefutationRaceTest {
 
     private static MembershipUpdate update(MemberState state, long incarnation) {
         return MembershipUpdate.membershipUpdate(NODE_A, state, incarnation, ADDR_A);
-    }
-
-    private static long farFuture() {
-        return System.currentTimeMillis() + FAR_FUTURE_MS;
     }
 
     private static void spinThen(AtomicInteger ready, AtomicBoolean go, Runnable action) {

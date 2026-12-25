@@ -14,6 +14,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
+import org.pragmatica.utility.warning.OperatorWarnings.SplitText;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -110,7 +111,7 @@ final class LiveJsonCodecSettings implements JsonCodecSettings {
                                    subject,
                                    current.name(),
                                    current.implementation(),
-                                   reasons);
+                                   SplitText.splitText(reasons, clientReasons(cause)));
         } else if (!refusal.equals(reasons)) {
             LOG.error("[{}] JSON settings of {} still rejected, keeping codec '{}' ({}): {}",
                       OperatorWarningCode.JSON_CONFIG_REJECTED.code(),
@@ -128,6 +129,12 @@ final class LiveJsonCodecSettings implements JsonCodecSettings {
     private static String reasons(Cause cause) {
         return leaves(cause).stream()
                      .map(Cause::message)
+                     .collect(Collectors.joining("; "));
+    }
+
+    private static String clientReasons(Cause cause) {
+        return leaves(cause).stream()
+                     .map(Cause::clientMessage)
                      .collect(Collectors.joining("; "));
     }
 

@@ -18,6 +18,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.utility.warning.OperatorWarnings;
 
 
 /// #1543 part E — the leader-side driver of committed [NodeReplacementValue] records. One tick walks every live record,
@@ -144,7 +145,7 @@ public interface NodeReplacementReconciler {
                                            original,
                                            record)
                                   .timeout(effectBounds.apply(plan.effect()))
-                                  .recover(cause -> new EffectResult.Deferred("effect not finished: " + cause.message()))
+                                  .recover(cause -> new EffectResult.Deferred("effect not finished: " + OperatorWarnings.recordedText(cause)))
                                   .flatMap(result -> settle(original, record, plan, result));
             }
 
@@ -172,9 +173,10 @@ public interface NodeReplacementReconciler {
             }
 
             private Promise<Unit> refuseUnresolved(NodeId original, NodeReplacementValue record, Cause cause) {
-                var why = cause.message().length() > MAX_CAUSE_CHARS
-                          ? cause.message().substring(0, MAX_CAUSE_CHARS)
-                          : cause.message();
+                var text = OperatorWarnings.recordedText(cause);
+                var why = text.length() > MAX_CAUSE_CHARS
+                          ? text.substring(0, MAX_CAUSE_CHARS)
+                          : text;
 
                 if (record.phase() == NodeReplacementPhase.PROVISIONING) {
                     return commit(original,
