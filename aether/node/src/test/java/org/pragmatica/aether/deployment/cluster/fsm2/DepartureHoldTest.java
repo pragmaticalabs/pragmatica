@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -13,9 +14,15 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
+
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
@@ -27,26 +34,65 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DepartureHoldTest {
     private static final long JUST_BEFORE_THE_BOUND_MS = 16_000L;
     private static final long PAST_THE_BOUND_MS = 6_000L;
+    private static final long A_PASS_MS = 1_500L;
     private static final String COMMUNITY = "c1";
+
     private final NodeId dead = node("worker-1");
     private final NodeId survivor = node("worker-2");
     private final SliceDesiredKey replacement = new SliceDesiredKey(survivor, ORDERS);
     private final SliceObservedKey row = new SliceObservedKey(dead, ORDERS);
 
     private MbWorld world() {
-        return MbWorld.world(CORE_1)
-                      .workers(COMMUNITY, 5, Set.of(dead, survivor), dead, survivor)
-                      .target(ORDERS, 1, "WORKERS_ONLY")
-                      .instance(dead, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1L), MbWorld.tokenOf(dead))
-                      .activate()
-                      .announce(COMMUNITY, survivor, survivor, dead);
+        return seeded(1, dead, survivor).activate()
+                     .announce(COMMUNITY, survivor, survivor, dead);
+    }
+
+    /// One community of `members`, viable with one live member (below its floor it is DEGRADED and nothing is placed on it), and an ACTIVE
+    /// instance on the worker that will die.
+    private MbWorld seeded(int instances, NodeId... members) {
+        return MbWorld.worldWithFloor(1, CORE_1)
+                      .workers(COMMUNITY,
+                               5,
+                               Set.of(members),
+                               members)
+                      .target(ORDERS, instances, "WORKERS_ONLY")
+                      .instance(dead,
+                                ORDERS,
+                                SliceGoal.ACTIVE,
+                                SliceObservedState.ACTIVE,
+                                gen(1L),
+                                MbWorld.tokenOf(dead));
     }
 
     /// `ms` pass while the surviving worker's announcements keep flowing, so that it stays placeable.
     private void pass(MbWorld w, long ms) {
+        pass(w, ms, survivor);
+    }
+
+    private void pass(MbWorld w, long ms, NodeId... alive) {
         w.h.drain();
-        w.evolve(COMMUNITY, survivor, Set.of(survivor), List.of(survivor), ms);
+        w.evolve(COMMUNITY, alive[0], Set.of(alive), List.of(alive), ms);
         w.h.drain();
+    }
+
+    /// Another leader takes over: the committed rows, the seams and the registry are all it has, and the dead worker is not in the registry.
+    private void takeOver(MbWorld w) {
+        w.h.mailbox.clear();
+        w.h.timers.clear();
+        w.h.admissions.remove(dead);
+        w.h.state = w.h.fsm.step(ClusterState.initial(), new ClusterInput.Activate()).state();
+        w.h.notifying = false;
+        w.h.commitLeader(FsmHarness.SELF, 2L);
+        w.h.notifying = true;
+        w.h.deliver(new ClusterInput.Rebuild(w.h.snapshot()));
+    }
+
+    private static NodeDepartureValue departed(NodeId node, DepartureCause cause) {
+        return new NodeDepartureValue(DepartureState.DEPARTED,
+                                      1L,
+                                      process(MbWorld.tokenOf(node)),
+                                      Option.some(cause),
+                                      FsmHarness.START_WALL);
     }
 
     // Red when: the slot of the dead worker is refilled before its stop bound has passed, or never.
@@ -56,11 +102,9 @@ class DepartureHoldTest {
 
         w.h.drain();
         assertThat(w.present(replacement)).as("one instance is wanted and one runs").isFalse();
-
         w.h.deliver(new ClusterInput.WorkerLeave(dead));
         pass(w, JUST_BEFORE_THE_BOUND_MS);
         assertThat(w.present(replacement)).as("no new goal 16 s after the departure was taken").isFalse();
-
         pass(w, PAST_THE_BOUND_MS);
         assertThat(w.present(replacement)).as("one new goal once the stop bound has passed").isTrue();
     }
@@ -74,12 +118,10 @@ class DepartureHoldTest {
         w.h.deliver(new ClusterInput.WorkerLeave(dead));
         w.h.applyHeld(w.h.submits(SubmitKind.DEPARTURE).getFirst().correlationId());
         w.h.drain();
-        List.of(new NodeDepartureKey(dead), new ActivationDirectiveKey(dead), new DirectiveReceiptKey(dead))
-            .forEach(w.h::seedRemove);
+        List.of(new NodeDepartureKey(dead), new ActivationDirectiveKey(dead), new DirectiveReceiptKey(dead)).forEach(w.h::seedRemove);
         w.h.submits(SubmitKind.CLEANUP).forEach(cleanup -> w.h.applyHeld(cleanup.correlationId()));
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
-
         assertThat(w.recordOf(dead).isPresent()).as("the id is retired").isFalse();
         assertThat(w.present(row)).as("the row of the retired worker is removed").isFalse();
     }
@@ -94,9 +136,137 @@ class DepartureHoldTest {
         pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
         assertThat(w.recordOf(dead).isPresent()).as("the id is retired").isFalse();
         assertThat(w.present(row)).as("its row went with it").isFalse();
-
         w.h.seed(row, late);
         pass(w, PAST_THE_BOUND_MS);
         assertThat(w.present(row)).as("the late row is swept").isFalse();
+    }
+
+    // Red when: a worker that ended a commanded drain is held like a dead one, which delays every scale-down and every roll by the bound.
+    @Test
+    void commandedDrain_slotIsRefilledWithoutAWait() {
+        var w = world();
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead, true));
+        pass(w, A_PASS_MS);
+        assertThat(w.present(replacement)).as("the worker stopped its slices before it left").isTrue();
+    }
+
+    // Red when: the departure the backstop records is held: its own absence window is longer than the stop bound.
+    @Test
+    void staleRecordFoundAtRebuild_slotIsRefilledWithoutAWait() {
+        var w = recordedBeforeRebuild(DepartureCause.STALE);
+
+        pass(w, A_PASS_MS);
+        assertThat(w.present(replacement)).as("a STALE departure holds nothing").isTrue();
+    }
+
+    // Red when: a new leader trusts the age of a recorded departure, or takes no hold for it.
+    @Test
+    void deadRecordFoundAtRebuild_slotWaitsTheFullBound() {
+        assertHeldForTheBound(recordedBeforeRebuild(DepartureCause.WORKER_LEAVE));
+    }
+
+    private MbWorld recordedBeforeRebuild(DepartureCause cause) {
+        var w = seeded(1, dead, survivor).record(dead, DepartureState.DEPARTED, 1L, MbWorld.tokenOf(dead), cause);
+
+        w.h.admissions.remove(dead);
+
+        return w.activate()
+                .announce(COMMUNITY, survivor, survivor);
+    }
+
+    private void assertHeldForTheBound(MbWorld w) {
+        pass(w, JUST_BEFORE_THE_BOUND_MS);
+        assertThat(w.present(replacement)).as("no new goal for 16 s").isFalse();
+        pass(w, PAST_THE_BOUND_MS);
+        assertThat(w.present(replacement)).as("one new goal once the stop bound has passed").isTrue();
+    }
+
+    // Red when: a leader change shortens the wait: the new leader cannot tell when the departure was taken.
+    @Test
+    void leaderChangeDuringTheHold_restartsTheFullWait() {
+        var w = world();
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, 10_000L);
+        assertThat(w.present(replacement)).as("control: held by the first leader").isFalse();
+        takeOver(w);
+        assertHeldForTheBound(w);
+    }
+
+    // Red when: a departure record that commits after the Rebuild, written by the predecessor, starts no hold.
+    @Test
+    void recordCommittedAfterTheRebuild_startsTheHold() {
+        var w = seeded(1, dead, survivor);
+
+        w.h.admissions.remove(dead);
+        w.activate().announce(COMMUNITY, survivor, survivor, dead);
+        w.h.seed(new NodeDepartureKey(dead), departed(dead, DepartureCause.WORKER_LEAVE));
+        assertHeldForTheBound(w);
+    }
+
+    // Red when: the drain of another worker fills the held slot: its replacements are placed one per step up to the desired count.
+    @Test
+    void drainOfAnotherWorker_replacesItsOwnInstanceOnly_untilTheBound() {
+        var draining = node("worker-3");
+        var spare = node("worker-4");
+        var w = seeded(2, dead, survivor, draining, spare).instance(draining,
+                                                                    ORDERS,
+                                                                    SliceGoal.ACTIVE,
+                                                                    SliceObservedState.ACTIVE,
+                                                                    gen(1L),
+                                                                    MbWorld.tokenOf(draining))
+                      .activate()
+                      .announce(COMMUNITY, survivor, survivor, draining, spare, dead);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        w.refreshSeams(seams -> seams.withDraining(Set.of(draining)));
+        pass(w, JUST_BEFORE_THE_BOUND_MS, survivor, draining, spare);
+        assertThat(goalsOn(w, survivor, spare)).as("the drained instance is replaced, the dead worker's is not")
+                  .isEqualTo(1L);
+        pass(w, PAST_THE_BOUND_MS, survivor, draining, spare);
+        assertThat(goalsOn(w, survivor, spare)).as("both slots once the stop bound has passed").isEqualTo(2L);
+    }
+
+    private static long goalsOn(MbWorld w, NodeId... nodes) {
+        return Stream.of(nodes)
+                     .filter(node -> w.present(new SliceDesiredKey(node, ORDERS)))
+                     .count();
+    }
+
+    // Red when: an instance without a goal is adopted into the held slot, or is stopped although it is wanted once the hold is over.
+    @Test
+    void strayDuringTheHold_isNeitherAdoptedNorStopped_andFillsTheSlotAfter() {
+        var w = world();
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        w.h.seed(new SliceObservedKey(survivor, ORDERS),
+                 row(SliceObservedState.ACTIVE, 1L, gen(7L), process(MbWorld.tokenOf(survivor))));
+        pass(w, JUST_BEFORE_THE_BOUND_MS);
+        assertThat(w.present(replacement)).as("no goal, neither to run nor to stop").isFalse();
+        assertThat(w.present(new SliceObservedKey(survivor, ORDERS))).as("the instance still runs").isTrue();
+        pass(w, PAST_THE_BOUND_MS);
+        assertThat(w.stored(replacement)).as("the running instance is adopted at its own generation")
+                  .satisfies(goal -> assertThat(goal.map(SliceDesiredValue.class::cast)
+                                                    .filter(value -> value.goal() == SliceGoal.ACTIVE && value.generation()
+                                                                                                              .equals(gen(7L)))
+                                                    .isPresent()).isTrue());
+    }
+
+    // Red when: the sweep of late slice rows takes the rows of a configured core that is merely away.
+    @Test
+    void rowOfACoreThatIsAway_isNotSwept_andOneOfAnUnknownNodeIs() {
+        var unknown = new SliceObservedKey(node("worker-9"), ORDERS);
+        var away = new SliceObservedKey(CORE_2, ORDERS);
+        var w = MbWorld.worldWithSeedCores(Set.of(CORE_1, CORE_2),
+                                           CORE_1)
+                       .seams(seams -> seams.withCoreView(Option.some(Set.of(CORE_1))))
+                       .activate();
+
+        w.h.seed(unknown, row(SliceObservedState.ACTIVE, 1L, gen(1L), process(9L)));
+        w.h.seed(away, row(SliceObservedState.ACTIVE, 1L, gen(1L), process(2L)));
+        w.h.advanceBySeconds(6L);
+        assertThat(w.present(unknown)).as("control: the sweep ran").isFalse();
+        assertThat(w.present(away)).as("the core's row stays").isTrue();
     }
 }
