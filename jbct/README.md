@@ -195,7 +195,11 @@ reads the same configuration and stops on such a key too.
 `[project] basePackage` is the root `R` of the package tree of a source root. In `business` mode, while a rule that
 reads it is enabled, the key is required: a source root without it, with an `io` or `shared` segment after its first
 segment, or with no file under it is refused (`jbct lint` exits 2, the Maven goal fails) while the code rules still
-run and report. `infrastructure`, `format-only` and `disabled` roots never read the key.
+run and report. `infrastructure`, `format-only` and `disabled` roots never read the key. When every main file is under a
+package with such a segment (`org.acme.io.app`), the refusal says so instead of suggesting that package: rename the
+segment, or set `basePackage` above it only if every file really is I/O or shared code. Under such a value
+(`org.acme`) the files of `org.acme.io.app` are all read as I/O code and no `JBCT-IO` rule reports their I/O; nothing
+refuses it, because a module of adapters only looks the same.
 
 - `JBCT-TREE-01` (WARNING): no sideways import inside the tree. A file in package `P` may import from `Q` when `Q` is
   outside `R`, an ancestor of `P`, a descendant of `P`, or sits under an `io` or `shared` segment whose parent is an
