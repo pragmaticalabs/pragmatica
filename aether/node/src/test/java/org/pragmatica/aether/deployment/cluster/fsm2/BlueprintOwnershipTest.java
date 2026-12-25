@@ -430,7 +430,15 @@ class BlueprintOwnershipTest {
     /// The other application is refused, the rollback of the refusal is still in flight when the term ends, and a new leader has indexed the
     /// refused row and sent the rollback again. The caller holds [SubmitKind#ROLLBACK] from before the publish.
     private static void assertRefusedAndIndexed(FsmHarness h) {
+        assertRefused(h);
+        assertIndexedByANewLeader(h);
+    }
+
+    private static void assertRefused(FsmHarness h) {
         assertThat(h.warns("blueprint-rejected")).as("control: the other application is refused").hasSize(1);
+    }
+
+    private static void assertIndexedByANewLeader(FsmHarness h) {
         var sent = h.submits(SubmitKind.ROLLBACK).size();
 
         changeLeader(h);
@@ -586,10 +594,11 @@ class BlueprintOwnershipTest {
 
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2));
+        assertRefused(h);
         h.policy = FsmHarness.SettlePolicy.LOSE;
         delete(h, V1);
         h.policy = FsmHarness.SettlePolicy.APPLY;
-        assertRefusedAndIndexed(h);
+        assertIndexedByANewLeader(h);
         commitRollback(h);
         assertRefusedRecordRemoved(h);
         assertOwner(h, V1);
