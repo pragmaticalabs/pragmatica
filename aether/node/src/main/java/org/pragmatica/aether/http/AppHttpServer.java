@@ -2404,13 +2404,13 @@ class AppHttpServerAdapter implements AppHttpServer {
         var problem = ProblemDetail.problemDetail(statusAndMessage.clientCause(),
                                                   status,
                                                   statusAndMessage.clientMessage(),
-                                                  httpCtx.path(),
+                                                  printedKey(httpCtx.path()),
                                                   request.requestId());
 
         log.warn("[{}] Forwarded {} {} refused by this host's own authorization: {}",
                  request.requestId(),
                  method,
-                 httpCtx.path(),
+                 printedKey(httpCtx.path()),
                  cause.message());
         recordSecurityDenial(cause, httpCtx.path(), request.requestId(), method);
         replySender.sendAnswer(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
