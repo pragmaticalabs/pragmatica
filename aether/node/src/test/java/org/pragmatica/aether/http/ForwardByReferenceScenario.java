@@ -116,6 +116,7 @@ final class ForwardByReferenceScenario {
                    long sliceCalls,
                    long catalogDelta,
                    boolean answeredWhileDeleteHeld,
+                   boolean deleteFailureHit,
                    String handleNamespace) {}
 
     /// What happens to the stored object between A's store and B's read.
@@ -255,6 +256,7 @@ final class ForwardByReferenceScenario {
                                slice.calls.get(),
                                catalogSize(storage) - catalogBefore,
                                answeredWhileDeleteHeld,
+                               tier.failureHit(),
                                slice.handleNamespace.get());
         } finally {
             a.stop().await(WAIT);

@@ -31,6 +31,7 @@ final class DelayedDeleteTier implements StorageTier {
     private final StorageTier delegate;
     private final AtomicBoolean holdDeletes = new AtomicBoolean();
     private final AtomicBoolean failDeletes = new AtomicBoolean();
+    private final AtomicBoolean failureHit = new AtomicBoolean();
     private final Promise<Unit> deleteEntered = Promise.promise();
     private final Promise<Unit> released = Promise.promise();
 
@@ -57,6 +58,11 @@ final class DelayedDeleteTier implements StorageTier {
         failDeletes.set(true);
     }
 
+    /// Whether any delete has met the armed failure: the control for tests of a failing delete.
+    boolean failureHit() {
+        return failureHit.get();
+    }
+
     /// Back to plain delegation, so the test can inspect what is left.
     void disarm() {
         holdDeletes.set(false);
@@ -78,8 +84,14 @@ final class DelayedDeleteTier implements StorageTier {
 
     private Promise<Option<byte[]>> getOutcome(BlockId id) {
         return failDeletes.get()
-               ? Causes.cause("the delete failed").promise()
+               ? failedRead()
                : delegate.get(id);
+    }
+
+    private Promise<Option<byte[]>> failedRead() {
+        failureHit.set(true);
+
+        return Causes.cause("the delete failed").promise();
     }
 
     @Override
