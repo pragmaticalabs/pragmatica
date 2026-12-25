@@ -96,11 +96,11 @@ class EmberDrainedNodeRefutationTest {
     private void drainEndsAfterRefutationAt(String leaderRecord, String prefix) {
         var running = formedCluster(prefix);
         var scene = Scene.scene(running);
-
+        // Before its first sighting a core is held at incarnation 0, and that sighting alone withdraws a departure.
         awaitTrue(scene,
-                  "the leader's view holds the core READY",
+                  "the leader's view holds the core READY, and both others have seen it alive",
                   FORMED_DEADLINE,
-                  () -> scene.reported() == NodeReportedState.READY);
+                  () -> scene.reported() == NodeReportedState.READY && scene.isAliveAtBoth());
         scene.inFlight().enter();
         assertThat(drainStatus(scene.drained().self(),
                                running.getLeaderManagementPort().or(-1))).as("the drain route admits the drain")
@@ -203,6 +203,10 @@ class EmberDrainedNodeRefutationTest {
             return phaseAt(leader).equals("DEPARTED") && phaseAt(follower).equals("DEPARTED");
         }
 
+        boolean isAliveAtBoth() {
+            return isAliveAbove(leaderSwim, 0) && isAliveAbove(followerSwim, 0);
+        }
+
         boolean isSuspectedByBoth() {
             return isSuspectedAt(leaderSwim) && isSuspectedAt(followerSwim);
         }
@@ -212,9 +216,7 @@ class EmberDrainedNodeRefutationTest {
         }
 
         boolean leaderHoldsAliveAbove(long incarnation) {
-            return viewAt(leaderSwim).filter(member -> member.state() == MemberState.ALIVE)
-                         .filter(member -> member.incarnation() > incarnation)
-                         .isPresent();
+            return isAliveAbove(leaderSwim, incarnation);
         }
 
         /// Records what is held now when it differs from the last recorded line.
@@ -247,6 +249,12 @@ class EmberDrainedNodeRefutationTest {
 
         private Option<SwimMember> viewAt(SwimProtocol swim) {
             return option(swim.members().get(drained.self()));
+        }
+
+        private boolean isAliveAbove(SwimProtocol swim, long incarnation) {
+            return viewAt(swim).filter(member -> member.state() == MemberState.ALIVE)
+                         .filter(member -> member.incarnation() > incarnation)
+                         .isPresent();
         }
 
         private boolean isSuspectedAt(SwimProtocol swim) {
