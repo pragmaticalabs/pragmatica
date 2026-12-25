@@ -479,14 +479,13 @@ public sealed interface Outcomes {
         return true;
     }
 
-    /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go, where they name the
+    /// The slices the rolled-back attempt added (the restored blueprint does not run their base): their targets go, where they name the
     /// rolled-back blueprint and no later publish overtook the base and no other application holds it (#4049). A target that names another
     /// blueprint was never this attempt's to remove.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
                                                                                    AppBlueprintValue rolledBack,
                                                                                    AppBlueprintValue restored) {
-        var kept = restored.blueprint().loadOrder().stream().map(slice -> slice.artifact()
-                                                                               .base()).toList();
+        var kept = keptSlices(restored);
 
         return rolledBack.blueprint()
                          .loadOrder()
@@ -502,6 +501,18 @@ public sealed interface Outcomes {
                                                                                                         .id()))
                                                    .stream()
                                                    .map(target -> removal(base, target)))
+                         .toList();
+    }
+
+    /// A version that is only registered runs nothing, so it keeps no target.
+    private static List<ArtifactBase> keptSlices(AppBlueprintValue restored) {
+        return restored.registerOnly()
+               ? List.of()
+               : restored.blueprint()
+                         .loadOrder()
+                         .stream()
+                         .map(slice -> slice.artifact()
+                                            .base())
                          .toList();
     }
 

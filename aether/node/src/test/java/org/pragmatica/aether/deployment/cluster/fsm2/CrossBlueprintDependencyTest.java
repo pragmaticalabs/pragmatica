@@ -1576,6 +1576,21 @@ class CrossBlueprintDependencyTest {
         assertThat(rolloutActive(startAccepted(SHOP_V3))).isTrue();
     }
 
+    /// 1.0.0 is registered, then deployed, and ORDERS never starts. Red when: the target of ORDERS stays with a version that is only registered.
+    @Test
+    void registeredVersion_whoseDeploymentIsRolledBack_keepsNoTarget() throws IOException {
+        emptyCluster();
+        register(SHOP);
+        publish(SHOP, ORDERS);
+        assertThat(ownerOf(ORDERS)).as("control: the publish deploys").isEqualTo(Option.some(blueprintId(SHOP)));
+        h.advanceBySeconds(16 * 60);
+
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP)), AppBlueprintValue.class).map(AppBlueprintValue::registerOnly))
+            .as("the registered version is restored").isEqualTo(Option.some(true));
+        assertThat(target(ORDERS)).as("target of ORDERS").isEqualTo(Option.none());
+    }
+
     private void registerWithAnApplyRecord() {
         LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())), Option.some(shop("attempt-1", Set.of())));
     }
