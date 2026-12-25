@@ -59,7 +59,7 @@ class ClusterDrainCommand implements Callable<Integer> {
                                                           + " (evacuate all its slices).")) {
             System.out.println("Aborted.");
 
-            return ExitCode.SUCCESS;
+            return ExitCode.CANCELLED;
         }
 
         return clusterTarget.applyOverrides()
