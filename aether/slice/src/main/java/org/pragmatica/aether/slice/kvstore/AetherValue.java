@@ -3743,7 +3743,7 @@ public sealed interface AetherValue {
                               String consumerId,
                               long assignedAt,
                               Epoch epoch,
-                              long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+                              long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
@@ -3777,7 +3777,7 @@ public sealed interface AetherValue {
     ///
     /// @param epoch             the clear this tombstone belongs to; strictly newer than every assignment it releases
     /// @param streamIncarnation the committed incarnation of the stream life this tombstone belongs to
-    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
