@@ -19,8 +19,10 @@ import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.api.ManagementApiResponses.ReadinessResponse;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
@@ -109,6 +111,32 @@ class StatusRoutesOwnerEpochTest {
         assertThat(componentStatus(after, "owner-epoch")).isEqualTo("UP");
     }
 
+    /// #4585: a record minted before the incarnation committed (incarnation 0) is superseded as soon as it has. While that
+    /// rewrite has not been applied here, a put stamped from the provisional record is refused by the replicas that applied
+    /// the rewrite, so the node is not ready. The rewrite is held back by the store, which only ever answers the old record.
+    @Test
+    void buildReadinessResponse_provisionalRecordUnderCommittedIncarnation_isDownUntilRewritten() {
+        var held = readiness(ownershipStore(Option.some(Epoch.epoch(0, 1, 1)), 1L));
+
+        assertThat(componentStatus(held, "owner-epoch")).isEqualTo("DOWN");
+        assertThat(held.ready()).isFalse();
+
+        var rewritten = readiness(ownershipStore(Option.some(Epoch.epoch(1, 1, 2)), 1L));
+
+        assertThat(componentStatus(rewritten, "owner-epoch")).isEqualTo("UP");
+        assertThat(rewritten.ready()).isTrue();
+    }
+
+    /// The other side of #4585: while no incarnation is committed (a blocked restore) nothing supersedes the provisional
+    /// record, puts stamped from it are accepted, and readiness does not wait for a rewrite that is not coming.
+    @Test
+    void buildReadinessResponse_provisionalRecordWithoutCommittedIncarnation_isUp() {
+        var readiness = readiness(ownershipStore(Option.some(Epoch.epoch(0, 1, 1)), ClusterIncarnationValue.GENESIS - 1));
+
+        assertThat(componentStatus(readiness, "owner-epoch")).isEqualTo("UP");
+        assertThat(readiness.ready()).isTrue();
+    }
+
     private static ReadinessResponse readiness(KVStore<AetherKey, AetherValue> kv) {
         var lifecycle = NodeLifecycle.nodeLifecycle();
 
@@ -130,15 +158,28 @@ class StatusRoutesOwnerEpochTest {
     }
 
     private static KVStore<AetherKey, AetherValue> ownershipStore(Option<Epoch> applied) {
+        return ownershipStore(applied, ClusterIncarnationValue.GENESIS);
+    }
+
+    /// `incarnation` 0 stands for a cluster whose incarnation is not committed: the store holds no incarnation record.
+    private static KVStore<AetherKey, AetherValue> ownershipStore(Option<Epoch> applied, long incarnation) {
         return new KVStore<>(MessageRouter.mutable(), noopSerializer(), noopDeserializer()) {
             @SuppressWarnings("unchecked")
             @Override
             public synchronized <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
-                return key instanceof DhtPartitionOwnershipKey
-                       ? (Option<VV>) applied.map(StatusRoutesOwnerEpochTest::ownershipValue)
+                if (key instanceof DhtPartitionOwnershipKey) {
+                    return (Option<VV>) applied.map(StatusRoutesOwnerEpochTest::ownershipValue);
+                }
+
+                return key instanceof ClusterIncarnationKey && incarnation > 0
+                       ? (Option<VV>) Option.some(incarnationValue(incarnation))
                        : Option.none();
             }
         };
+    }
+
+    private static ClusterIncarnationValue incarnationValue(long incarnation) {
+        return ClusterIncarnationValue.clusterIncarnationValue("lineage", incarnation, "incarnation-id");
     }
 
     private static DhtPartitionOwnershipValue ownershipValue(Epoch epoch) {
