@@ -38,9 +38,14 @@ public interface StorageEngine {
 
     /// The stored entry for `key` with its stamp — a live value or a tombstone (#1777 track 3) — so a reader can
     /// order this replica's answer against the others'. An engine without versions answers live entries at
-    /// version 0, which lose to any stamped entry.
+    /// [WriteVersion#UNSTAMPED], which loses to any stamped entry.
     default Promise<Option<DHTMessage.KeyValue>> getEntry(byte[] key) {
-        return get(key).map(value -> value.map(present -> new DHTMessage.KeyValue(key, present, 0L, 0L, 0L, 0L)));
+        return get(key).map(value -> value.map(present -> new DHTMessage.KeyValue(key,
+                                                                                  present,
+                                                                                  WriteVersion.UNSTAMPED,
+                                                                                  0L,
+                                                                                  0L,
+                                                                                  0L)));
     }
 
     /// Remove `key` by storing a TOMBSTONE stamped with the remover's version and owner epoch (#1777 track 3),
