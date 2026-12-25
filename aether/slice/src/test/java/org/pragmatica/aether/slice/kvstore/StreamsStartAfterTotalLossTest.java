@@ -6,10 +6,12 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.List;
 import java.util.Set;
 
-import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.DeclaredLossValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -17,9 +19,9 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// The row StartAfterTotalLoss of [PartitionMetaTransitions]: the declared new beginning of a partition whose copies are lost. Every step goes through a
-/// real `KVStore` leader transaction at the committed revision + 1. Each refusal breaks one condition of the row and is followed by the legal
-/// step from the same committed value, so nothing else in the fixture can be the reason.
+/// A metadata step that raises the epoch and adds the start of that epoch at once is refused, with or without the record of a declared loss, because
+/// the step is judged by the committed value and the new one only. Every step goes through a real `KVStore` leader transaction at the committed
+/// revision + 1, and each refusal is followed by a legal step from the same committed value.
 class StreamsStartAfterTotalLossTest {
     private static final StorageId A = id(1);
     private static final StorageId B = id(2);
@@ -29,16 +31,18 @@ class StreamsStartAfterTotalLossTest {
     private static final StorageId Y = id(5);
     private static final StorageId Z = id(6);
     private static final Set<StorageId> ABC = Set.of(A, B, C);
-    private static final Set<StorageId> XY = Set.of(X, Y);
-    private static final Set<StorageId> XYZ = Set.of(X, Y, Z);
     private static final OwnerEpoch E1 = epoch(1, 1);
     private static final OwnerEpoch E2 = epoch(1, 2);
     private static final OwnerEpoch E3 = epoch(1, 3);
     private static final OwnerEpoch T2 = epoch(2, 1);
-    private static final OwnerEpoch T2_NEXT = epoch(2, 2);
     private static final PartitionEpochStart AT_0 = start(E1, 0);
     private static final PartitionEpochStart AT_5 = start(E2, 5);
-    private static final int CF = 2;
+    private static final long OFFSET = 9L;
+    private static final int PARTITION = 3;
+    private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
+    private static final StreamUid OTHER_UID = StreamUid.streamUid(11L, 23L);
+    private static final DeclaredLossKey RECORD_KEY = recordKey(UID, PARTITION, E3);
+    private static final DeclaredLossValue RECORD = DeclaredLossValue.declaredLossValue(OFFSET, ABC);
 
     private StreamsKvHarness kv;
 
@@ -59,8 +63,12 @@ class StreamsStartAfterTotalLossTest {
         return PartitionEpochStart.partitionEpochStart(epoch, offset);
     }
 
+    private static DeclaredLossKey recordKey(StreamUid uid, int partition, OwnerEpoch epoch) {
+        return DeclaredLossKey.declaredLossKey(uid, partition, epoch).unwrap();
+    }
+
     private static PartitionMetaValue old(OwnerEpoch epoch, long revision, PartitionEpochStart... starts) {
-        return PartitionMetaValue.partitionMetaValue(A, A, epoch, ABC, ABC, List.of(starts), Option.none(), CF, revision);
+        return PartitionMetaValue.partitionMetaValue(A, A, epoch, ABC, ABC, List.of(starts), Option.none(), 2, revision);
     }
 
     /// Epoch (1,2) with its start: committed starts 0 and 5.
@@ -73,198 +81,95 @@ class StreamsStartAfterTotalLossTest {
         return old(E2, 4, AT_0, AT_5);
     }
 
-    /// Epoch (2,1), a term without any start: committed starts 0 and 5, both of term 1.
-    private PartitionMetaValue unstartedTerm() {
-        var from = started();
-
-        assertThat(kv.step(Option.some(from), old(T2, 5, AT_0, AT_5))).as("setup: a later term").isTrue();
-
-        return old(T2, 5, AT_0, AT_5);
-    }
-
-    private static PartitionMetaValue placed(PartitionMetaValue from,
-                                             StorageId owner,
-                                             StorageId activeOwner,
-                                             OwnerEpoch epoch,
-                                             Set<StorageId> isr,
-                                             Set<StorageId> replicas,
-                                             Option<StorageId> fence,
-                                             int cf,
-                                             PartitionEpochStart... starts) {
-        return PartitionMetaValue.partitionMetaValue(owner,
-                                                     activeOwner,
+    /// The start of `epoch` on replaced disks: a full in-sync set, the owner active, no fence pending.
+    private static PartitionMetaValue anew(PartitionMetaValue from, OwnerEpoch epoch, PartitionEpochStart... starts) {
+        return PartitionMetaValue.partitionMetaValue(X,
+                                                     X,
                                                      epoch,
-                                                     isr,
-                                                     replicas,
+                                                     Set.of(X, Y),
+                                                     Set.of(X, Y, Z),
                                                      List.of(starts),
-                                                     fence.map(FenceTarget::fenceTarget),
-                                                     cf,
+                                                     Option.none(),
+                                                     2,
                                                      from.revision() + 1);
     }
 
-    /// A legal placement on the new disks; only the lineage is the test's.
-    private static PartitionMetaValue anew(PartitionMetaValue from, OwnerEpoch epoch, PartitionEpochStart... starts) {
-        return placed(from, X, X, epoch, XY, XYZ, Option.none(), CF, starts);
+    private static PartitionMetaValue startAtTheOffset(PartitionMetaValue from) {
+        return anew(from, E3, AT_0, AT_5, start(E3, OFFSET));
     }
 
-    private static PartitionMetaValue legal(PartitionMetaValue from) {
-        return anew(from, T2_NEXT, AT_0, AT_5, start(T2_NEXT, 9));
-    }
-
-    private void assertAdmitted(PartitionMetaValue from, PartitionMetaValue to) {
-        assertThat(kv.step(Option.some(from), to)).as("the step commits").isTrue();
-        assertThat(kv.stored()).isEqualTo(to);
-        assertThat(to.restoreRefusal()).as("a restore accepts what the row yields").isEqualTo(Option.none());
-    }
-
-    private void assertRefused(PartitionMetaValue from, PartitionMetaValue broken) {
-        assertThat(kv.step(Option.some(from), broken)).as("the broken step").isFalse();
-        assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
+    private void assertUntouched(PartitionMetaValue from) {
         assertThat(kv.stored()).as("the committed value is untouched").isEqualTo(from);
-        assertAdmitted(from, legal(from));
+    }
+
+    /// The legal twin: the same owner restarts in the next epoch, without a start.
+    private void assertStillSteps(PartitionMetaValue from) {
+        assertThat(kv.step(Option.some(from), old(E3, from.revision() + 1, AT_0, AT_5))).as("the legal step").isTrue();
     }
 
     @Test
-    void startAboveTheLastOne_keepsEveryCommittedStart() {
+    void startWithoutARecord_isRefused() {
         var from = started();
 
-        assertAdmitted(from, anew(from, E3, AT_0, AT_5, start(E3, 9)));
+        for (var broken : List.of(startAtTheOffset(from),
+                                  anew(from, E3, AT_0, AT_5, start(E3, 5)),
+                                  anew(from, E3, AT_0, start(E3, 3)),
+                                  anew(from, E3, AT_0, start(E3, 0)),
+                                  anew(from, T2, AT_0, AT_5, start(T2, OFFSET)))) {
+            assertThat(kv.step(Option.some(from), broken)).as("%s", broken).isFalse();
+            assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
+            assertUntouched(from);
+        }
+
+        assertStillSteps(from);
     }
 
     @Test
-    void startAtTheLastOne_keepsEveryCommittedStart() {
+    void startOnTheCommittedReplicas_isRefused() {
         var from = started();
 
-        assertAdmitted(from, anew(from, E3, AT_0, AT_5, start(E3, 5)));
+        assertThat(kv.step(Option.some(from), old(E3, 5, AT_0, AT_5, start(E3, OFFSET)))).isFalse();
+        assertUntouched(from);
+        assertStillSteps(from);
     }
 
     @Test
-    void startBelowTheLastOne_removesTheStartsAboveIt() {
+    void recordAndStartInOneTransaction_areBothRefused() {
         var from = started();
 
-        assertAdmitted(from, anew(from, E3, AT_0, start(E3, 3)));
+        assertThat(kv.stepAfterRecord(RECORD_KEY, RECORD, Option.some(from), startAtTheOffset(from))).isFalse();
+        assertThat(kv.stored(RECORD_KEY)).as("the record is not kept without the start").isEqualTo(Option.none());
+        assertUntouched(from);
+        assertThat(kv.stepAfterRecord(RECORD_KEY, RECORD, Option.some(from), old(E3, 5, AT_0, AT_5))).as("the same transaction with a legal step").isTrue();
+        assertThat(kv.stored(RECORD_KEY)).isEqualTo(Option.some(RECORD));
     }
 
     @Test
-    void startAtZero_keepsOnlyTheStartsAtZero() {
+    void startAfterACommittedRecord_isRefused_whateverTheRecordNames() {
+        for (var key : List.of(RECORD_KEY, recordKey(UID, PARTITION, T2), recordKey(UID, PARTITION + 1, E3), recordKey(OTHER_UID, PARTITION, E3))) {
+            assertRefusedAfter(key, RECORD);
+        }
+
+        assertRefusedAfter(RECORD_KEY, DeclaredLossValue.declaredLossValue(OFFSET + 1, ABC));
+    }
+
+    private void assertRefusedAfter(DeclaredLossKey key, DeclaredLossValue record) {
+        kv = new StreamsKvHarness();
         var from = started();
 
-        assertAdmitted(from, anew(from, E3, AT_0, start(E3, 0)));
+        assertThat(kv.commit(key, record)).as("setup: the record of %s", key).isTrue();
+        assertThat(kv.step(Option.some(from), startAtTheOffset(from))).as("the start after the record of %s", key).isFalse();
+        assertUntouched(from);
+        assertThat(kv.stored(key)).as("the committed record stays").isEqualTo(Option.some(record));
+        assertStillSteps(from);
     }
 
     @Test
-    void start_isLegalInATermWithoutAStart() {
-        var from = unstartedTerm();
-
-        assertAdmitted(from, legal(from));
-    }
-
-    @Test
-    void start_isLegalInALaterTermThanTheCommittedOne() {
+    void recordAlone_changesNoMetadata() {
         var from = started();
 
-        assertAdmitted(from, anew(from, T2, AT_0, AT_5, start(T2, 9)));
-    }
-
-    /// A named surviving copy may stay, next to a replaced disk.
-    @Test
-    void committedReplica_mayStay() {
-        var from = started();
-
-        assertAdmitted(from, placed(from, C, C, E3, Set.of(C, X), Set.of(C, X, Y), Option.none(), CF, AT_0, AT_5, start(E3, 9)));
-    }
-
-    @Test
-    void epochThatDoesNotRise_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, anew(from, T2, AT_0, AT_5, start(T2, 9)));
-    }
-
-    @Test
-    void changedCf_isRefused() {
-        var from = unstartedTerm();
-
-        assertThat(kv.step(Option.some(from), placed(from, X, X, T2_NEXT, XYZ, XYZ, Option.none(), CF + 1, AT_0, AT_5, start(T2_NEXT, 9)))).as("raised").isFalse();
-        assertRefused(from, placed(from, X, X, T2_NEXT, XY, XYZ, Option.none(), CF - 1, AT_0, AT_5, start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void activeOwnerOtherThanTheOwner_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, placed(from, X, Y, T2_NEXT, XY, XYZ, Option.none(), CF, AT_0, AT_5, start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void ownerOutsideTheIsr_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, placed(from, Z, Z, T2_NEXT, XY, XYZ, Option.none(), CF, AT_0, AT_5, start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void isrOutsideTheReplicas_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, placed(from, X, X, T2_NEXT, XY, Set.of(X, Z), Option.none(), CF, AT_0, AT_5, start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void isrBelowTheCf_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, placed(from, X, X, T2_NEXT, Set.of(X), XYZ, Option.none(), CF, AT_0, AT_5, start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void pendingFence_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, placed(from, X, X, T2_NEXT, XY, XYZ, Option.some(Y), CF, AT_0, AT_5, start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void noNewStart_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, anew(from, T2_NEXT, AT_0, AT_5));
-    }
-
-    /// CommitFirstStartOfTerm may add the starts of older terms the winner's log has; here there is no winner.
-    @Test
-    void secondNewStart_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, anew(from, T2_NEXT, AT_0, AT_5, start(E3, 7), start(T2_NEXT, 9)));
-    }
-
-    @Test
-    void startOfAnotherEpoch_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, anew(from, T2_NEXT, AT_0, AT_5, start(T2, 9)));
-    }
-
-    @Test
-    void startBelowZero_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, anew(from, T2_NEXT, start(T2_NEXT, -1)));
-    }
-
-    @Test
-    void committedStartAboveTheNewOne_thatStays_isRefused() {
-        var from = unstartedTerm();
-
-        assertRefused(from, anew(from, T2_NEXT, AT_0, AT_5, start(T2_NEXT, 3)));
-    }
-
-    @Test
-    void committedStartAtOrBelowTheNewOne_thatGoes_isRefused() {
-        var from = unstartedTerm();
-
-        assertThat(kv.step(Option.some(from), anew(from, T2_NEXT, AT_0, start(T2_NEXT, 5)))).as("the start at the same offset goes").isFalse();
-        assertRefused(from, anew(from, T2_NEXT, start(T2_NEXT, 3)));
+        assertThat(kv.commit(RECORD_KEY, RECORD)).isTrue();
+        assertThat(kv.stored(RECORD_KEY)).isEqualTo(Option.some(RECORD));
+        assertUntouched(from);
     }
 }
