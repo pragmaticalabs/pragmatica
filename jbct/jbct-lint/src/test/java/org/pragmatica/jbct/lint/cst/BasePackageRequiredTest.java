@@ -43,6 +43,8 @@ class BasePackageRequiredTest {
     private static final String TREE_02 = "JBCT-TREE-02";
     private static final String RET_03 = "JBCT-RET-03";
     private static final String BUSINESS = "[lint]\nmode = \"business\"\n";
+    private static final String IO_RULES_OFF =
+        "JBCT-IO-01 = \"off\"\nJBCT-IO-02 = \"off\"\nJBCT-IO-03 = \"off\"\nJBCT-IO-04 = \"off\"\n";
     private static final String NULL_RETURN = """
         package com.example.order.place;
         import com.example.order.cancel.Refund;
@@ -313,9 +315,17 @@ class BasePackageRequiredTest {
 
     @Test
     void everyRuleThatReadsTheKeyOff_theRootDoesNotReadTheKey() throws IOException {
-        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n"));
+        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n" + IO_RULES_OFF));
 
         assertNoRefusal(plan(root));
+    }
+
+    /// The `JBCT-IO` rules read the base package too: one of them left on keeps the key required.
+    @Test
+    void ioRuleLeftOn_stillReadsTheKey() throws IOException {
+        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n"));
+
+        assertInstanceOf(ConfigError.BasePackageRequired.class, refusalOf(plan(root)));
     }
 
     /// `JBCT-ANC-05` reads the base package like the TREE rules do (#2528): left on alone, it keeps the key required.

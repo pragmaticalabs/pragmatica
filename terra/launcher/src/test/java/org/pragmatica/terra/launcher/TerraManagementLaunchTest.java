@@ -8,17 +8,23 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
+import com.sun.net.httpserver.HttpExchange;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.portbind.HeldPort;
 import org.pragmatica.terra.http.TerraHttpServer;
 import org.pragmatica.terra.management.ManagementConfig;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -146,32 +152,148 @@ class TerraManagementLaunchTest {
         } finally { close(shared); }
     }
 
-    /// Environment names carry no dash: `_` reads as `-` in a management key, and one setting given in both forms with
-    /// different values is refused (equal values agree).
-    @Test void managementKeys_environmentUnderscoreForm_readsAsTheDashedKey_andConflictingFormsAreRefused() throws Exception {
+    /// Environment names carry no dash: `_` reads as `-` in a management key, and the environment overrides `terra.toml`
+    /// whichever form each used (#3867).
+    @Test
+    void managementKeys_environmentUnderscoreForm_overridesTheDashedKeyOfTerraToml() throws Exception {
         Files.writeString(directory.resolve("terra.toml"), "[management.endpoints.web]\nbase-path = \"/toml\"\n");
-        var environment = TerraConfiguration.environment(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH", "/env",
-                                                                "TERRA_MANAGEMENT__ENDPOINT__HEALTH__SHOW_DETAILS", "always",
-                                                                "TERRA_INFO__APP__BUILD_ID", "7")).unwrap();
-        var deployment = new TerraConfiguration.Deployment(ConfigurationProvider.builder().withSource(environment).build(),
-                                                           ConfigurationProvider.builder().build());
-        var conflict = TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, deployment).unwrap());
+        var keys = TerraLaunchPlan.managementKeys(host(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH",
+                                                              "/env",
+                                                              "TERRA_MANAGEMENT__ENDPOINT__HEALTH__SHOW_DETAILS",
+                                                              "always",
+                                                              "TERRA_INFO__APP__BUILD_ID",
+                                                              "7"))).unwrap();
 
-        assertThat(conflict.isFailure()).isTrue();
-        assertThat(conflict.<String>fold(cause -> cause.message(), _ -> "accepted")).contains("management.endpoints.web.base-path");
+        assertThat(keys).containsEntry("management.endpoints.web.base-path", "/env")
+                  .containsEntry("management.endpoint.health.show-details", "always")
+                  .as("only management.* keys read _ as -; an info.* key keeps its name")
+                  .containsEntry("info.app.build_id", "7");
+        assertThat(basePathOf(keys)).isEqualTo("/env");
 
-        Files.writeString(directory.resolve("terra.toml"), "[management.endpoints.web]\nbase-path = \"/env\"\n");
-        var agreed = TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, deployment).unwrap()).unwrap();
-
-        assertThat(agreed).containsEntry("management.endpoints.web.base-path", "/env")
-                          .containsEntry("management.endpoint.health.show-details", "always")
-                          .as("only management.* keys read _ as -; an info.* key keeps its name")
-                          .containsEntry("info.app.build_id", "7");
-        assertThat(basePathOf(agreed)).isEqualTo("/env");
-
-        var envOnly = new TerraConfiguration.Deployment(ConfigurationProvider.builder().withSource(environment).build(), ConfigurationProvider.builder().build());
         Files.delete(directory.resolve("terra.toml"));
-        assertThat(basePathOf(TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, envOnly).unwrap()).unwrap())).isEqualTo("/env");
+        var environmentOnly = host(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH", "/env"));
+
+        assertThat(basePathOf(TerraLaunchPlan.managementKeys(environmentOnly).unwrap())).isEqualTo("/env");
+    }
+
+    @Test
+    void managementKeys_twoFormsInOneSource_refusedWhenTheirValuesDiffer() throws Exception {
+        Files.writeString(directory.resolve("terra.toml"),
+                          "[management.endpoints.web]\nbase-path = \"/a\"\nbase_path = \"/b\"\n");
+        var conflict = TerraLaunchPlan.managementKeys(host(Map.of()));
+
+        assertThat(conflict.<String> fold(cause -> cause.message(), _ -> "accepted")).contains("management.endpoints.web.base-path");
+    }
+
+    /// Under `resource-attributes` the rest of the key is the attribute's name, so `_` stays `_` there.
+    @Test
+    void managementKeys_resourceAttributeNames_keepTheirUnderscores() throws Exception {
+        Files.writeString(directory.resolve("terra.toml"),
+                          "[management.opentelemetry.resource-attributes]\na_b = \"1\"\na-b = \"2\"\n");
+        var keys = TerraLaunchPlan.managementKeys(host(Map.of("TERRA_MANAGEMENT__OPENTELEMETRY__RESOURCE_ATTRIBUTES__HOST_ID",
+                                                              "h"))).unwrap();
+
+        assertThat(keys).containsEntry("management.opentelemetry.resource-attributes.a_b", "1")
+                  .containsEntry("management.opentelemetry.resource-attributes.a-b", "2")
+                  .containsEntry("management.opentelemetry.resource-attributes.host_id", "h");
+    }
+
+    @Test
+    void metricSettings_environmentResourceAttribute_reachesTheMetricSettings() throws Exception {
+        var settings = TerraLaunchPlan.metricSettings(host(Map.of("TERRA_MANAGEMENT__OTLP__METRICS__EXPORT__URL",
+                                                                  "http://127.0.0.1:4318/v1/metrics",
+                                                                  "TERRA_MANAGEMENT__OPENTELEMETRY__RESOURCE_ATTRIBUTES__REGION",
+                                                                  "eu"))).unwrap();
+
+        assertThat(settings.otlp().unwrap().resourceAttributes()).containsEntry("region", "eu");
+    }
+
+    /// Only the launcher's normalised reading knows `resource_attributes`, so the attribute reaches the collector only
+    /// when `load` hands that reading to the metric sinks (#3867). A one-hour step leaves the push that close() makes.
+    @Test
+    void launch_resourceAttributesInUnderscoreForm_reachTheCollector() throws Exception {
+        var received = new CompletableFuture<String>();
+        var collector = HeldPort.httpServer();
+
+        collector.createContext("/v1/metrics", exchange -> receive(exchange, received));
+        collector.start();
+        try {
+            write("test:ok:1", """
+                    [management.otlp.metrics.export]
+                    url = "http://127.0.0.1:%d/v1/metrics"
+                    step = "1h"
+                    [management.opentelemetry.resource_attributes]
+                    region = "terra-region-probe"
+                    """.formatted(collector.getAddress().getPort()));
+
+            var app = TerraLaunchPlan.load(directory)
+                                     .flatMap(TerraLaunchPlan::startApplication)
+                                     .await(timeSpan(15).seconds())
+                                     .unwrap();
+
+            // A registry without meters pushes nothing.
+            app.metrics().registry().counter("terra.launch.probe").increment();
+            assertThat(app.close().await(timeSpan(10).seconds()).isSuccess()).isTrue();
+
+            assertThat(received.get(10, TimeUnit.SECONDS)).contains("region", "terra-region-probe");
+        } finally {
+            collector.stop(0);
+        }
+    }
+
+    @Test
+    void managementKeys_systemProperty_overridesEnvironmentAndTerraToml_inEitherSpelling() throws Exception {
+        Files.writeString(directory.resolve("terra.toml"), "[management.endpoints.web]\nbase-path = \"/file\"\n");
+        for (var spelling : List.of("base-path", "base_path")) {
+            var name = "terra.management.endpoints.web." + spelling;
+
+            System.setProperty(name, "/property");
+            try {
+                var environment = TerraConfiguration.environment(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH",
+                                                                        "/env"))
+                                                    .unwrap();
+                var dynamic = ConfigurationProvider.builder()
+                                                   .withSystemProperties("terra.")
+                                                   .withSource(environment)
+                                                   .build();
+                var deployment = new TerraConfiguration.Deployment(dynamic, ConfigurationProvider.builder().build());
+                var keys = TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, deployment).unwrap()).unwrap();
+
+                assertThat(keys).as(spelling).containsEntry("management.endpoints.web.base-path", "/property");
+            } finally {
+                System.clearProperty(name);
+            }
+        }
+    }
+
+    @Test
+    void load_unservedEndpointSwitchedOn_refusedAtLoad_switchedOffAccepted() throws Exception {
+        var key = "[management.endpoint.metrics]\nenabled = ";
+
+        write("test:ok:1", HTTP + key + "true\n");
+        var refused = TerraLaunchPlan.load(directory).await(timeSpan(10).seconds());
+
+        assertThat(refused.<String> fold(cause -> cause.message(), _ -> "loaded"))
+            .contains("management.endpoint.metrics.enabled", "not served");
+
+        write("test:ok:1", HTTP + key + "false\n");
+        assertThat(TerraLaunchPlan.load(directory).await(timeSpan(10).seconds()).isSuccess()).isTrue();
+    }
+
+    private static void receive(HttpExchange exchange, CompletableFuture<String> received) throws IOException {
+        try (exchange) {
+            received.complete(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.ISO_8859_1));
+            exchange.sendResponseHeaders(200, -1);
+        }
+    }
+
+    private ConfigurationProvider host(Map<String, String> environment) {
+        var deployment = new TerraConfiguration.Deployment(ConfigurationProvider.builder()
+                                                                                .withSource(TerraConfiguration.environment(environment).unwrap())
+                                                                                .build(),
+                                                           ConfigurationProvider.builder().build());
+
+        return TerraConfiguration.host(directory, deployment).unwrap();
     }
 
     private static String basePathOf(Map<String, String> keys) {
