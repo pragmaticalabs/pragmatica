@@ -85,8 +85,8 @@ public interface ResourceFactory<T, C> {
     ///
     /// An implementation:
     /// - resolves with [ResourceHealth.Unhealthy] and the cause when the resource does not answer; it does not fail the promise;
-    /// - ends by itself within a fixed time limit and leaves nothing behind, because the next check of the same resource
-    ///   waits for this one;
+    /// - ends by itself within a fixed time limit, at most [SharedCheck#LIMIT], and leaves nothing behind: whoever asks
+    ///   meanwhile gets this check's answer, and after that limit the caller stops waiting and calls it a failure;
     /// - does not take the resource's own capacity (a pool's connection), or load would look like a dead resource.
     default Promise<ResourceHealth> health(T resource) {
         return Promise.success(ResourceHealth.NotChecked.notChecked());

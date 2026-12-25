@@ -30,7 +30,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// node. It has no timer of its own; the owner calls [#tick] every [#CHECK_INTERVAL].
 ///
 /// A resource becomes unhealthy after [#FAILURES_TO_UNHEALTHY] failed checks in a row and healthy after one success. A
-/// resource has at most one check running: a tick that finds the previous check unfinished skips that resource.
+/// resource has at most one check running: a tick that finds the previous check unfinished skips that resource. A check
+/// that does not end counts as failed after [SharedCheck#LIMIT], so the next tick asks again.
 ///
 /// `busy` holds the ids that are being checked or forgotten, and only the caller that added an id touches its entry in
 /// `known` and reports it. So the reports about one resource are ordered, and `RELEASED` never comes before the `UNHEALTHY`

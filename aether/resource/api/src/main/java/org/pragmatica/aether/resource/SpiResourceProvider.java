@@ -462,16 +462,13 @@ public final class SpiResourceProvider implements ResourceProvider {
                : Promise.unitPromise();
     }
 
-    /// Asks the factory that built the resource. Design-out: a call that throws or fails is an answer too, "unhealthy" with
-    /// that cause, so the promise never fails and no caller can lose the cause.
+    /// Asks the factory that built the resource, or joins the check of it that already runs ([SharedCheck]).
     @SuppressWarnings("unchecked")
     private static Promise<ResourceHealth> checkHealth(Provisioned<?> provisioned) {
         var factory = (ResourceFactory<Object, ?>) provisioned.factory();
 
-        return Result.lift(Causes::fromThrowable,
-                           () -> factory.health(provisioned.resource()))
-                     .fold(Cause::<ResourceHealth> promise, health -> health)
-                     .recover(ResourceHealth.Unhealthy::unhealthy);
+        return provisioned.check()
+                          .ask(() -> factory.health(provisioned.resource()));
     }
 
     /// The per-slice counterpart of [#refuseUncheckedPool]. The entry of a failed provision is evicted, so no later release
@@ -1086,13 +1083,19 @@ public final class SpiResourceProvider implements ResourceProvider {
     ///
     /// `requirement` is what the one holder of a PER-SLICE resource asks for. For a shared pool it stays at the default and
     /// is not read: there every holder has its own, in `sharedHoldings`.
-    record Provisioned<T>(T resource, ResourceFactory<T, ?> factory, Object poolId, HealthRequirement requirement) {
+    ///
+    /// `check` belongs to the resource and not to a copy of this record, so every copy carries the same one.
+    record Provisioned<T>(T resource,
+                          ResourceFactory<T, ?> factory,
+                          Object poolId,
+                          HealthRequirement requirement,
+                          SharedCheck check) {
         static <T> Provisioned<T> provisioned(T resource, ResourceFactory<T, ?> factory) {
-            return new Provisioned<>(resource, factory, new Object(), HealthRequirement.WARN);
+            return new Provisioned<>(resource, factory, new Object(), HealthRequirement.WARN, SharedCheck.sharedCheck());
         }
 
         Provisioned<T> withRequirement(HealthRequirement asked) {
-            return new Provisioned<>(resource, factory, poolId, asked);
+            return new Provisioned<>(resource, factory, poolId, asked, check);
         }
     }
 
