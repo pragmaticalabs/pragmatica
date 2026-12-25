@@ -10,7 +10,7 @@ Although main focus of this document is the Slice lifecycle, it inevitably touch
 - SliceStore - local Slice storage
 - EndpointRegistry - registry with all active endpoints (also handles endpoint invocation)
 - RouteRegistry - registry for HTTP routes declared by slices, stored in KV-store for cluster-wide consistency
-- NodeDeploymentManager - synchronization component, which triggers necessary actions to make actual state of slices
+- NodeFsm - synchronization component, which triggers necessary actions to make actual state of slices
   match desired state as it is described in the consensus KV store.
 
 ## High Level Life Cycle
@@ -209,7 +209,7 @@ Slices can declare HTTP routes via the `routes()` method returning `List<SliceRo
 
 When a slice instance is activated successfully:
 
-1. NodeDeploymentManager calls `slice.routes()` to get declared routes
+1. NodeFsm calls `slice.routes()` to get declared routes
 2. Each route is registered to RouteRegistry with the artifact identifier
 3. RouteRegistry stores routes in the consensus KV-store
 4. All nodes receive the route via ValuePut notification
@@ -219,7 +219,7 @@ When a slice instance is activated successfully:
 
 When a slice instance is deactivated:
 
-1. NodeDeploymentManager checks if this is the **last active instance** of the artifact
+1. NodeFsm checks if this is the **last active instance** of the artifact
 2. If other instances exist (on any node), routes remain registered
 3. If this is the last instance, all routes for the artifact are removed from KV-store
 4. All nodes receive the removal via ValueRemove notification

@@ -26,6 +26,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
+import org.pragmatica.aether.deployment.schema.SchemaError;
 import org.pragmatica.aether.deployment.schema.SchemaEvent;
 import org.pragmatica.aether.metrics.deployment.DeploymentEvent;
 import org.pragmatica.aether.metrics.deployment.ReconciliationAdjustment;
@@ -33,6 +34,8 @@ import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.Message;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.testlogging.LogCapture;
@@ -59,6 +62,7 @@ class EffectTranslatorTest {
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private final Map<String, LogCapture> logs = new HashMap<>();
     private EffectTranslator translator;
+    private Promise<Unit> migrationResult = Promise.unitPromise();
 
     @BeforeEach
     void setUp() {
@@ -68,7 +72,7 @@ class EffectTranslatorTest {
                                                                                     events::add,
                                                                                     () -> OperatorWarningSink.handingOffTo(warnings::add),
                                                                                     registry,
-                                                                                    migrations::add));
+                                                                                    this::migrated));
     }
 
     @AfterEach
@@ -80,6 +84,13 @@ class EffectTranslatorTest {
     /// What the logger named `logger` logged since set-up, in arrival order.
     private List<LogCapture.Entry> on(String logger) {
         return logs.get(logger).entries();
+    }
+
+    /// The schema orchestrator's `migrateIfNeeded`: records the datasource and answers with what the test scripted.
+    private Promise<Unit> migrated(String datasource) {
+        migrations.add(datasource);
+
+        return migrationResult;
     }
 
     private void node(NodeFsmEffect effect) {
@@ -149,7 +160,7 @@ class EffectTranslatorTest {
     void aDeploymentFailure_reachesARouteOnTheFailureEventClass() {
         var router = MessageRouter.mutable();
         var seen = new CopyOnWriteArrayList<DeploymentEvent.DeploymentFailed>();
-        var viaRouter = EffectTranslator.effectTranslator(new EffectTranslator.Targets(SELF, router::route, () -> OperatorWarningSink.logOnly(), registry, migrations::add));
+        var viaRouter = EffectTranslator.effectTranslator(new EffectTranslator.Targets(SELF, router::route, () -> OperatorWarningSink.logOnly(), registry, this::migrated));
 
         router.addRoute(DeploymentEvent.DeploymentFailed.class, seen::add);
         viaRouter.clusterSink().accept(new ClusterEffect.Route(new RoutedEvent.DeploymentFailed(ORDERS, PEER, "gave up", 6L)));
@@ -417,6 +428,48 @@ class EffectTranslatorTest {
         cluster(new ClusterEffect.DispatchMigration("main"));
 
         assertThat(migrations).containsExactly("main");
+    }
+
+    /// Red when: the result of `migrateIfNeeded` is dropped, so a migration that failed leaves no trace at the dispatch.
+    @Test
+    void aFailedMigration_isLoggedAtError_withTheDatasourceAndTheCause() {
+        var cause = SchemaError.LockAcquisitionFailed.lockAcquisitionFailed("main");
+
+        migrationResult = cause.promise();
+        cluster(new ClusterEffect.DispatchMigration("main"));
+
+        await().untilAsserted(() -> assertThat(on(EffectTranslator.class.getName())).hasSize(1));
+        assertThat(on(EffectTranslator.class.getName())).extracting(LogCapture.Entry::level).containsExactly(Level.ERROR);
+        assertThat(on(EffectTranslator.class.getName())).extracting(LogCapture.Entry::message)
+                                                        .containsExactly("Schema migration failed for main: " + cause.message());
+    }
+
+    /// Red when: a refusal at node stop is dropped, or reads as an error: nothing was attempted.
+    @Test
+    void aMigrationRefusedAtStop_isLoggedAtInfo() {
+        var cause = SchemaError.OrchestratorStopped.orchestratorStopped("main");
+
+        migrationResult = cause.promise();
+        cluster(new ClusterEffect.DispatchMigration("main"));
+
+        await().untilAsserted(() -> assertThat(on(EffectTranslator.class.getName())).hasSize(1));
+        assertThat(on(EffectTranslator.class.getName())).extracting(LogCapture.Entry::level).containsExactly(Level.INFO);
+        assertThat(on(EffectTranslator.class.getName())).extracting(LogCapture.Entry::message)
+                                                        .containsExactly("Schema migration for main not started: " + cause.message());
+    }
+
+    /// Red when: a migration that succeeded is logged as well. The later failure bounds the wait: only its line may be there.
+    @Test
+    void aSuccessfulMigration_logsNothing() {
+        cluster(new ClusterEffect.DispatchMigration("main"));
+        migrationResult = SchemaError.LockAcquisitionFailed.lockAcquisitionFailed("other").promise();
+        cluster(new ClusterEffect.DispatchMigration("other"));
+
+        await().untilAsserted(() -> assertThat(on(EffectTranslator.class.getName())).isNotEmpty());
+        assertThat(on(EffectTranslator.class.getName())).extracting(LogCapture.Entry::message)
+                                                        .singleElement()
+                                                        .asString()
+                                                        .startsWith("Schema migration failed for other: ");
     }
 
     @Test

@@ -484,7 +484,7 @@ poll_interval_ms = "15000"
 
 ### Auto-Heal
 
-The CDM (ClusterDeploymentManager) monitors cluster size and automatically provisions replacement nodes when a deficit is detected. The `ComputeProvider` facet handles instance creation with proper tagging, network configuration, and user data injection. The `NodeLifecycleManager` uses tag-based server lookup for instance termination.
+The leader monitors cluster size and automatically provisions replacement nodes when a deficit is detected. The `ComputeProvider` facet handles instance creation with proper tagging, network configuration, and user data injection. The `NodeLifecycleManager` uses tag-based server lookup for instance termination.
 
 > **Terminal-removal invariant — disable runtime auto-restart.** A failed node's NodeId is
 > terminally removed and never re-admitted; auto-heal mints a brand-new replacement with a new

@@ -38,27 +38,21 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/// F1 #2643 kill test for mutant u06 (`ClusterBootstrapAssembly.bootstrapRegistrars` minting the genesis marker with a hard-coded LEGACY instead of
-/// `config.deploymentEngine()`): boots the real registrar wiring, makes this node the leader, and reads the engine out of the genesis transaction
-/// that reaches the cluster command applier. Both engines are asserted so the engine cannot be a constant.
+/// F1 #2643 kill test for mutant u06 (`ClusterBootstrapAssembly.bootstrapRegistrars` minting the genesis marker with a hard-coded LEGACY): boots the
+/// real registrar wiring, makes this node the leader, and reads the engine out of the genesis transaction that reaches the cluster command
+/// applier. FSM2 is the only engine a node runs (#2768), so the marker it mints is FSM2.
 class BootstrapGenesisEngineTest {
     private static final NodeId SELF = NodeId.nodeId("genesis-1").unwrap();
 
     @Test
-    void genesisMarker_underAnFsm2Config_isMintedFsm2() {
-        assertThat(mintedEngine(DeploymentEngine.FSM2)).isEqualTo(DeploymentEngine.FSM2);
-    }
-
-    @Test
-    void genesisMarker_underALegacyConfig_isMintedLegacy() {
-        assertThat(mintedEngine(DeploymentEngine.LEGACY)).isEqualTo(DeploymentEngine.LEGACY);
+    void genesisMarker_isMintedFsm2() {
+        assertThat(mintedEngine()).isEqualTo(DeploymentEngine.FSM2);
     }
 
     @SuppressWarnings("unchecked")
-    private static DeploymentEngine mintedEngine(DeploymentEngine configured) {
+    private static DeploymentEngine mintedEngine() {
         var config = mock(AetherNodeConfig.class);
 
-        when(config.deploymentEngine()).thenReturn(configured);
         when(config.self()).thenReturn(SELF);
         when(config.clusterSecret()).thenReturn(Option.none());
         when(config.backupConfig()).thenReturn(Option.none());

@@ -21,7 +21,6 @@ import org.pragmatica.aether.api.ClusterEventAggregator;
 import org.pragmatica.aether.config.ReplicationDefaultsConfig;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.deployment.cluster.CapacityView;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.CommunityRetirementIndex;
 import org.pragmatica.aether.deployment.cluster.community.CommunityLivenessView;
@@ -723,8 +722,7 @@ public sealed interface WorkerHierarchyAssembly {
                                          replicaClient);
     }
 
-    /// A worker that is ready to serve: forward writes to the cores and run the engine's passive-client activation
-    /// (`DeploymentWiring.legacyGated`: on LEGACY it reconciles what this node should run).
+    /// A worker that is ready to serve: forward writes to the cores and run the engine's passive-client activation.
     private static void becomeForwarding(SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
                                          ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
                                          Runnable passiveClientActivation) {
@@ -734,25 +732,19 @@ public sealed interface WorkerHierarchyAssembly {
 
     /// What `communityReachability` reads from the assembly built so far.
     record CommunityReachabilityInputs(AetherNodeConfig config,
-                                       ClusterDeploymentManager clusterDeploymentManager,
                                        ClusterSyncCollector metricsCollector,
                                        CommunityMemberDirectory communityDirectory,
                                        ArrayList<MessageRouter.Entry<?>> allEntries,
-                                       MembershipFsm membershipFsm,
-                                       CommunityHealthIndex communityHealth,
-                                       CommunityHealthRuntime communityHealthRuntime) {}
+                                       CommunityHealthIndex communityHealth) {}
 
-    /// The community reachability that feeds liveness into the cluster deployment manager. Returns the leader's liveness view so the node
-    /// can serve the community live-member count without the deployment manager (#3159).
+    /// The community reachability, observed from leader changes. Returns the leader's liveness view so the node
+    /// can serve the community live-member count (#3159).
     static CommunityLivenessView communityReachability(CommunityReachabilityInputs in) {
         var config = in.config();
-        var clusterDeploymentManager = in.clusterDeploymentManager();
         var metricsCollector = in.metricsCollector();
         var communityDirectory = in.communityDirectory();
         var allEntries = in.allEntries();
-        var membershipFsm = in.membershipFsm();
         var communityHealth = in.communityHealth();
-        var communityHealthRuntime = in.communityHealthRuntime();
         // Assigned workers use challenge-bound governor evidence. Report expiry blocks new
         // placement; it never synthesizes individual member death or provider termination.
         var communityReachability = org.pragmatica.aether.deployment.cluster.community.CommunityReachability.communityReachability(config.timeouts()
@@ -764,12 +756,8 @@ public sealed interface WorkerHierarchyAssembly {
                                                                        .fold(() -> communityReachability.isAbsent(node),
                                                                              _ -> !communityHealth.isReachable(node));
 
-        clusterDeploymentManager.setCommunityLiveness(livenessView);
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                                  change -> beginCommunityObservation(change, communityReachability)));
-        // Core/local membership and fresh governor evidence remain distinct inputs. A stale
-        // worker FSM entry cannot override expiry of the community report.
-        clusterDeploymentManager.setLocalAliveMembersSupplier(() -> communityHealthRuntime.aliveNodes(membershipFsm.dhtRoutableMembers()));
 
         return livenessView;
     }
