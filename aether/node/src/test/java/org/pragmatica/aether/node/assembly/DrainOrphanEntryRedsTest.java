@@ -70,7 +70,7 @@ class DrainOrphanEntryRedsTest {
     private static final String CANCELLED = OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED.code();
     private static final Duration LONG_ENOUGH = Duration.ofSeconds(8);
 
-    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final LedgerIssuerHarness h = LedgerIssuerHarness.withBriefDrainWindow();
     private final AtomicInteger applyCalls = new AtomicInteger();
     private final AtomicBoolean refuseReap = new AtomicBoolean(false);
     private final CopyOnWriteArrayList<NodeId> refusalsAsked = new CopyOnWriteArrayList<>();

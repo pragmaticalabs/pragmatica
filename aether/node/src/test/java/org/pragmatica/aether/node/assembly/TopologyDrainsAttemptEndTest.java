@@ -66,7 +66,7 @@ class TopologyDrainsAttemptEndTest {
     private static final long TOKEN = 7L;
     private static final String CANCELLED = OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED.code();
 
-    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final LedgerIssuerHarness h = LedgerIssuerHarness.withBriefDrainWindow();
     private final TopologyDrains drains = h.topologyDrains();
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();
     private ClusterTopologyManager ctm;

@@ -6,17 +6,24 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
+import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.statemachine.FsmObserver;
 import org.pragmatica.swim.SwimObservation;
 
-import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
@@ -48,6 +55,14 @@ class DrainQueueUntimedHeadTest {
                                                                                               DEPARTURE_TIMEOUT,
                                                                                               DRAIN_GRACE,
                                                                                               NEVER));
+    /// The nodes whose reap the manager began ([#drainedByTheManager]).
+    private final Set<NodeId> reapAsked = ConcurrentHashMap.newKeySet();
+    private ClusterTopologyManager manager;
+
+    @AfterEach
+    void tearDown() {
+        Option.option(manager).onPresent(ClusterTopologyManager::deactivate);
+    }
 
     /// The new leader's state machine never saw the request. No timer ends the head, so the next entry waits for death evidence, without a bound.
     @Test
@@ -94,38 +109,146 @@ class DrainQueueUntimedHeadTest {
         awaitOnlyCommanded(C);
     }
 
-    /// Tripwire, asserts today's behaviour. W is the topology manager's: its grace timer (`provisioningTimeout`) counts from the request, not from
-    /// the command, and its expiry clears the entry, so C is commanded while W may still be inside its drain grace. When this goes red, enable
-    /// [#managersHead_clearedAtItsRequestGrace_keepsTheNextDrainQueued] and delete it. Both call the clear directly: a fix
-    /// that moves the timer instead leaves this green and has to replace both.
+    /// The manager's expiry ends the entry, which commands the next drain. Its time counts from the command: W waited behind A for longer than the whole
+    /// grace, and still gets all of it.
     @Test
-    void managersHead_clearedAtItsRequestGrace_commandsTheNextDrain_today() {
-        managersHeadCommandedAndAcknowledgedThenCleared();
-        awaitOnlyCommanded(C);
-        assertThat(h.fsm.memberStates()).as("no death evidence for W").containsEntry(W, "Member");
-    }
-
-    @Test
-    @Disabled("#4457: the manager's grace timer counts from the drain request, so it can end the entry of a node still inside its drain grace")
-    void managersHead_clearedAtItsRequestGrace_keepsTheNextDrainQueued() {
-        managersHeadCommandedAndAcknowledgedThenCleared();
+    void managersHead_requestedLongBeforeItsCommand_keepsItsWholeGraceFromTheCommand() {
+        managersDrainQueuedBehindA(TimeSpan.timeSpan(500).millis());
         pastEveryTimer();
-        assertThat(h.registry.drainTargets()).as("W may still push: C is not commanded").doesNotContain(C);
+        assertThat(queueTargets(h.ledger())).as("no time runs against W before its command").isEqualTo(List.of(A, W, C));
+        assertThat(reapAsked).as("nor against its machine").isEmpty();
+        assertThat(millisFromTheDeathOfAToTheCommandOfC()).as("W may still push for its whole grace").isGreaterThanOrEqualTo(500L);
+        assertThat(reapAsked).as("the expiry reaps the machine of W").contains(W);
+        assertThat(h.fsm.memberStates()).as("instrument: no death evidence for W").containsEntry(W, "Member");
     }
 
-    /// The clear is the call the manager's grace timer makes (`ClusterTopologyManager`'s `drainCommandClear`, wired to [TopologyDrains#clear]).
-    private void managersHeadCommandedAndAcknowledgedThenCleared() {
+    /// The provisioning timeout is an operator's setting and may be shorter than the time a node may drain.
+    @Test
+    void managersHead_provisioningTimeoutShorterThanTheDrain_keepsTheNextDrainQueuedForTheDrainGraceAndItsMargin() {
+        managersDrainQueuedBehindA(TimeSpan.timeSpan(20).millis());
+        assertThat(millisFromTheDeathOfAToTheCommandOfC()).as("W may still push: C is not commanded")
+                  .isGreaterThanOrEqualTo(DRAIN_GRACE.plus(DEPARTURE_TIMEOUT).millis());
+    }
+
+    /// The next leader does not know when the command was given, so it gives the inherited head the full time again.
+    @Test
+    void newLeader_managersHead_startsTheFullGraceAgain() {
+        var grace = TimeSpan.timeSpan(1500).millis();
+
         List.of(A, C).forEach(this::joinedCore);
         joined(W, "worker");
-        var drains = h.topologyDrains();
-
-        accepted(A);
-        assertThat(drains.request(W,
-                                  LedgerIssuerHarness.freshAttempt()).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT committed")
-                  .isTrue();
+        manager = managerOver(h.writer(), grace);
+        drainedByTheManager();
         accepted(C);
-        withdrawnThenCommandedAndAcknowledged(W);
-        drains.clear(W);
+        pause(TimeSpan.timeSpan(750).millis());
+        manager.deactivate();
+        assertThat(queueTargets(h.ledger())).as("instrument: the entry of W outlives its leader").isEqualTo(List.of(W, C));
+        var start = System.nanoTime();
+
+        manager = managerOver(writerOverTheSameLedger(), grace);
+        awaitQueue(List.of(C));
+        assertThat(millisSince(start)).as("the full grace, not what the first leader left of it").isGreaterThanOrEqualTo(grace.millis());
+    }
+
+    /// W dies in the queue. Its attempt ends at its death, its machine is reaped then and not by a timer (the grace here is ten minutes), and a later
+    /// drain of the same id is an attempt of its own.
+    @Test
+    void queuedManagersDrain_nodeDiesWhileWaiting_endsItsAttemptAtTheDeath() {
+        managersDrainQueuedBehindA(NEVER);
+        dead(W);
+        awaitQueue(List.of(A, C));
+        await().atMost(BOUND.millis(),
+                       TimeUnit.MILLISECONDS)
+             .untilAsserted(() -> assertThat(reapAsked).as("the machine of W is reaped at the death").contains(W));
+        h.fsm.onSwimHealthy(W, 5L);
+        h.labelled(W, "worker");
+        assertThat(h.fsm.memberStates()).as("instrument: W is back").doesNotContainEntry(W, "Dead");
+        drainedByTheManager();
+        assertThat(queueTargets(h.ledger())).as("the later drain opened its own entry").isEqualTo(List.of(A, C, W));
+    }
+
+    /// The entry of W is cleared in the queue. Its attempt ends, nothing is reaped, and a later drain of W is an attempt of its own.
+    @Test
+    void queuedManagersDrain_clearedWhileWaiting_endsItsAttemptAndReapsNothing() {
+        managersDrainQueuedBehindA(TimeSpan.timeSpan(500).millis());
+        assertThat(h.writer()
+                    .end(W, EndKind.CLEARED)
+                    .await(BOUND)
+                    .isSuccess()).as("instrument: the clear committed").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: W left the queue").isEqualTo(List.of(A, C));
+        pastEveryTimer();
+        assertThat(reapAsked).as("a cancelled drain reaps nothing").isEmpty();
+        drainedByTheManager();
+        assertThat(queueTargets(h.ledger())).as("the later drain opened its own entry").isEqualTo(List.of(A, C, W));
+    }
+
+    /// The queue is [A, W, C]: A and C are an operator's, W is the manager's, requested through the real manager, and nothing is commanded but A.
+    private void managersDrainQueuedBehindA(TimeSpan provisioningTimeout) {
+        List.of(A, C).forEach(this::joinedCore);
+        joined(W, "worker");
+        h.fsm.onTransition(edge -> DrainAssembly.clearOperatorDrainOnDeath(h.writer(), edge));
+        manager = managerOver(h.writer(), provisioningTimeout);
+        accepted(A);
+        drainedByTheManager();
+        accepted(C);
+        assertThat(queueTargets(h.ledger())).as("instrument: the queue").isEqualTo(List.of(A, W, C));
+    }
+
+    /// The manager asks for the refusal once when it is asked for the drain and once when it reaps, so what is recorded after this is the reap's.
+    private void drainedByTheManager() {
+        assertThat(manager.drainNode(W, DrainReason.OPERATOR_COMMAND)
+                          .await(BOUND)
+                          .isSuccess()).as("instrument: the manager's drain of W is accepted").isTrue();
+        reapAsked.clear();
+    }
+
+    private ClusterTopologyManager managerOver(DrainLedgerWriter writer, TimeSpan provisioningTimeout) {
+        var built = DrainLeaderChangeRedsTest.manager(AutoHealConfig.DEFAULT.withProvisioningTimeout(provisioningTimeout),
+                                                      h.topologyDrainsOver(writer),
+                                                      h.fsm::onDrainRequested);
+
+        built.setRetirementRefusal(this::neverRefused);
+        built.setDrainLedgerReader(h::ledger);
+        built.activate();
+
+        return built;
+    }
+
+    private Option<Cause> neverRefused(NodeId node) {
+        reapAsked.add(node);
+
+        return Option.none();
+    }
+
+    private DrainLedgerWriter writerOverTheSameLedger() {
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                   () -> Option.some(LEADER),
+                                                   h.applier(),
+                                                   h.tokens,
+                                                   h.registry,
+                                                   h.membership());
+    }
+
+    /// The clock starts before the death of A, which commands W, so the answer is never less than the time W was given.
+    private long millisFromTheDeathOfAToTheCommandOfC() {
+        var start = System.nanoTime();
+
+        dead(A);
+        awaitOnlyCommanded(C);
+
+        return millisSince(start);
+    }
+
+    private static long millisSince(long start) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+    }
+
+    private void awaitQueue(List<NodeId> targets) {
+        await().pollInterval(10,
+                             TimeUnit.MILLISECONDS)
+             .atMost(BOUND.millis(),
+                     TimeUnit.MILLISECONDS)
+             .untilAsserted(() -> assertThat(queueTargets(h.ledger())).isEqualTo(targets));
     }
 
     /// The queue is [A, queued, C]. The request of `queued` reaches membership at its ACCEPT, as in production, and is withdrawn while A is the
@@ -158,13 +281,19 @@ class DrainQueueUntimedHeadTest {
     }
 
     private void awaitOnlyCommanded(NodeId node) {
-        await().atMost(BOUND.millis(),
-                       TimeUnit.MILLISECONDS)
+        await().pollInterval(10,
+                             TimeUnit.MILLISECONDS)
+             .atMost(BOUND.millis(),
+                     TimeUnit.MILLISECONDS)
              .untilAsserted(() -> assertThat(h.registry.drainTargets()).containsExactly(node));
     }
 
     private static void pastEveryTimer() {
-        await().pollDelay(DRAIN_GRACE.plus(DEPARTURE_TIMEOUT).millis() * 4,
+        pause(TimeSpan.timeSpan(DRAIN_GRACE.plus(DEPARTURE_TIMEOUT).millis() * 4).millis());
+    }
+
+    private static void pause(TimeSpan time) {
+        await().pollDelay(time.millis(),
                           TimeUnit.MILLISECONDS)
              .atMost(BOUND.millis(),
                      TimeUnit.MILLISECONDS)

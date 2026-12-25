@@ -43,6 +43,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.statemachine.FsmObserver;
 
 import io.netty.buffer.ByteBuf;
 
@@ -79,6 +80,18 @@ public final class LedgerIssuerHarness {
 
     public LedgerIssuerHarness() {
         this(MembershipFsm.membershipFsm());
+    }
+
+    /// The fixture whose commanded drain lasts 200 ms at most ([MembershipFsm#drainWindow]), for a test whose manager's grace is a short provisioning timeout:
+    /// the grace is never less than that window.
+    static LedgerIssuerHarness withBriefDrainWindow() {
+        return new LedgerIssuerHarness(MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                                                   System::currentTimeMillis,
+                                                                   Long.MAX_VALUE,
+                                                                   TimeSpan.timeSpan(15).seconds(),
+                                                                   TimeSpan.timeSpan(100).millis(),
+                                                                   TimeSpan.timeSpan(100).millis(),
+                                                                   TimeSpan.timeSpan(10).minutes()));
     }
 
     /// The fixture over a membership state machine the test built (its own timeouts and edge listeners): the writer, the roster and the registry's subject all read it.
