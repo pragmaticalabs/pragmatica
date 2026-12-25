@@ -143,10 +143,12 @@ class DepartureRiskByHoldingsTest {
     }
 
     /// The former replica A stays silent, so the second part lasts until the attempts deadline. B is probed without waiting for it: B is
-    /// told to leave at that probe, and there is still time to page and probe C (#4457).
+    /// told to leave at that probe, and there is still time to page C (#4457). With B leaving, A is the first staying node of the key's
+    /// walk and so its only deliverer (#3208): silent, it leaves the key owed, and C, probed in the deadline's round, shows that this
+    /// node's copy is not the only one.
     @Test
     @Timeout(20)
-    void holderStartsLeavingDuringTheExitProbe_formerReplicaSilent_nextNodeHoldsTheKeyBeforeTheDeadline() {
+    void holderStartsLeavingDuringTheExitProbe_formerReplicaSilent_nextNodeIsPagedBeforeTheDeadline() {
         var shape = shape("r-silent-former");
         var leaving = new AtomicReference<Set<NodeId>>(Set.of());
         var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_A) ? Reply.DROP : Reply.ACK);
@@ -158,11 +160,9 @@ class DepartureRiskByHoldingsTest {
         assertThat(sentTo(network.sends(), PEER_C)).as("the next staying node is paged before the deadline")
                                                    .isNotEmpty()
                                                    .allMatch(sent -> sent.atNanos() < earliestDeadline);
-        assertThat(sentTo(network.probes(), PEER_C)).as("and probed before the deadline")
-                                                    .isNotEmpty()
-                                                    .allMatch(sent -> sent.atNanos() < earliestDeadline);
+        assertThat(sentTo(network.probes(), PEER_C)).as("and probed").isNotEmpty();
         assertThat(run.report().soleCopyAtRisk()).isZero();
-        assertThat(run.report().owed()).isZero();
+        assertThat(run.report().replicatedAtRisk()).as("the silent deliverer A").isEqualTo(1);
     }
 
     /// No holder is lost and the former replica A is silent: the run waits for the second part until the attempts deadline, reports
