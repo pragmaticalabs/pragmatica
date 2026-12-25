@@ -45,7 +45,9 @@ import org.slf4j.LoggerFactory;
 /// is strictly before it is started, which is strictly before its first `SyncRequest` reaches the
 /// wire. A lazily-resolved marker would be read at adoption time — after the node had already begun
 /// participating — and could not be trusted at the moment it was read.
-record FileBackedParticipationMarker(Path markerFile, AtomicReference<ParticipationMarker.Participation> state) implements ParticipationMarker {
+record FileBackedParticipationMarker(Path markerFile,
+                                     AtomicReference<ParticipationMarker.Participation> state,
+                                     boolean leftNeverUnforced) implements ParticipationMarker {
     /// Versioned so an unrecognised token from a future node reads as UNKNOWN (conservative) rather
     /// than being silently misparsed as one of the two known states.
     private static final String TOKEN_NEVER = "aether-participation-v1:never";
@@ -56,8 +58,11 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
     static volatile Fn2<Result<Unit>, Path, Supplier<Result<Unit>>> forceSeam = (_, force) -> force.get();
 
     static ParticipationMarker create(Path markerFile, boolean creationAsserted) {
+        var initial = initialState(markerFile, creationAsserted);
+
         return new FileBackedParticipationMarker(markerFile,
-                                                 new AtomicReference<>(initialState(markerFile, creationAsserted)));
+                                                 new AtomicReference<>(initial),
+                                                 initial == Participation.UNKNOWN && holdsNever(markerFile));
     }
 
     @Override
@@ -71,7 +76,11 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
     /// vote and then, if the write never lands, present itself as new on its next boot. There the
     /// write failure propagates and `RabiaEngine.activate()` refuses to activate.
     ///
-    /// [Participation#PARTICIPATED] and [Participation#UNKNOWN] already deny the relaxation, so a
+    /// One UNKNOWN is protected the same way (#4547): this construction renamed the `never` marker into
+    /// place and could not force it. The disk says `never`, so a node that voted without a recorded
+    /// participation could boot as new.
+    ///
+    /// Otherwise [Participation#PARTICIPATED] and [Participation#UNKNOWN] already deny the relaxation, so a
     /// failed write costs nothing and refusing to activate would only trade a non-existent safety
     /// gain for real unavailability — a node on a read-only filesystem could never join at all. The
     /// write is still ATTEMPTED for UNKNOWN, on the chance the medium became writable, but its
@@ -86,9 +95,14 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
 
         var written = write(markerFile, TOKEN_PARTICIPATED).onSuccess(_ -> state.set(Participation.PARTICIPATED));
 
-        return current == Participation.UNKNOWN
+        return current == Participation.UNKNOWN && !leftNeverUnforced
                ? Result.success(Unit.unit())
                : written;
+    }
+
+    private static boolean holdsNever(Path markerFile) {
+        return read(markerFile).filter(Participation.NEVER_PARTICIPATED::equals)
+                   .isPresent();
     }
 
     /// An existing marker ALWAYS wins; `creationAsserted` is consulted only when none exists. That is

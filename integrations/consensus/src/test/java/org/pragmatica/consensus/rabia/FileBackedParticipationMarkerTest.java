@@ -247,6 +247,19 @@ class FileBackedParticipationMarkerTest {
                 .isEqualTo(Participation.UNKNOWN);
         }
 
+        /// The `never` marker is on disk although unforced, so this UNKNOWN must not let the node vote
+        /// unrecorded: the next boot would read `never`. Asked twice: the refusal does not wear off.
+        @Test
+        void recordParticipation_keepsFailing_whenTheNeverMarkerIsOnDiskUnforced(@TempDir Path dir) {
+            failEveryForce();
+
+            var marker = ParticipationMarker.fileBacked(dir.resolve(MARKER), true);
+
+            assertThat(marker.recordParticipation().isFailure()).isTrue();
+            assertThat(marker.recordParticipation().isFailure()).isTrue();
+            assertThat(marker.resolve()).isEqualTo(Participation.UNKNOWN);
+        }
+
         @Test
         void anExistingMarker_hasItsDirectoryForcedWhenRead(@TempDir Path dir) {
             var file = dir.resolve(MARKER);
