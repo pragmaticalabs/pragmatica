@@ -59,6 +59,25 @@ class DrainCommandRegistryIdentityTest {
         assertThat(pin.incarnation()).as("the pin is of the head's life, not the subject's").isEqualTo(4L);
     }
 
+    /// #4761: the time of an order outlives its pin, is dropped on request only once no order stands, and a later order of the same id
+    /// starts its own.
+    @Test
+    void orderedAt_outlivesThePin_andAReusedIdStartsWithoutIt() {
+        project(NODE);
+        registry.forgetOrder(NODE);
+        assertThat(registry.orderedAt(NODE).isPresent()).as("an order still pinned stands").isTrue();
+
+        registry.projectExactly(Option.none(), 1L);
+        assertThat(registry.orderedAt(NODE).isPresent()).as("kept after the pin is dropped").isTrue();
+
+        registry.forgetOrder(NODE);
+        assertThat(registry.orderedAt(NODE).isPresent()).isFalse();
+
+        incarnation.set(1);
+        project(NODE);
+        assertThat(registry.orderedAt(NODE).isPresent()).isTrue();
+    }
+
     @Test
     void nullNode_isIgnored() {
         assertThat(registry.pinOf(null).isPresent()).isFalse();

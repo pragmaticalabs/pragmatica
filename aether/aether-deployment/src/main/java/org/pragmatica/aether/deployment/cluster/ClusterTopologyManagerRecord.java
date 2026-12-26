@@ -143,7 +143,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<Option<CommunityPlacementReconciler>> communityPlacement,
                                     AtomicReference<Supplier<List<NodeId>>> genesisVoters,
                                     AtomicReference<Function<NodeId, Option<String>>> retirementRefusal,
-                                    AtomicReference<Predicate<NodeId>> drainMayStillRun,
+                                    AtomicReference<ClusterTopologyManager.OrderedDrains> orderedDrains,
                                     AtomicReference<NodeReplacementIndex> nodeReplacements,
                                     AtomicReference<HierarchyStateWriter> hierarchyWriter,
                                     ConcurrentHashMap<NodeId, DrainAttempt> pendingDrains,
@@ -381,7 +381,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(Option.none()),
                                                 new AtomicReference<>(List::of),
                                                 new AtomicReference<>(_ -> Option.some(NO_RETIREMENT_CHECK)),
-                                                new AtomicReference<>(_ -> false),
+                                                new AtomicReference<>(ClusterTopologyManager.OrderedDrains.NONE),
                                                 new AtomicReference<>(NodeReplacementIndex.nodeReplacementIndex()),
                                                 new AtomicReference<>(HierarchyStateWriter.unavailable()),
                                                 new ConcurrentHashMap<>(),
@@ -468,8 +468,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Override
-    public Unit setDrainMayStillRun(Predicate<NodeId> ordered) {
-        drainMayStillRun.set(ordered);
+    public Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
+        orderedDrains.set(drains);
 
         return Unit.unit();
     }
@@ -3721,7 +3721,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
         // #4761: an ordered drain that may still be running holds every way to this deletion.
-        if (drainMayStillRun.get().test(nodeId)) {
+        if (orderedDrains.get().mayStillRun(nodeId)) {
             awaitDrainEnd(nodeId, e, carried);
 
             return;
@@ -3737,7 +3737,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// Asked again at the reap's own re-check interval until the drain's report is in or its time limit has passed.
     @Contract
     private void awaitDrainEnd(NodeId nodeId, long epoch, Attempt carried) {
-        log.info("CTM: reap of {} waits — it was ordered to drain and no end of the drain is proven yet", nodeId);
+        log.debug("CTM: reap of {} waits — it was ordered to drain and no end of the drain is proven yet", nodeId);
         SharedScheduler.schedule(() -> recheckDeferredReap(nodeId, epoch, carried, REAP_LIVENESS_RECHECKS),
                                  reapRecheckInterval());
     }
@@ -5264,6 +5264,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// id would be "confirmed gone" while it is a member, and its instance and slot would leak.
     private void forgetIncarnation(NodeId nodeId) {
         incarnations.merge(nodeId, 1L, Long::sum);
+        orderedDrains.get().forget(nodeId);
         cancelPendingDrain(nodeId);
         // Detached on purpose: the join handler discards the chain; the drain command and the operator event are its
         // terminal effects, and nothing in this process is sequenced after the readmission.
@@ -5323,6 +5324,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void confirmationApplied(NodeId nodeId, boolean marked, Option<Consumer<NodeId>> retirement) {
         retirement.onPresent(retire -> retire.accept(nodeId));
+        orderedDrains.get().forget(nodeId);
         reuseEvidence.remove(nodeId);
         closeHeldAsDeleted(nodeId);
         replacementSources.remove(nodeId);

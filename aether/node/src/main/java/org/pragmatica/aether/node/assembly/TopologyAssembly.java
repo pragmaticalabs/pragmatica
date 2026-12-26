@@ -322,9 +322,8 @@ public sealed interface TopologyAssembly {
                                                                               readyCoreCandidates(stableCdmReadyNodesSupplier.get(),
                                                                                                   membershipFsmRef::get),
                                                                               node));
-        clusterTopologyManager.setDrainMayStillRun(node -> drainMayStillRun(in.drainCommandRegistry(),
-                                                                            in.metricsCollector(),
-                                                                            node));
+        clusterTopologyManager.setOrderedDrains(RegistryOrderedDrains.registryOrderedDrains(in.drainCommandRegistry(),
+                                                                                            in.metricsCollector()));
         wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
         // #1526: configured cores are bootstrap identities and keep core admission intent after a fresh
         // genesis that did not include them (a cold restart forms genesis from the cores present), so a
@@ -621,10 +620,23 @@ public sealed interface TopologyAssembly {
 
     /// #4761: the order alone, not the node's state at the leader: a node that lost the leader's view still finishes its
     /// drain. A crash after the order waits the bound out as well.
-    static boolean drainMayStillRun(DrainCommandRegistry registry, ClusterSyncCollector collector, NodeId node) {
-        return !collector.reportedSettled(node) && registry.orderedAt(node)
-                                                          .filter(at -> System.currentTimeMillis() - at < NodeReplacementWiring.DRAIN_BOUND_MS)
-                                                          .isPresent();
+    record RegistryOrderedDrains(DrainCommandRegistry registry, ClusterSyncCollector collector) implements ClusterTopologyManager.OrderedDrains {
+        static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry, ClusterSyncCollector collector) {
+            return new RegistryOrderedDrains(registry, collector);
+        }
+
+        @Override
+        public boolean mayStillRun(NodeId node) {
+            return !collector.reportedSettled(node) && registry.orderedAt(node)
+                                                               .filter(at -> System.currentTimeMillis() - at < NodeReplacementWiring.DRAIN_BOUND_MS)
+                                                               .isPresent();
+        }
+
+        @Override
+        @Contract
+        public void forget(NodeId node) {
+            registry.forgetOrder(node);
+        }
     }
 
     /// The leader reconciler with its suppliers, the replacement and upgrade-run wiring and their deferred ticks.

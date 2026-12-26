@@ -1105,6 +1105,50 @@ class ClusterTopologyManagerActuatorTest {
                 .containsExactly(PEER_C);
     }
 
+    /// #4761: the leader's view of a draining node is gone before the drain is; the order holds the reap until it no longer may run.
+    @Test
+    void departedReap_waitsWhileAnOrderedDrainMayStillRun() {
+        var mayStillRun = new AtomicBoolean(true);
+
+        ctm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_C, List.of(SELF, PEER_A, PEER_B)));
+        settleFor(timeSpan(1).seconds());
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the drain may still be running").isEmpty();
+
+        mayStillRun.set(false);
+
+        time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_C), PATIENCE);
+    }
+
+    /// #4761: a later holder of the id starts without the order, whether the machine was deleted or the node joined again.
+    @Test
+    void orderedDrain_isForgotten_whenTheMachineIsGoneOrTheNodeJoinsAgain() {
+        var forgotten = new CopyOnWriteArrayList<NodeId>();
+
+        ctm.setOrderedDrains(orderedDrains(new AtomicBoolean(false), forgotten));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_C, List.of(SELF, PEER_A, PEER_B)));
+        time.until(() -> forgotten.contains(PEER_C), PATIENCE);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(PEER_D, List.of(SELF, PEER_A, PEER_B)));
+
+        time.until(() -> forgotten.contains(PEER_D), PATIENCE);
+    }
+
+    private static ClusterTopologyManager.OrderedDrains orderedDrains(AtomicBoolean mayStillRun, List<NodeId> forgotten) {
+        return new ClusterTopologyManager.OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                return mayStillRun.get();
+            }
+
+            @Override
+            public void forget(NodeId node) {
+                forgotten.add(node);
+            }
+        };
+    }
+
     /// #166 — a `NodeDecommissioned` decision (permanent departure) reaps the container for the
     /// same phantom-prevention reason as `NodeRemoved`.
     @Test

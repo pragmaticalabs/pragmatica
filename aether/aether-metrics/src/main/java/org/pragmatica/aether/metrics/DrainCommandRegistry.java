@@ -183,6 +183,14 @@ public final class DrainCommandRegistry {
         return Option.option(orderedAt.get(node));
     }
 
+    /// Drops the remembered time. An order still pinned stands, so its time stays.
+    @Contract
+    public synchronized void forgetOrder(NodeId node) {
+        if (!isDrainRequested(node)) {
+            orderedAt.remove(node);
+        }
+    }
+
     private DrainPin newPin(Head head) {
         orderedAt.put(head.node(), System.currentTimeMillis());
 
