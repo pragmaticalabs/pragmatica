@@ -91,6 +91,22 @@ class ClusterExportFormatDispatchTest {
                    () -> "Expected coreCount comment, got: " + stdout);
     }
 
+    /// #4548: nothing listens at the endpoint, so there is no live status; the output says so and is still an export.
+    @Test
+    void renderTomlBody_liveStatusUnavailable_saysSoAndEmitsToml() {
+        var exitCode = ClusterHttpClient.fromPristineConnection(ClusterExportFormatDispatchTest::exportFromClosedPort);
+
+        assertEquals(ExitCode.SUCCESS, exitCode);
+        assertTrue(out.toString().contains("# Live status unavailable: "), out::toString);
+        assertTrue(out.toString().contains("name = \"demo\""), out::toString);
+    }
+
+    private static int exportFromClosedPort() {
+        ClusterHttpClient.setEndpointOverride("http://127.0.0.1:1");
+
+        return ClusterExportCommand.renderTomlBody(SAMPLE_RESPONSE, true);
+    }
+
     @Test
     void renderTomlBody_malformedResponse_returnsErrorCode() {
         var exitCode = ClusterExportCommand.renderTomlBody("{not valid json", false);
