@@ -367,8 +367,8 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after 2.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
-    /// 1.0.0 is only registered, is published, and is aborted before its first target commits. Red when: the put of the aborted attempt goes on
-    /// holding orders for 1.0.0, so the engine refuses the application that takes the slice next.
+    /// 1.0.0 is only registered, is published, and is aborted before its first target commits. The reconcile that the end of
+    /// the attempt asks for forgets its put. Red when: that put goes on holding orders for 1.0.0, so the engine refuses the next application.
     @Test
     void registeredVersion_abortedBeforeItsTargetCommits_leavesTheSliceFree() {
         accepted(service.publishFromArtifact(SHOP, true).await());
@@ -401,7 +401,6 @@ class SecondPublishTest {
         h.commitLeader(FsmHarness.SELF, 2L);
         h.drain();
         h.activate();
-        nodesFollowTheirGoals();
     }
 
     private void deleteWhileOpen(String id) {
