@@ -102,6 +102,8 @@ export AETHER_API_KEY=mykey123
 aether status
 ```
 
+A command line the parser refuses is reported by the position of the refused argument or the name of the option; for example, `aether staus` prints `Unknown option or argument (argument 1).`, followed by a suggestion.
+
 The CLI will display user-friendly error messages for authentication and authorization failures:
 - `Authentication required` (401) — API key not provided
 - `Authentication required` (401) also covers an invalid API key (#2926)

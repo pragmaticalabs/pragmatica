@@ -116,8 +116,9 @@ sealed interface UsageErrors {
                                                                                      .getSimpleName() + ")";
     }
 
-    /// picocli hands over the very object it was given, so `==` tells the refused one of two equal words. An element of
-    /// an argument file is placed at the file. A piece picocli cut out of an argument has no place of its own.
+    /// Of two equal words `==` tells the refused one: picocli hands over the object it was given. An element beginning with
+    /// `-` comes back as a copy and is placed at the first equal argument. An element of an argument file is placed at the
+    /// file. A piece picocli cut out of an argument has no place of its own.
     @SuppressWarnings("StringEquality")
     private static String place(String refused, String[] typed) {
         return position(typed, i -> typed[i] == refused).orElse(() -> position(typed,
@@ -131,8 +132,8 @@ sealed interface UsageErrors {
     }
 
     private static boolean holds(String argument, String element) {
-        return isFile(argument) && expand(argument).map(elements -> elements.contains(element))
-                                         .or(false);
+        return argument.equals(element) || isFile(argument) && expand(argument).map(elements -> elements.contains(element))
+                                                                     .or(false);
     }
 
     private static boolean isFile(String argument) {

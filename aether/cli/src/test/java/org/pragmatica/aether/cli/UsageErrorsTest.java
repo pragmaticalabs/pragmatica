@@ -84,14 +84,15 @@ class UsageErrorsTest {
                 refused(PART, "-k" + TYPED, "status"),
                 refused(KEY, "--api-key", "-k" + TYPED, "status"),
                 refused(KEY, "--api-key=-k" + TYPED, "status"),
-                refused(KEY, "status", "--api-key", "-k" + TYPED),
-                refused(KEY, "status", "--api-key=-k" + TYPED),
+                refused(at(2), "status", "--api-key", "-k" + TYPED),
+                refused(at(2), "status", "--api-key=-k" + TYPED),
                 refused(KEY, "-vvv", "--api-key", "-k" + TYPED, "status"),
                 refused(KEY, "--api-key", TYPED, "--api-key", TYPED + "2", "status"),
                 refused(KEY, "--api-key=" + TYPED, "--api-key=" + TYPED + "2", "status"),
                 refused("'--instances'", "scale", "g:a:1.0.0", "--api-key", "-n" + TYPED),
                 refused("'--instances'", "scale", "g:a:1.0.0", "--api-kye", "-n" + TYPED),
-                refused("'--instances'", "--api-key", TYPED, "scale"),
+                refused("<artifact>", "--api-key", TYPED, "scale"),
+                refused("'--instances'", "--api-key", TYPED, "scale", "g:a:1.0.0"),
                 refused("'--request-timeout'", "--api-key", TYPED, "--request-timeout", TYPED, "status"),
                 refused("'--request-timeout'", "--api-ky", TYPED, "--request-timeout", TYPED, "status"),
                 refused("'--request-timeout'", "--request-timeout", TYPED, "status"));
@@ -164,7 +165,8 @@ class UsageErrorsTest {
 
     @Test
     void repeatedWord_isCountedWhereItWasRefused() throws IOException {
-        assertThat(run("", "status", "node-a", "node-a").output()).contains(at(3));
+        // Two objects, as the operating system hands them over; two equal literals are one.
+        assertThat(run("", "status", "node-a", new String("node-a")).output()).contains(at(3));
         assertThat(session("status", "node-a", "node-a")).contains(at(3));
     }
 

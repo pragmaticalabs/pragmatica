@@ -113,17 +113,18 @@ class AetherCliDashKeyTest {
 
     @Test
     void keyRefusedAsOption_messageNamesTheOption_notTheValue() throws IOException {
-        for (var args : List.of(List.of("--api-key", DASH_KEY, "status"),
-                                List.of("--api-key=" + DASH_KEY, "status"),
-                                List.of("status", "--api-key", DASH_KEY),
-                                List.of("status", "--api-key=" + DASH_KEY))) {
-            var outcome = run(Option.empty(), "", args.toArray(String[]::new));
-
-            assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-            assertThat(outcome.output()).contains("'--api-key'").doesNotContain("kfixed");
-        }
-
+        assertRefusedWithoutValue("'--api-key'", "--api-key", DASH_KEY, "status");
+        assertRefusedWithoutValue("'--api-key'", "--api-key=" + DASH_KEY, "status");
+        assertRefusedWithoutValue("argument 2", "status", "--api-key", DASH_KEY);
+        assertRefusedWithoutValue("argument 2", "status", "--api-key=" + DASH_KEY);
         assertThat(sentKeys).isEmpty();
+    }
+
+    private void assertRefusedWithoutValue(String expected, String... args) throws IOException {
+        var outcome = run(Option.empty(), "", args);
+
+        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
+        assertThat(outcome.output()).contains(expected).doesNotContain("kfixed");
     }
 
     @Test
