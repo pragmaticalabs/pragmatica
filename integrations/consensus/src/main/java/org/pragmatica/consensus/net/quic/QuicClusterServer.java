@@ -295,6 +295,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// attach its observer to the start promise before it can resolve. No-op unless a test installs a hook.
     private volatile Runnable beforeBindFailureReport = () -> {};
 
+    /// #4705 test seam: runs after a start is admitted and before it takes its event loop group, so a test can run a whole
+    /// `stop()` in that window. No-op unless a test installs a hook.
+    private volatile Runnable beforeGroup = () -> {};
+
     /// The bound on a stream's preamble/Hello. A field only so a test can shorten it; production leaves the default.
     private volatile long helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS;
 
@@ -368,6 +372,12 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         beforeBindFailureReport = hook;
     }
 
+    /// #4705 test seam — see [#beforeGroup].
+    @Contract
+    void beforeGroupForTest(Runnable hook) {
+        beforeGroup = hook;
+    }
+
     @Override
     public Option<Integer> boundPort() {
         return serverChannel.current()
@@ -386,6 +396,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty bootstrap pattern with side-effecting handlers
     private void bindServer(int port, Promise<Unit> promise) {
+        beforeGroup.run();
         var group = resolveEventLoop();
 
         eventLoopGroup = group;
