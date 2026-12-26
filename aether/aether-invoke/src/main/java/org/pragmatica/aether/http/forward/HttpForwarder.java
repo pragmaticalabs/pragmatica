@@ -418,7 +418,7 @@ public interface HttpForwarder {
                 return forwardAmong(requestContext,
                                     httpMethod,
                                     pathPrefix,
-                                    routeRegistry.findRoute(httpMethod, pathPrefix)
+                                    routeRegistry.routeAt(httpMethod, pathPrefix)
                                                  .map(HttpRouteRegistry.RouteInfo::nodes)
                                                  .or(Set.of()),
                                     "",
@@ -1040,7 +1040,9 @@ public interface HttpForwarder {
                                ? ""
                                : routeIdentity.substring(shapeIdx);
 
-                return routeRegistry.findRoute(method, prefix)
+                // #3941: a retry stays with the route that was picked and authorized. When its last node left, there is no
+                // candidate; the broader route's nodes would serve the request by another slice.
+                return routeRegistry.routeAt(method, prefix)
                                     .map(r -> r.withShapeKey(shapeKey))
                                     .map(r -> filterConnectedNodes(r.nodes()))
                                     .or(List.of());

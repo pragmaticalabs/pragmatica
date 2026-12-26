@@ -5,7 +5,6 @@
 package org.pragmatica.aether.http;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,7 +33,7 @@ import org.pragmatica.aether.http.fsm.AppHttpState;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
 import org.pragmatica.aether.update.VersionRouting;
-import org.pragmatica.aether.http.HttpRoutePublisher.LocalResolution;
+import org.pragmatica.aether.http.HttpRouteIndex.RoutePick;
 import org.pragmatica.aether.http.HttpRoutePublisher.LocalRouteInfo;
 import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardRequest;
@@ -335,6 +334,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     private final NodeId selfNodeId;
     private final ForwardReplySender replySender;
     private final HttpRouteRegistry routeRegistry;
+    private final HttpRouteIndex routeIndex;
     private final Option<HttpRoutePublisher> httpRoutePublisher;
     private final Option<ClusterNetwork> clusterNetwork;
     private final Option<Serializer> serializer;
@@ -408,6 +408,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         this.selfNodeId = selfNodeId;
         this.replySender = ForwardReplySender.forwardReplySender(() -> selfNodeId);
         this.routeRegistry = routeRegistry;
+        this.routeIndex = HttpRouteIndex.httpRouteIndex(routeRegistry, httpRoutePublisher);
         this.httpRoutePublisher = httpRoutePublisher;
         this.clusterNetwork = clusterNetwork;
         this.serializer = serializer;
@@ -1059,9 +1060,8 @@ class AppHttpServerAdapter implements AppHttpServer {
             return Disposition.aggregate(config.maxRequestSize());
         }
 
-        var routeTable = context.currentRoutes();
-        var local = httpRoutePublisher.flatMap(pub -> pub.resolveLocal(method, normalizedPath));
-        var effectivePolicy = resolveEffectivePolicy(method, normalizedPath, routeTable, local);
+        var pick = routeIndex.pick(method, normalizedPath);
+        var effectivePolicy = resolveEffectivePolicy(pick);
         var requestId = head.requestId();
 
         if (requiresAuthentication(effectivePolicy) && config.securityMode() == SecurityMode.NONE) {
@@ -1074,8 +1074,8 @@ class AppHttpServerAdapter implements AppHttpServer {
                                 .fold(cause -> refuseWith(cause, path, requestId, method),
                                       ctx -> admit(ctx,
                                                    head,
-                                                   uploadSpecOf(local, routeTable, method, normalizedPath),
-                                                   servingArtifact(local, routeTable, method, normalizedPath),
+                                                   uploadSpecOf(pick),
+                                                   servingArtifact(pick),
                                                    path,
                                                    requestId));
     }
@@ -1089,32 +1089,25 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                              method)));
     }
 
-    /// The ingest limits of the route that will serve the request: the local route's, else the strictest any serving node
+    /// The ingest limits of the route that will serve the request: the local route's, or the strictest any serving node
     /// published for the remote one. A request no route matches has none (it will be answered 404 by the handler).
-    private UploadSpec uploadSpecOf(Option<LocalResolution> local,
-                                    RouteTable routeTable,
-                                    String method,
-                                    String normalizedPath) {
-        return local.map(resolution -> resolution.route()
-                                                 .uploadSpec())
-                    .or(() -> findMatchingRemoteRoute(routeTable.remoteRoutes(),
-                                                      method,
-                                                      normalizedPath).map(HttpRouteRegistry.RouteInfo::uploadSpec)
-                                                     .or(UploadSpec.NONE));
+    private static UploadSpec uploadSpecOf(RoutePick pick) {
+        return switch (pick) {
+            case RoutePick.Local local -> local.resolution().route().uploadSpec();
+            case RoutePick.Remote remote -> remote.route().uploadSpec();
+            case RoutePick.Unrouted _ -> UploadSpec.NONE;
+        };
     }
 
     /// The artifact (`groupId:artifactId:version`) of the slice that will serve the request: the local route's, else the
     /// first, in coordinate order, of those that published the matching remote route. Its namespace is where a streamed
     /// upload is stored; every version of one slice shares it.
-    private Option<String> servingArtifact(Option<LocalResolution> local,
-                                           RouteTable routeTable,
-                                           String method,
-                                           String normalizedPath) {
-        return local.map(resolution -> resolution.route()
-                                                 .artifactCoord())
-                    .orElse(() -> findMatchingRemoteRoute(routeTable.remoteRoutes(),
-                                                          method,
-                                                          normalizedPath).flatMap(AppHttpServerAdapter::publishingArtifact));
+    private static Option<String> servingArtifact(RoutePick pick) {
+        return switch (pick) {
+            case RoutePick.Local local -> Option.some(local.resolution().route().artifactCoord());
+            case RoutePick.Remote remote -> publishingArtifact(remote.route());
+            case RoutePick.Unrouted _ -> Option.none();
+        };
     }
 
     private static Option<String> publishingArtifact(HttpRouteRegistry.RouteInfo route) {
@@ -1301,9 +1294,9 @@ class AppHttpServerAdapter implements AppHttpServer {
 
             return;
         }
-        // #1678 (v1670 R2-N4): ONE local resolution per request; the policy check and the dispatch below both read it.
-        var local = httpRoutePublisher.flatMap(pub -> pub.resolveLocal(method, normalizedPath));
-        var effectivePolicy = resolveEffectivePolicy(method, normalizedPath, routeTable, local);
+        // #1678 (v1670 R2-N4), #3941: ONE pick per request; the policy check and the dispatch below both read it.
+        var pick = routeIndex.pick(method, normalizedPath);
+        var effectivePolicy = resolveEffectivePolicy(pick);
 
         if (requiresAuthentication(effectivePolicy) && config.securityMode() == SecurityMode.NONE) {
             refuseDispatch(request, response, SecurityError.NO_VALIDATOR_CONFIGURED, path, requestId, method);
@@ -1324,7 +1317,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                              normalizedPath,
                                                              path,
                                                              requestId,
-                                                             local));
+                                                             pick));
     }
 
     /// A request refused on dispatch reaches no slice, so an upload the ingress stored for it is deleted [G] first; the
@@ -1343,51 +1336,19 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                          method));
     }
 
-    private SecurityPolicy resolveEffectivePolicy(String method,
-                                                  String normalizedPath,
-                                                  RouteTable routeTable,
-                                                  Option<LocalResolution> local) {
-        var routePolicy = findRouteSecurityPolicy(method, normalizedPath, routeTable, local);
-
-        return routePolicy.or(globalSecurityPolicy());
+    private SecurityPolicy resolveEffectivePolicy(RoutePick pick) {
+        return routeSecurityPolicy(pick).filter(AppHttpServerAdapter::isExplicitPolicy)
+                                        .or(this::globalSecurityPolicy);
     }
 
-    /// A LOCAL route match governs the request's policy outright: `dispatchToRoute` is local-first,
-    /// so a request matching a local route is normally served locally, and the policy that authorizes
-    /// it must come from the route that serves it. `Unspecified` on a matched local route therefore
-    /// means "inherit the global policy" (`resolveEffectivePolicy` falls back), never "ask a remote
-    /// node".
-    ///
-    /// CLOSED by #884, which is the route-selection work that #866 review G4 deferred this to.
-    /// "Matches locally" and "is served locally" used to be decided by two different comparisons
-    /// over two different collections; both now resolve through the one
-    /// `HttpRoutePublisher.findLocalRoute` call ([#resolveLocalRoute] builds dispatch's key from
-    /// its answer), so they cannot diverge. G4's other half -- that `startsWith` against a stored
-    /// prefix is not a slash-boundary test -- is closed at the source: `HttpRouteDefinition`
-    /// normalizes `pathPrefix` to a trailing slash in its constructor, so a local `/api/v1/pricing`
-    /// is stored as `/api/v1/pricing/` and no longer matches `/api/v1/pricing-admin/report`.
-    ///
-    /// Keying the local branch on the POLICY rather than on the MATCH is what #866 review F2 found:
-    /// remote lookup is prefix-based and `computeRouteTable` excludes a remote route only on exact
-    /// `method:pathPrefix` identity, so a broader remote prefix survives and can govern a narrower
-    /// local path. Once `Public` became adoptable (`isExplicitPolicy` now filters `Unspecified`
-    /// instead of `Public`), that fallthrough could WEAKEN a local undeclared route to public --
-    /// the exact partially-migrated state the #763 remedy instructions produce.
-    private Option<SecurityPolicy> findRouteSecurityPolicy(String method,
-                                                           String normalizedPath,
-                                                           RouteTable routeTable,
-                                                           Option<LocalResolution> local) {
-        var localRoute = local.map(LocalResolution::route);
-
-        if (localRoute.isPresent()) {
-            return localRoute.map(LocalRouteInfo::security)
-                             .filter(AppHttpServerAdapter::isExplicitPolicy);
-        }
-
-        return findMatchingRemoteRoute(routeTable.remoteRoutes(),
-                                       method,
-                                       normalizedPath).map(this::remoteRoutePolicy)
-                                      .filter(AppHttpServerAdapter::isExplicitPolicy);
+    /// #3941: the policy of the picked route, and of no other: the pick that authorizes a request is the one that dispatches
+    /// it. `Unspecified` on it means "inherit the global policy", never "ask a broader route" (#866 review F2).
+    private Option<SecurityPolicy> routeSecurityPolicy(RoutePick pick) {
+        return switch (pick) {
+            case RoutePick.Local local -> Option.some(local.resolution().route().security());
+            case RoutePick.Remote remote -> Option.some(remoteRoutePolicy(remote.route()));
+            case RoutePick.Unrouted _ -> Option.none();
+        };
     }
 
     /// #1659: a route this node does not host is judged by THIS node's committed security overrides wherever one
@@ -1439,7 +1400,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                        String normalizedPath,
                                        String path,
                                        String requestId,
-                                       Option<LocalResolution> local) {
+                                       RoutePick pick) {
         Runnable scoped = () -> dispatchScoped(request,
                                                response,
                                                routeTable,
@@ -1448,9 +1409,9 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                normalizedPath,
                                                path,
                                                requestId,
-                                               local);
+                                               pick);
 
-        if (needsPartCheck(request, uploadSpecOf(local, routeTable, method, normalizedPath))) {
+        if (needsPartCheck(request, uploadSpecOf(pick))) {
             partLimitExecutor.submit(() -> runGuarded(scoped, response, path, requestId))
                              .onFailure(cause -> refuseBusy(cause, response, path, requestId));
         } else {
@@ -1496,7 +1457,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                 String normalizedPath,
                                 String path,
                                 String requestId,
-                                Option<LocalResolution> local) {
+                                RoutePick pick) {
         var principal = securityContext.principal().value();
 
         if (config.securityEnabled()) {
@@ -1519,7 +1480,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                                      normalizedPath,
                                                                                                                      path,
                                                                                                                      requestId,
-                                                                                                                     local))));
+                                                                                                                     pick))));
     }
 
     /// A multipart body is already bounded by the route's `max_size`; the route's part limits (`max_files`,
@@ -1534,8 +1495,8 @@ class AppHttpServerAdapter implements AppHttpServer {
                                           String normalizedPath,
                                           String path,
                                           String requestId,
-                                          Option<LocalResolution> local) {
-        var spec = uploadSpecOf(local, routeTable, method, normalizedPath);
+                                          RoutePick pick) {
+        var spec = uploadSpecOf(pick);
 
         partLimitBreach(request, spec).onEmpty(() -> dispatchToRoute(request,
                                                                      response,
@@ -1544,7 +1505,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                      method,
                                                                      normalizedPath,
                                                                      requestId,
-                                                                     local))
+                                                                     pick))
                        .onPresent(cause -> sendProblem(response,
                                                        cause,
                                                        cause.httpStatus(),
@@ -1569,35 +1530,24 @@ class AppHttpServerAdapter implements AppHttpServer {
                                  String method,
                                  String normalizedPath,
                                  String requestId,
-                                 Option<LocalResolution> local) {
-        // Local fast path: a request matching a locally-hosted ACTIVE slice dispatches locally
-        // REGARDLESS of isRouteReady()/republish-in-progress state. The live publisher registry
-        // is the source of truth for local availability — NOT the propagating route-table
-        // snapshot, which transiently reports empty during generation churn while the slice
-        // instance is still serving. Only requests needing REMOTE forwarding consult the snapshot
-        // and the route-ready barrier.
-        if (local.isPresent()) {
-            dispatchLocalRoute(request,
-                               response,
-                               routeTable,
-                               securityContext,
-                               method,
-                               normalizedPath,
-                               local.unwrap(),
-                               requestId);
-
-            return;
+                                 RoutePick pick) {
+        // Local fast path: a request whose route this node serves dispatches locally REGARDLESS of
+        // isRouteReady()/republish-in-progress state. Only forwarding consults the snapshot: it is empty
+        // while the node is quiesced or starting, and then a remote route is answered 503.
+        switch (pick) {
+            case RoutePick.Local local -> dispatchLocalRoute(request,
+                                                             response,
+                                                             routeTable,
+                                                             securityContext,
+                                                             method,
+                                                             normalizedPath,
+                                                             local,
+                                                             requestId);
+            case RoutePick.Remote remote -> routeTable.forwardable(remote.route(), normalizedPath)
+                                                      .onPresent(route -> dispatchRemoteRoute(request, response, route, requestId))
+                                                      .onEmpty(() -> sendNoRouteFound(response, request, method, requestId));
+            case RoutePick.Unrouted _ -> sendNoRouteFound(response, request, method, requestId);
         }
-
-        var remoteRouteOpt = findMatchingRemoteRoute(routeTable.remoteRoutes(), method, normalizedPath);
-
-        if (remoteRouteOpt.isPresent()) {
-            dispatchRemoteRoute(request, response, remoteRouteOpt.unwrap(), requestId);
-
-            return;
-        }
-
-        sendNoRouteFound(response, request, method, requestId);
     }
 
     private void dispatchLocalRoute(HttpRequest request,
@@ -1606,12 +1556,13 @@ class AppHttpServerAdapter implements AppHttpServer {
                                     SecurityContext securityContext,
                                     String method,
                                     String normalizedPath,
-                                    LocalResolution local,
+                                    RoutePick.Local local,
                                     String requestId) {
-        var localRouteKey = routeKeyOf(local.route());
+        var resolution = local.resolution();
+        var localRouteKey = routeKeyOf(resolution.route());
 
-        if (shouldForwardForStrategy(local.route(), method, normalizedPath, routeTable)) {
-            var remoteRouteOpt = findRemoteRouteOfTheServingShape(routeTable.remoteRoutes(), method, normalizedPath);
+        if (shouldForwardForStrategy(local, normalizedPath, routeTable)) {
+            var remoteRouteOpt = strategyTarget(local, normalizedPath, routeTable);
 
             if (remoteRouteOpt.isPresent()) {
                 log.debug("Deployment strategy routing — forwarding {} {} to remote [{}]",
@@ -1624,7 +1575,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             }
         }
 
-        handleLocalRoute(request, response, securityContext, localRouteKey, local.router(), requestId);
+        handleLocalRoute(request, response, securityContext, localRouteKey, resolution.router(), requestId);
     }
 
     private void dispatchRemoteRoute(HttpRequest request,
@@ -1754,16 +1705,20 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     private record RoutingDecision(Artifact artifact, ActiveRouting activeRouting) {}
 
-    private boolean shouldForwardForStrategy(LocalRouteInfo localRoute,
-                                             String method,
-                                             String normalizedPath,
-                                             RouteTable routeTable) {
-        return resolveRoutingDecision(localRoute).map(decision -> evaluateRoutingDecision(decision.artifact(),
-                                                                                          decision.activeRouting(),
-                                                                                          method,
-                                                                                          normalizedPath,
-                                                                                          routeTable))
-                                     .or(false);
+    private boolean shouldForwardForStrategy(RoutePick.Local local, String normalizedPath, RouteTable routeTable) {
+        return strategyTarget(local, normalizedPath, routeTable).isPresent()
+               && resolveRoutingDecision(local.resolution().route()).map(AppHttpServerAdapter::evaluateRoutingDecision).or(false);
+    }
+
+    /// #1678 (C1), #3941: a deployment strategy chooses the version, never the route, so it forwards only to a node serving
+    /// the picked route itself: same base, same shape.
+    private static Option<HttpRouteRegistry.RouteInfo> strategyTarget(RoutePick.Local local,
+                                                                      String normalizedPath,
+                                                                      RouteTable routeTable) {
+        return local.published()
+                    .flatMap(published -> routeTable.forwardable(published, normalizedPath)
+                                                    .filter(remote -> remote.shapeKey()
+                                                                            .equals(published.shapeKey())));
     }
 
     private Option<RoutingDecision> resolveRoutingDecision(LocalRouteInfo localRoute) {
@@ -1774,49 +1729,28 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                                                       routing))));
     }
 
-    private boolean evaluateRoutingDecision(Artifact artifact,
-                                            ActiveRouting activeRouting,
-                                            String method,
-                                            String normalizedPath,
-                                            RouteTable routeTable) {
+    private static boolean evaluateRoutingDecision(RoutingDecision decision) {
+        var activeRouting = decision.activeRouting();
         var routing = activeRouting.routing();
-        var localVersion = artifact.version();
+        var localVersion = decision.artifact().version();
 
         if (routing.isAllOld()) {
-            return localVersion.equals(activeRouting.newVersion()) && hasMatchingRemoteRoute(routeTable.remoteRoutes(),
-                                                                                             method,
-                                                                                             normalizedPath);
+            return localVersion.equals(activeRouting.newVersion());
         }
 
         if (routing.isAllNew()) {
-            return localVersion.equals(activeRouting.oldVersion()) && hasMatchingRemoteRoute(routeTable.remoteRoutes(),
-                                                                                             method,
-                                                                                             normalizedPath);
+            return localVersion.equals(activeRouting.oldVersion());
         }
 
-        return evaluateWeightedRouting(localVersion, activeRouting, routing, method, normalizedPath, routeTable);
+        return evaluateWeightedRouting(localVersion, activeRouting, routing);
     }
 
-    private boolean evaluateWeightedRouting(Version localVersion,
-                                            ActiveRouting activeRouting,
-                                            VersionRouting routing,
-                                            String method,
-                                            String normalizedPath,
-                                            RouteTable routeTable) {
+    private static boolean evaluateWeightedRouting(Version localVersion, ActiveRouting activeRouting, VersionRouting routing) {
         boolean localIsNew = localVersion.equals(activeRouting.newVersion());
         int random = ThreadLocalRandom.current().nextInt(routing.totalWeight());
         boolean shouldRouteToNew = random < routing.newWeight();
-        boolean shouldForward = localIsNew
-                                ? !shouldRouteToNew
-                                : shouldRouteToNew;
 
-        return shouldForward && hasMatchingRemoteRoute(routeTable.remoteRoutes(), method, normalizedPath);
-    }
-
-    private boolean hasMatchingRemoteRoute(List<HttpRouteRegistry.RouteInfo> remoteRoutes,
-                                           String method,
-                                           String normalizedPath) {
-        return findRemoteRouteOfTheServingShape(remoteRoutes, method, normalizedPath).isPresent();
+        return localIsNew != shouldRouteToNew;
     }
 
     private void handleSecurityFailure(ResponseWriter response,
@@ -1927,58 +1861,10 @@ class AppHttpServerAdapter implements AppHttpServer {
         }
     }
 
-    /// #884: dispatch names the local route through the publisher's SINGLE selection rule -- the
-    /// very call the authorization path makes ([#findRouteSecurityPolicy] ->
-    /// `HttpRoutePublisher.findLocalRoute`) -- so the route whose policy admits a request is the
-    /// route that serves it. There is one search, not two that agree by coincidence.
-    ///
-    /// What was here before was the second search: a scan of `pub.allLocalRoutes()` taking the
-    /// first match. That set is a `Set.copyOf` result, an `ImmutableCollections.SetN` whose probe
-    /// sequence is seeded from a per-JVM `SALT`, so over a nested prefix pair it picked the parent
-    /// on some node starts and the child on others while the policy half picked by an unrelated
-    /// hash order. Nothing refused the disagreement, and nothing could observe it: a request could
-    /// be authorized under one slice's policy and answered by another slice.
-    ///
-    /// `findLocalRoute` applies the active security overrides to the route it returns, which
-    /// touches `security()` only -- method, prefix and artifact come back unchanged -- so the key
-    /// built here is the same key the old scan produced for the route it happened to pick.
+    /// #884, #3941: the key of the PICKED local route -- the one [HttpRouteIndex] answered and whose policy admitted the
+    /// request -- so there is one search, not two that agree by coincidence.
     private HttpNodeRouteKey routeKeyOf(LocalRouteInfo route) {
         return HttpNodeRouteKey.httpNodeRouteKey(route.httpMethod(), route.pathPrefix(), selfNodeId);
-    }
-
-    /// #1659 (v1670): the LONGEST matching remote prefix wins, the rule the hosting node applies to its local routes
-    /// (`HttpRoutePublisher.findLocalRoute`, #884). The forwarded request is served by that longest route, so judging it
-    /// here by a shorter, broader route -- which `findFirst` over the ascending registry picked -- let a PUBLIC parent
-    /// admit requests its protected child would refuse. The host re-authorizes the request but does not re-check its
-    /// ingest limits: the ones this route reports are the only ones applied (#4771).
-    private Option<HttpRouteRegistry.RouteInfo> findMatchingRemoteRoute(List<HttpRouteRegistry.RouteInfo> remoteRoutes,
-                                                                        String method,
-                                                                        String normalizedPath) {
-        return Option.from(remoteRoutes.stream()
-                                       .filter(route -> route.httpMethod()
-                                                             .equalsIgnoreCase(method))
-                                       .filter(route -> pathMatchesPrefix(normalizedPath,
-                                                                          route.pathPrefix()))
-                                       .max(Comparator.comparingInt(route -> normalizePath(route.pathPrefix()).length()))).map(route -> route.servingShape(normalizedPath));
-    }
-
-    /// #1678 (C1): as [#findMatchingRemoteRoute], but only when a remote sibling's SHAPE matches `normalizedPath`. A
-    /// deployment-strategy forward must reach a node serving the same route, never the whole base's fallback.
-    private Option<HttpRouteRegistry.RouteInfo> findRemoteRouteOfTheServingShape(List<HttpRouteRegistry.RouteInfo> remoteRoutes,
-                                                                                 String method,
-                                                                                 String normalizedPath) {
-        return Option.from(remoteRoutes.stream()
-                                       .filter(route -> route.httpMethod()
-                                                             .equalsIgnoreCase(method))
-                                       .filter(route -> pathMatchesPrefix(normalizedPath,
-                                                                          route.pathPrefix()))
-                                       .max(Comparator.comparingInt(route -> normalizePath(route.pathPrefix()).length()))).flatMap(route -> route.matchingShape(normalizedPath));
-    }
-
-    private boolean pathMatchesPrefix(String normalizedPath, String pathPrefix) {
-        var normalizedPrefix = normalizePath(pathPrefix);
-
-        return normalizedPath.equals(normalizedPrefix) || (normalizedPath.length() > normalizedPrefix.length() && normalizedPath.startsWith(normalizedPrefix));
     }
 
     private String normalizePath(String path) {
@@ -2316,8 +2202,10 @@ class AppHttpServerAdapter implements AppHttpServer {
         var normalizedPath = normalizePath(path);
         // #1678 (v1670 R2-N4): ONE resolution names both the route this request is re-authorized against and the
         // router that serves it, so an undeploy between two lookups cannot pair a parent's policy with a child's router.
-        var local = httpRoutePublisher.flatMap(pub -> pub.resolveLocal(method, normalizedPath));
-        var routerOpt = local.flatMap(LocalResolution::router);
+        // #3941: and the same cluster-wide pick as the ingress. A route served elsewhere is given back, so the sender
+        // tries a node that serves it, rather than answered by this host's broader one.
+        var pick = routeIndex.pick(method, normalizedPath);
+        var routerOpt = localRouter(pick);
 
         if (routerOpt.isEmpty()) {
             log.warn("No local router for forwarded request {} {} [{}]", method, printedKey(path), request.requestId());
@@ -2326,7 +2214,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             return;
         }
 
-        reauthorizeForwarded(httpCtx, request, network, ser, method, normalizedPath, local).onPresent(securityContext -> serveAuthenticatedForwarded(securityContext,
+        reauthorizeForwarded(httpCtx, request, network, ser, method, pick).onPresent(securityContext -> serveAuthenticatedForwarded(securityContext,
                                                                                                                                                      httpCtx,
                                                                                                                                                      request,
                                                                                                                                                      network,
@@ -2334,6 +2222,13 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                                                                      routerOpt.unwrap(),
                                                                                                                                                      method,
                                                                                                                                                      normalizedPath));
+    }
+
+    private static Option<SliceRouter> localRouter(RoutePick pick) {
+        return switch (pick) {
+            case RoutePick.Local local -> local.resolution().router();
+            case RoutePick.Remote _, RoutePick.Unrouted _ -> Option.none();
+        };
     }
 
     /// #1678 (v1670 R2-N6): a forwarded request runs its slice under the SecurityContext this host just validated,
@@ -2365,7 +2260,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     }
 
     /// #1659 (v1670): the host RE-AUTHORIZES every forwarded request against the route it will actually serve it by
-    /// -- its own longest local match, with its own committed overrides. The ingress authorized against ITS view:
+    /// -- its own pick, with its own committed overrides. The ingress authorized against ITS view:
     /// while a route or an override propagates, that view can lack a narrower, stricter child route the host already
     /// serves (`/api/admin/` under a PUBLIC `/api/`), or a stricter override. Authorizing only at the ingress let such
     /// a request through with no check against the route that served it: fail open. Checked at both ends, a request
@@ -2377,9 +2272,8 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                          ClusterNetwork network,
                                                          Serializer ser,
                                                          String method,
-                                                         String normalizedPath,
-                                                         Option<LocalResolution> local) {
-        var policy = resolveEffectivePolicy(method, normalizedPath, context.currentRoutes(), local);
+                                                         RoutePick pick) {
+        var policy = resolveEffectivePolicy(pick);
 
         if (requiresAuthentication(policy) && config.securityMode() == SecurityMode.NONE) {
             refuseForwarded(SecurityError.NO_VALIDATOR_CONFIGURED, httpCtx, request, network, ser, method);
