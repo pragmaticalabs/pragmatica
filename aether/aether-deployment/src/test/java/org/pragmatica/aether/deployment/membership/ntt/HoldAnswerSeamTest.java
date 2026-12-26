@@ -258,7 +258,7 @@ class HoldAnswerSeamTest {
         void readDeadline_isGraceAtTheStart_thenNowBeforeTheSettledReport_andBeforeTheLeave() {
             var events = new CopyOnWriteArrayList<String>();
             var push = Promise.<DepartureOutcome>promise();
-            var startedAt = System.nanoTime();
+            var startedAt = Time.nanos();
             var procedure = readClosingProcedure(events, push, timeSpan(30).seconds(), startedAt);
 
             procedure.initiate(TEST_REASON);
@@ -275,7 +275,7 @@ class HoldAnswerSeamTest {
         @Test
         void graceFork_withThePushPending_closesReadsBeforeTheLeaveAndTheExit() {
             var events = new CopyOnWriteArrayList<String>();
-            var procedure = readClosingProcedure(events, Promise.promise(), timeSpan(2).seconds(), System.nanoTime());
+            var procedure = readClosingProcedure(events, Promise.promise(), timeSpan(2).seconds(), Time.nanos());
 
             procedure.initiate(TEST_REASON);
             await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(events).contains("exit"));
@@ -299,11 +299,11 @@ class HoldAnswerSeamTest {
 
         /// The grace deadline lies in the future when it is set; a close at the present time is already past when it is read here.
         private static String closing(long deadline, long startedAt, TimeSpan grace) {
-            if (deadline <= System.nanoTime()) {
+            if (deadline <= Time.nanos()) {
                 return "close now";
             }
 
-            return deadline >= startedAt + grace.nanos() && deadline <= System.nanoTime() + grace.nanos()
+            return deadline >= startedAt + grace.nanos() && deadline <= Time.nanos() + grace.nanos()
                    ? "close at grace"
                    : "close at a wrong time";
         }
