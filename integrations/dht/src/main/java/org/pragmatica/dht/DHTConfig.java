@@ -110,10 +110,11 @@ public record DHTConfig(int replicationFactor,
 
     /// Full replication configuration - every node stores all data (replicationFactor sentinel 0 → clusterSize).
     ///
-    /// Quorums: a write acks after a majority of the cluster (`clusterSize / 2 + 1`) and a read collects
-    /// `clusterSize - W + 1` responses, so every read set meets every acked write set (R + W = N + 1) and any two
-    /// write sets meet (2 x W > N), at every cluster size. Both are derived from the cluster size at the call
+    /// Quorums: R = W = `N / 2 + 1`, a majority, where N is the ring size at the operation
     /// ([#effectiveWriteQuorum], [#effectiveReadQuorum]); the quorum components of this constant are not read.
+    /// An acknowledged write is therefore read at an unchanged membership and after any single node joins or
+    /// leaves between the write and the read. Two or more membership changes without repair are not covered
+    /// (for example a jump from 2 to 5 nodes): FULL has no repair, and such a read can answer "absent".
     ///
     /// **Not linearizable** (see [#hasQuorumOverlap]). A replica outside the write majority receives the write
     /// asynchronously, and — because FULL also disables background anti-entropy (`DHTAntiEntropy`) and
@@ -181,8 +182,9 @@ public record DHTConfig(int replicationFactor,
     /// the latest acked write. The read path (`QuorumCollector.newestEntryCollector`) returns the entry newest
     /// by (owner epoch, version) among the `readQuorum` responses collected, tombstones included; there is no
     /// read-repair on the normal hit path (a bounded fallback on a quorum miss does read-repair a stranded
-    /// copy), so a stale replica can still be returned. FULL replication (replicationFactor sentinel 0) always
-    /// overlaps: its quorums are derived from the cluster size (see the `FULL` constant). Configuration
+    /// copy), so a stale replica can still be returned. FULL replication (replicationFactor sentinel 0) reports
+    /// overlap: its quorums are majorities of the ring size, so they overlap at an unchanged membership and across
+    /// a single join or leave, not across two or more changes (see the `FULL` constant). Configuration
     /// introspection only; no runtime path consumes this.
     public boolean hasQuorumOverlap() {
         return isFullReplication() || readQuorum + writeQuorum > replicationFactor;
@@ -197,7 +199,7 @@ public record DHTConfig(int replicationFactor,
     }
 
     /// Get effective write quorum for a given cluster size.
-    /// For full replication, returns a majority of the cluster: the replicated client keeps 2 x W > N at every size.
+    /// For full replication, returns a majority of the cluster (`clusterSize / 2 + 1`).
     /// Otherwise caps at effective replication factor to prevent impossible quorum.
     public int effectiveWriteQuorum(int clusterSize) {
         return isFullReplication()
@@ -206,11 +208,12 @@ public record DHTConfig(int replicationFactor,
     }
 
     /// Get effective read quorum for a given cluster size.
-    /// For full replication, returns the smallest read set that meets every write majority (N - W + 1).
+    /// For full replication, returns a majority of the cluster (`clusterSize / 2 + 1`), one more than the smallest
+    /// set that meets a write majority at even sizes, so that it still meets it after a single join or leave.
     /// Otherwise caps at effective replication factor to prevent impossible quorum.
     public int effectiveReadQuorum(int clusterSize) {
         return isFullReplication()
-               ? clusterSize - effectiveWriteQuorum(clusterSize) + 1
+               ? clusterSize / 2 + 1
                : Math.min(readQuorum, effectiveReplicationFactor(clusterSize));
     }
 }

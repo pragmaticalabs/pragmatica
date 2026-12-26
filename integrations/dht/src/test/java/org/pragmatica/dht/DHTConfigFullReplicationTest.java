@@ -20,8 +20,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// FULL replication confirms writes on a majority, so 2 x CF > RF holds at every cluster size, and reads collect the
-/// smallest set that meets every write majority. One test per size: a constant quorum is right for some sizes only.
+/// FULL replication confirms writes and collects reads on a majority, so 2 x CF > RF and R + CF > RF hold at every
+/// cluster size. One test per size: a constant quorum is right for some sizes only.
 class DHTConfigFullReplicationTest {
     @Test
     void effectiveQuorums_fullReplication_oneNode() {
@@ -30,7 +30,7 @@ class DHTConfigFullReplicationTest {
 
     @Test
     void effectiveQuorums_fullReplication_twoNodes() {
-        assertQuorums(2, 2, 1);
+        assertQuorums(2, 2, 2);
     }
 
     @Test
@@ -40,7 +40,7 @@ class DHTConfigFullReplicationTest {
 
     @Test
     void effectiveQuorums_fullReplication_fourNodes() {
-        assertQuorums(4, 3, 2);
+        assertQuorums(4, 3, 3);
     }
 
     @Test
