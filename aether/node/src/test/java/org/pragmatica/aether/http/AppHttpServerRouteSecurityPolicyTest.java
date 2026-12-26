@@ -390,20 +390,25 @@ class AppHttpServerRouteSecurityPolicyTest {
         assertThat(response.body()).contains("role 'admin' required");
     }
 
-    /// v1670 P5 control: with NO rollout, an ingress hosting a PUBLIC `/api/` serves `/api/admin/secret` through its
-    /// local `/api/` -- local-first dispatch, the protected remote child is never forwarded to. The rollout variant
-    /// forwards it; that forward is refused by the host (`AppHttpServerForwardReauthorizationTest`, P5).
+    /// v1670 P5, without a rollout (#1674): an ingress hosting a PUBLIC `/api/` takes `/api/admin/secret` as the longer
+    /// remote `/api/admin/` route, under that route's policy. Its local `/api/` never answers it.
     @Test
-    void p5Control_withoutARollout_theLocalParentServesAndNothingIsForwarded() throws Exception {
+    void p5_withoutARollout_theLongerRemoteChildGoverns_andTheLocalParentNeverAnswers() throws Exception {
         var registry = HttpRouteRegistry.httpRouteRegistry();
         registry.onNodeRoutesPut(remoteRouteOf(TEST_ARTIFACT, "/api/admin/", "ROLE:admin"));
 
         startServer("/api/", SecurityPolicy.publicRoute(), registry);
 
-        var response = get("/api/admin/secret");
+        var withoutKey = get("/api/admin/secret");
+        assertThat(withoutKey.statusCode()).as("body: %s", withoutKey.body()).isEqualTo(401);
 
-        assertThat(response.statusCode()).as("body: %s", response.body()).isEqualTo(200);
-        assertThat(response.body()).contains("served-locally");
+        var withKey = getWithApiKey("/api/admin/secret", VALID_API_KEY);
+        assertThat(withKey.statusCode()).as("a key without the admin role: %s", withKey.body()).isEqualTo(403);
+        assertThat(withKey.body()).contains("role 'admin' required");
+
+        var parent = get("/api/open");
+        assertThat(parent.statusCode()).as("CONTROL: the rest of /api/ stays local: %s", parent.body()).isEqualTo(200);
+        assertThat(parent.body()).contains("served-locally");
     }
 
     /// #1678 (v1670 P6), at a NON-hosting ingress: one remote slice publishes two sibling routes under the base
