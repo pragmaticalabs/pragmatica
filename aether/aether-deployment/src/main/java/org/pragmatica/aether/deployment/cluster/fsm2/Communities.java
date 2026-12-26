@@ -24,6 +24,11 @@ import org.pragmatica.lang.Option;
 /// becomes DEGRADED below it. The floor is the COMMITTED `viability_floor` (R-CF.18, #241; `CommunityPolicies`). The teardown states and an undecodable state never change here (#964).
 public sealed interface Communities {
     static ClusterModel run(ClusterModel m, Ctx ctx) {
+        // #4398: the committed text cannot be read and no readable one was seen, so the floor is not known: no community changes its state.
+        if (CommunityPolicies.unknown(m)) {
+            return m;
+        }
+
         m.communities.entries()
                      .stream()
                      .sorted(Map.Entry.comparingByKey())

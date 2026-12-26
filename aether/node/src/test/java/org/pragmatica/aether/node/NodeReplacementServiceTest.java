@@ -38,6 +38,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -215,7 +216,7 @@ class NodeReplacementServiceTest {
     private void cloudBackedSources(String... names) {
         var cloud = Set.of(names);
 
-        when(ctm.nodeIsCloudBacked(any(), any())).thenAnswer(call -> cloud.contains(call.<String> getArgument(1)));
+        when(ctm.nodeIsCloudBacked(any(), any())).thenAnswer(call -> Result.success(cloud.contains(call.<String> getArgument(1))));
     }
 
     @Test

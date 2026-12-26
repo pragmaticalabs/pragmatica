@@ -392,6 +392,11 @@ public sealed interface Directory {
         var source = Option.option(m.seams.memberSource().get(node))
                            .filter(Verify.Is::notBlank)
                            .or(Joins.DEFAULT_SOURCE);
+
+        if (CommunityPolicies.unknown(m)) {
+            return unknownPolicy(m, ctx, node, source);
+        }
+
         var policies = m.communityPlacements;
 
         if (policies.isEmpty()) {
@@ -427,6 +432,20 @@ public sealed interface Directory {
                               "No community policy accepts worker " + node.id()
                              + " of source " + source
                              + "; it gets no directive");
+    }
+
+    // FER (degrade forward), as `unplaceable`: the community policies cannot be told (#4398: the stored cluster configuration cannot be read
+    // and no readable one was seen), so the worker gets no directive now rather than a derived community the operator may not want.
+    // Guarantee: visible, never silent. Mechanism: the same warning, closed the same way at the worker's next join.
+    private static ClusterModel unknownPolicy(ClusterModel m, Ctx ctx, NodeId node, String source) {
+        return Warnings.raise(m,
+                              Warnings.NO_POLICY,
+                              node.id(),
+                              Warnings.SINGLE,
+                              Warnings.SINGLE,
+                              "The stored cluster configuration cannot be read, so the community of worker " + node.id()
+                             + " of source " + source
+                             + " is not known; it gets no directive");
     }
 
     // -- J5: a derived community (R-CF.16, R-CF.17, #241) ------------------------------------------------------------

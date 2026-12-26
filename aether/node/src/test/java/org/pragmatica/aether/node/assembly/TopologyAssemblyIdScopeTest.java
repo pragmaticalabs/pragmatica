@@ -16,6 +16,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,7 +30,7 @@ class TopologyAssemblyIdScopeTest {
                                                                new Class<?>[]{ClusterTopologyManager.class},
                                                                (proxy, method, args) -> {
                                                                    if (method.getName().equals("coresAreCloudBacked")) {
-                                                                       return cloudBacked;
+                                                                       return Result.success(cloudBacked);
                                                                    }
 
                                                                    throw new UnsupportedOperationException(method.getName());

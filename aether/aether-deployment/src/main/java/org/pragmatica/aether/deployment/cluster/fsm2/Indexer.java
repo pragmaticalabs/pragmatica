@@ -811,10 +811,8 @@ public sealed interface Indexer {
 
     static ClusterModel indexClusterConfig(ClusterModel m, ClusterConfigValue value) {
         m.clusterConfig = Option.some(value);
-        m.communityPolicy = CommunityPolicies.committed(value);
-        m.communityPlacements = CommunityPolicies.placements(value);
 
-        return m;
+        return CommunityPolicies.index(m, value);
     }
 
     static ClusterModel indexLock(ClusterModel m, String datasource, SchemaMigrationLockValue value) {
