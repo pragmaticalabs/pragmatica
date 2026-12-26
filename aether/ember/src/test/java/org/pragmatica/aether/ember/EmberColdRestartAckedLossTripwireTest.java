@@ -53,7 +53,8 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.sleepQuietly;
 /// 2 and confirmation factor 2 (the declaration the engine accepts, with a WARN), so exactly two nodes - the owner `O` and
 /// one replica `R1` - hold its 20 acknowledged records and the other three hold nothing. The cluster is stopped. On the cold
 /// start `O` and `R1` are held back ([EmberCluster#start(Set)]): the three nodes that come up form quorum and hold none of the
-/// 20, a new owner activates among them, and 5 new records are acknowledged at offsets 0..4. Then `O` and `R1` start and are given a minute to rejoin.
+/// 20, a new owner activates among them, and 5 new records are acknowledged at offsets 0..4. Then `O` and `R1` start, rejoin (awaited) and are
+/// given 30 s more.
 /// - Tripwire: the live stream (the new owner's served read) holds exactly the 5 new records and none of the 20 acknowledged
 ///   ones, while the 20 are still on `O`'s volume (control: nothing was destroyed, they are simply no longer in the stream).
 /// - `@Disabled` acceptance: the 20 acknowledged records are still in the live stream (they were never lost, or the cut
@@ -81,8 +82,11 @@ class EmberColdRestartAckedLossTripwireTest {
     private static final long NEW_OWNER_BUDGET_MS = 420_000L;
     /// How long the acceptance assertion gives the three nodes that came up first to activate an owner before it starts the others.
     private static final long EARLY_OWNER_WINDOW_MS = 120_000L;
-    /// Time given to the returned nodes to rejoin and for any cut-back or backfill to finish before the live stream is read.
-    private static final long SETTLE_MS = 60_000L;
+    private static final long REJOIN_BUDGET_MS = 90_000L;
+    /// Time for any cut-back or backfill to finish before the live stream is read, counted from the moment both returned nodes have rejoined:
+    /// six stream placement passes (one every 5 s). A window, not an event: the pinned behaviour is that nothing brings the records back.
+    /// The last backfill of any stream seen in a run came 25 s after the return.
+    private static final long SETTLE_MS = 30_000L;
     private static final long BACKUP_QUIET_MS = 10_000L;
     private static final String A15 = "a15";
     private static final String D10 = "d10";
@@ -193,6 +197,9 @@ class EmberColdRestartAckedLossTripwireTest {
 
         var returned = cluster.getNode(ownerId).unwrap();
 
+        awaitUntil(() -> rejoined(returned, key) && rejoined(cluster.getNode(returningReplicaId).unwrap(), key),
+                   REJOIN_BUDGET_MS,
+                   "both returned nodes are connected to the other four and have applied the current ownership record of the partition");
         sleepQuietly(SETTLE_MS);
 
         if (!requireEarlyOwner) {
@@ -202,6 +209,13 @@ class EmberColdRestartAckedLossTripwireTest {
         var serving = requireEarlyOwner ? earlyOwner.unwrap() : liveOwner(key).unwrap();
 
         return new Outcome(servedBy(serving, key), payloadsHeld(returned, key), containsOnDisk(baseDir.resolve(ownerId), "acked-19"));
+    }
+
+    /// The returned node is linked to every other node and its own store holds the ownership record the whole cluster agrees on.
+    private boolean rejoined(AetherNode node, String key) {
+        var record = StreamTripwireSupport.committedRecord(cluster, key, PARTITION);
+
+        return node.connectedNodeCount() == FIVE - 1 && record.isPresent() && StreamTripwireSupport.ownerView(node, key).equals(record);
     }
 
     private static void publishPostRecords(AetherNode newOwner, String key) {

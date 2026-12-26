@@ -81,7 +81,7 @@ class EmberFailureDepartureTest {
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     private static final Duration FORMED_DEADLINE = Duration.ofSeconds(120);
-    /// The eviction backstop ([ShortSplitTimeout#SPLIT_TIMEOUT]) with margin for a loaded host.
+    /// The eviction backstop (5 s here, [ShortSplitTimeout#SPLIT_TIMEOUT]; the default is 15 s) with margin for a loaded host.
     private static final Duration CUT_DEADLINE = Duration.ofSeconds(60);
 
     /// Three suspicion holds, plus the time a report counts, so a report sent at the end of the third hold is evaluated inside the window.

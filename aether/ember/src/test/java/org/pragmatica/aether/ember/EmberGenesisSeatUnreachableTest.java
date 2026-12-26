@@ -210,6 +210,7 @@ class EmberGenesisSeatUnreachableTest {
             var base = EmberTestPorts.freeBase(PORTS, attempted);
 
             attempted.add(base);
+            // `split_timeout` is 5 s here; the default is 15 s.
             cluster = withShortSplitTimeout(emberCluster(CLUSTER_SIZE, base, base + MGMT_OFFSET, base + APP_HTTP_OFFSET, PREFIX));
             var starting = cluster.startWithLateGenesisMembers(Set.of(PREFIX + "-3"));
             var current = cluster;

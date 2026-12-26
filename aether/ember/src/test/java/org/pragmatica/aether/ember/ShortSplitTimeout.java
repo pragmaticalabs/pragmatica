@@ -14,8 +14,8 @@ import org.pragmatica.lang.io.TimeSpan;
 /// ([MembershipConfig#DEFAULT_SPLIT_TIMEOUT]). For classes that wait for a lost core to be evicted and are not about how long that takes:
 /// the membership keeps a suspect core counted for one split timeout, and auto-heal waits one more before it provisions.
 ///
-/// 5 s is the SWIM convergence time the default is sized against, so a core that is only slow is still not evicted by a single late probe.
-/// The unit tests of the membership and of the departure read the default from its constant; none of them states the 15 s.
+/// 5 s is the SWIM convergence time the default is sized against.
+/// `MembershipConfigSplitTimeoutOrderingTest` states the default of 15 s.
 final class ShortSplitTimeout {
     static final TimeSpan SPLIT_TIMEOUT = TimeSpan.timeSpan(5).seconds();
 
