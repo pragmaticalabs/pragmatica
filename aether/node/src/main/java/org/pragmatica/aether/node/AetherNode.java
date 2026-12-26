@@ -71,7 +71,6 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService;
 import org.pragmatica.aether.node.backup.BackupGenesis;
 import org.pragmatica.aether.node.backup.BackupPreflight;
-import org.pragmatica.aether.node.backup.BackupRestoreCoordinator;
 import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.node.lifecycle.NodeLifecycle;

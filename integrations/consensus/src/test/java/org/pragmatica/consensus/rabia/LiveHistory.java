@@ -23,7 +23,6 @@ import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
-import org.pragmatica.messaging.CorrelationId;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
