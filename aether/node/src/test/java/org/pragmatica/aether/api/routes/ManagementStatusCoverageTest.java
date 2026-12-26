@@ -11,6 +11,8 @@ import org.pragmatica.aether.stream.StreamError;
 import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
+import org.pragmatica.cluster.node.WorkerWriteRefused;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.routing.ParameterError;
@@ -225,6 +227,14 @@ class ManagementStatusCoverageTest {
         assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.AlreadyRunning("2.0.0"))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.NotLeader())).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.Conflict())).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    /// #4810: a worker refuses a cluster-state write before it sends anything, and the same request can succeed at the leader.
+    @Test
+    void workerWriteRefusal_answers503() {
+        var refusal = WorkerWriteRefused.workerWriteRefused(new NodeId("worker-1"), Option.none());
+
+        assertThat(ManagementStatus.statusOf(refusal)).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     /// #2944: a fenced slice-target write refused (rolling update, scale) reaches the funnel raw: every refusal is a 409 (the request lost to a

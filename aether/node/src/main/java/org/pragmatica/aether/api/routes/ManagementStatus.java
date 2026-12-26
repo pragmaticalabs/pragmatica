@@ -13,6 +13,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.stream.StreamError;
+import org.pragmatica.cluster.node.WorkerWriteRefused;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.routing.ParameterError;
@@ -197,6 +198,8 @@ public final class ManagementStatus {
             // #2944: a fenced slice-target write refused (rolling update, scale) is a state the request lost to (409), or an election (503).
             case SliceTargetFenceError.NoCommittedLeader _ -> some(HttpStatus.SERVICE_UNAVAILABLE);
             case SliceTargetFenceError _ -> some(HttpStatus.CONFLICT);
+            // #4810: a worker does not write cluster state itself; the same request succeeds at the leader.
+            case WorkerWriteRefused _ -> some(HttpStatus.SERVICE_UNAVAILABLE);
             case Causes.CompositeCause composite -> compositeStatus(composite);
             default -> option(CENTRAL.get(centralKey(cause)));
         };
