@@ -504,7 +504,7 @@ public sealed interface Blueprints {
     }
 
     /// An open apply is at the attempt of the committed blueprint ([OpenApply#isOpen]), so it is the refused record's own and not a republish's.
-    private static boolean hasRefusedApply(ClusterModel m, BlueprintId id) {
+    static boolean hasRefusedApply(ClusterModel m, BlueprintId id) {
         return hasOpenApply(m, id) && isRefused(m, id);
     }
 
