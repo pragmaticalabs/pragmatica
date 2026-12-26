@@ -160,6 +160,9 @@ public enum OperatorWarningCode {
     /// cannot check the statement: the event names the operator, the node and the drain's process token, and is the only record of who vouched. The
     /// subject is the node. An audit event, closed by nothing.
     DRAIN_ATTESTED("drain-attested", "deployment", WarningLevel.INFO),
+    /// An OPERATOR had the machine of a node deleted that is no longer part of the cluster. The event names the operator, the node and whether the
+    /// provider shows the machine gone. The subject is the node. An audit event, closed by nothing.
+    NODE_MACHINE_DELETE("node-machine-delete", "deployment", WarningLevel.INFO),
     /// A node that had a pending operator drain joined the cluster again (#2062): a new incarnation, so the pending drain was cancelled and its grace will
     /// not terminate it. The subject is the node. Re-issue the drain if it is still intended.
     NODE_DRAIN_CANCELLED_REJOINED("node-drain-cancelled-rejoined", "deployment", WarningLevel.WARNING),

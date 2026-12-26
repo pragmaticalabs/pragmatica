@@ -313,6 +313,76 @@ public interface ClusterTopologyManager extends TopologyManager {
         return clearUnconfirmed(node, operator, attestedInstance, false);
     }
 
+    /// An OPERATOR deletes the machine of a node that is no longer part of the cluster. Refused, with the provider not asked, for a member, for a node that shows
+    /// life and for a node with an open drain; the same check runs again right before the provider call, so a node that comes back in between keeps its
+    /// machine. The reservation is committed DELETING first, and from then on the node is not admitted under it. Repeatable: a repeat goes on from the
+    /// committed DELETING, also under another leader, and closes the reservation of a machine that is already gone. Default: not the active leader.
+    default Promise<MachineDeletion> deleteMachine(NodeId node, String operator) {
+        return MachineDeleteRefusal.General.NOT_ACTIVE.promise();
+    }
+
+    /// Where [#deleteMachine] left the machine: DELETED - the provider shows it gone and the reservation is closed; DELETING - the delete was asked, and the
+    /// provider does not show the machine gone yet.
+    enum MachineDeletion {
+        DELETED,
+        DELETING
+    }
+
+    /// Why [#deleteMachine] did not ask the provider.
+    sealed interface MachineDeleteRefusal extends org.pragmatica.lang.Cause {
+        enum General implements MachineDeleteRefusal {
+            NOT_ACTIVE("This node is not the active leader; repeat the command");
+
+            private final String message;
+
+            General(String message) {
+                this.message = message;
+            }
+
+            @Override
+            public String message() {
+                return message;
+            }
+        }
+
+        /// No capacity reservation is held for the node: there is no machine on record.
+        record NotReserved(NodeId node) implements MachineDeleteRefusal {
+            public static NotReserved notReserved(NodeId node) {
+                return new NotReserved(node);
+            }
+
+            @Override
+            public String message() {
+                return "Node " + node.id() + " has no machine on record";
+            }
+        }
+
+        record Refused(NodeId node, Reason reason) implements MachineDeleteRefusal {
+            public static Refused refused(NodeId node, Reason reason) {
+                return new Refused(node, reason);
+            }
+
+            @Override
+            public String message() {
+                return "The machine of node " + node.id() + " is not deleted: " + reason.text;
+            }
+        }
+
+        enum Reason {
+            MEMBER("the node is a member of the cluster, or may not be retired yet"),
+            LIVE("the node shows life"),
+            DRAIN_OPEN("the node has an open drain"),
+            NOT_PROVISIONED("the cluster did not create it"),
+            CHANGED("its record changed meanwhile; check the node and repeat the command");
+
+            private final String text;
+
+            Reason(String text) {
+                this.text = text;
+            }
+        }
+    }
+
     /// Why [#clearUnconfirmed] cleared nothing, or stopped before its mark delete.
     sealed interface UnconfirmedClearRefusal extends org.pragmatica.lang.Cause {
         record NotActive() implements UnconfirmedClearRefusal {
