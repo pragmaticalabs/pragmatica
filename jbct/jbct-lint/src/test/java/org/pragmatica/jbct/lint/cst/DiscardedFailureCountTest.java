@@ -2,6 +2,7 @@ package org.pragmatica.jbct.lint.cst;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
 import java.lang.module.ModuleFinder;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -159,7 +160,7 @@ class DiscardedFailureCountTest {
             var without = beforeFirst ? one : two;
             var with = beforeFirst ? two : one;
 
-            out((pair < 2 ? "warm-up " : "pair ") + pair + " wall ms before " + without + " after " + with
+            out((pair < 2 ? "warm-up " : "pair ") + pair + " cpu ms before " + without + " after " + with
                 + " growth % " + String.format("%.1f", 100.0 * (with - without) / without));
         }
     }
@@ -179,12 +180,18 @@ class DiscardedFailureCountTest {
     }
 
     private static long timed(List<Path> sources, List<CstLintRule> rules) {
-        var start = System.nanoTime();
-        var found = sources.parallelStream().mapToInt(source -> lint(source, rules).size()).sum();
-        var millis = (System.nanoTime() - start) / 1_000_000;
+        var nanos = sources.parallelStream().mapToLong(source -> cpuNanos(source, rules)).sum();
 
-        assertTrue(found >= 0);
-        return millis;
+        return nanos / 1_000_000;
+    }
+
+    /// CPU time of the linting thread: wall time on a shared build host scattered by 25 percent between equal runs.
+    private static long cpuNanos(Path source, List<CstLintRule> rules) {
+        var threads = ManagementFactory.getThreadMXBean();
+        var start = threads.getCurrentThreadCpuTime();
+
+        assertNotNull(lint(source, rules));
+        return threads.getCurrentThreadCpuTime() - start;
     }
 
     private static List<Hit> hits(List<Path> sources, List<CstLintRule> rules) {
