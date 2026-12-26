@@ -71,7 +71,7 @@ Maven BOM import:
 | terminate(InstanceId) | EC2 TerminateInstances | Instance ID is `i-xxxxx` string. Terminal operation — instance cannot be recovered. Verify instance is in `running` or `stopped` state before terminating. |
 | ~~restart(InstanceId)~~ (removed, #1543) | EC2 RebootInstances | Native reboot action. Does not change instance ID or public IP (if Elastic IP). No-op if instance is not running. |
 | listInstances() | EC2 DescribeInstances with filter `tag:aether-managed=true` | Paginated via NextToken. Must handle pagination to get all instances. Filter by region implicitly (client is regional). Map EC2 Instance to SPI InstanceInfo. |
-| instanceStatus(InstanceId) | EC2 DescribeInstances (single instance) | Map EC2 instance state to SPI status: `pending`->Provisioning, `running`->Running, `stopping`/`stopped`->Stopped, `shutting-down`/`terminated`->Terminated. Also check DescribeInstanceStatus for system/instance status checks. |
+| instanceStatus(InstanceId) | EC2 DescribeInstances (single instance) | Map EC2 instance state to SPI status: `pending`->Provisioning, `running`->Running, `shutting-down`/`stopping`/`stopped`->Stopping, `terminated`->Terminated. Also check DescribeInstanceStatus for system/instance status checks. |
 | applyTags(InstanceId, tags) | EC2 CreateTags | Tags are key-value pairs. AWS limit: 50 user tags per resource. Prefix Aether tags with `aether-` to avoid conflicts. |
 | listInstances(TagSelector) | EC2 DescribeInstances with tag filters | Map TagSelector to EC2 Filter: `tag:key=value`. Multiple filters are AND-ed. Paginated. |
 
