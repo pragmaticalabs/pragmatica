@@ -52,6 +52,7 @@
         <module>jbct-derive</module>
         <module>jbct-cli</module>
         <module>jbct-maven-plugin</module>
+        <module>processor-inputs</module>
         <module>slice-processor</module>
         <module>slice-processor-tests</module>
     </modules>
@@ -82,6 +83,11 @@
     <dependencyManagement>
         <dependencies>
             <!-- Internal modules -->
+            <dependency>
+                <groupId>org.pragmatica-lite</groupId>
+                <artifactId>processor-inputs</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
                 <artifactId>jbct-platform</artifactId>

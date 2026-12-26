@@ -54,7 +54,7 @@ class NodeFsmFailureEpisodeTest {
         try (var rig = new NodeRig()) {
             rig.enter();
             rig.permit(ORDERS).settle();
-            rig.failNextSink();
+            rig.failSinkOf("DesiredPut");
             rig.goal(ORDERS, SliceGoal.ACTIVE);
             rig.awaitThat(() -> warned(rig, FAILED) == 1);
             rig.settle();

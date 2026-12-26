@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -58,6 +61,41 @@ class AnnotationProcessorE2ETest {
             assertThat(generated).contains("findByEmailAndName");
             // Contains mapper for UserRow (qualified as UserRepoUserRow since it's an inner record)
             assertThat(generated).contains("mapUserRepoUserRow");
+        }
+    }
+
+    /// #4724: packaging compares this record with the project files. The migrations of the test class path are not files
+    /// of the compiled project, so only the one in its class output is named.
+    @Nested
+    class RecordedInputs {
+        @Test
+        void process_recordsTheMigrationsOfTheProject() throws Exception {
+            var migration = tempDir.resolve("classes/schema/V900__recorded.sql");
+
+            Files.createDirectories(migration.getParent());
+            Files.writeString(migration, "CREATE TABLE recorded (id BIGINT PRIMARY KEY);");
+
+            var result = compileWithProcessor("""
+                package test;
+
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Option;
+                import org.pragmatica.lang.Promise;
+
+                @PgSql
+                public interface RecordedRepo {
+                    record RecordedRow(long id) { static RecordedRow recordedRow(long id) { return new RecordedRow(id); } }
+
+                    Promise<Option<RecordedRow>> findById(Long id);
+                }
+                """, "test/RecordedRepo.java");
+            var hash = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(migration));
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+            assertThat(tempDir.resolve("classes/META-INF/pragmatica/processor-inputs/pg-database"))
+                .hasContent("* schema/V*__*.sql\n"
+                            + HexFormat.of().formatHex(hash) + " schema/V900__recorded.sql\n"
+                            + "- schema/migrations.list\n");
         }
     }
 

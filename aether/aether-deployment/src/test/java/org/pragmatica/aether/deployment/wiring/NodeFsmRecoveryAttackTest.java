@@ -65,7 +65,7 @@ class NodeFsmRecoveryAttackTest {
         rig.settle();
         rig.loaded = Set.of(BILLING, ORDERS);
         rig.permit(ORDERS).settle();
-        rig.failNextSink();
+        rig.failSinkOf("DesiredPut");
         rig.goal(ORDERS, SliceGoal.ACTIVE);
         rig.awaitThat(() -> warned(rig, FAILED) == 1);
         rig.settle();
@@ -188,7 +188,7 @@ class NodeFsmRecoveryAttackTest {
             rig.enter();
             rig.permit(ORDERS).settle();
 
-            rig.failNextSink();
+            rig.failSinkOf("DesiredPut");
             rig.goal(ORDERS, SliceGoal.ACTIVE);
             rig.awaitThat(() -> warned(rig, FAILED) == 1);
             rig.settle();

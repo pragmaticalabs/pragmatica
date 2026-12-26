@@ -20,6 +20,8 @@ import org.pragmatica.lang.Result;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.config.RuntimeSecretKeys.printedValue;
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 /// #311 — merges the config `init` generates INTO an existing, hand-edited file by rewriting lines
@@ -54,7 +56,7 @@ public sealed interface InPlaceTomlMerge {
     record Change(String path, String oldValue, String newValue) {
         @Override
         public String toString() {
-            return path + ": " + oldValue + " → " + newValue;
+            return printedKey(path) + ": " + printedValue(path, oldValue) + " → " + printedValue(path, newValue);
         }
     }
 

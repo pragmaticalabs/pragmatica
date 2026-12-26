@@ -16,6 +16,8 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -97,7 +99,7 @@ class DHTMigrationEpochFenceTest {
 
         assertThat(joiner.node().belowHighWaterCopyCount()).as("the pre-rewrite copy").isEqualTo(1);
 
-        cluster.member("holder").node().putLocalVersioned(key("current"), VALUE, 200L, 0L, POST_REWRITE_TERM, POST_REWRITE_COUNTER).await();
+        cluster.member("holder").node().putLocalVersioned(key("current"), VALUE, writeVersionAt(200L), 0L, POST_REWRITE_TERM, POST_REWRITE_COUNTER).await();
         joiner.antiEntropy().synchronizeNow();
 
         assertThat(cluster.holds(joiner, key("current"))).as("control: the current copy arrived").isTrue();
@@ -147,7 +149,7 @@ class DHTMigrationEpochFenceTest {
         var key = key("no-advance");
 
         cluster.advanceEveryHighWaterPastTheKey();
-        holder.node().putLocalVersioned(key, VALUE, 100L, 0L, NEWER_TERM, NEWER_COUNTER).await();
+        holder.node().putLocalVersioned(key, VALUE, writeVersionAt(100L), 0L, NEWER_TERM, NEWER_COUNTER).await();
 
         joiner.antiEntropy().synchronizeNow();
 
@@ -167,7 +169,7 @@ class DHTMigrationEpochFenceTest {
 
         cluster.writeAtPreRewriteEpoch(holder, key);
         cluster.advanceEveryHighWaterPastTheKey();
-        joiner.node().putLocalVersioned(key, newer, 1L, 0L, POST_REWRITE_TERM, POST_REWRITE_COUNTER).await();
+        joiner.node().putLocalVersioned(key, newer, writeVersionAt(1L), 0L, POST_REWRITE_TERM, POST_REWRITE_COUNTER).await();
 
         joiner.antiEntropy().synchronizeNow();
 
@@ -188,7 +190,7 @@ class DHTMigrationEpochFenceTest {
                                                           cluster.member("holder").id(),
                                                           key("stale-put"),
                                                           VALUE,
-                                                          100L,
+                                                          writeVersionAt(100L),
                                                           0L,
                                                           PRE_REWRITE_TERM,
                                                           PRE_REWRITE_COUNTER,
@@ -221,7 +223,7 @@ class DHTMigrationEpochFenceTest {
     @Test
     void ackRequestedBatch_isNackedByAReceiverThatFailsToApply_andAckedByOneThatStores() {
         var cluster = new FencedCluster(List.of("holder", "failing", "healthy"), Set.of("failing"));
-        var entry = new DHTMessage.KeyValue(key("ack"), VALUE, 100L, 0L, PRE_REWRITE_TERM, PRE_REWRITE_COUNTER);
+        var entry = new DHTMessage.KeyValue(key("ack"), VALUE, writeVersionAt(100L), 0L, PRE_REWRITE_TERM, PRE_REWRITE_COUNTER);
         var sender = cluster.member("holder").id();
 
         cluster.member("failing")
@@ -297,7 +299,7 @@ class DHTMigrationEpochFenceTest {
             @Override
             public Promise<Boolean> putReplica(byte[] key,
                                                byte[] value,
-                                               long version,
+                                               WriteVersion version,
                                                long epochIncarnation,
                                                long epochTerm,
                                                long epochCounter) {
@@ -391,7 +393,7 @@ class DHTMigrationEpochFenceTest {
         }
 
         void writeAtPreRewriteEpoch(Member holder, byte[] key) {
-            holder.node().putLocalVersioned(key, VALUE, 100L, 0L, PRE_REWRITE_TERM, PRE_REWRITE_COUNTER).await();
+            holder.node().putLocalVersioned(key, VALUE, writeVersionAt(100L), 0L, PRE_REWRITE_TERM, PRE_REWRITE_COUNTER).await();
         }
 
         /// The `DhtPartitionOwnershipKey("core")` rewrite: every node's high-water moves past the key.
@@ -408,7 +410,7 @@ class DHTMigrationEpochFenceTest {
             var probe = (new String(key, StandardCharsets.UTF_8) + "/probe").getBytes(StandardCharsets.UTF_8);
 
             return member.node()
-                         .putLocalVersioned(probe, VALUE, 100L, 0L, term, counter)
+                         .putLocalVersioned(probe, VALUE, writeVersionAt(100L), 0L, term, counter)
                          .await()
                          .isSuccess();
         }

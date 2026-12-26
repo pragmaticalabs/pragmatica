@@ -1,5 +1,6 @@
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -57,7 +58,7 @@ class DhtCapacityThresholdsTest {
     }
 
     private boolean put(MemoryStorageEngine engine, String name, int size) {
-        return engine.putVersioned(key(name), new byte[size], ++version, 0L, 0L, 0L, false).await().isSuccess();
+        return engine.putVersioned(key(name), new byte[size], writeVersionAt(++version), 0L, 0L, 0L, false).await().isSuccess();
     }
 
     @Test
@@ -94,10 +95,10 @@ class DhtCapacityThresholdsTest {
         assertThat(put(engine, "over", 1)).isFalse();
         assertThat(events).containsExactly("nearFull", "full");
 
-        engine.removeVersioned(key("big"), ++version, 0L, 0L, 0L).await();
+        engine.removeVersioned(key("big"), writeVersionAt(++version), 0L, 0L, 0L).await();
         assertThat(events).as("850 live is not below 85%").containsExactly("nearFull", "full");
 
-        engine.removeVersioned(key("half"), ++version, 0L, 0L, 0L).await();
+        engine.removeVersioned(key("half"), writeVersionAt(++version), 0L, 0L, 0L).await();
         assertThat(events).as("800 live is").containsExactly("nearFull", "full", "fullCleared");
     }
 
@@ -118,13 +119,13 @@ class DhtCapacityThresholdsTest {
         var ring = ConsistentHashRing.<NodeId>consistentHashRing();
 
         ring.addNode(new NodeId("n1"));
-        var tombstone = new KeyValue(key("a"), new byte[0], BASE + 1_000_000, 0L, 0L, 0L, true);
-        var paths = List.<Consumer<MemoryStorageEngine>>of(engine -> engine.removeVersioned(key("a"), BASE + 1_000_000, 0L, 0L, 0L).await(),
-                                                           engine -> engine.putReplica(key("a"), new byte[10], BASE + 1_000_000, 0L, 0L, 0L).await(),
+        var tombstone = new KeyValue(key("a"), new byte[0], writeVersionAt(BASE + 1_000_000), 0L, 0L, 0L, true);
+        var paths = List.<Consumer<MemoryStorageEngine>>of(engine -> engine.removeVersioned(key("a"), writeVersionAt(BASE + 1_000_000), 0L, 0L, 0L).await(),
+                                                           engine -> engine.putReplica(key("a"), new byte[10], writeVersionAt(BASE + 1_000_000), 0L, 0L, 0L).await(),
                                                            engine -> engine.putReplica(tombstone, true).await(),
                                                            engine -> engine.dropPartition(ring, ring.partitionFor(key("a"))).await(),
-                                                           engine -> engine.removeIfExactly(key("a"), version, 0L, 0L, 0L).await(),
-                                                           engine -> engine.restoreIfExactly(key("a"), version, 0L, 0L, 0L, Option.none()).await(),
+                                                           engine -> engine.removeIfExactly(key("a"), writeVersionAt(version), 0L, 0L, 0L).await(),
+                                                           engine -> engine.restoreIfExactly(key("a"), writeVersionAt(version), 0L, 0L, 0L, Option.none()).await(),
                                                            engine -> engine.remove(key("a")).await(),
                                                            engine -> engine.clear().await(),
                                                            engine -> engine.shutdown().await());
@@ -140,7 +141,7 @@ class DhtCapacityThresholdsTest {
         var engine = engine(1_000L);
 
         for (var i = 0; i < 11; i++) {
-            engine.removeVersioned(key("t" + (10 + i)), ++version, 0L, 0L, 0L).await();
+            engine.removeVersioned(key("t" + (10 + i)), writeVersionAt(++version), 0L, 0L, 0L).await();
         }
         assertThat(events).containsExactly("nearFull");
 

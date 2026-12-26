@@ -158,7 +158,7 @@ class LinearizableBarrierSlotBoundTest {
                 }
             }
 
-            cluster.round();
+            cluster.readRound();
             step++;
 
             for (int reader = 0; reader < readers; reader++) {
@@ -316,7 +316,28 @@ class LinearizableBarrierSlotBoundTest {
             assertThat(quiet).as("cluster goes quiet").isEqualTo(3);
         }
 
+        /// For the start and the final drain, where an engine may be waiting for a timer: always pauses.
         void round() {
+            exchange();
+            quiesce();
+        }
+
+        /// A read completes only when a store applies its batch, so only such a step has continuations to wait for.
+        void readRound() {
+            var appliedBefore = appliedBatches();
+
+            exchange();
+
+            if (appliedBatches() != appliedBefore) {
+                quiesce();
+            }
+        }
+
+        private int appliedBatches() {
+            return stores.stream().mapToInt(store -> store.appliedBatches.get()).sum();
+        }
+
+        private void exchange() {
             settle();
 
             var inFlight = new ArrayList<Delivery>();
@@ -327,13 +348,15 @@ class LinearizableBarrierSlotBoundTest {
 
             inFlight.forEach(this::deliver);
             settle();
-            quiesce();
         }
 
         private void settle() {
+            engines.forEach(Cluster::settle);
+        }
+
+        private static void settle(RabiaEngine<KVCommand<AetherKey>> engine) {
             for (int pass = 0; pass < 8; pass++) {
-                engines.forEach(engine -> assertThat(engine.settleForTesting().await(SETTLE_TIMEOUT).isSuccess()).as("engine settles")
-                                                                                                        .isTrue());
+                assertThat(engine.settleForTesting().await(SETTLE_TIMEOUT).isSuccess()).as("engine settles").isTrue();
             }
         }
 
@@ -360,7 +383,8 @@ class LinearizableBarrierSlotBoundTest {
                 default -> {}
             }
 
-            settle();
+            // What the delivery provokes in the other engines is only emitted here; it reaches them in the next step.
+            settle(engine);
         }
 
         /// Distinct phases decided so far, cross-checked against the batches every replica applied.
