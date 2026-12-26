@@ -1,0 +1,4 @@
+### Fixed (2026-12-26 — #3678: an alert no webhook received was reported as delivered)
+- **A forward whose webhooks were all given up after `retry_count` now fails**, and the ERROR line names the webhooks. When only some were given up the forward succeeds, because the alert left the cluster, and one WARN names the webhooks that did not get it. [verified: aether/node/src/test/java/org/pragmatica/aether/api/AlertForwarderGivenUpTest.java]
+- New gauge `aether.alerts.webhook.failed`: sends given up after the last retry, over all webhooks, since the node started. [verified: aether/node/src/test/java/org/pragmatica/aether/api/ManagementServerStoragePromotionGaugeTest.java]
+- Webhook log lines and failure messages name the webhook's host only. [verified: aether/node/src/test/java/org/pragmatica/aether/api/AlertForwarderGivenUpTest.java]

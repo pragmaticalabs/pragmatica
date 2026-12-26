@@ -18,12 +18,13 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 
 ## Statuses that changed
 
-92 causes are listed: 80 answered 500 and now answer the status shown, and 12 are new, with Before = n/a (new): they did not exist when this table was written (2026-10-26), so they never answered 500 on a management route. Everything not listed answers 500, as before: a cause the code maps to any other status has a row, which `ManagementErrorStatusesDocTest` checks against `StreamErrorStatus`.
+93 causes are listed: 80 answered 500 and now answer the status shown, and 13 are new, with Before = n/a (new): they did not exist when this table was written (2026-10-26), so they never answered 500 on a management route. Everything not listed answers 500, as before: a cause the code maps to any other status has a row, which `ManagementErrorStatusesDocTest` checks against `StreamErrorStatus`.
 
-### Plain causes (37)
+### Plain causes (38)
 
 | Cause | Before | After |
 |---|---|---|
+| `AlertForwarder$AlertForwarderError$AllWebhooksFailed` | n/a (new) | Bad Gateway |
 | `AlertForwarder$AlertForwarderError$WebhookError` | Internal Server Error | Bad Gateway |
 | `AlertManager$InjectionError#INVALID_SEVERITY` | Internal Server Error | Bad Request |
 | `AlertManager$InjectionError#MESSAGE_REQUIRED` | Internal Server Error | Bad Request |

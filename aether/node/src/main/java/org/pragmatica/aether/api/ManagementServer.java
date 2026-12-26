@@ -841,6 +841,7 @@ class ManagementServerImpl implements ManagementServer {
                                                                  .counterMap());
         registerStreamMemoryMetrics();
         registerStoragePromotionMetrics();
+        registerAlertWebhookMetrics();
         registerDhtCatchUpMetrics();
         registerKvDispatchMetrics();
         var transport = tls.isPresent()
@@ -977,6 +978,13 @@ class ManagementServerImpl implements ManagementServer {
         observability.gauge(name, value, tags);
 
         return unit();
+    }
+
+    /// #3678: webhook sends given up after the last retry, over all configured webhooks, since this node started.
+    private void registerAlertWebhookMetrics() {
+        Supplier<Number> failed = alertManager::webhookSendsGivenUp;
+
+        observability.gauge("aether.alerts.webhook.failed", failed);
     }
 
     /// Promotion of each storage instance that promotes (an inert one has nothing to report), cumulative since boot, read

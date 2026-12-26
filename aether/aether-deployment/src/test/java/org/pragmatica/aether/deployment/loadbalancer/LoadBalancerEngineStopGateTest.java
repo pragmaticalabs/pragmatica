@@ -117,7 +117,7 @@ class LoadBalancerEngineStopGateTest {
         release.countDown();
         drain();
 
-        assertThat(provider.routeChanges).as("no cloud call after the engine stop").isEmpty();
+        assertThat(provider.reconcileCalls).as("no cloud call after the engine stop").isEmpty();
         assertThat(executor.droppedEngineStopped()).as("dropped count rose by exactly 1").isEqualTo(1);
         assertThat(dropLog.messages()).as("one warn for the first drop, naming the component")
                                       .hasSize(1)
@@ -134,8 +134,8 @@ class LoadBalancerEngineStopGateTest {
         release.countDown();
         drain();
 
-        assertThat(provider.routeChanges).as("control arm: exactly one cloud call").hasSize(1);
-        assertThat(provider.routeChanges.getFirst().nodeIps()).containsExactly("10.0.0.1");
+        assertThat(provider.reconcileCalls).as("control arm: exactly one cloud call").hasSize(1);
+        assertThat(provider.reconcileCalls.getFirst().activeNodeIps()).containsExactly("10.0.0.1");
         assertThat(executor.droppedEngineStopped()).isZero();
     }
 
@@ -154,7 +154,7 @@ class LoadBalancerEngineStopGateTest {
         release.countDown();
         drain();
 
-        assertThat(provider.routeChanges).as("no cloud call after the engine stop").isEmpty();
+        assertThat(provider.reconcileCalls).as("no cloud call after the engine stop").isEmpty();
         assertThat(executor.droppedEngineStopped()).isEqualTo(1);
     }
 

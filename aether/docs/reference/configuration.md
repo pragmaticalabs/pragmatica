@@ -811,8 +811,10 @@ When the `[alerts.webhook]` section is absent, webhook delivery is off. A presen
 |-----|------|---------|-------------|
 | `enabled` | boolean | `false` | Turns delivery on. Requires at least one URL: `enabled = true` with an empty `urls` is refused at boot |
 | `urls` | string list | `[]` | Endpoints that receive each forwarded alert as an HTTP `POST` with a JSON body. A node sends to every URL in the list |
-| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) or a URL that does not parse is retried the same way. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
+| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) or a URL that does not parse is retried the same way. `0` means one attempt. After the last retry the failure is logged at ERROR, counted in the gauge `aether.alerts.webhook.failed` (sends given up since the node started, over all webhooks), and the alert is not re-sent |
 | `timeout` | duration | `5s` | Per-request timeout |
+
+When no webhook got an alert, the forward fails and the ERROR line names the webhooks. When only some did not get it, one WARN names them. Log lines name a webhook by its host only, because the path and the query can hold a token.
 
 Which alerts are forwarded: a threshold alert, when it is raised or changes severity, by every node that evaluates the breach; a node-health alert, once per raise by each node that observes the death (`observedBy` tells the copies apart); the all-instances-failed alert, by the leader. No resolution is sent. Injected alerts are not forwarded. So a webhook can receive one alert for a dead node from every node that observes its death. After a leader change the new leader starts with no failure history: the all-instances-failed alert is sent again only when the new leader sees the failures itself, so if no calls fail after the change, nothing is sent.
 
@@ -1011,6 +1013,8 @@ poll_interval_ms = "15000"
 **Environment variable interpolation:** Any value matching `${env:VAR_NAME}` in credentials or compute sections is resolved from the process environment at config load time.
 
 **Supported providers:** Hetzner, AWS, GCP, Azure. Each provider module registers via ServiceLoader. Provider-specific credential and compute keys are documented in the [Cloud Integration](cloud-integration.md) reference.
+
+**Load balancer updates:** the leader sends the balancer the whole state wanted at that moment, one call at a time, apart from a call already given up: every node that served a route since this leader took over and has not departed. A serving node whose address is not known yet is left out and named in one WARN; it is in the next update after its address is known. While no address is known at all, nothing is sent and the update counts as failed, so the balancer is not emptied. A call that fails, or has no answer within 30 s, is repeated after 10 s, doubling to 5 min, until one succeeds. A call that was given up and is answered late, with success or failure, is followed by the present state. The second failure in a row raises `load-balancer-update-failed`, the next success or the loss of leadership raises `load-balancer-update-settled`. A leader that stops or crashes does not raise the second one; the next leader sends the whole state. These times are not configurable.
 
 ## Database Configuration & Schema Migration
 

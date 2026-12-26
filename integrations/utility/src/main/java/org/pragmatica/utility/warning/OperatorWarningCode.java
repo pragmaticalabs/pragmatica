@@ -1422,6 +1422,16 @@ public enum OperatorWarningCode {
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// Two updates of the cloud load balancer in a row failed or had no answer (#4548): it may hold a departed node or miss a serving one.
+    /// The leader repeats the update. Subject is the load balancer as a whole. Closed by [#LOAD_BALANCER_UPDATE_SETTLED].
+    LOAD_BALANCER_UPDATE_FAILED("load-balancer-update-failed", "load-balancer", WarningLevel.WARNING),
+    /// The recovery of [#LOAD_BALANCER_UPDATE_FAILED], same subject (#4548): the provider accepted the present state, or the leader that
+    /// raised the warning lost its leadership. The message says which. A leader that stops or crashes does not raise it; the next leader
+    /// sends the balancer the whole state.
+    LOAD_BALANCER_UPDATE_SETTLED("load-balancer-update-settled",
+                                 "load-balancer",
+                                 WarningLevel.INFO,
+                                 LOAD_BALANCER_UPDATE_FAILED),
     /// The start of a rolling update dropped the version of an earlier publish that had not taken the slice yet (#4395), because the rolling
     /// update decides which version the slice runs. A past event with no recovery, raised once by the leader, which also logs the message at WARN.
     /// Not raised when that publish was of the version being rolled out. Subject is the slice; the message names the dropped version, its

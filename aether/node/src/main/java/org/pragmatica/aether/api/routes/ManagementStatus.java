@@ -167,6 +167,9 @@ public final class ManagementStatus {
                                                                                     + "AlertForwarder$AlertForwarderError$WebhookError",
                                                                                      HttpStatus.BAD_GATEWAY),
                                                                      Listing.listing(API
+                                                                                    + "AlertForwarder$AlertForwarderError$AllWebhooksFailed",
+                                                                                     HttpStatus.BAD_GATEWAY),
+                                                                     Listing.listing(API
                                                                                     + "AlertForwarder$AlertForwarderError$Stopped",
                                                                                      UNAVAILABLE),
                                                                      Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$MembershipUnknown",
