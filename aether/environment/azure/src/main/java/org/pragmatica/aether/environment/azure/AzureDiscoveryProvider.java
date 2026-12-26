@@ -14,6 +14,7 @@ import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.DiscoveryProvider;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.PeerInfo;
+import org.pragmatica.aether.environment.PeerPortTag;
 import org.pragmatica.cloud.azure.AzureClient;
 import org.pragmatica.cloud.azure.api.ResourceRow;
 import org.pragmatica.lang.Cause;
@@ -31,7 +32,6 @@ import static org.pragmatica.lang.Unit.unit;
 
 public final class AzureDiscoveryProvider implements DiscoveryProvider {
     private static final Logger log = LoggerFactory.getLogger(AzureDiscoveryProvider.class);
-    private static final int DEFAULT_PORT = 9100;
     private static final String TAG_CLUSTER = "aether-cluster";
     private static final String TAG_PORT = "aether-port";
     private static final String TAG_ROLE = "aether-role";
@@ -43,29 +43,40 @@ public final class AzureDiscoveryProvider implements DiscoveryProvider {
     private final String clusterName;
     private final Option<String> selfVmName;
     private final long pollIntervalMs;
+    private final PeerPortTag portTag;
     private final StoppableThread watchThread = StoppableThread.stoppableThread();
 
     private AzureDiscoveryProvider(AzureClient client,
                                    String clusterName,
                                    Option<String> selfVmName,
-                                   long pollIntervalMs) {
+                                   long pollIntervalMs,
+                                   PeerPortTag portTag) {
         this.client = client;
         this.clusterName = clusterName;
         this.selfVmName = selfVmName;
         this.pollIntervalMs = pollIntervalMs;
+        this.portTag = portTag;
     }
 
     public static AzureDiscoveryProvider azureDiscoveryProvider(AzureClient client, AzureEnvironmentConfig config) {
+        return azureDiscoveryProvider(client, config, log::warn);
+    }
+
+    /// `warn` receives the report of an unreadable port tag; tests read it instead of the log.
+    static AzureDiscoveryProvider azureDiscoveryProvider(AzureClient client,
+                                                         AzureEnvironmentConfig config,
+                                                         Consumer<String> warn) {
         return new AzureDiscoveryProvider(client,
                                           config.clusterName().map(ClusterName::value).or("default"),
                                           config.selfVmName(),
-                                          config.discoveryPollIntervalMs());
+                                          config.discoveryPollIntervalMs(),
+                                          PeerPortTag.peerPortTag(TAG_PORT, warn));
     }
 
     @Override
     public Promise<List<PeerInfo>> discoverPeers() {
         return client.queryResources(clusterQuery())
-                     .map(AzureDiscoveryProvider::toPeerInfoList)
+                     .map(this::toPeerInfoList)
                      .mapError(AzureDiscoveryProvider::toDiscoveryError);
     }
 
@@ -125,13 +136,13 @@ public final class AzureDiscoveryProvider implements DiscoveryProvider {
                       self.metadata().getOrDefault("role", DEFAULT_ROLE));
     }
 
-    private static List<PeerInfo> toPeerInfoList(List<ResourceRow> rows) {
+    private List<PeerInfo> toPeerInfoList(List<ResourceRow> rows) {
         return rows.stream()
-                   .map(AzureDiscoveryProvider::rowToPeerInfo)
+                   .map(this::rowToPeerInfo)
                    .toList();
     }
 
-    private static PeerInfo rowToPeerInfo(ResourceRow row) {
+    private PeerInfo rowToPeerInfo(ResourceRow row) {
         return new PeerInfo(extractHost(row), extractPort(row), extractMetadata(row));
     }
 
@@ -139,15 +150,9 @@ public final class AzureDiscoveryProvider implements DiscoveryProvider {
         return row.name();
     }
 
-    private static int extractPort(ResourceRow row) {
-        return option(row.tags()).flatMap(tags -> option(tags.get(TAG_PORT)))
-                     .map(AzureDiscoveryProvider::parsePortOrDefault)
-                     .or(DEFAULT_PORT);
-    }
-
-    private static int parsePortOrDefault(String portStr) {
-        return org.pragmatica.lang.parse.Number.parseInt(portStr)
-                                               .or(DEFAULT_PORT);
+    private int extractPort(ResourceRow row) {
+        return portTag.portOf(row.name(),
+                              option(row.tags()).flatMap(tags -> option(tags.get(TAG_PORT))));
     }
 
     private static Map<String, String> extractMetadata(ResourceRow row) {

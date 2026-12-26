@@ -4,10 +4,12 @@
 package org.pragmatica.aether.environment.azure;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.CloudConfig;
+import org.pragmatica.aether.environment.CloudSection;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
@@ -16,7 +18,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 
-import static org.pragmatica.aether.environment.azure.AzureEnvironmentConfig.AzureLbConfig.azureLbConfig;
 import static org.pragmatica.aether.environment.azure.AzureEnvironmentConfig.azureEnvironmentConfig;
 
 
@@ -89,39 +90,44 @@ public record AzureEnvironmentIntegrationFactory() implements EnvironmentIntegra
                                       compute.getOrDefault("admin_username", ""),
                                       compute.getOrDefault("ssh_public_key", ""),
                                       compute.getOrDefault("vnet_subnet_id", ""),
-                                      compute.getOrDefault("user_data", "")).map(envConfig -> applyLoadBalancer(envConfig,
-                                                                                                                config.loadBalancer()))
-                                     .map(envConfig -> applyDiscovery(envConfig,
-                                                                      config.discovery()))
+                                      compute.getOrDefault("user_data", "")).flatMap(envConfig -> applyLoadBalancer(envConfig,
+                                                                                                                    CloudSection.loadBalancer(config)))
+                                     .flatMap(envConfig -> applyDiscovery(envConfig,
+                                                                          CloudSection.discovery(config)))
                                      .map(envConfig -> applyCertificatePrefix(envConfig,
                                                                               config.security()));
     }
 
-    private static AzureEnvironmentConfig applyLoadBalancer(AzureEnvironmentConfig envConfig,
-                                                            Map<String, String> lbMap) {
-        var lbName = lbMap.getOrDefault("load_balancer_name", "");
-        var poolName = lbMap.getOrDefault("backend_pool_name", "");
-        var vnetId = lbMap.getOrDefault("vnet_id", "");
-
-        if (lbName.isEmpty() || poolName.isEmpty() || vnetId.isEmpty()) {
-            return envConfig;
-        }
-
-        return azureLbConfig(lbName, poolName, vnetId).map(lb -> withLoadBalancer(envConfig, lb))
-                            .or(envConfig);
+    private static Result<AzureEnvironmentConfig> applyLoadBalancer(AzureEnvironmentConfig envConfig,
+                                                                    CloudSection balancer) {
+        return balancer.allOrNone(List.of("load_balancer_name", "backend_pool_name", "vnet_id"))
+                       .flatMap(_ -> withBalancer(envConfig, balancer));
     }
 
-    private static AzureEnvironmentConfig applyDiscovery(AzureEnvironmentConfig envConfig,
-                                                         Map<String, String> discoveryMap) {
-        var clusterName = ClusterName.maybeClusterName(discoveryMap.get("cluster_name"));
-        var pollInterval = discoveryMap.getOrDefault("poll_interval_ms", "");
-        var result = clusterName.map(envConfig::withDiscovery).or(envConfig);
+    private static Result<AzureEnvironmentConfig> withBalancer(AzureEnvironmentConfig envConfig,
+                                                               CloudSection balancer) {
+        return Option.all(balancer.text("load_balancer_name"),
+                          balancer.text("backend_pool_name"),
+                          balancer.text("vnet_id"))
+                     .map(AzureEnvironmentConfig.AzureLbConfig::azureLbConfig)
+                     .fold(() -> Result.success(envConfig),
+                           lbConfig -> lbConfig.map(config -> withLoadBalancer(envConfig, config)));
+    }
 
-        return pollInterval.isEmpty()
-               ? result
-               : Result.lift(() -> Long.parseLong(pollInterval))
-                       .map(result::withDiscoveryPollInterval)
-                       .or(result);
+    private static Result<AzureEnvironmentConfig> applyDiscovery(AzureEnvironmentConfig envConfig,
+                                                                 CloudSection discovery) {
+        return Result.all(discovery.clusterName(),
+                          discovery.longValue("poll_interval_ms"))
+                     .map((clusterName, pollInterval) -> withDiscovery(envConfig, clusterName, pollInterval));
+    }
+
+    private static AzureEnvironmentConfig withDiscovery(AzureEnvironmentConfig envConfig,
+                                                        Option<ClusterName> clusterName,
+                                                        Option<Long> pollInterval) {
+        var named = clusterName.map(envConfig::withDiscovery).or(envConfig);
+
+        return pollInterval.map(named::withDiscoveryPollInterval)
+                           .or(named);
     }
 
     private static AzureEnvironmentConfig applyCertificatePrefix(AzureEnvironmentConfig envConfig,
