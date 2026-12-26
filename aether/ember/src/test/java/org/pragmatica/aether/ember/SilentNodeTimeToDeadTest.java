@@ -9,9 +9,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.node.AetherNode;
@@ -24,6 +26,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -68,6 +71,9 @@ class SilentNodeTimeToDeadTest {
     /// How long after the first attach the SWIM cut is still re-applied: it acts only on a transport that is already running.
     private static final long CUT_AFTER_ATTACH_MS = 5_000L;
     private static final int LEADER_ATTEMPTS = 5;
+    private static final int OWN_VIEW_CORES = 5;
+    private static final long OWN_PASSIVE_MAX_MS = 15_000L;
+    private static final long OWN_WATCHED_MS = 90_000L;
 
     private final Map<String, AetherNode> built = new ConcurrentHashMap<>();
     private EmberCluster cluster;
@@ -147,6 +153,34 @@ class SilentNodeTimeToDeadTest {
                   .allMatch(ms -> ms >= NEVER_HEALTHY_DEAD_MIN_MS && ms <= NEVER_HEALTHY_DEAD_MAX_MS);
     }
 
+    /// #4798: five nodes, the links of one stay open but silent. When does that node itself stop its engine? The bound is the one of
+    /// the simulated scene with the hint at 13 s. Measured (temper swsbkp0uky1e): PASSIVE after 44.8 s. The transport dropped the
+    /// silent links after about 9 s but had each connected again within 30 ms, which takes the hint LINK_LOST back.
+    /// `blackhole` drops messages but lets a new handshake through; a network that drops every packet would not.
+    @Disabled("#4798: the silent node goes PASSIVE after about 45 s; the reconnect takes the hint back, so a rule that needs the hint does not help yet")
+    @Test
+    @Timeout(600)
+    void silentNode_goesPassiveWithin15s() {
+        var victimId = NodeId.nodeId("own-" + OWN_VIEW_CORES).unwrap();
+
+        startUntilTheVictimFollows(OWN_VIEW_CORES, victimId);
+        var victim = built.get(victimId.id());
+        var peers = survivorsOf(victimId).stream().map(AetherNode::self).toList();
+
+        await("the victim reads every peer healthy and is connected to it",
+              () -> peers.stream()
+                         .allMatch(peer -> healthy(victim, peer) && connected(victim, peer)));
+        await("the victim's engine is active", () -> EmberAmnesiacRestartTest.runtime(victim).isActive());
+        var silencedAt = System.currentTimeMillis();
+
+        victim.blackhole(true);
+        var view = observeSelf(victim, silencedAt);
+
+        System.out.println("T4798 own view passiveAt=" + view.passiveAt() + " counted=" + view.counted() + " connected=" + view.connected());
+        assertThat(view.passiveAt()).as("ms until the silent node goes PASSIVE (-1: never), links: %s", view.connected())
+                  .isBetween(0L, OWN_PASSIVE_MAX_MS);
+    }
+
     /// Re-applies the cut every few milliseconds until it has outlived the start of the victim's SWIM transport, and answers when the
     /// first survivor had a channel to it.
     private static long cutUntilAttached(AetherNode victim, NodeId victimId, List<AetherNode> survivors) {
@@ -214,6 +248,38 @@ class SilentNodeTimeToDeadTest {
                           + " channelLost=" + observed.channelLostAt()
                           + " swimHealthySeen=" + observed.everHealthy()
                           + " victimExit=" + cluster.exitCodeOf(victimId.id()));
+    }
+
+    /// What the silent node itself sees, in ms after the silencing: every change of its set of connected peers and of the voters
+    /// it counts for its majority, and when its consensus engine left the active state (-1: never).
+    private record OwnView(Map<Long, Set<String>> connected, Map<Long, Integer> counted, long passiveAt) {}
+
+    private static OwnView observeSelf(AetherNode victim, long zero) {
+        var connected = new TreeMap<Long, Set<String>>();
+        var counted = new TreeMap<Long, Integer>();
+        var passiveAt = -1L;
+
+        while (System.currentTimeMillis() < zero + OWN_WATCHED_MS) {
+            var now = System.currentTimeMillis() - zero;
+            var peers = victim.connectedPeerIds().stream().map(NodeId::id).collect(Collectors.toCollection(TreeSet::new));
+            var voters = victim.membershipFsm().coreObservedMembers(victim.self()).size();
+
+            if (connected.isEmpty() || !connected.lastEntry().getValue().equals(peers)) {
+                connected.put(now, peers);
+            }
+
+            if (counted.isEmpty() || counted.lastEntry().getValue() != voters) {
+                counted.put(now, voters);
+            }
+
+            if (passiveAt < 0 && !EmberAmnesiacRestartTest.runtime(victim).isActive()) {
+                passiveAt = now;
+            }
+
+            pause(Duration.ofMillis(SAMPLE_MS));
+        }
+
+        return new OwnView(connected, counted, passiveAt);
     }
 
     /// The victim's id is fixed before the start (its config differs), so a cluster it happens to lead is stopped and started again.

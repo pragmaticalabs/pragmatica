@@ -28,6 +28,7 @@ import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -170,6 +171,7 @@ class SwimOneLinkLostTest {
         var rounds = playOwn("self, only SWIM blocked", size, scene -> scene.network().silence(wire(0)), 0);
 
         assertThat(rounds).allMatch(OwnRound::allHeldSuspect);
+        assertThat(rounds).as("without a hint the node never leaves the majority").allMatch(round -> round.minorityAt() < 0);
     }
 
     /// The links are open but silent: a real transport drops such a link after 8 to 13 s and only then gives the hint.
@@ -183,6 +185,22 @@ class SwimOneLinkLostTest {
                              hintAfterSeconds * 1_000L);
 
         assertThat(rounds).allMatch(round -> round.minorityAt() >= 0);
+    }
+
+    /// The bound is the time before the two-witness rule (at most 1 s after the hint, temper h1lci4rge2ns) plus 1 s.
+    @Disabled("#4798: a node does not yet decide about itself on its own failed probe and hint; to enable, Scene.isMinority must ask that rule, FAULTY is not written by it")
+    @ParameterizedTest
+    @ValueSource(ints = {8, 13})
+    void linksOpenButSilent_lateHint_losesMajorityWithin2sOfTheHint(int hintAfterSeconds) {
+        var hintAfterMs = hintAfterSeconds * 1_000L;
+        var rounds = playOwn("self, bound, links silent, hint at " + hintAfterSeconds + " s",
+                             5,
+                             scene -> scene.network().silence(wire(0)),
+                             hintAfterMs);
+
+        assertThat(rounds).as("ms from the cut until the node counts fewer than a majority")
+                          .extracting(OwnRound::minorityAt)
+                          .allMatch(at -> at >= hintAfterMs && at <= hintAfterMs + 2_000);
     }
 
     private record Scene(SwimManualNetwork network, Map<NodeId, SwimProtocol> nodes) {
