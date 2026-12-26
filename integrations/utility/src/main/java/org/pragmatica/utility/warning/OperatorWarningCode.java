@@ -1426,15 +1426,15 @@ public enum OperatorWarningCode {
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
     /// Two updates of the cloud load balancer in a row failed or had no answer (#4548): it may hold a departed node or miss a serving one.
-    /// The leader repeats the update. Subject is the load balancer as a whole. Closed by [#LOAD_BALANCER_REMOVAL_SETTLED].
-    LOAD_BALANCER_REMOVAL_FAILED("load-balancer-removal-failed", "load-balancer", WarningLevel.WARNING),
-    /// The recovery of [#LOAD_BALANCER_REMOVAL_FAILED], same subject (#4548): the provider accepted the present state, or the leader that
+    /// The leader repeats the update. Subject is the load balancer as a whole. Closed by [#LOAD_BALANCER_UPDATE_SETTLED].
+    LOAD_BALANCER_UPDATE_FAILED("load-balancer-update-failed", "load-balancer", WarningLevel.WARNING),
+    /// The recovery of [#LOAD_BALANCER_UPDATE_FAILED], same subject (#4548): the provider accepted the present state, or the leader that
     /// raised the warning lost its leadership. The message says which. A leader that stops or crashes does not raise it; the next leader
     /// sends the balancer the whole state.
-    LOAD_BALANCER_REMOVAL_SETTLED("load-balancer-removal-settled",
-                                  "load-balancer",
-                                  WarningLevel.INFO,
-                                  LOAD_BALANCER_REMOVAL_FAILED),
+    LOAD_BALANCER_UPDATE_SETTLED("load-balancer-update-settled",
+                                 "load-balancer",
+                                 WarningLevel.INFO,
+                                 LOAD_BALANCER_UPDATE_FAILED),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

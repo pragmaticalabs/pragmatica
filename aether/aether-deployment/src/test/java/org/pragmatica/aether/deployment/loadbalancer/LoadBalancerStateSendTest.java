@@ -59,8 +59,8 @@ class LoadBalancerStateSendTest {
     private static final String IP1 = "10.0.0.1";
     private static final String IP2 = "10.0.0.2";
     private static final String IP3 = "10.0.0.3";
-    private static final String FAILED = "[load-balancer-removal-failed]";
-    private static final String SETTLED = "[load-balancer-removal-settled]";
+    private static final String FAILED = "[load-balancer-update-failed]";
+    private static final String SETTLED = "[load-balancer-update-settled]";
 
     private final NodeId node1 = NodeId.randomNodeId();
     private final NodeId node2 = NodeId.randomNodeId();
@@ -317,6 +317,20 @@ class LoadBalancerStateSendTest {
     }
 
     @Test
+    void nodeLearnedByARepeat_staysWhenItsNextPutNamesNoRoute() {
+        manager.activate().await();
+        put(node1, "/a/");
+        provider.next(Answer.REFUSE);
+        put(stranger, "/b/");
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+
+        put(stranger);
+
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
+    }
+
+    @Test
     void nodeLearnedByARepeat_goesWhenItDepartsWhileServing() {
         manager.activate().await();
         put(node1, "/a/");
@@ -413,8 +427,8 @@ class LoadBalancerStateSendTest {
 
         seam.fireLive();
         assertThat(logged(SETTLED)).isEqualTo(1);
-        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_FAILED);
-        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_SETTLED);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_UPDATE_FAILED);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_UPDATE_SETTLED);
     }
 
     @Test
@@ -440,8 +454,8 @@ class LoadBalancerStateSendTest {
         provider.refuse(0);
 
         assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
-        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_FAILED);
-        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_SETTLED);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_UPDATE_FAILED);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_UPDATE_SETTLED);
     }
 
     @Test

@@ -33,10 +33,12 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeDecommissioned;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeRemoved;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.utility.react.ReactExecutor;
@@ -89,7 +91,6 @@ public interface LoadBalancerManager {
         /// `sender` calls the provider; everything here only keeps the state it sends (#4548).
         record Active(TopologyManager topologyManager,
                       KVStore<AetherKey, AetherValue> kvStore,
-                      Set<String> trackedNodeIps,
                       Map<NodeId, String> nodeAddresses,
                       Map<NodeRoutesKey, Set<String>> contributions,
                       AtomicBoolean activated,
@@ -98,26 +99,28 @@ public interface LoadBalancerManager {
                       BalancerStateSender sender) implements LoadBalancerManagerState {
             private static final Logger log = LoggerFactory.getLogger(Active.class);
 
+            private static final Cause NO_KNOWN_ADDRESS = Causes.cause("no serving node has a known address, an empty state is not sent");
+
             static Active active(LoadBalancerProvider provider,
                                  TopologyManager topologyManager,
                                  KVStore<AetherKey, AetherValue> kvStore,
                                  ReactExecutor react,
                                  OwnerLifetime lifetime,
                                  Supplier<OperatorWarningSink> warnings) {
-                var trackedNodeIps = ConcurrentHashMap.<String> newKeySet();
                 var nodeAddresses = new ConcurrentHashMap<NodeId, String>();
                 var contributions = new ConcurrentHashMap<NodeRoutesKey, Set<String>>();
+                var leftOut = new AtomicReference<>(Set.<NodeId> of());
                 var sender = BalancerStateSender.balancerStateSender(react,
                                                                      lifetime,
                                                                      warnings,
                                                                      () -> sendWantedState(provider,
-                                                                                           trackedNodeIps,
+                                                                                           topologyManager,
                                                                                            nodeAddresses,
-                                                                                           contributions));
+                                                                                           contributions,
+                                                                                           leftOut));
 
                 return new Active(topologyManager,
                                   kvStore,
-                                  trackedNodeIps,
                                   nodeAddresses,
                                   contributions,
                                   new AtomicBoolean(false),
@@ -145,6 +148,7 @@ public interface LoadBalancerManager {
                 activationLock.lock();
                 try {
                     if (activated.get()) {
+                        trackServingNodes();
                         if (applyPut(valuePut)) {
                             sender.stateChanged();
                         }
@@ -161,6 +165,7 @@ public interface LoadBalancerManager {
                 activationLock.lock();
                 try {
                     if (activated.get()) {
+                        trackServingNodes();
                         if (applyRemove(valueRemove)) {
                             sender.stateChanged();
                         }
@@ -206,7 +211,7 @@ public interface LoadBalancerManager {
                     replayPendingEvents();
                     trackServingNodes();
                     activated.set(true);
-                    log.info("Reconciling load balancer: {} node IPs", trackedNodeIps.size());
+                    log.info("Reconciling load balancer: {} nodes", nodeAddresses.size());
                     sender.stateChanged();
                 } finally {
                     activationLock.unlock();
@@ -228,44 +233,69 @@ public interface LoadBalancerManager {
                 }
             }
 
-            /// Under `activationLock`, as the departure is: a departed node is not tracked again from an older look at `contributions`.
+            /// Keeps the addresses of the nodes that serve now, for the time when they serve nothing or the topology forgets them. Under
+            /// `activationLock`, as the departure is: a departed node is not tracked again from an older look at `contributions`.
             private void trackServingNodes() {
-                contributions.entrySet()
-                             .stream()
-                             .filter(entry -> namesRoutes(entry.getValue()))
-                             .map(entry -> entry.getKey()
-                                                .nodeId())
-                             .distinct()
-                             .forEach(this::trackNode);
+                resolveAddresses(topologyManager, servingNodes(contributions), nodeAddresses);
+            }
+
+            private static void resolveAddresses(TopologyManager topologyManager,
+                                                 Set<NodeId> nodes,
+                                                 Map<NodeId, String> addresses) {
+                nodes.forEach(node -> hostOf(topologyManager, node).onPresent(host -> addresses.put(node, host)));
+            }
+
+            private static Option<String> hostOf(TopologyManager topologyManager, NodeId node) {
+                return topologyManager.get(node)
+                                      .map(NodeInfo::address)
+                                      .map(address -> address.host());
+            }
+
+            private static Set<NodeId> servingNodes(Map<NodeRoutesKey, Set<String>> contributions) {
+                return contributions.entrySet()
+                                    .stream()
+                                    .filter(entry -> namesRoutes(entry.getValue()))
+                                    .map(entry -> entry.getKey()
+                                                       .nodeId())
+                                    .collect(Collectors.toSet());
             }
 
             private static boolean namesRoutes(Set<String> identities) {
                 return ! identities.isEmpty();
             }
 
-            private void trackNode(NodeId nodeId) {
-                topologyManager.get(nodeId)
-                               .map(NodeInfo::address)
-                               .map(address -> address.host())
-                               .onPresent(ip -> trackAddress(nodeId, ip));
-            }
-
-            private void trackAddress(NodeId nodeId, String ip) {
-                nodeAddresses.put(nodeId, ip);
-                trackedNodeIps.add(ip);
-            }
-
             /// The state wanted now: every node that served a route in this tenure and has not departed, so a publish that leaves no
-            /// instance for a moment does not empty the balancer. It reads without `activationLock`: a change that overlaps the read is
-            /// followed by its own [BalancerStateSender#stateChanged], which sends once more.
+            /// instance for a moment does not empty the balancer. Addresses are looked up at every call. A serving node without a known
+            /// address is left out; an empty state is then not sent, and the refusal makes the sender repeat the call.
+            ///
+            /// It reads without `activationLock`: a change that overlaps the read is followed by its own [BalancerStateSender#stateChanged],
+            /// which sends once more. For the same reason it writes no address back.
             private static Promise<Unit> sendWantedState(LoadBalancerProvider provider,
-                                                         Set<String> trackedNodeIps,
+                                                         TopologyManager topologyManager,
                                                          Map<NodeId, String> nodeAddresses,
-                                                         Map<NodeRoutesKey, Set<String>> contributions) {
-                return Result.allOf(wantedRoutes(nodeAddresses, contributions))
-                             .flatMap(routes -> loadBalancerState(trackedNodeIps, routes))
+                                                         Map<NodeRoutesKey, Set<String>> contributions,
+                                                         AtomicReference<Set<NodeId>> leftOut) {
+                var addresses = new HashMap<>(nodeAddresses);
+                var unknown = servingNodes(contributions);
+
+                resolveAddresses(topologyManager, unknown, addresses);
+                unknown.removeAll(addresses.keySet());
+                warnWhenChanged(leftOut.getAndSet(unknown), unknown);
+                if (addresses.isEmpty() && !unknown.isEmpty()) {
+                    return NO_KNOWN_ADDRESS.promise();
+                }
+
+                return Result.allOf(wantedRoutes(addresses, contributions))
+                             .flatMap(routes -> loadBalancerState(Set.copyOf(addresses.values()),
+                                                                  routes))
                              .async()
                              .flatMap(provider::reconcile);
+            }
+
+            private static void warnWhenChanged(Set<NodeId> before, Set<NodeId> unknown) {
+                if (!unknown.isEmpty() && !unknown.equals(before)) {
+                    log.warn("Serving nodes left out of the load balancer, their address is not known: {}", unknown);
+                }
             }
 
             private static List<Result<RouteChange>> wantedRoutes(Map<NodeId, String> nodeAddresses,
@@ -299,25 +329,19 @@ public interface LoadBalancerManager {
             public org.pragmatica.lang.Unit onNodeDeparture(NodeId departedNode) {
                 activationLock.lock();
                 try {
-                    contributions.keySet().removeIf(key -> key.nodeId()
-                                                              .equals(departedNode));
-                    org.pragmatica.lang.Option.option(nodeAddresses.remove(departedNode))
-                                              .orElse(() -> topologyManager.get(departedNode)
-                                                                           .map(NodeInfo::address)
-                                                                           .map(address -> address.host()))
-                                              .onPresent(this::removeNodeIp);
+                    var served = contributions.keySet().removeIf(key -> key.nodeId()
+                                                                           .equals(departedNode));
+                    var tracked = Option.option(nodeAddresses.remove(departedNode)).isPresent();
+
+                    if (served || tracked) {
+                        log.info("Node {} departed, the load balancer gets the state without it", departedNode);
+                        sender.stateChanged();
+                    }
                 } finally {
                     activationLock.unlock();
                 }
 
                 return org.pragmatica.lang.Unit.unit();
-            }
-
-            private void removeNodeIp(String ip) {
-                if (trackedNodeIps.remove(ip)) {
-                    log.info("Node departed, removing IP {} from load balancer", ip);
-                    sender.stateChanged();
-                }
             }
 
             private static Set<String> routeIdentitiesOf(NodeRoutesValue value) {

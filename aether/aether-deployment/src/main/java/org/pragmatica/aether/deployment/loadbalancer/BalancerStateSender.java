@@ -29,12 +29,13 @@ import static org.pragmatica.lang.Unit.unit;
 
 /// Sends the load balancer the state one leadership wants now, never a single change (#4548).
 ///
-/// One call at a time. [#stateChanged] sends at once when no call is running; changes during a call lead to exactly one call after it.
+/// One call at a time, apart from a call already given up. [#stateChanged] sends at once when no call is running; changes during a
+/// call lead to exactly one call after it.
 ///
 /// FER: a call that failed, or had no answer within [#ANSWER_BOUND], is repeated with the state of that moment, after 10 s doubling to
-/// 5 min, without end while this leadership lasts. A change does not wait for that timer. A call given up that succeeds late
-/// may have overwritten a newer one, so it counts as a change. The second failure in a row raises `load-balancer-removal-failed`; the
-/// next success or [#close] raises its recovery. The three durations and the second failure are guesses: provider answer times would settle them.
+/// 5 min, without end while this leadership lasts. A change does not wait for that timer. A call given up may still
+/// change the balancer after a newer one, also when it fails (it may have done a part), so its late answer counts as a change.
+/// The second failure in a row raises `load-balancer-update-failed`; the next success or [#close] raises its recovery. The three durations and the second failure are guesses: provider answer times would settle them.
 ///
 /// Every field is read and written under `lock`. A warning is raised under it too, so a recovery cannot pass its warning.
 final class BalancerStateSender {
@@ -84,7 +85,8 @@ final class BalancerStateSender {
         return locked(this::markChanged);
     }
 
-    /// The end of the leadership: no call starts after it, and an open warning is closed because the next leader sends the whole state.
+    /// The end of the leadership: nothing is sent after it, except by a call that was just being handed to the provider. An open
+    /// warning is closed because the next leader sends the whole state.
     Unit close() {
         return locked(this::end);
     }
@@ -148,14 +150,15 @@ final class BalancerStateSender {
         }
     }
 
+    /// A late failure of the latest call needs no call at once: its repeat is armed.
     @Contract
     private void answered(long call, Result<Unit> result) {
         if (running && call == latest) {
             running = false;
             disarm();
             result.onSuccess(_ -> accepted()).onFailure(this::failed);
-        } else {
-            result.onSuccess(_ -> markChanged());
+        } else if (call != latest || result.isSuccess()) {
+            markChanged();
         }
     }
 
@@ -182,7 +185,7 @@ final class BalancerStateSender {
         if (failures == WARN_AT) {
             OperatorWarnings.raise(log,
                                    warnings.get(),
-                                   OperatorWarningCode.LOAD_BALANCER_REMOVAL_FAILED,
+                                   OperatorWarningCode.LOAD_BALANCER_UPDATE_FAILED,
                                    SUBJECT,
                                    "The load balancer may hold departed nodes or miss serving ones: two updates in a row failed, the update is repeated: {}",
                                    cause);
@@ -194,7 +197,7 @@ final class BalancerStateSender {
         if (failures >= WARN_AT) {
             OperatorWarnings.raise(log,
                                    warnings.get(),
-                                   OperatorWarningCode.LOAD_BALANCER_REMOVAL_SETTLED,
+                                   OperatorWarningCode.LOAD_BALANCER_UPDATE_SETTLED,
                                    SUBJECT,
                                    "The failed load balancer update ended: {}",
                                    reason);
