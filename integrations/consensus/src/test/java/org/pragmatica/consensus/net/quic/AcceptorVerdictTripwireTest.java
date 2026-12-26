@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.IntStream;
 
 import org.pragmatica.consensus.NodeId;
@@ -65,6 +66,7 @@ class AcceptorVerdictTripwireTest {
     private static final NodeId LOW = new NodeId("aaa-verdict");
     private static final NodeId HIGH = new NodeId("zzz-verdict");
     private static final int FRAMES = 20;
+    private static final long PARKED_NANOS = 500_000_000L;
 
     private final List<QuicClusterNetwork> networks = new ArrayList<>();
     private final List<LaneProbe> received = new CopyOnWriteArrayList<>();
@@ -252,6 +254,65 @@ class AcceptorVerdictTripwireTest {
         assertThat(attaches).as("the retired dialer never attached").isEmpty();
         assertThat(reasons).as("the retired process is told why, once").singleElement().asString().contains("fresh identity");
         assertThat(dialer.offlineBufferSizeForTests(HIGH)).as("frames still held by the dialer").isEqualTo(FRAMES);
+    }
+
+    /// #4801: the dialer's own admission of the acceptor is still pending. The acceptor may not take a frame out of its buffer for
+    /// a link the dialer has not taken.
+    @Test
+    void acceptor_keepsControlFramesBuffered_whileTheDialerIsStillAdmitting_andTheyArriveInOrder() {
+        assertHeldWhileTheDialerIsAdmitting(StreamType.CONTROL);
+    }
+
+    @Test
+    void acceptor_keepsConsensusFramesBuffered_whileTheDialerIsStillAdmitting_andTheyArriveInOrder() {
+        assertHeldWhileTheDialerIsAdmitting(StreamType.CONSENSUS);
+    }
+
+    private void assertHeldWhileTheDialerIsAdmitting(StreamType lane) {
+        var parked = new AtomicBoolean();
+        var release = Promise.<Unit>promise();
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter(), parkingFirstHello(parked, release));
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        bufferFrames(acceptor, HIGH, LOW, lane, FRAMES);
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(parked::get, AWAIT, "the acceptor's Hello is parked at the dialer");
+        assertThat(connected(acceptor, LOW)).as("control: the acceptor bound the link").isTrue();
+        LockSupport.parkNanos(PARKED_NANOS);
+        assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames the acceptor holds while the dialer decides").isEqualTo(FRAMES);
+
+        release.succeed(Unit.unit());
+        awaitTrue(() -> connected(dialer, HIGH), AWAIT, "control: the dial completed");
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the held frames arrived");
+
+        assertThat(markers()).as("every held frame, once, in send order, on " + lane).isEqualTo(markersUpTo(FRAMES));
+    }
+
+    /// #4801: the dialer refuses the acceptor after the acceptor's Hello (its identity ledger answers UNAVAILABLE once).
+    @Test
+    void acceptor_keepsFramesBuffered_whenTheDialerRefusesAfterTheHello_andTheRedialCarriesThem() {
+        var refused = new AtomicBoolean();
+        var tokens = spy(BootTokens.bootTokens(0x0044L));
+
+        doAnswer(invocation -> refused.compareAndSet(false, true)
+                               ? Promise.success(BootTokens.Admission.UNAVAILABLE)
+                               : invocation.callRealMethod()).when(tokens).admitOffered(any(), anyLong(), any());
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter(), tokens);
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        bufferFrames(acceptor, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(() -> dialFailed(dialer, HIGH), AWAIT, "control: the dialer refused the link after the Hello");
+        assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames the acceptor holds after the refusal").isEqualTo(FRAMES);
+
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the redial carried the held frames");
+
+        assertThat(markers()).as("every held frame, once, in send order").isEqualTo(markersUpTo(FRAMES));
     }
 
     private static void assertNoHelloAndBufferWhole(QuicClusterNetwork acceptor,
