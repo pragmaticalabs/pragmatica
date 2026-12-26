@@ -156,6 +156,11 @@ class ManagementRoutePermissionsTest {
             assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.NODE_UNCONFIRMED_CLEAR)).isEqualTo(OPERATOR_AND_ABOVE);
         }
 
+        @Test
+        void deleteMachine_isOperator() {
+            assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.NODE_MACHINE_DELETE)).isEqualTo(OPERATOR_AND_ABOVE);
+        }
+
         /// #241: clearing a parked community placement operation is an operator operation too.
         @Test
         void clearPlacement_isOperator() {

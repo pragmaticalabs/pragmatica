@@ -154,6 +154,14 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.DRAIN_ATTESTED.closesAcrossNodes()).isFalse();
     }
 
+    @Test
+    void nodeMachineDelete_isAnInfoAuditEvent_thatClosesNothing() {
+        assertThat(OperatorWarningCode.NODE_MACHINE_DELETE.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.NODE_MACHINE_DELETE.code()).isEqualTo("node-machine-delete");
+        assertThat(OperatorWarningCode.NODE_MACHINE_DELETE.subsystem()).isEqualTo("deployment");
+        assertThat(OperatorWarningCode.NODE_MACHINE_DELETE.closesAcrossNodes()).isFalse();
+    }
+
     /// #4284 (C-4305-P1B Q1): with auto-heal off the slot stays empty until an operator acts, so the event is a WARNING.
     @Test
     void terminateInFlightRejoin_isAWarningOfTheDeploymentSubsystem() {
