@@ -3,6 +3,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster.init;
 
+import java.util.List;
+
 import org.pragmatica.config.toml.TomlParser;
 
 import org.junit.jupiter.api.Test;
@@ -62,6 +64,17 @@ class InPlaceTomlMergeTest {
         assertThat(plan.render()).isEqualTo(existing.replace("cluster.name = \"old-name\"", "cluster.name = \"new-name\"")
                                                         .replace("\"jvm_args\" = 'old'   # trailing comment stays",
                                                                  "\"jvm_args\" = \"new\"   # trailing comment stays"));
+    }
+
+    /// The merged text carries the values; only the listing the operator reads leaves a secret one out.
+    @Test
+    void change_ofASecretKey_isListedWithoutItsValues() {
+        assertThat(List.of(new InPlaceTomlMerge.Change("jwt.secret", "\"MARK7old\"", "\"MARK7new\""),
+                           new InPlaceTomlMerge.Change("app-http.api-keys.x.name", "\"MARK7old\"", "\"MARK7new\""),
+                           new InPlaceTomlMerge.Change("app-http.api-keys", "{ MARK7old = 1 }", "{ MARK7new = 1 }")))
+            .allSatisfy(change -> assertThat(change.toString()).contains("<redacted> → <redacted>").doesNotContain("MARK7"));
+        assertThat(new InPlaceTomlMerge.Change("cluster.name", "\"MARK7old\"", "\"MARK7new\""))
+            .hasToString("cluster.name: \"MARK7old\" → \"MARK7new\"");
     }
 
     @Test

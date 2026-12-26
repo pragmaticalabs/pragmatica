@@ -5,6 +5,7 @@ package org.pragmatica.config.toml.layer;
 
 import java.util.List;
 
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.lang.Cause;
 
 
@@ -33,10 +34,13 @@ public sealed interface LayerError extends Cause {
     }
 
     static LayerError notScalar(String section, List<String> keys) {
-        return new NotScalar(section,
-                             keys,
-                             "Free-map section [" + section
-                            + "] is read as scalars only, but key(s) " + String.join(", ", keys)
+        var printedSection = PrintedKey.printedKey(section);
+        var printedKeys = keys.stream().map(key -> PrintedKey.printedKey(section, key)).toList();
+
+        return new NotScalar(printedSection,
+                             printedKeys,
+                             "Free-map section [" + printedSection
+                            + "] is read as scalars only, but key(s) " + String.join(", ", printedKeys)
                             + " hold a non-scalar value");
     }
 
