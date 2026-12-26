@@ -261,6 +261,8 @@ class ForwardRefusalPressureTest {
                                                    _ -> Unit.unit(),
                                                    PromotionTestRanges.NEVER_ALARM);
 
+        gate.clockNanos(Time::nanos);
+
         return new Scenario(transport, () -> gate.admit(STREAM, 0), () -> {});
     }
 

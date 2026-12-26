@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
@@ -37,7 +38,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
-import org.pragmatica.lang.utils.Time;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -621,10 +621,19 @@ public final class OwnerActivation {
         this.sealedFloor = source;
     }
 
+    /// The clock of the refusal waits and of the silences; a test that holds time replaces it before the first gate.
+    private volatile LongSupplier clockNanos = System::nanoTime;
+
+    /// Replaces the clock of this instance only, so a test's held clock never reaches another test's activation.
+    @Contract
+    void clockNanos(LongSupplier clock) {
+        clockNanos = clock;
+    }
+
     private final Set<PartitionKey> inFlight = ConcurrentHashMap.newKeySet();
     /// Partitions with a re-drive already scheduled.
     private final Set<PartitionKey> redriving = ConcurrentHashMap.newKeySet();
-    /// #2574: per partition, the instant (Time.nanos) before which no gate may run, because a probe of the last run was
+    /// #2574: per partition, the instant ([#clockNanos]) before which no gate may run, because a probe of the last run was
     /// not sent by the transport ([StreamForwardError.ForwardNotSent]). The refusal fails at once where the probe used to
     /// wait out its read timeout; without this pacing every demand ([#admit]) would start a gate, and with it one probe per
     /// live peer, at the request rate.
@@ -670,14 +679,14 @@ public final class OwnerActivation {
     /// way, which keeps the property if a clear is ever called from another thread. The sibling gates with a real cross-thread pair
     /// (`ForwardCatchupTransport`, `StreamPartitionManager.refusedCuts`) and the backfill's superseded flight have their own leaf monitors.
     private final Object alarmOrder = new Object();
-    /// When the current run of probe failures started (`Time.nanos`), per partition.
+    /// When the current run of probe failures started ([#clockNanos]), per partition.
     private final Map<PartitionKey, Long> unreachableSince = new ConcurrentHashMap<>();
-    /// Per silent member, since when it has been continuously unreachable (`Time.nanos`), per partition (#2080): the escape bound is
+    /// Per silent member, since when it has been continuously unreachable ([#clockNanos]), per partition (#2080): the escape bound is
     /// PER MEMBER, so a member that just went silent is never skipped because another one is past the bound. A member that answers (or
     /// leaves the live set) loses its entry; the whole map goes with the activation and with ownership.
     private final Map<PartitionKey, Map<NodeId, Silence>> silentSince = new ConcurrentHashMap<>();
 
-    /// A member's current run of silence: when it began and when a round last saw it silent (`Time.nanos`).
+    /// A member's current run of silence: when it began and when a round last saw it silent ([#clockNanos]).
     private record Silence(long since, long last) {}
 
     /// How long members must stay unreachable before an ISR-named candidate goes ahead without them (#2080, `[streaming]
@@ -1078,7 +1087,7 @@ public final class OwnerActivation {
     /// The part of the partition's refusal wait still to run, none once it has passed.
     private Option<TimeSpan> refusalWaitLeft(PartitionKey key) {
         return Option.option(refusedUntilNanos.get(key))
-                     .map(until -> until - Time.nanos())
+                     .map(until -> until - clockNanos.getAsLong())
                      .filter(left -> left > 0L)
                      .map(left -> TimeSpan.timeSpan(left).nanos());
     }
@@ -1103,7 +1112,7 @@ public final class OwnerActivation {
                  .flatMap(Option::stream)
                  .max(Comparator.naturalOrder())
                  .ifPresent(hold -> refusedUntilNanos.put(key,
-                                                          Time.nanos() + hold.nanos()));
+                                                          clockNanos.getAsLong() + hold.nanos()));
     }
 
     private Option<TimeSpan> peerHold(NodeId peer, Result<PeerWatermark> result) {
@@ -1638,7 +1647,7 @@ public final class OwnerActivation {
         var key = PartitionKey.partitionKey(stream, partition);
         var silent = peers.stream().filter(peer -> !responders.contains(peer)).toList();
 
-        unreachableSince.computeIfAbsent(key, _ -> Time.nanos());
+        unreachableSince.computeIfAbsent(key, _ -> clockNanos.getAsLong());
         var shortest = shortestSilence(key, silent);
 
         if (shortest.map(this::pastBound).or(false) && isrElected(stream, partition)) {
@@ -1655,7 +1664,7 @@ public final class OwnerActivation {
     /// the escape may go ahead only when even that member is past the bound. None without a silent member.
     private Option<Long> shortestSilence(PartitionKey key, List<NodeId> silent) {
         var clocks = silentSince.computeIfAbsent(key, _ -> new ConcurrentHashMap<>());
-        var now = Time.nanos();
+        var now = clockNanos.getAsLong();
 
         clocks.keySet().retainAll(silent);
         silent.forEach(peer -> clocks.merge(peer, new Silence(now, now), (known, _) -> continued(known, now)));
@@ -1711,9 +1720,9 @@ public final class OwnerActivation {
                                   int partition,
                                   List<NodeId> silent,
                                   List<PeerWatermark> answered) {
-        var since = unreachableSince.computeIfAbsent(key, _ -> Time.nanos());
+        var since = unreachableSince.computeIfAbsent(key, _ -> clockNanos.getAsLong());
 
-        if (Time.nanos() - since > unreachableAlarmAfter.nanos()) {
+        if (clockNanos.getAsLong() - since > unreachableAlarmAfter.nanos()) {
             var block = new ActivationBlock.HoldersUnreachable(stream,
                                                                partition,
                                                                silent,
