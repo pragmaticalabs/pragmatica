@@ -70,7 +70,7 @@ class RabiaColdAnswerTest {
         var answer = answerAfterResync(savedPhase);
 
         assertSavedState(answer, savedPhase);
-        assertThat(answer.state().pendingBatches()).as("pending batches").containsExactly(pending);
+        assertThat(answer.state().pendingBatches()).as("pending batches").isEqualTo(List.of(pending));
     }
 
     @Test
