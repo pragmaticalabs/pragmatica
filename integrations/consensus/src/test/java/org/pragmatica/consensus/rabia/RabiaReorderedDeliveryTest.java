@@ -615,11 +615,11 @@ class RabiaReorderedDeliveryTest {
             cluster.kill(2);
             cluster.blocked = delivery -> delivery.source() == 1 && delivery.target() == 3;
             install(cluster, 0, cluster.members.subList(0, 2), List.of(0, 1));
-            var boundary = cluster.engines.getFirst().currentPhaseForTesting();
             var change = cluster.engines.getFirst().reconfigure(new ClusterConfig(List.of(cluster.members.get(0),
                                                                                          cluster.members.get(1),
                                                                                          cluster.members.get(3))));
-            cluster.pumpUntil(() -> cluster.engines.getFirst().currentPhaseForTesting().compareTo(boundary) > 0);
+            // The epoch, not the phase: a slot decided V0 moves the phase on without the change, and {A,B} minus B has no quorum.
+            cluster.pumpUntil(() -> cluster.engines.getFirst().voterConfiguration().unwrap().epoch() == 2);
             cluster.kill(1);
             var after = Batch.create(cluster.machines.getFirst().serializer(), List.of(new TestCommand("after-B-died")));
             cluster.engines.get(0).handleNewBatch(new NewBatch<>(cluster.members.get(0), after));

@@ -40,7 +40,7 @@ class RabiaVoterListenerThrowTest {
         var thrown = new IllegalStateException("listener");
 
         engine = activeVoter();
-        engine.onVoterConfiguration(_ -> { throw thrown; });
+        engine.onVoterConfiguration(configuration -> { if (configuration.epoch() == 1) { throw thrown; } });
         decideGrowth();
 
         assertThat(machine.stops).as("a listener throw must stop the node, not be logged and passed over").containsExactly(thrown);
@@ -50,7 +50,7 @@ class RabiaVoterListenerThrowTest {
         var thrown = new AssertionError("listener");
 
         engine = activeVoter();
-        engine.onVoterConfiguration(_ -> { throw thrown; });
+        engine.onVoterConfiguration(configuration -> { if (configuration.epoch() == 1) { throw thrown; } });
         decideGrowth();
 
         assertThat(machine.stops).as("an Error is not exempt").containsExactly(thrown);
@@ -63,7 +63,8 @@ class RabiaVoterListenerThrowTest {
         engine.onVoterConfiguration(seen::add);
         decideGrowth();
 
-        assertThat(seen).as("control: the listener was called").containsExactly(new VoterConfiguration(1, GROWN));
+        assertThat(seen).as("control: called with the installed roster at registration, then with the change")
+                        .containsExactly(new VoterConfiguration(0, GENESIS_ROSTER), new VoterConfiguration(1, GROWN));
         assertThat(machine.stops).isEmpty();
     }
 
