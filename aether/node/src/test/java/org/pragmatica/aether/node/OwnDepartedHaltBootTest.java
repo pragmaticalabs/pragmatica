@@ -33,6 +33,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Option;
@@ -68,6 +69,7 @@ class OwnDepartedHaltBootTest {
     private MessageRouter.DelegateRouter delegateRouter;
     private AetherNode node;
     private long bootToken;
+    private BootTokens tokens;
     private LogCapture capture;
 
     @BeforeEach
@@ -122,6 +124,40 @@ class OwnDepartedHaltBootTest {
         assertThat(count("removed by the majority")).isZero();
     }
 
+    /// #4757: a peer's refusal reaches the same exit hook when no drain runs.
+    @Test
+    @Timeout(value = 180, unit = SECONDS)
+    void refusedByThePeers_exitsThroughTheIdentityRefusedExit() {
+        boot();
+        assertThat(identityExits.get()).as("control: a healthy node does not exit").isZero();
+
+        tokens.selfRefused("was removed from the cluster");
+
+        await().atMost(BOUND)
+               .untilAsserted(() -> assertThat(identityExits.get()).isEqualTo(1));
+        assertThat(drainExits.get()).as("not the drain's exit").isZero();
+    }
+
+    /// #4757: the refusal must not cut a drain short. Pins that `AetherNode` hands its own drain's state to the SWIM assembly.
+    @Test
+    @Timeout(value = 180, unit = SECONDS)
+    void refusedByThePeers_whileTheDrainRuns_leavesTheExitToTheDrain() {
+        boot();
+        commit(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(node.self(), 1)));
+        delegateRouter.route(DrainPings.commandingHead(node.self(), node.self(), bootToken));
+        await().atMost(BOUND)
+               .untilAsserted(() -> assertThat(count("DrainProcedure: DRAINING")).isEqualTo(1));
+
+        tokens.selfRefused("was removed from the cluster");
+
+        await().atMost(BOUND)
+               .untilAsserted(() -> assertThat(count("was refused by the cluster while draining"))
+                   .as("control: the refusal arrived and the drain was seen").isEqualTo(1));
+        await().during(QUIET)
+               .atMost(BOUND)
+               .untilAsserted(() -> assertThat(identityExits.get()).isZero());
+    }
+
     private void boot() {
         delegateRouter = MessageRouter.DelegateRouter.delegate();
         try (var assembly = AssemblyObserver.capture()) {
@@ -134,6 +170,12 @@ class OwnDepartedHaltBootTest {
                              .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                              .unwrap();
             bootToken = DrainPings.bootTokenOf(assembly);
+            tokens = assembly.quorumLoss()
+                             .inputs()
+                             .swimHealthDetector()
+                             .bootTokens()
+                             .onEmpty(() -> fail("instrument: the booted node has a token registry"))
+                             .unwrap();
         }
         node.start()
             .await(START_BOUND)
