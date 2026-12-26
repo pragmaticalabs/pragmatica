@@ -69,6 +69,8 @@ class ClusterTopologyManagerDroppedReplacementTest {
     private final Map<Integer, Promise<List<InstanceInfo>>> listingSwitchesAt = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicBoolean terminateRemoves = new AtomicBoolean(true);
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
+    private final AtomicReference<Set<NodeId>> trackedMembers = new AtomicReference<>(Set.of());
+    private final AtomicReference<Set<NodeId>> inFlightProvisioning = new AtomicReference<>(Set.of());
     /// The instance the node's reservation records, as the capacity boundary answers it.
     private final AtomicReference<Option<NodeLifecycleManager.RecordedInstance>> recorded = new AtomicReference<>(Option.none());
     private LogCapture appender;
@@ -106,10 +108,10 @@ class ClusterTopologyManagerDroppedReplacementTest {
         var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(provisioningWindowMillis).millis()).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
-                                                             Set::of,
+                                                             trackedMembers::get,
                                                              node -> swimAlive.get().contains(node),
                                                              _ -> false,
-                                                             Set::of,
+                                                             inFlightProvisioning::get,
                                                              () -> 3,
                                                              _ -> Option.none());
 
@@ -159,6 +161,33 @@ class ClusterTopologyManagerDroppedReplacementTest {
 
         await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
         assertThat(warned("in-flight replacement", DROPPED.id(), "i-orphan-7", "source=", "still unjoined after its ceiling")).as("warns: " + appender.messages()).isTrue();
+    }
+
+    /// #4284 P1c: the ceiling drops a replacement from inside the in-flight map's own predicate, so its reap starts while the id still reads as in
+    /// flight. That is the purpose of the ceiling: being in flight is not evidence of life and must not stop this reap.
+    @Test
+    void droppedReplacement_stillInFlight_isTerminated() {
+        inFlightProvisioning.set(Set.of(DROPPED));
+
+        assertCeilingDropTerminatesOnce("i-inflight-1");
+    }
+
+    /// #4284 P1c: a replacement the membership tracks, with no counted, SWIM or transport signal, is not live: its reap terminates.
+    @Test
+    void droppedReplacement_trackedWithoutASignal_isTerminated() {
+        trackedMembers.set(Set.of(DROPPED));
+
+        assertCeilingDropTerminatesOnce("i-tracked-1");
+    }
+
+    private void assertCeilingDropTerminatesOnce(String instanceId) {
+        providerLists(instance(instanceId, InstanceStatus.RUNNING));
+
+        ctm.reapDroppedReplacement(DROPPED, "still unjoined after its ceiling", DroppedInstance.LISTED);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() >= 1);
+        settle();
+        assertThat(terminates.get()).as("terminated once").isEqualTo(1);
     }
 
     @Test
