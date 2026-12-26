@@ -115,7 +115,7 @@ public final class DrainProcedure {
     /// node's `SETTLED` report (#3413 P6) is set here, and from no other path. Takes the outcome so a consumer of the settle cannot
     /// receive it without the at-risk fact (#3980 D2). Total by contract (a holder latch).
     private final Consumer<DepartureOutcome> pushSettledEmitter;
-    /// Closes this node's DHT store to reads from the given [System#nanoTime] on (#4457); an earlier deadline wins. Given the end of
+    /// Closes this node's DHT store to reads from the given [Time#nanos] on (#4457); an earlier deadline wins. Given the end of
     /// the grace window when the drain starts, so a node paused past it answers no read even before [#onGraceExpired] runs. Given the
     /// present time at the end of the push, before [#pushSettledEmitter] reports it, and at the exit, before the SWIM leave and the
     /// halt. So no peer learns from this node that it is gone while it still answers reads. Total by contract (it sets a deadline).

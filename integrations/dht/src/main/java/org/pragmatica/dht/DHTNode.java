@@ -845,7 +845,7 @@ public final class DHTNode {
         }
     }
 
-    /// Close this node's store to reads from `deadlineNanos` on, an absolute [System#nanoTime] (#4457): the node is leaving, and from
+    /// Close this node's store to reads from `deadlineNanos` on, an absolute [Time#nanos] (#4457): the node is leaving, and from
     /// that time the replica set may be served without it. An acknowledged overwrite then need not reach it, so what it holds is no
     /// evidence of the newest value, nor of an absent one. The drain sets its grace deadline when it starts and the present time when
     /// its departure push has ended. An earlier deadline wins, and there is no reopening, as for the writes
