@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
@@ -355,6 +356,36 @@ class NodeReplacementEnvTest {
         committed.forEach(value -> index.put(new AetherKey.NodeReplacementKey(OLD), value));
 
         return committed.stream().map(NodeReplacementValue::phase).toList();
+    }
+
+    // ---- a rolled back replacement whose boot token this leader does not know ----------------------------------------
+
+    /// am9: the token is this leader's own memory. A replacement it saw as a member may host work, so it is not deleted without a drain.
+    @Test
+    void aReplacementSeenAsAMember_whoseBootTokenIsUnknown_isNotDeletedAtOnce() {
+        states.put(NEW, "Member");
+        rollBackWithoutABootToken();
+
+        verify(ctm, never()).reapRetired(eq(NEW), any(), anyBoolean());
+
+        states.put(NEW, "Dead");
+        passes(2);
+
+        verify(ctm, never()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce() {
+        states.put(NEW, "Observed");
+        rollBackWithoutABootToken();
+
+        verify(ctm, atLeastOnce()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    private void rollBackWithoutABootToken() {
+        when(ctm.drainNode(eq(NEW), any())).thenAnswer(_ -> new DrainLedgerWriter.Failure.NoBootToken(NEW, "no boot token").<Unit> promise());
+        record(NodeReplacementPhase.JOINING, now - 1);
+        passes(2);
     }
 
     // ---- N1: a drain under way is not a drain nobody asked for --------------------------------------------------------

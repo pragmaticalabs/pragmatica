@@ -404,6 +404,8 @@ public final class NodeReplacementWiring {
         // Nodes whose instance a provider listing showed while they were still up: only for these does a later EMPTY listing mean gone.
         private final Set<NodeId> seen = ConcurrentHashMap.newKeySet();
         private final Set<NodeId> observing = ConcurrentHashMap.newKeySet();
+        /// The replacements this leader saw as members. A boot token it does not know means "never a member" only for the others (am9).
+        private final Set<NodeId> memberSeen = ConcurrentHashMap.newKeySet();
 
         Env(Inputs in) {
             this.in = in;
@@ -456,6 +458,7 @@ public final class NodeReplacementWiring {
             noteLiveInstance(record.replacement(), record, alive(newState));
             forgetReapOfLiveNode(original, oldAlive);
             takeFirstSight(original, record);
+            noteMember(record.replacement(), newState);
 
             return new Observation(in.clock().getAsLong(),
                                    oldAlive,
@@ -493,6 +496,12 @@ public final class NodeReplacementWiring {
             if (record.phase() == NodeReplacementPhase.RETIRING_OLD && NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason()) && !reaped.contains(original)) {
                 in.orderedDrains().leftUnfinished(original);
             }
+        }
+
+        /// Observed is not enough: such a node was never promoted and hosts nothing.
+        private void noteMember(NodeId replacement, Option<String> state) {
+            state.filter(name -> "Member".equals(name) || "Suspect".equals(name))
+                 .onPresent(_ -> memberSeen.add(replacement));
         }
 
         private DrainState drainState(NodeId original, boolean oldAlive) {
@@ -583,7 +592,8 @@ public final class NodeReplacementWiring {
 
             return unlessDraining(node).flatMap(_ -> in.ctm()
                                                        .drainNode(node, DrainReason.REPLACED))
-                                 .fold(drained -> drainedOrGone(drained, boundedByRetiring))
+                                 .fold(drained -> drainedOrGone(drained,
+                                                                boundedByRetiring && !memberSeen.contains(node)))
                                  .flatMap(_ -> committedSource(record).async()
                                                               .flatMap(source -> in.ctm()
                                                                                    .reapRetired(node,
@@ -604,10 +614,10 @@ public final class NodeReplacementWiring {
 
         /// G41: the drain the retirement asks for is done when the ledger refuses it because the node is gone (its entry ended at its terminal
         /// fact, [TargetGone]): a CONFIRMED drain, so the retirement goes on to the provider's own listing, never Deferred for it. A
-        /// replacement that is rolled back and never connected has no boot token and hosts nothing: no drain either. Any other refusal or failure
+        /// replacement that is rolled back and was never a member has no boot token and hosts nothing: no drain either. Any other refusal or failure
         /// stays a failure.
-        private static Promise<Unit> drainedOrGone(Result<Unit> drained, boolean rollback) {
-            return drained.fold(cause -> cause instanceof TargetGone || rollback && cause instanceof DrainLedgerWriter.Failure.NoBootToken
+        private static Promise<Unit> drainedOrGone(Result<Unit> drained, boolean neverAMember) {
+            return drained.fold(cause -> cause instanceof TargetGone || neverAMember && cause instanceof DrainLedgerWriter.Failure.NoBootToken
                                          ? Promise.unitPromise()
                                          : cause.<Unit> promise(),
                                 _ -> Promise.unitPromise());
