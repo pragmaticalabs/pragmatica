@@ -16,6 +16,10 @@ import org.pragmatica.lang.io.TimeSpan;
 ///
 /// 5 s is the SWIM convergence time the default is sized against.
 /// `MembershipConfigSplitTimeoutOrderingTest` states the default of 15 s.
+///
+/// Not for tests that assert on replacements. The split timeout is also the membership's join grace, and 5 s lies below SWIM's own join grace
+/// of about 12 s (the default lies above it, so that SWIM decides first): a replacement that is slow to become healthy can be reaped before
+/// SWIM has given it up.
 final class ShortSplitTimeout {
     static final TimeSpan SPLIT_TIMEOUT = TimeSpan.timeSpan(5).seconds();
 
