@@ -49,14 +49,15 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 /// Several real [SwimProtocol]s on one in-memory wire and one clock, both driven by the test thread: time passes, timers
 /// fire and datagrams arrive only inside [#run] and [#deliver]. A datagram to an address without a node is lost.
 public final class SwimManualNetwork {
-    public static final long PERIOD_MS = 200;
-    private static final long STEP_MS = 10;
+    public static final long PERIOD_MS = 1_000;
+    private static final long STEP_MS = 50;
 
     private final ManualTime time = new ManualTime();
     private final List<Timer> timers = new CopyOnWriteArrayList<>();
     private final Queue<Datagram> wire = new ConcurrentLinkedQueue<>();
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
+    private final Set<InetSocketAddress> hung = ConcurrentHashMap.newKeySet();
 
     private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
     private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
@@ -84,8 +85,8 @@ public final class SwimManualNetwork {
     public SwimProtocol node(NodeId id, int port, long incarnation, long suspectMs, long phaseMs, Map<NodeId, Integer> peers) {
         var self = addressOf(port);
         var config = swimConfig(timeSpan(PERIOD_MS).millis(),
-                                timeSpan(PERIOD_MS / 2).millis(),
-                                2,
+                                timeSpan(PERIOD_MS * 4 / 5).millis(),
+                                3,
                                 timeSpan(suspectMs).millis(),
                                 8,
                                 timeSpan(PERIOD_MS).millis(),
@@ -121,6 +122,11 @@ public final class SwimManualNetwork {
 
     public void cut(int portA, int portB) {
         cuts.add(Set.of(addressOf(portA), addressOf(portB)));
+    }
+
+    /// The node at `port` no longer receives anything, while every link to it stays connected.
+    public void hang(int port) {
+        hung.add(addressOf(port));
     }
 
     public void healAll() {
@@ -197,7 +203,7 @@ public final class SwimManualNetwork {
     }
 
     private void deliver(Datagram datagram) {
-        if (!isLinked(datagram.from(), datagram.to())) {
+        if (!isLinked(datagram.from(), datagram.to()) || hung.contains(datagram.to())) {
             return;
         }
 
