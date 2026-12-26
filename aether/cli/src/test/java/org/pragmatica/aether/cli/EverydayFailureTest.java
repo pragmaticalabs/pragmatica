@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.cli;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import org.pragmatica.lang.Option;
+import org.pragmatica.portbind.HeldPort;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+
+
+/// #4734 — a server that cannot be reached, a file that cannot be read and a refusal of the server each keep a message
+/// that names the host, the file or the reason, and repeats no secret.
+@Isolated
+@Timeout(value = 120, unit = TimeUnit.SECONDS)
+class EverydayFailureTest {
+    private static final String MARK = "qzmark";
+    private static final String KEY = "k" + MARK;
+    private static final String USER_INFO = "operator:" + MARK + "@";
+    private static final String LEFT_OUT = "The error message is left out";
+
+    @TempDir
+    private Path home;
+
+    private DeadEndpoint dead;
+    private HttpServer server;
+    private int refusal;
+
+    @BeforeEach
+    void listen() throws IOException {
+        dead = DeadEndpoint.start();
+        server = HeldPort.httpServer();
+        server.createContext("/", this::refuse);
+        server.start();
+    }
+
+    /// Answers with the refusal under test, and repeats the key it was sent, as a gateway or a debugging proxy can.
+    private void refuse(HttpExchange exchange) throws IOException {
+        var sent = exchange.getRequestHeaders().getFirst("X-API-Key");
+        var body = ("refused for key " + sent).getBytes(StandardCharsets.UTF_8);
+
+        exchange.sendResponseHeaders(refusal, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+    }
+
+    @AfterEach
+    void stop() throws IOException {
+        server.stop(0);
+        dead.close();
+    }
+
+    private InProcessCli.Outcome run(String lines, String... args) throws IOException {
+        var variables = new HashMap<>(System.getenv());
+
+        variables.remove("AETHER_API_KEY");
+        variables.remove("AETHER_ENDPOINT");
+
+        return InProcessCli.run(home,
+                                variables,
+                                Option.some(Files.writeString(home.resolve("repl-input"), lines)),
+                                args);
+    }
+
+    private static void assertNamed(InProcessCli.Outcome outcome, String... named) {
+        assertThat(outcome.exit()).as(outcome.output()).isNotZero();
+        assertThat(outcome.output()).contains(named).doesNotContain(MARK).doesNotContain(LEFT_OUT);
+    }
+
+    private String deadAddress() {
+        return "127.0.0.1:" + dead.port();
+    }
+
+    private String deadWithUserInfo() {
+        return "http://" + USER_INFO + deadAddress();
+    }
+
+    private String jar() throws IOException {
+        return Files.writeString(home.resolve("slice.jar"), "jar").toString();
+    }
+
+    private InProcessCli.Outcome deploy(String connect, String file) throws IOException {
+        return run("", "--connect", connect, "artifacts", "deploy", file, "-g", "g", "-a", "a", "-v", "1.0.0");
+    }
+
+    @Test
+    void unreachableServer_nodeCommand_namesHostAndReason() throws IOException {
+        assertNamed(run("", "--connect", deadWithUserInfo(), "status"),
+                    "Connection failed: http://" + deadAddress());
+    }
+
+    @Test
+    void unreachableServer_clusterCommand_namesHostAndReason() throws IOException {
+        assertNamed(run("", "--connect", deadWithUserInfo(), "cluster", "list-keys"),
+                    "Connection failed: http://" + deadAddress());
+    }
+
+    @Test
+    void unreachableServer_commandThatAnnouncesItsEndpoint_namesHostAndReason() throws IOException {
+        assertNamed(deploy(deadWithUserInfo(), jar()),
+                    "Endpoint: http://" + deadAddress(),
+                    "Connection failed: http://" + deadAddress());
+    }
+
+    @Test
+    void unreachableServer_sessionBanner_namesHostOnly() throws IOException {
+        var outcome = run("exit\n", "--connect", deadWithUserInfo());
+
+        assertThat(outcome.output()).contains("Connected to http://" + deadAddress()).doesNotContain(MARK);
+    }
+
+    @Test
+    void unknownHost_namesHostAndSaysItCannotBeResolved() throws IOException {
+        var expected = new String[]{"http://no-such-host.invalid:1", "the host name cannot be resolved"};
+
+        assertNamed(run("", "--connect", "http://" + USER_INFO + "no-such-host.invalid:1", "status"), expected);
+        assertNamed(run("", "--connect", "no-such-host.invalid:1", "cluster", "list-keys"), expected);
+    }
+
+    private List<String[]> fileCommands(String file) {
+        return List.of(new String[]{"artifacts", "deploy", file, "-g", "g", "-a", "a", "-v", "1.0.0"},
+                       new String[]{"blueprints", "apply", file},
+                       new String[]{"blueprints", "validate", file},
+                       new String[]{"blueprints", "upload", file},
+                       new String[]{"cluster", "apply", file},
+                       new String[]{"cluster", "bootstrap", file, "--yes"});
+    }
+
+    private void assertFileNamed(String file, String reason) throws IOException {
+        for (var command : fileCommands(file)) {
+            var line = new ArrayList<>(List.of("--connect", deadAddress()));
+
+            line.addAll(List.of(command));
+            var outcome = run("", line.toArray(String[]::new));
+
+            assertNamed(outcome, file, reason);
+            assertThat(outcome.output()).as(String.join(" ", command)).doesNotContain("\tat ");
+        }
+    }
+
+    @Test
+    void missingFileArgument_namesTheFile() throws IOException {
+        assertFileNamed(home.resolve("absent").toString(), "not");
+    }
+
+    @Test
+    void directoryAsFileArgument_namesTheFileAndSaysWhy() throws IOException {
+        var directory = Files.createDirectory(home.resolve("a-directory")).toString();
+
+        assertFileNamed(directory, "it is a directory");
+    }
+
+    @Test
+    void unreadableFileArgument_namesTheFileAndSaysWhy() throws IOException {
+        var file = Files.writeString(home.resolve("locked"), "x");
+
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("---------"));
+        assumeFalse(Files.isReadable(file), "the user running the test reads any file");
+        assertFileNamed(file.toString(), "permission denied");
+    }
+
+    @Test
+    void unreadableConfigFile_namesTheFileAndSaysWhy() throws IOException {
+        var directory = Files.createDirectory(home.resolve("aether.toml")).toString();
+        var outcome = run("", "--config", directory, "status");
+
+        assertThat(outcome.output()).contains(directory, "it is a directory").doesNotContain("\tat ");
+    }
+
+    @Test
+    void unreadableArgumentFile_saysWhichArgument() throws IOException {
+        assertNamed(run("", "status", "@" + home.resolve("a-missing-directory") + "/.."),
+                    "The argument file could not be read (argument 2).");
+    }
+
+    private InProcessCli.Outcome refused(int status, String... command) throws IOException {
+        refusal = status;
+        var line = new ArrayList<>(List.of("--connect",
+                                                     "http://" + USER_INFO + "127.0.0.1:" + server.getAddress().getPort(),
+                                                     "--api-key",
+                                                     KEY));
+
+        line.addAll(List.of(command));
+
+        return run("", line.toArray(String[]::new));
+    }
+
+    @Test
+    void refusalOfTheServer_nodeCommand_namesTheReason() throws IOException {
+        assertNamed(refused(401, "status"), "Authentication required");
+        assertNamed(refused(403, "status"), "Access denied");
+        assertNamed(refused(409, "status"), "HTTP 409: refused for key");
+        assertNamed(refused(500, "status"), "HTTP 500: refused for key");
+    }
+
+    @Test
+    void refusalOfTheServer_clusterCommand_namesTheReason() throws IOException {
+        assertNamed(refused(403, "cluster", "list-keys"), "403");
+        assertNamed(refused(500, "cluster", "list-keys"), "500", "refused for key");
+    }
+}
