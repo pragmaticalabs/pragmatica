@@ -35,6 +35,7 @@ import org.pragmatica.swim.SwimProtocolTombstoneTest.RecordingListener;
 import org.pragmatica.swim.SwimProtocolTombstoneTest.RecordingTransport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.swim.SwimConfig.swimConfig;
 
@@ -50,6 +51,7 @@ class SwimSuspicionCarriedTest {
     private static final InetSocketAddress SELF_ADDR = new InetSocketAddress("127.0.0.1", 9000);
     private static final InetSocketAddress ADDR_A = new InetSocketAddress("127.0.0.1", 9001);
     private static final InetSocketAddress ADDR_B = new InetSocketAddress("127.0.0.1", 9002);
+    private static final long TOKEN_A = 0x3028AL;
     private static final int BUDGET = PiggybackBuffer.piggybackBudgetFor(SELF_ID);
 
     private RecordingTransport transport;
@@ -305,6 +307,30 @@ class SwimSuspicionCarriedTest {
         assertThat(gossipIn(ackToNodeA(List.of()))).containsExactly(longId('y', 570));
     }
 
+    /// Two gossip entries of half a budget each fill a message, so with a death notice of any size one has to wait. The
+    /// one left out was not sent: it is the first of the next ack, not behind the entry that was sent.
+    @Test
+    void gossipCutForTheDeathNotice_isFirstInTheNextMessage() {
+        var first = halfBudgetAlive('x');
+        var second = halfBudgetAlive('y');
+        var claim = MembershipUpdate.membershipUpdate(NODE_A, MemberState.ALIVE, 1L, ADDR_A, TOKEN_A);
+
+        gossip(first, second);
+        protocol.putDeathRecordForTest(NODE_A, 1L, TOKEN_A, 0L);
+
+        assertThat(ackToNodeA(List.of())).as("control: both fit without a notice")
+                                         .extracting(MembershipUpdate::nodeId)
+                                         .containsExactly(first.nodeId(), second.nodeId());
+        assertThat(ackToNodeA(List.of(claim))).as("ack with a notice")
+                                              .extracting(MembershipUpdate::nodeId, MembershipUpdate::state)
+                                              .containsExactly(tuple(first.nodeId(), MemberState.ALIVE),
+                                                               tuple(NODE_A, MemberState.FAULTY));
+        assertThat(ackToNodeA(List.of(claim))).as("next ack with a notice")
+                                              .extracting(MembershipUpdate::nodeId, MembershipUpdate::state)
+                                              .containsExactly(tuple(second.nodeId(), MemberState.ALIVE),
+                                                               tuple(NODE_A, MemberState.FAULTY));
+    }
+
     private void announce(NodeId self) {
         protocol.announceJoin(NodeInfo.nodeInfo(self, new NodeAddress("127.0.0.1", 9000)), "", 1L, 0x5E1FL, List.of());
     }
@@ -386,6 +412,13 @@ class SwimSuspicionCarriedTest {
 
     private static MembershipUpdate aliveOf(NodeId id) {
         return MembershipUpdate.membershipUpdate(id, MemberState.ALIVE, 1L, ADDR_B, 0L);
+    }
+
+    /// The id length follows from the estimate, so a new field in an entry does not change what fits.
+    private static MembershipUpdate halfBudgetAlive(char fill) {
+        int bytesBesideTheId = PiggybackBuffer.estimatedBytes(aliveOf(longId(fill, 1))) - 1;
+
+        return aliveOf(longId(fill, BUDGET / 2 - bytesBesideTheId));
     }
 
     private static NodeId longId(char fill, int length) {
