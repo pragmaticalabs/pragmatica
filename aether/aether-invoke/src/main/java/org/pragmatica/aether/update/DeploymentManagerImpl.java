@@ -500,7 +500,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private DeploymentError applyOpen(BlueprintId blueprint, DeploymentApplyValue open) {
-        return blueprintApplyOpen(blueprint, open.blueprintId(), open.openedAt());
+        return blueprintApplyOpen(blueprint, open.blueprintId(), open.attemptId(), open.openedAt());
     }
 
     private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {

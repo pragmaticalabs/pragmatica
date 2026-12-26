@@ -72,6 +72,12 @@ public sealed interface OperationalEvent extends Message.Local {
         }
     }
 
+    record BlueprintAborted(String blueprintId, String requestedBy, String requestId, long timestamp) implements OperationalEvent {
+        public static BlueprintAborted blueprintAborted(String blueprintId, RequestOrigin origin) {
+            return new BlueprintAborted(blueprintId, origin.actor(), origin.requestId(), System.currentTimeMillis());
+        }
+    }
+
     /// #1777 (CTO ruling R1b, owner rule): a live DHT replication change has stayed unsettled for longer than the
     /// operator-attention bound, so every node still reads and writes at the stricter transitional quorums
     /// ([ClusterEvent.DhtReplicationUnsettled]). Derived from the committed change record on every node; published at most once.

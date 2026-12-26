@@ -70,6 +70,10 @@ public final class AuditLog {
         AUDIT.info("BLUEPRINT_DELETED blueprintId={}", blueprintId);
     }
 
+    public static void blueprintAborted(String blueprintId, String attempt) {
+        AUDIT.warn("BLUEPRINT_ABORTED blueprintId={} attempt={}", blueprintId, attempt);
+    }
+
     public static void schemaManualRetry(String datasource) {
         AUDIT.info("SCHEMA_MANUAL_RETRY datasource={}", datasource);
     }

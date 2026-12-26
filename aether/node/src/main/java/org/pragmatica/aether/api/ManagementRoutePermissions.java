@@ -93,6 +93,7 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.DEPLOY_ROLLBACK,
                        ManagementRoute.DEPLOY_COMPLETE,
                        ManagementRoute.BLUEPRINT_DEPLOY,
+                       ManagementRoute.BLUEPRINT_ABORT,
                        ManagementRoute.SLICE_SCALE,
                        ManagementRoute.SCHEMA_MIGRATE,
                        ManagementRoute.SCHEMA_UNDO,

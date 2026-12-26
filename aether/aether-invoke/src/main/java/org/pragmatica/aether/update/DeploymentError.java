@@ -242,11 +242,12 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
 
     /// 409 — an apply of a version of the blueprint is open: `applying`, since `openedAt`. Its success or its rollback would write
     /// over what the rollout runs. Nothing was started. The apply ends by itself.
-    record BlueprintApplyOpen(BlueprintId blueprint, BlueprintId applying, long openedAt) implements DeploymentError {
+    record BlueprintApplyOpen(BlueprintId blueprint, BlueprintId applying, String attemptId, long openedAt) implements DeploymentError {
         public static BlueprintApplyOpen blueprintApplyOpen(BlueprintId blueprint,
                                                             BlueprintId applying,
+                                                            String attemptId,
                                                             long openedAt) {
-            return new BlueprintApplyOpen(blueprint, applying, openedAt);
+            return new BlueprintApplyOpen(blueprint, applying, attemptId, openedAt);
         }
 
         @Override
@@ -254,7 +255,8 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
             return "No rollout of blueprint '" + blueprint.asString()
                  + "' was started: the apply of blueprint " + applying.asString()
                  + " is open (opened at " + Instant.ofEpochMilli(openedAt)
-                 + "). Start the rollout again once this apply has ended.";
+                 + "). Start the rollout again once this apply has ended, or end it with: aether blueprints abort "
+                 + applying.asString() + " --attempt " + attemptId;
         }
 
         @Override

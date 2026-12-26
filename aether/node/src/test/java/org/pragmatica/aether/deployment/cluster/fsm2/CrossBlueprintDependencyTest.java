@@ -1377,9 +1377,10 @@ class CrossBlueprintDependencyTest {
     /// Red when: the answer leaves out the open apply or its opening time, or is not a conflict.
     @Test
     void rolloutStart_overAnOpenApply_theRefusalNamesTheApplyAndWhenItOpened() {
-        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), 1_000L);
+        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), "attempt-9", 1_000L);
 
         assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(refusal.message()).contains("aether blueprints abort " + SHOP + " --attempt attempt-9");
         assertThat(refusal.message()).contains(SHOP_V2, SHOP, "1970-01-01T00:00:01Z");
     }
 
@@ -1645,7 +1646,7 @@ class CrossBlueprintDependencyTest {
         var openedAt = applyOf(SHOP_V3).map(DeploymentApplyValue::openedAt).unwrap();
 
         started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
-               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_WITH_STOCK), blueprintId(SHOP_V3), openedAt)));
+               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_WITH_STOCK), blueprintId(SHOP_V3), applyOf(SHOP_V3).map(DeploymentApplyValue::attemptId).unwrap(), openedAt)));
         assertNoRolloutOfTheNextShop();
     }
 
@@ -1876,6 +1877,7 @@ class CrossBlueprintDependencyTest {
         started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
                .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_V2),
                                                                                   blueprintId(applying),
+                                                                                  applyOf(applying).map(DeploymentApplyValue::attemptId).unwrap(),
                                                                                   openedAt)));
         assertNoRolloutOfTheNextShop();
     }

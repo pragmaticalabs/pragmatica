@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api;
 
+import org.pragmatica.http.HttpStatus;
+import org.pragmatica.aether.api.routes.StatusBearingResponse;
 import java.util.List;
 import java.util.Map;
 
@@ -233,7 +235,37 @@ public sealed interface ManagementApiResponses {
                                    List<BlueprintSliceStatus> slices,
                                    String cause,
                                    List<String> failingSlices,
-                                   long timestampMs) {}
+                                   long timestampMs,
+                                   Option<String> openAttempt) {}
+
+    /// #4534: the answer to an accepted or repeated abort. `restored` is the version that came back and `waitingOn`
+    /// what a pending rollback waits for.
+    record BlueprintAbortResponse(String status,
+                                  String id,
+                                  String attempt,
+                                  Option<String> restored,
+                                  Option<String> waitingOn) implements StatusBearingResponse {
+        private static final String PENDING = "abort_pending";
+
+        public static BlueprintAbortResponse aborted(String id, String attempt, Option<String> restored) {
+            return new BlueprintAbortResponse("aborted", id, attempt, restored, Option.none());
+        }
+
+        public static BlueprintAbortResponse alreadyAborted(String id, String attempt) {
+            return new BlueprintAbortResponse("already_aborted", id, attempt, Option.none(), Option.none());
+        }
+
+        public static BlueprintAbortResponse abortPending(String id, String attempt, String waitingOn) {
+            return new BlueprintAbortResponse(PENDING, id, attempt, Option.none(), Option.some(waitingOn));
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return PENDING.equals(status)
+                   ? HttpStatus.ACCEPTED
+                   : HttpStatus.OK;
+        }
+    }
 
     /// #759 — `failedInstances` surfaces `SliceState.FAILED` entries still present in
     /// `deploymentMap()` at response time (e.g. `BEST_EFFORT` deploys, or a query that lands before
