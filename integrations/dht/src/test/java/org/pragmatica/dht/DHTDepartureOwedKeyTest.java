@@ -16,6 +16,7 @@ import org.pragmatica.dht.storage.MemoryStorageEngine;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Time;
 
 import org.junit.jupiter.api.Test;
 
@@ -265,7 +266,7 @@ class DHTDepartureOwedKeyTest {
             cut(leaving, newcomer);
             var report = members.get(leaving)
                                 .rebalancer()
-                                .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + timeSpan(300).millis()
+                                .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + timeSpan(300).millis()
                                                                                                              .nanos()),
                                                  TUNING,
                                                  () -> Set.of(leaving),
@@ -274,7 +275,7 @@ class DHTDepartureOwedKeyTest {
                                 .or(DeparturePushReport.NOT_ENUMERATED);
 
             assertThat(report.owed()).as("instrument: the push ended with the key owed").isEqualTo(1);
-            members.get(leaving).node().closeToReadsAt(System.nanoTime());
+            members.get(leaving).node().closeToReadsAt(Time.nanos());
             members.keySet().forEach(other -> isolate(leaving, other));
         }
 

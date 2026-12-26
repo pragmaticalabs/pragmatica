@@ -11,6 +11,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -129,7 +130,7 @@ class DHTDepartureConcurrentJoinTest {
 
     private static Promise<DeparturePushReport> push(DHTRebalancer rebalancer, Set<NodeId> coDeparting, TimeSpan window) {
         var tuning = DeparturePushes.tuningFor(CONTROL_WINDOW);
-        var deadline = System.nanoTime() + window.nanos() + tuning.eventDeliveryWait().nanos();
+        var deadline = Time.nanos() + window.nanos() + tuning.eventDeliveryWait().nanos();
 
         return rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline),
                                           tuning,

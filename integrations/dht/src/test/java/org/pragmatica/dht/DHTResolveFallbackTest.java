@@ -23,6 +23,7 @@ import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -348,7 +349,7 @@ class DHTResolveFallbackTest {
         }
 
         void closeToReads(NodeId id) {
-            members.get(id).node().closeToReadsAt(System.nanoTime());
+            members.get(id).node().closeToReadsAt(Time.nanos());
         }
 
         void failStore(NodeId id) {

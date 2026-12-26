@@ -19,6 +19,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
@@ -597,7 +598,7 @@ class DHTDrainAfterCutPushTest {
         private DeparturePushReport push(NodeId leaving, long windowNanos) {
             return members.get(leaving)
                           .rebalancer()
-                          .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + windowNanos),
+                          .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + windowNanos),
                                            TUNING,
                                            () -> Set.of(leaving),
                                            new SilentObserver())
@@ -606,7 +607,7 @@ class DHTDrainAfterCutPushTest {
         }
 
         private void halt(NodeId leaving) {
-            members.get(leaving).node().closeToReadsAt(System.nanoTime());
+            members.get(leaving).node().closeToReadsAt(Time.nanos());
             members.keySet().forEach(other -> isolate(leaving, other));
         }
 

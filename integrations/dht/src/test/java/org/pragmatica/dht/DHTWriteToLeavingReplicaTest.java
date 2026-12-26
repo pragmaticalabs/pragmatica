@@ -25,6 +25,7 @@ import org.pragmatica.dht.storage.StorageEngine;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Time;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -146,7 +147,7 @@ class DHTWriteToLeavingReplicaTest {
 
     /// The leaving node's push to its end, then the node is gone: only the other members are asked afterwards.
     private DeparturePushReport pushAndLeave() {
-        var window = DepartureWindow.departureWindow(System.nanoTime() + timeSpan(10).seconds().nanos());
+        var window = DepartureWindow.departureWindow(Time.nanos() + timeSpan(10).seconds().nanos());
 
         return members.get(leaver).rebalancer()
                       .pushOnDeparture(window, DeparturePushTuning.DEFAULT, () -> Set.copyOf(leaving), (_, _) -> {})

@@ -172,7 +172,7 @@ class DepartureRiskByHoldingsTest {
         var leaving = new AtomicReference<Set<NodeId>>(Set.of());
         var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_A) ? Reply.DROP : Reply.ACK);
         network.probesAnswer(_ -> ackAndLeave(leaving, PEER_B));
-        var earliestDeadline = System.nanoTime() + ms(WINDOW_MS).nanos();
+        var earliestDeadline = Time.nanos() + ms(WINDOW_MS).nanos();
         var run = push(shape.node(), network, leaving::get);
 
         assertThat(sentTo(network.sends(), PEER_A)).as("the former replica is paged and stays silent").isNotEmpty();
@@ -191,9 +191,9 @@ class DepartureRiskByHoldingsTest {
     void formerReplicaSilent_runEndsAtTheDeadline_holderProbedOnce() {
         var shape = shape("r-one-probe");
         var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_A) ? Reply.DROP : Reply.ACK);
-        var earliestDeadline = System.nanoTime() + ms(WINDOW_MS).nanos();
+        var earliestDeadline = Time.nanos() + ms(WINDOW_MS).nanos();
         var run = push(shape.node(), network, Set::of);
-        var ended = System.nanoTime();
+        var ended = Time.nanos();
 
         assertThat(ended).as("the second part holds the close until the deadline").isGreaterThanOrEqualTo(earliestDeadline);
         assertThat(network.probes()).as("B is probed once, before the deadline")
@@ -216,7 +216,7 @@ class DepartureRiskByHoldingsTest {
                                                             : answerOfHolder(restarted));
         self.set(network);
         network.probesAnswer(_ -> answerOfHolder(restarted));
-        var earliestDeadline = System.nanoTime() + ms(WINDOW_MS).nanos();
+        var earliestDeadline = Time.nanos() + ms(WINDOW_MS).nanos();
         var run = push(shape.node(), network, Set::of);
 
         assertThat(restarted).as("control: B restarted after its probe").isTrue();

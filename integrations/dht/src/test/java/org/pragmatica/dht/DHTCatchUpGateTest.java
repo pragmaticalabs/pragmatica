@@ -28,6 +28,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -439,7 +440,7 @@ class DHTCatchUpGateTest {
 
         cluster.seedOnReplicas(gained.key());
         cluster.depart(departing);
-        cluster.member(departing).node().closeToReadsAt(System.nanoTime());
+        cluster.member(departing).node().closeToReadsAt(Time.nanos());
         cluster.removeThroughListeners(left, newcomer);
 
         for (int tick = 0; tick < 3; tick++) {
@@ -471,7 +472,7 @@ class DHTCatchUpGateTest {
 
         cluster.seedOnReplicas(key);
         cluster.bootWithPhantoms(joiner, List.of(phantom));
-        cluster.member(cluster.displacedHolderOf(key)).node().closeToReadsAt(System.nanoTime());
+        cluster.member(cluster.displacedHolderOf(key)).node().closeToReadsAt(Time.nanos());
         cluster.member(joiner).antiEntropy().catchUpNow();
 
         assertThat(cluster.member(joiner).node().readiness(cluster.partitionOf(key))).as("control: the round waits like on a silent source")
