@@ -95,7 +95,7 @@ class QuicClusterServerStopDuringBindTest {
 
     @Test
     void start_closesTheChannelAndFails_whenStopRunsBeforeTheBindIsPublished() throws Exception {
-        var server = quicClusterServer();
+        var server = quicClusterServer(Option.some(sharedGroup));
         var reachedGate = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var boundAtGate = new AtomicBoolean();
@@ -137,6 +137,29 @@ class QuicClusterServerStopDuringBindTest {
                .onFailure(cause -> assertThat(cause).isEqualTo(QuicTransportError.General.STOPPED_DURING_START));
     }
 
+    /// #4705: a whole `stop()` that runs after the start is admitted and before it creates its own group finds no group to
+    /// release, so the start that then binds is the only one left to release it, and does so before it reports the failure.
+    @Test
+    void start_releasesItsOwnGroup_whenStopRanBeforeTheGroupExisted() {
+        var server = (QuicClusterServerInstance) quicClusterServer(Option.none());
+
+        server.beforeGroupForTest(() -> server.stop()
+                                              .await(AWAIT_TIMEOUT)
+                                              .onFailure(cause -> fail("stop() failed: " + cause.message())));
+
+        var started = server.start(0).await(AWAIT_TIMEOUT);
+        var group = server.eventLoopGroupForTest().or(() -> fail("the start must have created its own group"));
+        var terminated = group.isTerminated();
+
+        group.shutdownGracefully(0, RECLAIM_WAIT_MS, TimeUnit.MILLISECONDS);
+
+        started.onSuccess(_ -> fail("start() must not report a running server after stop() has run"))
+               .onFailure(cause -> assertThat(cause).isEqualTo(QuicTransportError.General.STOPPED_DURING_START));
+        assertThat(terminated)
+            .as("the group this start created must have terminated when the start reports its failure")
+            .isTrue();
+    }
+
     /// Runs between the bind completing and the just-bound channel being published — the window
     /// #1456 lives in. Records that the port is genuinely held, signals the test, and parks until
     /// the test has finished running `stop()`.
@@ -156,7 +179,7 @@ class QuicClusterServerStopDuringBindTest {
         }
     }
 
-    private QuicClusterServer quicClusterServer() {
+    private QuicClusterServer quicClusterServer(Option<EventLoopGroup> group) {
         var codec = SliceCodec.sliceCodec(FrameworkCodecs.frameworkCodecs(), combinedCodecs());
 
         return QuicTlsProvider.serverContext(ClusterTestTls.clusterTls("stop-during-bind"))
@@ -168,7 +191,7 @@ class QuicClusterServerStopDuringBindTest {
                                                                                codec,
                                                                                QuicTransportMetrics.quicTransportMetrics(),
                                                                                ssl,
-                                                                               Option.some(sharedGroup),
+                                                                               group,
                                                                                (_, _, _) -> {},
                                                                                (_, _) -> {}));
     }

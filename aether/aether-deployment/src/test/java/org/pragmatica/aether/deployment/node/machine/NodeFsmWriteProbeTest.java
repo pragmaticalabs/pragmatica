@@ -271,7 +271,7 @@ class NodeFsmWriteProbeTest {
     }
 
     @Test
-    @Disabled("L-20 / P3-Q30 is open: enable when a refused fenced Put drops its legs too, and delete the tripwire above")
+    @Disabled("design: no production code writes an absolute reference count since #1978; the test with holder keys below covers what is written")
     @DisplayName("NT-134 (b2) L-20 target: the other holder's increment survives")
     void nt134b2_l20Target_otherHoldersIncrementSurvives() {
         var h = builders(new NodeHarness());

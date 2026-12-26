@@ -20,6 +20,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
+import org.pragmatica.aether.deployment.cluster.FenceFailure;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementAnnouncements;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.CapacityRecords;
@@ -34,6 +35,7 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementService.Refusal;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.ProvisionContext;
@@ -43,6 +45,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodeReplacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.TargetGone;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -135,6 +138,7 @@ public final class NodeReplacementWiring {
                          ClusterTopologyManager ctm,
                          Function<NodeId, Promise<DrainOutcome>> drain,
                          Predicate<NodeId> draining,
+                         ClusterTopologyManager.OrderedDrains orderedDrains,
                          Supplier<Option<ClusterName>> clusterName,
                          Predicate<NodeId> dhtHolds,
                          Supplier<Set<NodeId>> genesisVoters,
@@ -382,6 +386,10 @@ public final class NodeReplacementWiring {
                : SourceName.sourceName(record.source());
     }
 
+    /// How long after its command a drain counts as over without its report: the drain's own limit plus a margin
+    /// for the delivery of the DRAIN and the halt. [taste, marked: the 10 s margin is chosen, not measured]
+    public static final long DRAIN_BOUND_MS = DrainProcedure.DEFAULT_DRAIN_TIMEOUT.millis() + 10_000;
+
     private static final class Env implements NodeReplacementReconciler.Environment {
         private final Inputs in;
         private final Set<NodeId> drainRequested = ConcurrentHashMap.newKeySet();
@@ -398,6 +406,8 @@ public final class NodeReplacementWiring {
         // Nodes whose instance a provider listing showed while they were still up: only for these does a later EMPTY listing mean gone.
         private final Set<NodeId> seen = ConcurrentHashMap.newKeySet();
         private final Set<NodeId> observing = ConcurrentHashMap.newKeySet();
+        /// The replacements this leader saw as members. A boot token it does not know means "never a member" only for the others (am9).
+        private final Set<NodeId> memberSeen = ConcurrentHashMap.newKeySet();
 
         Env(Inputs in) {
             this.in = in;
@@ -449,6 +459,8 @@ public final class NodeReplacementWiring {
             noteLiveInstance(original, record, oldAlive);
             noteLiveInstance(record.replacement(), record, alive(newState));
             forgetReapOfLiveNode(original, oldAlive);
+            takeFirstSight(original, record);
+            noteMember(record.replacement(), newState);
 
             return new Observation(in.clock().getAsLong(),
                                    oldAlive,
@@ -468,7 +480,9 @@ public final class NodeReplacementWiring {
                                    reaped.contains(original),
                                    reapFailure.getOrDefault(original,
                                                             reapFailure.getOrDefault(record.replacement(), "")),
-                                   inventoryBlocker(in.kvStore()).or(provisionWait.getOrDefault(record.replacement(), "")));
+                                   inventoryBlocker(in.kvStore()).or(provisionWait.getOrDefault(record.replacement(), "")),
+                                   in.orderedDrains().mayStillRun(original),
+                                   memberSeen.contains(record.replacement()));
         }
 
         /// A node that is up under an id whose reap was confirmed is a new incarnation of the id (ruling e9959fa6d(2)): the confirmation described the
@@ -477,6 +491,20 @@ public final class NodeReplacementWiring {
             if (up) {
                 reaped.remove(node);
             }
+        }
+
+        /// #4715: the node's drain was unfinished when it left. A leader that took over since has not seen the command, so its bound runs from here.
+        /// Taken before the gate is asked: the plan judges the retiring deadline by the answer (am9).
+        private void takeFirstSight(NodeId original, NodeReplacementValue record) {
+            if (record.phase() == NodeReplacementPhase.RETIRING_OLD && NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason()) && !reaped.contains(original)) {
+                in.orderedDrains().leftUnfinished(original);
+            }
+        }
+
+        /// Observed is not enough: such a node was never promoted and hosts nothing.
+        private void noteMember(NodeId replacement, Option<String> state) {
+            state.filter(name -> "Member".equals(name) || "Suspect".equals(name))
+                 .onPresent(_ -> memberSeen.add(replacement));
         }
 
         private DrainState drainState(NodeId original, boolean oldAlive) {
@@ -565,24 +593,34 @@ public final class NodeReplacementWiring {
             reapSince.putIfAbsent(node,
                                   in.clock().getAsLong());
 
-            return in.ctm()
-                     .drainNode(node, DrainReason.REPLACED)
-                     .fold(Env::drainedOrGone)
-                     .flatMap(_ -> committedSource(record).async()
-                                                  .flatMap(source -> in.ctm()
-                                                                       .reapRetired(node,
-                                                                                    source,
-                                                                                    seen.contains(node))))
-                     .<EffectResult> map(_ -> confirmedGone(node,
-                                                            record.replacement()))
-                     .recover(cause -> notConfirmed(node, cause, boundedByRetiring));
+            return unlessDraining(node).flatMap(_ -> in.ctm()
+                                                       .drainNode(node, DrainReason.REPLACED))
+                                 .fold(drained -> drainedOrGone(drained,
+                                                                boundedByRetiring && !memberSeen.contains(node)))
+                                 .flatMap(_ -> committedSource(record).async()
+                                                              .flatMap(source -> in.ctm()
+                                                                                   .reapRetired(node,
+                                                                                                source,
+                                                                                                seen.contains(node))))
+                                 .<EffectResult> map(_ -> confirmedGone(node,
+                                                                        record.replacement()))
+                                 .recover(cause -> notConfirmed(node, cause, boundedByRetiring));
+        }
+
+        /// #4715: the gate at the provider call decides; asked here first, a held node costs no drain order and no listing.
+        private Promise<Unit> unlessDraining(NodeId node) {
+            return in.orderedDrains()
+                     .mayStillRun(node)
+                   ? FenceFailure.DrainMayStillRun.drainMayStillRun(node).promise()
+                   : Promise.unitPromise();
         }
 
         /// G41: the drain the retirement asks for is done when the ledger refuses it because the node is gone (its entry ended at its terminal
-        /// fact, [TargetGone]): a CONFIRMED drain, so the retirement goes on to the provider's own listing, never Deferred for it. Any other
-        /// refusal or failure stays a failure.
-        private static Promise<Unit> drainedOrGone(Result<Unit> drained) {
-            return drained.fold(cause -> cause instanceof TargetGone
+        /// fact, [TargetGone]): a CONFIRMED drain, so the retirement goes on to the provider's own listing, never Deferred for it. A
+        /// replacement that is rolled back and was never a member has no boot token and hosts nothing: no drain either. Any other refusal or failure
+        /// stays a failure.
+        private static Promise<Unit> drainedOrGone(Result<Unit> drained, boolean neverAMember) {
+            return drained.fold(cause -> cause instanceof TargetGone || neverAMember && cause instanceof DrainLedgerWriter.Failure.NoBootToken
                                          ? Promise.unitPromise()
                                          : cause.<Unit> promise(),
                                 _ -> Promise.unitPromise());
@@ -603,6 +641,13 @@ public final class NodeReplacementWiring {
             var why = OperatorWarnings.recordedText(cause);
 
             reapFailure.put(node, why);
+            if (cause instanceof FenceFailure.DrainMayStillRun) {
+                // Not yet, no failure: the retiring budget counts from the first attempt after the drain.
+                reapSince.remove(node);
+
+                return new EffectResult.Deferred("termination waits for the drain: " + why);
+            }
+
             if (boundedByRetiring && in.clock().getAsLong() - reapSince.getOrDefault(node,
                                                                                      in.clock().getAsLong()) > in.timings()
                                                                                                                  .retiringMs()) {

@@ -19,16 +19,21 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsmConfig;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmTimings;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.BlueprintStreamBindingsKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue.NamedAddress;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.consensus.net.BootTokens;
@@ -42,6 +47,7 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// manual clock and a scriptable local runtime. The KV routes below do what `Fsm2Routes` will do (PR C): stamp the notification with
 /// `(revision, replay)` and deliver it to the interpreter, own-node filter included.
 final class NodeRig implements AutoCloseable {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     final ManualTimerService clock = new ManualTimerService();
     final MessageRouter.MutableRouter router = MessageRouter.mutable();
     final KVStore<AetherKey, AetherValue> store = WiringFixtures.store(router);
@@ -224,8 +230,18 @@ final class NodeRig implements AutoCloseable {
     }
 
     // -- scenario steps ------------------------------------------------------------------------------------------------
+    /// The bindings the publish of the owner commits: a stream alias of an owned slice has an address only through them.
+    NodeRig ownerBinds(String alias) {
+        var address = ResourceAddress.resourceAddress("owner", alias, "1.0.0").unwrap();
+
+        applier.put(new BlueprintStreamBindingsKey(TARGET_OWNER),
+                    BlueprintStreamBindingsValue.blueprintStreamBindingsValue(List.of(NamedAddress.namedAddress(alias, address))));
+
+        return this;
+    }
+
     NodeRig permit(Artifact artifact) {
-        applier.put(new SliceTargetKey(artifact.base()), SliceTargetValue.sliceTargetValue(artifact.version(), 1, 1));
+        applier.put(new SliceTargetKey(artifact.base()), SliceTargetValue.sliceTargetValue(artifact.version(), 1, 1, TARGET_OWNER));
 
         return this;
     }

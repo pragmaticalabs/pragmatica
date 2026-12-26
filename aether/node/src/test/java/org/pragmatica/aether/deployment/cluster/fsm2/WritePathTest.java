@@ -49,7 +49,7 @@ class WritePathTest {
 
         h.policy = FsmHarness.SettlePolicy.HOLD;
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, 1, TARGET_OWNER));
         h.drain();
 
         return h;
@@ -140,9 +140,9 @@ class WritePathTest {
         h.policy = FsmHarness.SettlePolicy.HOLD;
         h.seedQuietly(new SliceDesiredKey(CORE_1, BILLING), desired(SliceGoal.ACTIVE, gen(5)));
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.seed(new SliceTargetKey(BILLING.base()),
-               SliceTargetValue.sliceTargetValue(BILLING.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(BILLING.version(), 1, 1, TARGET_OWNER));
         h.drain();
         var first = h.submits(SubmitKind.GOALS).getFirst();
 
@@ -230,7 +230,7 @@ class WritePathTest {
         var h = leader();
 
         h.seedQuietly(new SliceTargetKey(ORDERS.base()),
-                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.seedQuietly(new SliceObservedKey(CORE_3, ORDERS), row(SliceObservedState.LOADED, 1L, gen(9), process(13)));
         h.policy = FsmHarness.SettlePolicy.HOLD;
         h.activate();

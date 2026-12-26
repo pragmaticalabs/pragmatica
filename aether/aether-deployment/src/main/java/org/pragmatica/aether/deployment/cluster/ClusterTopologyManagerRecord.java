@@ -149,6 +149,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<Option<CommunityPlacementReconciler>> communityPlacement,
                                     AtomicReference<Supplier<List<NodeId>>> genesisVoters,
                                     AtomicReference<Function<NodeId, Option<String>>> retirementRefusal,
+                                    AtomicReference<ClusterTopologyManager.OrderedDrains> orderedDrains,
                                     AtomicReference<NodeReplacementIndex> nodeReplacements,
                                     AtomicReference<HierarchyStateWriter> hierarchyWriter,
                                     ConcurrentHashMap<NodeId, DrainAttempt> pendingDrains,
@@ -388,6 +389,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(Option.none()),
                                                 new AtomicReference<>(List::of),
                                                 new AtomicReference<>(_ -> Option.some(NO_RETIREMENT_CHECK)),
+                                                new AtomicReference<>(ClusterTopologyManager.OrderedDrains.NONE),
                                                 new AtomicReference<>(NodeReplacementIndex.nodeReplacementIndex()),
                                                 new AtomicReference<>(HierarchyStateWriter.unavailable()),
                                                 new ConcurrentHashMap<>(),
@@ -479,6 +481,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         retirementRefusal.set(refusal);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    public Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
+        orderedDrains.set(drains);
+
+        return lifecycleManager.setOrderedDrains(drains);
     }
 
     @Override
@@ -3311,7 +3320,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           REAP_CHAIN,
                                                           node,
                                                           () -> confirmedUnlessJoined(node, carried)))
-                               .mapError(cause -> ReapFailed.reapFailed(node, cause));
+                               .mapError(cause -> isDrainHold(cause)
+                                                  ? cause
+                                                  : ReapFailed.reapFailed(node, cause));
+    }
+
+    /// The gate at the provider call answered "not yet" (#4761). It passes unwrapped, so that every caller can tell it from a failure.
+    private static boolean isDrainHold(Cause cause) {
+        return cause instanceof FenceFailure.DrainMayStillRun;
     }
 
     /// Row 5 of the am1 facts (C-CTM4138-1.am2 (4), mechanism: REORDER). The departure from the membership IS the confirmation of an EXTERNAL node, so its
@@ -3855,7 +3871,22 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// regains leadership, and clearing last makes the clear the completion signal of the whole backstop.
     @Contract
     private synchronized void graceTerminate(NodeId targetNodeId, long seq) {
-        ownedAttempt(targetNodeId, seq).onPresent(entry -> reapOwned(targetNodeId, entry));
+        ownedAttempt(targetNodeId, seq).onPresent(entry -> reapOrAwaitDrainEnd(targetNodeId, entry));
+    }
+
+    /// #4761: the grace backstop of a non-surplus drain waits as the departed reap does ([#terminateDeparted], which covers the surplus
+    /// trim). The entry stays pending while it waits, so a cancel still ends it and the expiry reads the same reason.
+    @Contract
+    private void reapOrAwaitDrainEnd(NodeId targetNodeId, DrainAttempt entry) {
+        var nonSurplus = entry.reason().filter(reason -> !reason.isSurplusTrim()).isPresent();
+
+        if (nonSurplus && orderedDrains.get().mayStillRun(targetNodeId)) {
+            SharedScheduler.schedule(() -> graceTerminate(targetNodeId, entry.seq()), reapRecheckInterval());
+
+            return;
+        }
+
+        reapOwned(targetNodeId, entry);
     }
 
     /// The one rc6 exception to rule M: the reap decision runs under the monitor. The timer carries only `(target, seq)`; the
@@ -4149,12 +4180,26 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return;
         }
+        // #4761: an ordered drain that may still be running holds every way to this deletion.
+        if (orderedDrains.get().mayStillRun(nodeId)) {
+            awaitDrainEnd(nodeId, e, carried);
+
+            return;
+        }
         // The cluster's own reap begins here: any directed origin an earlier drain of this node left no longer describes it.
         directedReaps.remove(nodeId);
         retirementRefusal.get()
                          .apply(nodeId)
                          .onPresent(reason -> parkRefusedReap(nodeId, reason, e, carried))
                          .onEmpty(() -> terminateRetired(nodeId, e, carried));
+    }
+
+    /// Asked again at the reap's own re-check interval until the drain's report is in or its time limit has passed.
+    @Contract
+    private void awaitDrainEnd(NodeId nodeId, long epoch, Attempt carried) {
+        log.debug("CTM: reap of {} waits — it was ordered to drain and no end of the drain is proven yet", nodeId);
+        SharedScheduler.schedule(() -> recheckDeferredReap(nodeId, epoch, carried, REAP_LIVENESS_RECHECKS),
+                                 reapRecheckInterval());
     }
 
     /// #1038: whether an AUTOMATIC deletion of `nodeId` may go ahead. Auto-heal enabled: it may, and a reap this leader held earlier is
@@ -5699,6 +5744,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void forgetIncarnation(NodeId nodeId) {
         incarnations.merge(nodeId, 1L, Long::sum);
         cancelPendingDrain(nodeId);
+        // After the clear: an order still pinned keeps its time. The clear goes through the ledger, so the pin may still be there and the old
+        // time stays; it can then only delay a deletion, never release one, because a queued drain is asked for whatever time is left (#4761).
+        orderedDrains.get().forget(nodeId);
         // Detached on purpose: the join handler discards the chain; the drain command and the operator event are its
         // terminal effects, and nothing in this process is sequenced after the readmission.
         lifecycleManager.readmitExternal(nodeId).onFailure(cause -> rejoinNotReconciled(nodeId, cause));
@@ -5757,6 +5805,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void confirmationApplied(NodeId nodeId, boolean marked, Option<Consumer<NodeId>> retirement) {
         retirement.onPresent(retire -> retire.accept(nodeId));
+        orderedDrains.get().forget(nodeId);
         reuseEvidence.remove(nodeId);
         closeHeldAsDeleted(nodeId);
         replacementSources.remove(nodeId);
@@ -5807,11 +5856,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> attemptFailed(nodeId, epoch, carried, retriesLeft, cause));
     }
 
+    /// A hold of the drain gate spends no retry (#4761): the next ask is given the retry it takes. It ends with the drain or its bound.
     Promise<Unit> attemptFailed(NodeId nodeId,
                                 long epoch,
                                 Attempt carried,
-                                int retriesLeft,
+                                int budget,
                                 org.pragmatica.lang.Cause cause) {
+        var retriesLeft = isDrainHold(cause)
+                          ? budget + 1
+                          : budget;
         var before = retriesLeft <= 0
                      ? raiseMark(nodeId,
                                  carried,

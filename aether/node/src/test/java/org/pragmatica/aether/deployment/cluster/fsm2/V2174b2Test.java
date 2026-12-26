@@ -41,14 +41,14 @@ class V2174b2Test {
 
         w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
         assertThat(w.h.warns("join-unmatched")).as("precondition: the episode starts with one WARN").hasSize(1);
-        w.h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+        w.h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         w.h.drain();
         assertThat(w.h.warns("join-unmatched")).as("precondition: a KV drain does not re-emit").hasSize(1);
         w.h.commitLeader(CORE_3, 50L);
         w.h.drain();
         w.h.commitLeader(FsmHarness.SELF, 51L);
         w.h.drain();
-        w.h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1));
+        w.h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1, TARGET_OWNER));
         w.h.drain();
         assertThat(w.h.model().pendingJoins.containsKey(CORE_2)).as("precondition: still unmatched and pending").isTrue();
         assertThat(w.h.warns("join-unmatched")).as("the leader changed: the open row is inherited, no second opener").hasSize(1);

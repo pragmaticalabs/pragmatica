@@ -125,6 +125,15 @@ public interface StateMachine<C extends Command> {
         return Unit.unit();
     }
 
+    /// Told by the engine that a step outside [#processCommitted] threw while it installed a voter change (#4775): the change is
+    /// decided, but not every subscriber took it, so this node must not go on. A state machine whose host can stop the node stops it
+    /// the same way as for a throw in its own apply. The engine rethrows after this call. Default: an ERROR line, no node to stop.
+    default Unit stopOwner(String step, Throwable cause) {
+        log.error("Failure at {} with no node to stop", step, cause);
+
+        return Unit.unit();
+    }
+
     /// Reset state machine to its initial state.
     Unit reset();
 

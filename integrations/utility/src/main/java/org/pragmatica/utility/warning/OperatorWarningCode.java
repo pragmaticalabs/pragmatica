@@ -1215,9 +1215,11 @@ public enum OperatorWarningCode {
     /// during a replay burst, the event is suppressed as replayed and that type raises no further one in this process (the
     /// counter still counts every read). [guess: level]
     KV_DISPATCH_READ_AHEAD("kv-dispatch-read-ahead", "kv-store", WarningLevel.INFO),
-    /// The node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner ruling 1): the store is closed, every
+    /// The node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner ruling 1) or a voter-change listener
+    /// threw (#4775): the store is closed, every
     /// waiting write fails as outcome-unknown, and the node stops (the production node halts). The subject is the store; the
-    /// node log carries the failure, the batch and a thread dump. No recovery code: a restart is the recovery. The node's operator-warning sink accepts this event (the publish call returns) before the
+    /// node log carries the failure, the batch and a thread dump. No recovery code: while a majority of the cores runs, the node is
+    /// replaced under a new NodeId; if every core stopped, fresh cores are restored from the KV backup. The node's operator-warning sink accepts this event (the publish call returns) before the
     /// dispatcher calls `stopNode`; the sink hands it off asynchronously, so its delivery to the cluster event stream is
     /// best-effort once the node halts.
     KV_DISPATCHER_FAILED("kv-dispatcher-failed", "kv-store", WarningLevel.CRITICAL),
@@ -1431,12 +1433,14 @@ public enum OperatorWarningCode {
                                  "stream-catalog",
                                  WarningLevel.INFO,
                                  STREAM_CATALOG_WRITE_STALLED),
-    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
-    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
-    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// The start of a rolling update dropped the version of an earlier publish that had not taken the slice yet (#4395), because the rolling
+    /// update decides which version the slice runs. A past event with no recovery, raised once by the leader, which also logs the message at WARN.
+    /// Not raised when that publish was of the version being rolled out. Subject is the slice; the message names the dropped version, its
+    /// instances, the application and version that published it, both versions of the rolling update, and what to do.
+    ROLLOUT_DROPPED_TARGET("rollout-dropped-target", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

@@ -15,16 +15,30 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.cluster.CapacityControlledLifecycle;
+import org.pragmatica.aether.deployment.cluster.FenceFailure;
+import org.pragmatica.aether.deployment.cluster.NodeLifecycleManager;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
+import org.pragmatica.aether.deployment.cluster.SourceComputeRegistry;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
+import org.pragmatica.aether.environment.ComputeProvider;
+import org.pragmatica.aether.environment.EnvironmentError;
+import org.pragmatica.aether.environment.EnvironmentIntegration;
+import org.pragmatica.aether.environment.InstanceId;
+import org.pragmatica.aether.environment.InstanceInfo;
+import org.pragmatica.aether.environment.InstanceStatus;
+import org.pragmatica.aether.environment.InstanceType;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.SliceState;
@@ -45,6 +59,8 @@ import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.net.tcp.NodeAddress;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -53,6 +69,8 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTarge
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -67,6 +85,22 @@ class CoreRetirementCallSiteTest {
     private static final NodeId YOUNG = new NodeId("young-excluded-core");
     private static final NodeId MATURE = new NodeId("mature-excluded-core");
     private static final Artifact SLICE = Artifact.artifact("org.example:floor-slice:1.0.0").unwrap();
+
+    private static final SourceName WEST = SourceName.sourceName("west").unwrap();
+    private static final String CONFIG = """
+        config_version = "1.0.0"
+        [cluster]
+        name = "test"
+        version = "1.0.0"
+        [source.west]
+        type = "cloud"
+        provider = "hetzner"
+        credentials = "west-token"
+        region = "west-region"
+        [source.west.core]
+        count = 3
+        instance_type = "small"
+        """;
 
     /// A collaborator this test does not script answers every `Option` read with "absent" instead of null.
     private static final Answer<Object> ABSENT_OPTIONS = invocation -> invocation.getMethod().getReturnType() == Option.class
@@ -90,8 +124,123 @@ class CoreRetirementCallSiteTest {
                               .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the floor refused the drain of the only host").isEmpty()));
     }
 
+    /// #4761: the manager the assembly builds asks the drain registry before it deletes a machine. The registry's clock stands still, so the drain's time
+    /// limit never passes, and only the collector's settled report ends the drain.
+    /// Red when: the assembly does not hand its `orderedDrains` to the manager (the first reap then deletes the machine of a node still draining).
+    @Test
+    void theAssembledManager_doesNotDeleteACommandedNode_beforeItsDrainEnded() {
+        var h = new LedgerIssuerHarness();
+        var registry = DrainCommandRegistry.drainCommandRegistry(() -> 0L);
+        var collector = mock(ClusterSyncCollector.class);
+        var provider = providerHoldingMature();
+        var manager = assembled(h, new AtomicReference<>(), lifecycleOver(h, provider), registry, collector, _ -> {}).clusterTopologyManager();
+
+        registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(MATURE, DrainCommandRegistry.Requester.OPERATOR, 0L, 0L)), 1L);
+
+        try {
+            var early = manager.reapRetired(MATURE, WEST, true).await(LedgerIssuerHarness.BOUND);
+
+            verify(provider, never()).terminate(any());
+            assertThat(early).as("the reap is held while the drain may still run")
+                             .isEqualTo(FenceFailure.DrainMayStillRun.drainMayStillRun(MATURE).result());
+
+            when(collector.reportedSettled(MATURE)).thenReturn(true);
+            manager.reapRetired(MATURE, WEST, true)
+                   .await(LedgerIssuerHarness.BOUND)
+                   .onFailure(cause -> Assertions.fail("the drain ended, the reap must run: " + cause.message()));
+            verify(provider).terminate(any());
+        } finally {
+            manager.deactivate();
+        }
+    }
+
+    /// The production lifecycle (its gate stands before every provider delete) over the harness's store, holding MATURE's counted reservation.
     @SuppressWarnings("unchecked")
+    private static CapacityControlledLifecycle lifecycleOver(LedgerIssuerHarness h, ComputeProvider provider) {
+        var config = new AetherValue.ClusterConfigValue(Option.some(CONFIG), "test", "1.0.0", List.of(), 3, 9, "test", 1L, 1L);
+        var registry = SourceComputeRegistry.sourceComputeRegistry(() -> Option.some(config),
+                                                                   _ -> Result.success(EnvironmentIntegration.withCompute(provider)));
+        var reservation = new AetherValue.CapacityReservationValue("west",
+                                                                   registry.binding(WEST).unwrap(),
+                                                                   "core",
+                                                                   AetherValue.CapacityReservationPhase.OBSERVED);
+
+        h.applier().apply(List.of(new KVCommand.Put<>(AetherKey.ClusterConfigKey.CURRENT, config),
+                                  new KVCommand.Put<>(AetherKey.CapacityLedgerKey.INSTANCE, new AetherValue.CapacityLedgerValue(4, 1, true)),
+                                  new KVCommand.Put<>(new AetherKey.CapacityReservationKey(MATURE), reservation)));
+
+        return CapacityControlledLifecycle.capacityControlledLifecycle(NodeLifecycleManager.nodeLifecycleManager(registry,
+                                                                                                                 _ -> Result.success(WEST),
+                                                                                                                 Option.none(),
+                                                                                                                 Option.none()),
+                                                                       LedgerIssuerHarness.LEADER_ID,
+                                                                       (KVStore<AetherKey, AetherValue>) (KVStore<?, ?>) h.store,
+                                                                       h.applier(),
+                                                                       () -> true,
+                                                                       () -> 10);
+    }
+
+    /// A provider that lists MATURE's machine until it is told to terminate it.
+    private static ComputeProvider providerHoldingMature() {
+        var machine = new InstanceInfo(InstanceId.instanceId("i-mature").unwrap(),
+                                       InstanceStatus.RUNNING,
+                                       List.of(),
+                                       InstanceType.ON_DEMAND,
+                                       Map.of("aether.node-id", MATURE.id()),
+                                       Option.some(MATURE.id()),
+                                       Option.none());
+        var listing = new AtomicReference<>(List.of(machine));
+        var provider = mock(ComputeProvider.class, Mockito.CALLS_REAL_METHODS);
+
+        Mockito.doAnswer(_ -> Promise.success(listing.get())).when(provider).listInstances();
+        Mockito.doAnswer(_ -> {
+            listing.set(List.of());
+
+            return Promise.unitPromise();
+        }).when(provider).terminate(any());
+        Mockito.doAnswer(call -> listing.get().contains(machine)
+                                 ? Promise.success(machine)
+                                 : EnvironmentError.instanceNotFound(call.getArgument(0)).promise())
+               .when(provider)
+               .instanceStatus(any());
+
+        return provider;
+    }
+
     private void run(AtomicReference<SliceRowSource> sliceRows, Consumer<LedgerIssuerHarness> check) throws Exception {
+        var h = new LedgerIssuerHarness();
+
+        // Both candidates hold a boot token, so a request for either would commit: the young one is absent from the ledger because the call
+        // site never asked, not because the writer had no token to accept it with.
+        h.admitted(YOUNG, 11L);
+        h.admitted(MATURE, 12L);
+
+        var deferred = new ArrayList<Supplier<ScheduledFuture<?>>>();
+
+        assembled(h,
+                  sliceRows,
+                  mock(CapacityControlledLifecycle.class, ABSENT_OPTIONS),
+                  DrainCommandRegistry.drainCommandRegistry(),
+                  mock(ClusterSyncCollector.class),
+                  deferred::add);
+
+        var task = deferred.getFirst().get();
+
+        try {
+            check.accept(h);
+        } finally {
+            task.cancel(false);
+        }
+    }
+
+    /// The production assembly over scripted collaborators, its manager active; `defer` receives the retirement task.
+    @SuppressWarnings("unchecked")
+    private static TopologyAssembly.TopologyManagerOutputs assembled(LedgerIssuerHarness h,
+                                                                     AtomicReference<SliceRowSource> sliceRows,
+                                                                     CapacityControlledLifecycle lifecycle,
+                                                                     DrainCommandRegistry registry,
+                                                                     ClusterSyncCollector collector,
+                                                                     Consumer<Supplier<ScheduledFuture<?>>> defer) {
         var config = mock(AetherNodeConfig.class);
 
         when(config.self()).thenReturn(SELF);
@@ -155,30 +304,23 @@ class CoreRetirementCallSiteTest {
         when(replacements.retirementProtected()).thenReturn(Set.of());
         when(replacements.voterSwaps()).thenReturn(Map.of());
 
-        var h = new LedgerIssuerHarness();
-
-        // Both candidates hold a boot token, so a request for either would commit: the young one is absent from the ledger because the call
-        // site never asked, not because the writer had no token to accept it with.
-        h.admitted(YOUNG, 11L);
-        h.admitted(MATURE, 12L);
-
-        var deferred = new ArrayList<Supplier<ScheduledFuture<?>>>();
         var outputs = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
                                                                                                   store,
                                                                                                   cluster,
                                                                                                   new AtomicReference<>(fsm),
-                                                                                                  mock(org.pragmatica.aether.deployment.cluster.CapacityControlledLifecycle.class, ABSENT_OPTIONS),
+                                                                                                  lifecycle,
                                                                                                   DeploymentMap.deploymentMap(),
                                                                                                   () -> Set.of(SELF, VOTER_B, YOUNG, MATURE),
                                                                                                   replacements,
-                                                                                                  mock(ClusterSyncCollector.class),
+                                                                                                  collector,
+                                                                                                  registry,
                                                                                                   () -> true,
                                                                                                   h.writer(),
                                                                                                   () -> Option.some(clusterConfig),
-                                                                                                  _ -> org.pragmatica.lang.Promise.success(List.of()),
+                                                                                                  _ -> Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),
                                                                                                   sliceRows,
-                                                                                                  deferred::add));
+                                                                                                  defer));
         var reconciler = mock(LeaderReconciler.class);
 
         when(reconciler.pastDrainSafetyGrace(YOUNG)).thenReturn(false);
@@ -186,13 +328,7 @@ class CoreRetirementCallSiteTest {
         outputs.leaderReconcilerRef().set(reconciler);
         outputs.clusterTopologyManager().activate();
 
-        var task = deferred.getFirst().get();
-
-        try {
-            check.accept(h);
-        } finally {
-            task.cancel(false);
-        }
+        return outputs;
     }
 
     private static void assertMatureDrainedYoungNot(LedgerIssuerHarness h) {

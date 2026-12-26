@@ -58,7 +58,15 @@ public sealed interface InputValidators {
             return Result.success(value);
         }
 
-        return new ClusterInitError.InvalidValue("host", value, "expected hostname or IPv4 address").result();
+        return hostRefusal(value).result();
+    }
+
+    private static ClusterInitError hostRefusal(String value) {
+        var expected = "expected hostname or IPv4 address";
+
+        return value.contains("@")
+               ? new ClusterInitError.InvalidSecretField("host", expected)
+               : new ClusterInitError.InvalidValue("host", value, expected);
     }
 
     static Result<Integer> validatePort(String raw) {
@@ -80,12 +88,17 @@ public sealed interface InputValidators {
     }
 
     static Result<String> validateEnvVarName(String raw) {
+        return validateEnvVarName("env var name", raw);
+    }
+
+    /// The variable carries a secret, and the secret itself may be typed in its place: the refusal names `field` only.
+    static Result<String> validateEnvVarName(String field, String raw) {
         var value = raw == null
                     ? ""
                     : raw.trim();
 
         if (!ENV_VAR_PATTERN.matcher(value).matches()) {
-            return new ClusterInitError.InvalidValue("env var name", value, "must match [A-Z_][A-Z0-9_]*").result();
+            return new ClusterInitError.InvalidSecretField(field, "must match [A-Z_][A-Z0-9_]*").result();
         }
 
         return Result.success(value);

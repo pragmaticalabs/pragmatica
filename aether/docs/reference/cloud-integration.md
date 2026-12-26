@@ -139,6 +139,26 @@ Optional. Peer discovery parameters.
 
 Optional. Secrets backend configuration. If omitted, `${secrets:...}` placeholders in config are not resolved.
 
+### Settings That Cannot Be Read
+
+For every provider (`hetzner`, `aws`, `gcp`, `azure`, `docker`), a setting in the table that is absent or blank keeps its default. One that is present and cannot be read refuses the cloud integration, and the node does not start (exit code 69). The message names the key and the expected form, never the value.
+
+| Refused when | Keys |
+|--------------|------|
+| Not a whole number | `[cloud.discovery] poll_interval_ms` (not Docker); GCP `[cloud.load_balancer] port`; Hetzner `[cloud.load_balancer] load_balancer_id`, `destination_port`; Docker `[cloud.compute] management_port_base`, `app_port_base`, `cluster_port`, and the variables `AETHER_MGMT_PORT_BASE`, `AETHER_APP_PORT_BASE` |
+| Neither `true` nor `false` | Docker `[cloud.compute] expose_host_ports` |
+| Not whole numbers separated by commas | Hetzner `[cloud.compute] ssh_key_ids`, `network_ids`, `firewall_ids` |
+| Not a valid cluster name | `[cloud.discovery] cluster_name` (not Docker) |
+| Only some of the group are set | `[cloud.load_balancer]`: GCP `neg_name` and `port`; Hetzner `load_balancer_id` and `destination_port`; Azure `load_balancer_name`, `backend_pool_name` and `vnet_id` |
+
+`[cloud.load_balancer]` and `[cloud.discovery]` values are not interpolated, so an `${env:...}` reference in a number or a cluster name there is refused.
+
+A number with spaces around it (`" 15000"`) is refused, on every provider; only the items of a comma-separated list may have spaces around them.
+
+Docker port bases: `AETHER_MGMT_PORT_BASE` and `AETHER_APP_PORT_BASE` win over `management_port_base` and `app_port_base`, and an unreadable variable is refused by its own name. In these two keys only, a value that is exactly `${env:NAME}` counts as not set while `NAME` is unset or blank, so the default (5150 or 8070) applies. The shipped image relies on this. Any other text that is not a number is refused, and so is an unresolved reference in `cluster_port` or `expose_host_ports`.
+
+The `aether-port` tag or label of a discovered machine is different: if it cannot be read, the peer keeps port 9100 and the node logs one warning per machine and value.
+
 ### Environment Variable Interpolation
 
 Any value in `[cloud.credentials]` or `[cloud.compute]` that matches the pattern `${env:VAR_NAME}` is resolved from the process environment at config load time. If the environment variable is not set, the raw placeholder string is passed through.

@@ -41,6 +41,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -152,6 +153,11 @@ class DisjointRolloutsTest {
         start(rollout);
         settle();
         assertRunning(rollout);
+    }
+
+    @AfterEach
+    void noTargetOwnerIsOnlyRegistered() {
+        h.assertNoTargetOwnerIsOnlyRegistered();
     }
 
     /// One rollout that moves both slices: every slice needs its version routing ahead of its new target, not only the first one.

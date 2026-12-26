@@ -23,6 +23,7 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
@@ -111,6 +112,7 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 /// leader-activation reconcile is a single delayed one-shot at
 /// `nttDepartureTimeout × 1.5`.
 class LeaderReconcilerTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.randomNodeId();
     private static final NodeId PEER_A = NodeId.randomNodeId();
     private static final NodeId PEER_B = NodeId.randomNodeId();
@@ -3025,7 +3027,7 @@ class LeaderReconcilerTest {
             var artifact = ArtifactBase.artifactBase("org.example:" + name).unwrap().withVersion(SLICE_VERSION);
 
             applyKv(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
-                                        SliceTargetValue.sliceTargetValue(SLICE_VERSION, instances, minAvailable, Option.none())));
+                                        SliceTargetValue.sliceTargetValue(SLICE_VERSION, instances, minAvailable, TARGET_OWNER)));
 
             return artifact;
         }

@@ -285,7 +285,7 @@ class LifecycleGoldenTranscriptTest {
     }
 
     private static void remove(LifecycleRig rig) {
-        var removal = ReconfigurationCommand.reconfigurationCommand(0, new ClusterConfig(List.of(N2, N3, N4)));
+        var removal = ReconfigurationCommand.reconfigurationCommand(0, new ClusterConfig(List.of(N2, N3, N4, N5)));
 
         rig.engine.processDecision(new Decision<>(N2, 0, Phase.phase(0), StateValue.V1, StateMachine.Batch.<RabiaEngineTest.TestCommand>emptyBatch(), Option.some(removal)));
         rig.settle();

@@ -85,7 +85,7 @@ class StreamResourceValidatorTruncationPolicyTest {
                                                                                               .doesNotContain("orders");
         }
 
-        @Disabled("S3: the T-146 gate refuses until_consumed before the committed row is compared; enable when S3 lifts it")
+        @Disabled("#3951: enable when until_consumed is accepted")
         @Test
         void windowToUntilConsumed_isRefusedImmutable() {
             assertThat(refusals(ORDERS + UNTIL_CONSUMED, committedWith(TruncationPolicy.WINDOW)))
@@ -93,7 +93,7 @@ class StreamResourceValidatorTruncationPolicyTest {
             assertThat(accepted(ORDERS + UNTIL_CONSUMED, committedWith(TruncationPolicy.WINDOW))).doesNotContain("orders");
         }
 
-        @Disabled("S3: no deploy can commit an until_consumed stream while the T-146 gate refuses it; enable when S3 lifts it")
+        @Disabled("#3951: enable when until_consumed is accepted")
         @Test
         void untilConsumedToWindow_isRefusedImmutable() {
             assertThat(refusals(ORDERS + WINDOW, committedWith(TruncationPolicy.UNTIL_CONSUMED)))

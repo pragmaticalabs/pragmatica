@@ -471,9 +471,10 @@ public interface AetherNode extends ManageableNode {
     /// in-JVM host records it and stops only that node (#1312).
     int EXIT_GOSSIP_KEY_DIVERGED = 1;
     /// Process exit code when this node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner
-    /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused. The node holds committed state
+    /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused; or when a voter-change
+    /// listener threw (#4775), on a core or a worker. The node holds committed state
     /// it can no longer deliver to its own components, so it stops instead of serving it. 70 is `EX_SOFTWARE` in
-    /// sysexits(3): an internal software failure; a restart re-syncs the node, and the FATAL line and thread dump name
+    /// sysexits(3): an internal software failure; the node is replaced under a new NodeId, and the FATAL line and thread dump name
     /// the handler. An in-JVM host records it and stops only that node.
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
@@ -577,7 +578,7 @@ public interface AetherNode extends ManageableNode {
 
     private static Unit haltOnDispatcherFailure(String reason, Throwable cause, IntConsumer halt) {
         try {
-            LoggerFactory.getLogger(AetherNode.class).error("FATAL: the KV notification dispatcher failed ({}); halting with code {}",
+            LoggerFactory.getLogger(AetherNode.class).error("FATAL: the KV notification dispatcher or a voter-change listener failed ({}); halting with code {}",
                                                             reason,
                                                             EXIT_KV_DISPATCHER_FAILED,
                                                             cause);
@@ -595,7 +596,7 @@ public interface AetherNode extends ManageableNode {
     }
 
     private static Unit stopInJvm(String reason, Throwable cause, Runnable stopNode) {
-        LoggerFactory.getLogger(AetherNode.class).error("KV notification dispatcher failed ({}); stopping this node only",
+        LoggerFactory.getLogger(AetherNode.class).error("KV notification dispatcher or a voter-change listener failed ({}); stopping this node only",
                                                         reason,
                                                         cause);
         Thread.ofVirtual().name("kv-dispatcher-failed-stop").start(stopNode);
@@ -1354,7 +1355,7 @@ public interface AetherNode extends ManageableNode {
     /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
-    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node (beside it the end of the snapshot writes, #4735) and the KV store's close. Only the synchronous
+    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node (beside it the end of the snapshot writes, #4735, and of the writes in the block directories, #4748) and the KV store's close. Only the synchronous
     /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
     /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
     /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
@@ -2569,13 +2570,15 @@ public interface AetherNode extends ManageableNode {
 
             /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
             /// ends (the sequence has no step after it but the KV store's close): the node is going down either way. Beside it end the snapshot
-            /// writes ([#snapshotsStopped]).
+            /// writes ([#snapshotsStopped]) and the changes to the block directories ([#directoryReleased]).
             private Promise<Unit> stopClusterNodeWithinBound() {
                 return NodeStopSequence.allSettled(Stream.concat(Stream.of(clusterNodeStopped()),
                                                                  storageSetups.entrySet()
                                                                               .stream()
-                                                                              .map(setup -> snapshotsStopped(setup.getKey(),
-                                                                                                             setup.getValue())))
+                                                                              .flatMap(setup -> Stream.of(snapshotsStopped(setup.getKey(),
+                                                                                                                           setup.getValue()),
+                                                                                                          directoryReleased(setup.getKey(),
+                                                                                                                            setup.getValue()))))
                                                          .toList());
             }
 
@@ -2587,6 +2590,16 @@ public interface AetherNode extends ManageableNode {
                 return NodeStopSequence.settledWithin("metadata snapshot of storage '" + name + "'",
                                                       CLUSTER_NODE_STOP_BOUND,
                                                       setup.snapshotManager().stopWriting());
+            }
+
+            /// #4748: `shutdownStorage` closed the block directory of this storage to writes and deletes; this waits until the running ones have
+            /// ended and the directory is given up. It runs beside the cluster node's stop for the reason [#snapshotsStopped] does. FER: past the
+            /// bound the storage is named in the report and the stop ends; as on the stream volume, the directory stays claimed until the last
+            /// writer ends.
+            private static Promise<Unit> directoryReleased(String name, StorageFactory.StorageSetup setup) {
+                return NodeStopSequence.settledWithin("block directory of storage '" + name + "'",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      setup.instance().released());
             }
 
             private Promise<Unit> clusterNodeStopped() {
@@ -3353,6 +3366,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                              stableCdmReadyNodesSupplier,
                                                                                                              nodeReplacements,
                                                                                                              metricsCollector,
+                                                                                                             drainCommandRegistry,
                                                                                                              isLeaderSupplier,
                                                                                                              drainLedgerWriter,
                                                                                                              clusterConfigReader,
@@ -3872,6 +3886,7 @@ public interface AetherNode extends ManageableNode {
         metricsCollector.addPongListener(deploymentWiring.coreAnswer());
         var membershipJournalOut = MembershipAssembly.membershipJournal(new MembershipAssembly.MembershipJournalInputs(config,
                                                                                                                        delegateRouter,
+                                                                                                                       kvStore,
                                                                                                                        clusterNode,
                                                                                                                        hlcClock,
                                                                                                                        snapshotSource,
@@ -3904,6 +3919,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 nodeReplacements,
                                                                                                                 upgradeRuns,
                                                                                                                 metricsCollector,
+                                                                                                                topologyManagerOut.orderedDrains(),
                                                                                                                 isLeaderSupplier,
                                                                                                                 metricsScheduler,
                                                                                                                 leaderReconcilerRef,

@@ -11,11 +11,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
+import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
@@ -33,6 +37,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -68,7 +73,10 @@ class NodeReplacementEnvTest {
     private static final org.pragmatica.aether.environment.SourceName DOCK = org.pragmatica.aether.environment.SourceName.sourceNameOrDefault("dock");
     private final ClusterTopologyManager ctm = mock(ClusterTopologyManager.class);
     private final AtomicBoolean oldDraining = new AtomicBoolean(false);
+    private final AtomicBoolean oldDrainCommanded = new AtomicBoolean(false);
+    private final AtomicBoolean oldDrainSettled = new AtomicBoolean(true);
     private volatile long now = 1_000L;
+    private volatile Option<VoterConfiguration> installed = Option.none();
     private volatile NodeReplacementWiring.DrainOutcome drainAnswer = NodeReplacementWiring.DrainOutcome.admitted();
     private NodeReplacementWiring.Wiring wiring;
 
@@ -115,7 +123,7 @@ class NodeReplacementEnvTest {
                                                 },
                                                 index,
                                                 () -> fsm,
-                                                Option::none,
+                                                () -> installed,
                                                 Option::none,
                                                 Set::of,
                                                 Set::of,
@@ -123,6 +131,7 @@ class NodeReplacementEnvTest {
                                                 ctm,
                                                 node -> Promise.success(drainAnswer),
                                                 node -> oldDraining.get(),
+                                                orderedDrains(),
                                                 Option::none,
                                                 node -> false,
                                                 Set::of,
@@ -130,6 +139,36 @@ class NodeReplacementEnvTest {
                                                 OperatorWarningSink.logOnly(),
                                                 () -> now,
                                                 timings);
+    }
+
+    /// The production gate over a registry of this leader's own, which mirrors the commanded set at each question.
+    private ClusterTopologyManager.OrderedDrains orderedDrains() {
+        var registry = DrainCommandRegistry.drainCommandRegistry(() -> now * 1_000_000L);
+
+        registry.bindTerm(() -> 1L);
+        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, _ -> oldDrainSettled.get(), Set::of, _ -> false);
+
+        return new ClusterTopologyManager.OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                registry.projectExactly(oldDrainCommanded.get()
+                                        ? Option.some(DrainCommandRegistry.Head.head(OLD, DrainCommandRegistry.Requester.OPERATOR, 0L, 0L))
+                                        : Option.none(),
+                                        1L);
+
+                return gate.mayStillRun(node);
+            }
+
+            @Override
+            public void forget(NodeId node) {
+                gate.forget(node);
+            }
+
+            @Override
+            public void leftUnfinished(NodeId node) {
+                gate.leftUnfinished(node);
+            }
+        };
     }
 
     @SuppressWarnings("unchecked")
@@ -148,6 +187,233 @@ class NodeReplacementEnvTest {
 
     private void record(NodeReplacementPhase phase, long deadline) {
         index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", phase, deadline, "dock", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+    }
+
+    // ---- #4715: the old machine outlives its drain --------------------------------------------------------------------
+
+    /// A node whose drain was accepted reads Departing, so it is not alive, while the drain still runs.
+    private void acceptedDrainStillRunning(String role) {
+        oldDrainSettled.set(false);
+        index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, role, NodeReplacementPhase.DRAINING_OLD, 999_999L, "dock", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        wiring.reconciler().reconcile().await();
+        states.put(OLD, "Departing");
+        oldDraining.set(true);
+        oldDrainCommanded.set(true);
+        passes(3);
+    }
+
+    private void passes(int count) {
+        IntStream.range(0, count).forEach(_ -> wiring.reconciler().reconcile().await());
+    }
+
+    private void verifyNotDeleted() {
+        verify(ctm, never()).reapRetired(eq(OLD), any(), anyBoolean());
+    }
+
+    private void verifyDeleted() {
+        verify(ctm, atLeastOnce()).reapRetired(eq(OLD), any(), anyBoolean());
+    }
+
+    @Test
+    void aDrainingOldNode_isNotDeleted_beforeTheDrainBound() {
+        acceptedDrainStillRunning("core");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    @Test
+    void aDrainingOldWorker_followsTheSameRule() {
+        acceptedDrainStillRunning("worker");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    @Test
+    void anOldNodeThatReportedTheEndOfItsDrain_isDeletedAtOnce_alsoWhenTheReportIsGoneAfterwards() {
+        acceptedDrainStillRunning("core");
+        verifyNotDeleted();
+
+        oldDrainSettled.set(true);
+        passes(1);
+        oldDrainSettled.set(false);
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    /// The bound is a leader's own memory: a new leader has not seen the acceptance, so it waits the whole bound again.
+    @Test
+    void aNewLeader_waitsTheWholeDrainBoundAgain() {
+        acceptedDrainStillRunning("core");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(1);
+
+        wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
+        passes(2);
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    /// The member is declared Dead at the departure timeout, which is shorter than the drain.
+    @Test
+    void aCommandedNodeDeclaredDead_isNotDeleted_beforeTheDrainBound() {
+        acceptedDrainStillRunning("core");
+        states.put(OLD, "Dead");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(3);
+
+        verifyNotDeleted();
+    }
+
+    @Test
+    void aCrashedNodeThatWasNeverDrained_isDeletedAtOnce() {
+        oldDrainSettled.set(false);
+        record(NodeReplacementPhase.DRAINING_OLD, 999_999L);
+        states.put(OLD, "Dead");
+        passes(3);
+
+        assertThat(committedAt(0).phase()).isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(committedAt(0).reason()).isEmpty();
+        verifyDeleted();
+    }
+
+    /// The command is gone from a new leader's view once the member is Dead: the committed record tells it.
+    @Test
+    void aNewLeader_waitsForANodeThatTheRecordSaysLeftWithItsDrainUnfinished() {
+        oldDrainSettled.set(false);
+        record(NodeReplacementPhase.DRAINING_OLD, 999_999L);
+        oldDrainCommanded.set(true);
+        states.put(OLD, "Dead");
+        passes(1);
+        var left = committedRecord();
+
+        assertThat(left.phase()).isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(left.reason()).isEqualTo(NodeReplacementPlanner.DRAIN_UNFINISHED);
+
+        index.put(new AetherKey.NodeReplacementKey(OLD), left);
+        oldDrainCommanded.set(false);
+        wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
+        passes(2);
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    /// The record is past its deadline when the new leader reads it: the first sight comes before the deadline is judged (am9).
+    @Test
+    void aNewLeader_pastTheRetiringDeadline_holdsTheDeadOldNodeForTheBound_thenDeletesIt_neverKeepsBoth() {
+        oldDrainSettled.set(false);
+        states.put(OLD, "Dead");
+        states.put(NEW, "Member");
+        index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", NodeReplacementPhase.RETIRING_OLD, now - 1, "dock", "", NodeReplacementValue.MODE_CTM, 0, NodeReplacementPlanner.DRAIN_UNFINISHED, 0L));
+        var phases = new ArrayList<>(appliedPasses(2));
+
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        phases.addAll(appliedPasses(2));
+
+        verifyNotDeleted();
+
+        now += 1;
+        phases.addAll(appliedPasses(2));
+
+        verifyDeleted();
+        assertThat(phases).doesNotContain(NodeReplacementPhase.FAILED_KEPT_BOTH).endsWith(NodeReplacementPhase.DONE);
+    }
+
+    /// Passes whose commits reach the index, as the store's notification does. Answers the phases committed.
+    private List<NodeReplacementPhase> appliedPasses(int count) {
+        return IntStream.range(0, count).boxed().flatMap(_ -> appliedPass().stream()).toList();
+    }
+
+    private List<NodeReplacementPhase> appliedPass() {
+        commands.clear();
+        passes(1);
+        var committed = IntStream.range(0, commands.size()).mapToObj(this::committedAt).toList();
+
+        committed.forEach(value -> index.put(new AetherKey.NodeReplacementKey(OLD), value));
+
+        return committed.stream().map(NodeReplacementValue::phase).toList();
+    }
+
+    // ---- a rolled back replacement whose boot token this leader does not know ----------------------------------------
+
+    /// am9: the token is this leader's own memory. A replacement it saw as a member may host work, so it is not deleted without a drain.
+    @Test
+    void aReplacementSeenAsAMember_whoseBootTokenIsUnknown_isNotDeletedAtOnce() {
+        states.put(NEW, "Member");
+        rollBackWithoutABootToken();
+
+        verify(ctm, never()).reapRetired(eq(NEW), any(), anyBoolean());
+
+        states.put(NEW, "Dead");
+        passes(2);
+
+        verify(ctm, never()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce() {
+        states.put(NEW, "Observed");
+        rollBackWithoutABootToken();
+
+        verify(ctm, atLeastOnce()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    /// The roster seats the old node and has not settled. A replacement this leader saw as a member may have a drain to wait for, so the decision is
+    /// committed and nothing is asked of the replacement yet.
+    @Test
+    void aReplacementSeenAsAMember_lostOnAnUnsettledRoster_commitsTheRollbackFirst() {
+        installed = Option.some(VoterConfiguration.voterConfiguration(0L, List.of(OLD)).unwrap());
+        record(NodeReplacementPhase.JOINING, 999_999L);
+        states.put(NEW, "Member");
+        wiring.reconciler().reconcile().await();
+        states.put(NEW, "Departing");
+        wiring.reconciler().reconcile().await();
+
+        assertThat(committedRecord().phase()).isEqualTo(NodeReplacementPhase.REVERTING);
+        verify(ctm, never()).drainNode(eq(NEW), any());
+    }
+
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce_onAnUnsettledRosterToo() {
+        installed = Option.some(VoterConfiguration.voterConfiguration(0L, List.of(OLD)).unwrap());
+        states.put(NEW, "Observed");
+        rollBackWithoutABootToken();
+
+        verify(ctm, atLeastOnce()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    private void rollBackWithoutABootToken() {
+        when(ctm.drainNode(eq(NEW), any())).thenAnswer(_ -> new DrainLedgerWriter.Failure.NoBootToken(NEW, "no boot token").<Unit> promise());
+        record(NodeReplacementPhase.JOINING, now - 1);
+        passes(2);
     }
 
     // ---- N1: a drain under way is not a drain nobody asked for --------------------------------------------------------

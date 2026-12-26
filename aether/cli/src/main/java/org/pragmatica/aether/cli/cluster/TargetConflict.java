@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli.cluster;
 import java.util.Locale;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.cli.DeferredHttpOperations;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -36,7 +37,7 @@ sealed interface TargetConflict extends Cause {
 
     record TwoTargets(String option, String address, String cluster) implements TargetConflict {
         static TwoTargets twoTargets(String option, String address, String cluster) {
-            return new TwoTargets(option, address, cluster);
+            return new TwoTargets(option, DeferredHttpOperations.shown(address), cluster);
         }
 
         @Override
@@ -70,7 +71,9 @@ sealed interface TargetConflict extends Cause {
     }
 
     private static Result<Unit> refuseUnnamedConfig(String address) {
-        return UnnamedTarget.unnamedTarget("--config (" + address + ")", activeContext()).result();
+        return UnnamedTarget.unnamedTarget("--config (" + DeferredHttpOperations.shown(address) + ")",
+                                           activeContext())
+                            .result();
     }
 
     /// A name the registry does not hold, or holds without an endpoint, has no registered address, so no file agrees with
@@ -105,8 +108,8 @@ sealed interface TargetConflict extends Cause {
     }
 
     private static Result<Unit> refuseUnnamedTarget(Option<String> connect, Option<String> variable) {
-        var named = Stream.of(connect.map("-c/--connect "::concat),
-                              variable.map("AETHER_ENDPOINT="::concat))
+        var named = Stream.of(connect.map(DeferredHttpOperations::shown).map("-c/--connect "::concat),
+                              variable.map(DeferredHttpOperations::shown).map("AETHER_ENDPOINT="::concat))
                           .flatMap(Option::stream)
                           .toList();
 

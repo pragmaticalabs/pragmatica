@@ -2,6 +2,7 @@ package org.pragmatica.jbct.init;
 
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandler;
+import java.util.List;
 import java.util.Properties;
 
 import org.junit.jupiter.api.Test;
@@ -76,6 +77,25 @@ class GitHubVersionResolverTest {
 
         assertThat(resolver.pragmaticaLiteVersion()).isEqualTo(resolver.jbctVersion());
         assertThat(resolver.aetherVersion()).isEqualTo(resolver.jbctVersion());
+    }
+
+    /// #2793: a `jbct` built from the rc6 sources scaffolded projects for rc4, the latest GitHub release.
+    @Test
+    void platformVersions_areTheOwnBuilds_whenTheLatestReleaseIsAnother() {
+        for (var own : List.of("1.0.0-rc6", "1.0.0-rc6-SNAPSHOT", "1.0.0")) {
+            var resolver = GitHubVersionResolver.gitHubVersionResolver(failingHttp(), cacheWithLatestRelease("1.0.1"), Option.some(own));
+
+            assertThat(List.of(resolver.jbctVersion(), resolver.pragmaticaLiteVersion(), resolver.aetherVersion())).containsOnly(own);
+        }
+    }
+
+    @Test
+    void latestVersion_isTheLatestRelease_whenTheOwnBuildIsOlderOrNotStable() {
+        for (var own : List.of("1.0.0-rc6", "1.0.0")) {
+            var resolver = GitHubVersionResolver.gitHubVersionResolver(failingHttp(), cacheWithLatestRelease("1.0.1"), Option.some(own));
+
+            assertThat(resolver.latestVersion()).isEqualTo("1.0.1");
+        }
     }
 
     /// A version cache that holds `release` as the fresh latest GitHub release, so the resolver never asks the network (and never writes the user's cache file).

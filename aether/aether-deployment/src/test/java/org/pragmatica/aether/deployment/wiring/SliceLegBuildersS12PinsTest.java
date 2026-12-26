@@ -186,7 +186,7 @@ class SliceLegBuildersS12PinsTest {
         var audit = ResourceAddress.resourceAddress("ticketing", "audit", "1.0.0").unwrap();
 
         kv.process(kv.createBatch(List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(ORDERS.base()),
-                                                              SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, Option.some(blueprint))))));
+                                                              SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, blueprint)))));
         kv.process(kv.createBatch(List.of(new KVCommand.Put<>(BlueprintStreamBindingsKey.blueprintStreamBindingsKey(blueprint),
                                                               BlueprintStreamBindingsValue.blueprintStreamBindingsValue(List.of(NamedAddress.namedAddress("events", events),
                                                                                                                                 NamedAddress.namedAddress("audit", audit)))))));

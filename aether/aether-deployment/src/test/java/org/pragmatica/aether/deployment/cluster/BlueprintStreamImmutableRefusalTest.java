@@ -82,6 +82,7 @@ class BlueprintStreamImmutableRefusalTest {
     @BeforeEach
     void setUp() {
         store = new TestKVStore();
+        store.commitLeader();
         cluster = new TestClusterNode(store);
     }
 

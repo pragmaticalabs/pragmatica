@@ -624,6 +624,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `slice-start-deferral-ended` (INFO — the recovery: the target arrived, or the parked entry was superseded, removed or dropped as stale; raised only for a subject whose `slice-start-awaiting-target` was raised)
 - `apply-deadline-exceeded` (WARNING — an FSM2 blueprint apply (LEGACY ignores the deadline) did not resolve (every declared slice ACTIVE) within `[timeouts.deployment] apply_deadline` and was closed by the deadline: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, issue #970; `subject` is the blueprint; recovery: republish or delete the blueprint; leader churn shorter than the deadline can postpone it, see #3120)
 - `apply-deadline-cleared` (INFO — the recovery: the blueprint's outcome was replaced by a republish or removed; raised only for a subject whose `apply-deadline-exceeded` was raised)
+- `rollout-dropped-target` (INFO — the start of a rolling update dropped the version of an earlier publish that had not taken the slice yet, because the rolling update decides which version the slice runs; `subject` is the slice, and the message names the dropped version, its instance count, the application and version that published it and both versions of the rolling update, and says to publish that version again after the rolling update if it is still wanted; the leader also logs the message at WARN; not raised when the earlier publish was of the version being rolled out, because that version is deployed; a point event with no recovery)
 - `placement-audience-empty` (WARNING — a committed target is not placed because its placement audience is empty (#3815): under `WORKERS_ONLY`, no worker sits in an ACTIVE community, which on a small cluster means every community has fewer live members than `[community_policy] viability_floor` (default 3, the DHT replication factor); under the other policies, no core is ready; raised once per episode; `subject` is the target (the artifact without its version), the message names the policy, each community with its state and live members, and the floor. Add workers, or lower `viability_floor` and set `allow_below_rf = true`)
 - `placement-audience-available` (INFO — the recovery, same subject: the audience is no longer empty, the placement no longer parses, or the target was removed; published only after a published `placement-audience-empty` for the same `subject`)
 - `deployment-engine-mismatch` (WARNING — this node's deployment engine disagrees with the engine the cluster committed, or the cluster has an incarnation and no engine marker (formed by rc4 or earlier); the node refuses itself and exits when its window ends; `subject` is the node; recovery: a production node has no engine setting, so an rc4 cluster cannot be upgraded in place and its backups do not restore into rc5 (#3310): form a new cluster on this build started with `restore = "fresh"`; a wrong committed marker needs re-genesis; closed by `deployment-engine-matched`)
@@ -657,6 +658,8 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `instance-reap-held` (WARNING — auto-heal is disabled, so the cluster did not delete the instance of a node it would otherwise have reaped: a departed node, an orphan the sweep found, a surplus trim, the reap of a never-joined zombie, or the retry or re-check of any of them; `subject` is the node, the message names which. The instance is kept for diagnosis and keeps billing. Raised once per node by the leader that held the reap; enable auto-heal to have it reaped, or terminate it at the provider yourself)
 - `auto-heal-scaling-held` (WARNING — auto-heal is disabled, so the cluster did not provision or terminate workers, begin a community placement operation, or drain a surplus core member on its own initiative; `subject` is `worker <source>/<role>`, `community <id>` or `core` (#3324); raised once per subject for the run of holds. A count or `target_size` changed while disabled, and an operator-directed retirement, are not held; a `worker` subject closes with `auto-heal-scaling-resumed` when its deficit or surplus is gone, and `core` when no surplus core member is left to drain (both the leader's surplus drain and the voter-excluded core retirement must have nothing pending), even while auto-heal stays disabled (#3358); a `community` hold closes only by the exits above, and a subject whose source, role or community was removed from the committed configuration, or whose count or `target_size` was changed, is released at the next core ask, i.e. the next quorum-safe pass of the leader)
 - `auto-heal-scaling-resumed` (INFO — the recovery: auto-heal is enabled again and the paths act on their own again, or nothing is left to change for the subject (#3358); published only after a published `auto-heal-scaling-held` for the same `subject`)
+- `worker-never-joined` (WARNING — a worker of an implicit worker topology (a topology entry placed without `[communities]`) did not join within the `replacement_ceiling` of its source (ten minutes where none is set), or disappeared before it joined, and the one worker created to replace it did not join either (#2360); `subject` is the replacement and the message names both. The leader holds the slot and its worker pass creates no further worker for it. A termination of an expired worker that gets no answer is asked for again on a pass after the same `replacement_ceiling`. The pass does not terminate a replacement that still exists; it is kept for inspection, and the slot opens when it joins, when its instance is removed, or when it is cleared with `POST /api/v1/nodes/unconfirmed/clear/{id}` (with force while the instance still runs). One that disappeared holds the slot until it is cleared or other workers fill the count. A change of the topology entry, the worker count included, or of the configuration of the source opens either; a kept replacement that still has not joined is then past its limit, so it is terminated, and replaced once if the count still needs it. The record is leader memory, not committed state: a new leader gives every unjoined worker, a kept one included, the full limit again, then terminates it if it still has not joined, and may replace once more. Raised once per replacement and leader)
+- `worker-never-joined-resolved` (INFO — the recovery: the replacement no longer holds a slot (#2360); published only by the leader that raised the warning, from its pass over that topology entry: removing the entry, or declaring `[communities]` for a `worker` entry, publishes none)
 - `instance-reap-released` (INFO — the recovery: auto-heal is enabled again and the reap is no longer held (it is then subject to the usual liveness and refusal checks), or the instance was deleted by a directed retirement after the reap was held, or the node joined the cluster again; published only after a published `instance-reap-held` for the same `subject`. Raised by the leader that held the reap, so a leader change in between leaves the held event open)
 - `upload-node-cap-saturated` (WARNING — an upload was refused `429` because the node holds `[app-http.upload] max_concurrent` uploads; `subject` is the node; raised once per episode on the first refusal, not once per refused request; a per-principal refusal raises nothing; issue #2410)
 - `upload-node-cap-restored` (INFO — the recovery: an upload finished and the node accepts uploads again; published only after a published `upload-node-cap-saturated` for the same `subject`)
@@ -727,7 +730,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `kv-dispatch-slow-handler` (WARNING — one KV notification handler on the node has run longer than the slow-handler threshold (5 ms) and holds the store's notification delivery; subject is the notification type, e.g. `ValuePut SliceTargetKey`; the node log carries the dispatcher's stack. At most once per type per 10 minutes)
 - `kv-dispatch-slow-handler-returned` (INFO — its recovery, same subject: that handler returned, delivery moves again)
 - `kv-dispatch-read-ahead` (INFO — a KV notification handler read a key a later batch had already written, so it saw state ahead of its notification; the first per key type per process, subject the key type; `aether.kv.dispatch.readahead.reads` counts every one)
-- `kv-dispatcher-failed` (CRITICAL — the node's KV notification dispatcher failed: the store is closed, waiting writes fail as outcome-unknown and the node stops; a production node halts with exit code 70. Subject is the store (the node id). No recovery code: restart the node; the node log carries the failure, the batch and a thread dump. Best-effort: the halt can overtake the publish)
+- `kv-dispatcher-failed` (CRITICAL — the node's KV notification dispatcher failed or a voter-change listener threw: the store is closed, waiting writes fail as outcome-unknown and the node stops; a production node halts with exit code 70. Subject is the store (the node id). No recovery code: while a majority of the cores runs, replace the node under a new NodeId (do not restart it under the same one); if every core stopped, start fresh cores and restore from the KV backup. The node log carries the failure, the batch and a thread dump. Best-effort: the halt can overtake the publish)
 - `dht-departure-sole-copy-at-risk` (CRITICAL — a draining node holds DHT keys whose only copy it may be, and no target has acknowledged them yet. Subject `<nodeId>@<drainStartMillis>`, one drain episode; `details` count and the first 16 keys are in the message, the full list in the node's WARN log. Raised once per drain. If the node halts with keys still unacknowledged the drain reports "completed with data at risk" and the event stays open (no operator closer yet): restore or re-put the named keys from their source of truth. Count 0 means the inventory was not enumerated before the drain deadline: the at-risk set is unknown. A push that a core absence cuts while it runs (#3374) may halt the node without raising this. A drain that a core absence ends while it still waits for a community movement completion does not report "completed with data at risk"; what the push had raised itself stays (#3374))
 - `dht-departure-sole-copy-delivered` (INFO — recovery of `dht-departure-sole-copy-at-risk`, same subject: every sole-copy key was acknowledged, before the draining node halted, by a node that is not leaving and that then answered a probe)
 - `dht-departure-hold-ended` (INFO — the other recovery of `dht-departure-sole-copy-at-risk`, same subject: a held drain ended without every sole-copy key acknowledged, because an operator accepted the loss or because the node was declared dead while held. The message names the keys owed as of the last report and their digest; they may be lost: restore them from their source of truth. Raised by the leader, which opens the at-risk warning on its own event layer first when it has not seen it, so the log may show that warning twice for one episode. Not raised yet: the drain hold that raises it is later work of #3345)
@@ -1011,7 +1014,7 @@ Scale a blueprint-deployed slice to a new instance count. The slice must be part
 |-------|------|----------|-------------|
 | `artifact` | string | Yes | Full artifact coordinates (group:artifact:version) |
 | `instances` | integer | Yes | Target number of instances. At least 3 (#1495: the floor holds at runtime, not only when a blueprint is declared), and at least the slice's `minAvailable`; fewer answers `400` |
-| `placement` | string | No | Placement strategy: `CORE_ONLY` (default), `WORKER_PREFERRED`, `WORKER_ONLY`. When omitted, preserves existing placement or defaults to `CORE_ONLY` for new targets. |
+| `placement` | string | No | Placement strategy: `CORE_ONLY` (default), `WORKER_PREFERRED`, `WORKER_ONLY`. When omitted, preserves the existing placement. |
 
 **Response:**
 ```json
@@ -1026,6 +1029,15 @@ Scale a blueprint-deployed slice to a new instance count. The slice must be part
 ```json
 {
   "error": "Slice is not part of any active blueprint. Deploy via blueprint."
+}
+```
+
+**Error `409` (slice not deployed):** a scale changes the count of a deployed slice and never deploys one. A registered blueprint
+(`POST /api/v1/blueprints/publish`) deploys nothing until it is deployed with `POST /api/v1/blueprints/deploy`.
+```json
+{
+  "status": 409,
+  "detail": "Slice org.example:my-slice is not deployed, so it has no target; nothing was written. Deploy the blueprint that declares the slice, then retry."
 }
 ```
 
@@ -1070,6 +1082,16 @@ rules: see [`POST /api/v1/blueprints/deploy`](#post-apiv1blueprintsdeploy). `war
 the same absent-or-list rule; see the same section.
 
 > **`"applied"` means accepted, not deployed.** This response is written before allocation runs, and it is never updated with the outcome. `targetInstances`/`activeInstances`/`failedInstances` are a live snapshot of the deployment map taken at response time — typically all-zero for a fresh publish, since nothing has had time to activate yet. `statusUrl` points directly at [`GET /api/v1/blueprints/status/{id}`](#get-apiv1blueprintsstatusid); poll it for progress. If a blueprint stays `PENDING` past its expected time, fetch [`GET /api/v1/events`](#get-apiv1events) and match `details.artifact` yourself for `DEPLOYMENT_FAILED` to see the per-node failure reason (`details.reason`) and when it happened — under the default `ALL_OR_NOTHING` mode a failure rolls back the whole blueprint and removes it from the KV store entirely, but `statusUrl` now answers with the durable terminal outcome (`FAILED`/`ROLLED_BACK`, `cause`, `failingSlices`) rather than `404` (#759 Phase 2); the event feed is still the timeline of what happened on which node, not a replacement for that summary.
+
+**Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
+**Known limit:** A slice target that was still being written when its publish was refused can be missing after a leader change. Publish the wanted version again.
+
+**Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it), and the refused version's route is already declared when the publish is refused. Publish the wanted version again.
+
+**Known limit:** The rollback of a failed publish can stop a version that was running, in two cases: (1) a version was registered, then published under the same id, and that publish failed; (2) an older version was published again after a newer one, and that publish, or a later publish of the newer version, failed. Publish the version that was running again.
+
+**Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait until one publish has finished deploying, or has been rolled back, before you start the next.
 
 ### GET /api/v1/blueprints
 
@@ -1230,7 +1252,9 @@ slice(s). `[mechanism: `SliceRoutes.computeOverallStatus`; pinned through the re
 
 ### DELETE /api/v1/blueprints/{id}
 
-Delete a published blueprint.
+Delete a published blueprint. Refused with **409 Conflict** while any version of the blueprint is being rolled out, because the rollout
+and its rollback run from these versions: complete the rollout or roll it back, then retry. Refused with **503** while no core
+leader is committed. A refused delete deletes nothing.
 
 **Response:**
 ```json
@@ -1279,6 +1303,8 @@ operator undid or baselined; see [Republish over an undo or baseline](#republish
   ]
 }
 ```
+
+**Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 
 #1564 — **`warnings` lists every deploy-time warning**, each by its TOML `field`, the `rule` (the warning's
 code) and the `message`; like `rejectedStreamBindings` it is omitted when empty. A warning never blocks
@@ -1422,6 +1448,30 @@ Rules:
 [verified: `aether/node/src/test/java/org/pragmatica/aether/api/routes/BlueprintForceFieldTest.java` (the route body field reaches the service on both routes, absent reads false)]
 [mechanism: `BlueprintService.ensureNoUndoneReapplied` short-circuits on `force`; `SchemaReach.guardsRepublish` is true for UNDONE and BASELINED only; `SchemaOrchestratorService` records the reach]
 
+#### Slice owned by another blueprint (409 Conflict)
+
+A slice is owned by at most one blueprint; versions of one blueprint are the same owner. The owner is the blueprint the slice's
+committed target names. A publish (`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`) and the
+start of a rollout of a blueprint that declares a slice another one owns are refused with **409 Conflict**; a refused publish
+stores nothing. The `detail` names the refused blueprint, the slices and their owners. Deploy these slices from one blueprint, or
+delete the blueprint that owns them.
+
+The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
+is built again. A publish rewrites the targets its blueprint owns and creates none, so two publishes at the same moment that both declare a slice without a target can both
+be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]
+
+#### Publish during a rolling update (409 Conflict)
+
+A publish (`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`) that would store something is refused
+with **409 Conflict** (`BlueprintInRollout`) while a rolling update of the same blueprint is active; complete the rolling update or roll
+it back, then publish again. While no core leader is committed it is refused with **503** (`NoCommittedLeader`); retry shortly. Both
+store nothing.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`, for the
+rolling update; mechanism: a publish is one leader transaction, which needs a committed leader]
+
 ### POST /api/v1/blueprints/publish
 
 Publish a blueprint from an artifact already present in the cluster's artifact
@@ -1455,6 +1505,16 @@ CLI: `aether blueprints publish <group:artifact:version>` appends the
 `status` is always the fixed literal `published` — a register-only publish never activates the
 blueprint, so `activeInstances`/`failedInstances` are typically all-zero until a later
 `POST /api/v1/blueprints/deploy` actually targets this artifact.
+
+It is refused with **409 Conflict**, and stores nothing, while an apply of the same blueprint version is open; the `detail` says
+when the apply opened. Publish again once it has ended.
+
+It is refused with **409 Conflict** (`BlueprintRegistrationWhileRunning`), and stores nothing, when this blueprint version owns a slice
+target and the artifact has other content, because a register-only publish deploys nothing and the running slices belong to the stored
+content; publish it with `POST /api/v1/blueprints/deploy` to deploy the new content. With the same content the request succeeds and
+changes nothing.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/RegisteredVersionRolloutTest.java`]
 
 ### POST /api/v1/blueprints/validate
 
@@ -3169,6 +3229,8 @@ Start a new deployment.
 
 **Errors:** `500` when a slice of the blueprint belongs to an active rollout whose record cannot be read; the message names that rollout and ends with `end it with: rollback <id>`. Roll it back first.
 
+**Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
 ### POST /api/v1/deploy/promote/{id}
 
 Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
@@ -3208,6 +3270,8 @@ Each command is decided on the deployment record as read and is written by the l
 | 409 | `NoCurrentVersion` | start | No version is running yet; publish with `POST /api/v1/blueprints/deploy` |
 | 409 | `SameVersionDeployment` | start | The requested version is already active |
 | 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint (`group:artifact`, any version), or of another blueprint that shares a slice, is active; the message names it, its blueprint and its state |
+| 409 | `BlueprintApplyOpen` | start | An apply of a version of the blueprint is open; the message names it and when it opened. Start again once it has ended |
+| 409 | `SliceOwnershipConflict` | start | The blueprint declares a slice another blueprint owns; see [Slice owned by another blueprint](#slice-owned-by-another-blueprint-409-conflict) |
 | 409 | `StartBasisChanged` | start | The blueprint's slices, or the old or new version of any of them, changed while the deployment was starting; the message lists every slice with its versions as found |
 | 409 | `InvalidTransition` | promote, rollback, complete | The deployment's state does not allow the command |
 | 409 | `DeploymentChanged` | promote, rollback, complete | Another command changed the deployment first; the message names its state and routing |
@@ -5066,9 +5130,11 @@ capacity only when every read showed the instance not live. A node that shows li
 The clear is audited: the cluster raises `instance-termination-cleared` naming the node, the authenticated operator, the instance the operator
 attests, whether the provider check was forced, the provider state seen, the instance id the cluster itself had listed for the node (or `never listed`)
 and the mark's cause; the event closes the open warning cluster-wide, like a confirmation. `400` for a missing `instance` or an id that does not parse;
-`404` when the node has no mark; `409` when the node shows life in the membership (nothing is cleared, forced or not: a live node's instance must not be
+`404` when the node has no mark and holds no worker slot; `409` when the node shows life in the membership (nothing is cleared, forced or not: a live node's instance must not be
 terminated), the provider still lists the instance or cannot be asked, the mark changed or the clear was not confirmed committed (read the mark again
 before retrying), or the node is not the leader; `401`/`403` when the caller is not authorized.
+A replacement that holds a slot after `worker-never-joined` (#2360), kept or disappeared before it joined, has no mark and is accepted all the same: the clear runs the same provider checks, so it needs `--force` while the instance still runs, and then opens the slot.
+The clear itself does not terminate the instance. The slot and the clear are known to that leader only: a new leader treats an instance that still has not joined as any other unjoined worker.
 CLI: `aether cluster clear-unconfirmed <node> --instance <id|unknown> [--force]`; exit 0 cleared, 3 no such mark, 1 any other refusal or failure,
 64 a missing or blank `--instance`.
 
