@@ -88,9 +88,46 @@ class HttpForwarderSiblingShapeTest {
                                                  .isSubsetOf(B, D);
     }
 
+    /// #3941: B, the only node of `/orders/admin/`, withdraws it while the first attempt is in flight. The retry has no
+    /// candidate: A serves the broader `/orders/`, another slice under another policy.
+    @Test
+    void aRetryAfterTheLastNodeOfTheRouteLeft_neverReachesTheBroaderRoutesNodes() {
+        var registry = HttpRouteRegistry.httpRouteRegistry();
+        registry.onNodeRoutesPut(put(A, "org.example:orders-public:1.0.0", 1, List.of()));
+        registry.onNodeRoutesPut(putAt("/orders/admin/", B, "org.example:orders-admin:1.0.0", 1, List.of()));
+        var network = new RecordingClusterNetwork(Set.of(A, B),
+                                                  () -> registry.onNodeRoutesPut(put(B, "org.example:orders-admin:1.0.0", List.of())));
+        var forwarder = HttpForwarder.httpForwarder(SELF,
+                                                    registry,
+                                                    network,
+                                                    new NoopSerializer(),
+                                                    new NoopDeserializer(),
+                                                    timeSpan(50).millis(),
+                                                    50L,
+                                                    5,
+                                                    () -> Set.of(SELF, A, B),
+                                                    group -> org.pragmatica.aether.slice.delegation.TaskAssignmentError.notAssigned(group).result(),
+                                                    HttpForwarder.NO_LEADER_RESOLVER,
+                                                    AccessibilityFilter.IDENTITY);
+        var admin = registry.findRoute("GET", "/orders/admin/5").unwrap();
+        var ctx = HttpRequestContext.httpRequestContext("/orders/admin/5", "GET", Map.of(), Map.of(), "req-left");
+        var outcome = forwarder.forward(ctx, admin, "req-left").await();
+
+        assertThat(outcome.isFailure()).isTrue();
+        assertThat(network.sendTargets()).as("CONTROL: the first attempt was sent").isNotEmpty();
+        assertThat(network.distinctSendTargets()).containsExactly(B);
+    }
+
     private static ValuePut<NodeRoutesKey, NodeRoutesValue> put(NodeId node, String artifact, int arity, List<String> spacers) {
-        var route = RouteEntry.activeRoute("GET", "/orders/", "handle", "PUBLIC", "PUBLIC", arity, spacers);
-        var value = NodeRoutesValue.nodeRoutesValue(List.of(route), Epoch.ZERO);
+        return putAt("/orders/", node, artifact, arity, spacers);
+    }
+
+    private static ValuePut<NodeRoutesKey, NodeRoutesValue> putAt(String prefix, NodeId node, String artifact, int arity, List<String> spacers) {
+        return put(node, artifact, List.of(RouteEntry.activeRoute("GET", prefix, "handle", "PUBLIC", "PUBLIC", arity, spacers)));
+    }
+
+    private static ValuePut<NodeRoutesKey, NodeRoutesValue> put(NodeId node, String artifact, List<RouteEntry> routes) {
+        var value = NodeRoutesValue.nodeRoutesValue(routes, Epoch.ZERO);
 
         return new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, Artifact.artifact(artifact).unwrap()), value),
                               Option.none());
@@ -100,8 +137,15 @@ class HttpForwarderSiblingShapeTest {
         private final Set<NodeId> connected;
         private final List<NodeId> sendTargets = new java.util.ArrayList<>();
 
+        private final Runnable onSend;
+
         RecordingClusterNetwork(Set<NodeId> connected) {
+            this(connected, () -> {});
+        }
+
+        RecordingClusterNetwork(Set<NodeId> connected, Runnable onSend) {
             this.connected = new HashSet<>(connected);
+            this.onSend = onSend;
         }
 
         synchronized List<NodeId> sendTargets() {return List.copyOf(sendTargets);}
@@ -118,6 +162,7 @@ class HttpForwarderSiblingShapeTest {
 
         @Override public synchronized <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             sendTargets.add(nodeId);
+            onSend.run();
             return Promise.success(new WriteOutcome.Sent(nodeId));
         }
 

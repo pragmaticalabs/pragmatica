@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.http.adapter.RouteDecorator;
@@ -25,6 +26,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.HttpNodeRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry;
+import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
+import org.pragmatica.aether.update.VersionRouting;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
@@ -39,6 +43,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 
 /// #1674, #3941: the node that receives a request picks the route by the longest prefix served anywhere in the cluster, and
@@ -113,11 +119,51 @@ class AppHttpServerClusterWideRouteTest {
         assertThat(localCalls).hasValue(1);
     }
 
+    /// A deployment strategy chooses the version of a route, never the route. All traffic belongs to the new version, this node
+    /// serves the old one, and the only other route that admits the path is the broader `/`: the request stays here.
+    @Test
+    void aStrategyForward_withNoTargetOfTheSameRoute_isServedLocally_notByAnotherRoute() throws Exception {
+        var port = started(SecurityPolicy.publicRoute(),
+                           remoteRoute("/", SecurityPolicy.publicRoute(), 2),
+                           Option.some(allTrafficToTheNewVersion()));
+
+        assertThat(get(port, "/api/other").body()).contains(SERVED_LOCALLY);
+        assertThat(localCalls).hasValue(1);
+    }
+
+    /// The route table keeps no remote entry for a route this node serves too, so the strategy finds no target here either.
+    /// Reaching the other version on another node is not built (#3941 report, ruling B).
+    @Test
+    void aStrategyForward_whoseRouteIsServedElsewhereToo_isServedLocally() throws Exception {
+        var port = started(SecurityPolicy.publicRoute(),
+                           remoteRoute("/api/", SecurityPolicy.publicRoute(), 1),
+                           Option.some(allTrafficToTheNewVersion()));
+
+        assertThat(get(port, "/api/other").body()).contains(SERVED_LOCALLY);
+        assertThat(localCalls).hasValue(1);
+    }
+
+    private static DeploymentManager allTrafficToTheNewVersion() {
+        var manager = mock(DeploymentManager.class);
+        var routing = new ActiveRouting(VersionRouting.ALL_NEW, LOCAL.version(), Version.version("2.0.0").unwrap());
+
+        when(manager.activeRouting(LOCAL.base())).thenReturn(Option.some(routing));
+
+        return manager;
+    }
+
     private int started(SecurityPolicy localPolicy, String remotePrefix, SecurityPolicy remotePolicy) {
+        return started(localPolicy, remoteRoute(remotePrefix, remotePolicy, 1), Option.none());
+    }
+
+    private int started(SecurityPolicy localPolicy,
+                        ValuePut<NodeRoutesKey, NodeRoutesValue> remoteRoute,
+                        Option<DeploymentManager> strategy) {
+        var registry = HttpRouteRegistry.httpRouteRegistry();
         var server = AppHttpServer.appHttpServer(AppHttpConfig.insecureAppHttpConfig(0),
                                                  ForwardingTimeouts.forwardingTimeouts(),
                                                  SELF_NODE,
-                                                 HttpRouteRegistry.httpRouteRegistry(),
+                                                 registry,
                                                  Option.some(new ApiPublisher(localPolicy)),
                                                  Option.none(),
                                                  Option.none(),
@@ -126,18 +172,20 @@ class AppHttpServerClusterWideRouteTest {
                                                  Option.none(),
                                                  Option.none(),
                                                  Option.none(),
-                                                 Option.<org.pragmatica.aether.update.DeploymentManager>none());
+                                                 strategy);
 
         running = Option.some(server);
         TlsProbe.requireStarted(server.start().await(), "app listener");
         server.onQuorumStateChange(ClusterStateNotification.active());
-        server.onNodeRoutesPut(remoteRoute(remotePrefix, remotePolicy));
+        // The node's order: the registry learns a publication first, then the server rebuilds its table from it.
+        registry.onNodeRoutesPut(remoteRoute);
+        server.onNodeRoutesPut(remoteRoute);
 
         return TlsProbe.requireBoundPort(server.boundPort(), "app listener");
     }
 
-    private static ValuePut<NodeRoutesKey, NodeRoutesValue> remoteRoute(String prefix, SecurityPolicy policy) {
-        var entry = RouteEntry.activeRoute("GET", prefix, "handle", policy.asString());
+    private static ValuePut<NodeRoutesKey, NodeRoutesValue> remoteRoute(String prefix, SecurityPolicy policy, int arity) {
+        var entry = RouteEntry.activeRoute("GET", prefix, "handle", policy.asString(), policy.asString(), arity, List.of());
 
         return new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(OTHER_NODE, REMOTE),
                                                   NodeRoutesValue.nodeRoutesValue(List.of(entry))),

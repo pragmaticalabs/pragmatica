@@ -97,6 +97,15 @@ class HttpRouteRegistryTest {
         assertThat(registry.findRoute("GET", "/a/b/x").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/a/b/"));
     }
 
+    /// #3941: who serves a picked route is asked by its exact prefix, so a route that left is not answered by a broader one.
+    @Test
+    void routeAt_returns_only_the_route_under_exactly_that_prefix() {
+        registerNodeRoute("GET", "/api/", NODE_1);
+
+        assertThat(registry.routeAt("GET", "/api/").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/api/"));
+        assertThat(registry.routeAt("GET", "/api/admin/").isEmpty()).isTrue();
+    }
+
     @Test
     void findRoute_returns_empty_when_no_prefix_match() {
         registerNodeRoute("GET", "/users/", NODE_1);
