@@ -4559,6 +4559,20 @@ public interface AetherNode extends ManageableNode {
         var current = dhtNode.config();
 
         if (!dhtNode.replicationResolved() || current.replicationFactor() != resolved.replicationFactor() || current.writeQuorum() != resolved.writeQuorum()) {
+            logReplication(resolved,
+                           dhtNode.ring().nodeCount());
+        }
+    }
+
+    /// FULL replication derives its quorums from the cluster size, so its configured ones say nothing.
+    @Contract
+    private static void logReplication(DHTConfig resolved, int clusterSize) {
+        if (resolved.isFullReplication()) {
+            LOG.info("DHT replication: full, write quorum {}, read quorum {} at {} nodes",
+                     resolved.effectiveWriteQuorum(clusterSize),
+                     resolved.effectiveReadQuorum(clusterSize),
+                     clusterSize);
+        } else {
             LOG.info("DHT replication: replication factor {}, write quorum {}, read quorum {}",
                      resolved.replicationFactor(),
                      resolved.writeQuorum(),

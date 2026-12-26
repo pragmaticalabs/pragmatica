@@ -55,7 +55,7 @@ Replication factor is not the same as consistency — choose a mode by the guara
 | Mode | Quorum | Consistency | Notes |
 |------|--------|-------------|-------|
 | `DEFAULT` / `dhtConfig(n, w, r)` | `DEFAULT`: RF=3, W=R=2 | **Not linearizable.** A read collects R responses and returns the entry newest by (owner epoch, version), tombstones included | `hasQuorumOverlap()` is a config check, not a runtime guarantee: nothing at runtime enforces `W+R > N`, so the R replicas read can all miss the latest acked write. On a quorum miss, a bounded fallback probes ring members outside the read set and read-repairs a stranded copy back; there is no read-repair on the normal hit path |
-| `FULL` | W=R=1 | **Eventually consistent, NOT linearizable** | A write acks after one local put; a read takes the first response (R=1), so there is no cross-replica reconciliation. `FULL` also disables anti-entropy and rebalancing — a write lost before async replication is not repaired |
+| `FULL` | RF=N (cluster size), W=N/2+1, R=N-W+1 | **Not linearizable** | A write acks after a majority of the cluster; a read returns the newest of R responses, and R+W=N+1, so the read set meets every acked write set. `FULL` also disables anti-entropy and rebalancing — a replica that missed the asynchronous copy is not repaired |
 | `SINGLE_NODE` | W=R=1, RF=1 | Single-replica | Testing only |
 
 The mechanisms are `DistributedDHTClient.get` with `QuorumCollector.newestEntryCollector`, and `DHTConfig.hasQuorumOverlap()` / `DHTConfig.FULL` for the configuration side. Callers that need freshness or crash-durability from `FULL` must not assume it — see the downstream consumer's own guarantees (e.g. Aether's system maps run over `FULL` and are documented as eventual + not crash-durable).

@@ -179,6 +179,17 @@ class ClosedNodeAnswersTest {
         }
     }
 
+    /// FULL replication confirms a write on a majority: one open node of three must not ack alone.
+    @Test
+    @Timeout(20)
+    void clientPut_fullReplicationMajorityClosed_fails() {
+        form(3, DHTConfig.FULL);
+        depart(SELF);
+        depart(PEER);
+
+        assertThat(members.get(new NodeId("node-2")).client().put(KEY, VALUE).await().isFailure()).isTrue();
+    }
+
     private static void assertRefused(NodeId writer, Result<?> outcome) {
         var cause = outcome.fold(Option::some, _ -> Option.<Cause>none());
 
