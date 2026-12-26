@@ -1800,7 +1800,7 @@ class NodeReplacementRealRegistryReapTest {
             }
         },
         MARK_RECHECK {
-            @Override void decide(NodeReplacementRealRegistryReapTest test) { test.ctmUnderTest.markUnconfirmed(OLD, "the listing failed"); }
+            @Override void decide(NodeReplacementRealRegistryReapTest test) { ReapGivenUp.reapGivenUp(test.ctmUnderTest, OLD, "the listing failed"); }
         },
         DIRECT {
             @Override void decide(NodeReplacementRealRegistryReapTest test) { test.ctmUnderTest.reapRetired(OLD, WEST, false); }

@@ -20,6 +20,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.UnconfirmedClearRefusal;
 import org.pragmatica.aether.deployment.cluster.DrainSink;
 import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
+import org.pragmatica.aether.deployment.cluster.IncarnationGate;
 import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.deployment.cluster.NodeAction;
 import org.pragmatica.aether.deployment.cluster.NodeLifecycleManager;
@@ -67,6 +68,7 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
@@ -208,7 +210,10 @@ class UnconfirmedMarkRoutesRealManagerTest {
                                                                     _ -> {},
                                                                     Option::none,
                                                                     Option::none,
-                                                                    MembershipLiveness.UNWIRED);
+                                                                    MembershipLiveness.UNWIRED,
+                                                                    IncarnationGate.incarnationGate(System::nanoTime,
+                                                                                                    (_, _) -> {},
+                                                                                                    OperatorWarningSink::logOnly));
 
         manager.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> some(new LeaderValue(SELF, 1)),
                                                                                   kvStore::get,
