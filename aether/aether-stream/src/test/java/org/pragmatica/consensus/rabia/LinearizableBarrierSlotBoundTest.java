@@ -191,6 +191,7 @@ class LinearizableBarrierSlotBoundTest {
 
     /// The first round submitted after the read was issued is applied, so only continuations stand between the read and its
     /// end. A read that needs a further round fails here: that round takes steps, and no step runs during this wait.
+    /// The outcome is left to the caller, which records a failed read.
     private static void awaitCompletion(Promise<Unit> read) {
         read.await(SETTLE_TIMEOUT);
         assertThat(read.isResolved()).as("WAIT BOUND: a read ends with the first round submitted after it was issued").isTrue();
