@@ -42,8 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.Unit.unit;
 
 /// #884, the dispatch half: the slice whose policy ADMITS a request must be the slice that SERVES
-/// it. `findRouteSecurityPolicy` resolves the policy through
-/// `HttpRoutePublisher.findLocalRoute`; `dispatchToRoute` used to run its OWN first-match scan
+/// it. `resolveEffectivePolicy` reads the policy from the pick, resolved through
+/// `HttpRoutePublisher.resolveLocal`; `dispatchToRoute` used to run its OWN first-match scan
 /// over `allLocalRoutes()` and could land on a different route entirely.
 ///
 /// **Why the stub's route set is ORDERED, and what that costs.** Production's `allLocalRoutes()`

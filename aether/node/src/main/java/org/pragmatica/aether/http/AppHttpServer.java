@@ -1612,7 +1612,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             return;
         }
 
-        if (routeRegistry.findRoute(method, request.path()).isPresent()) {
+        if (registryServes(method, request.path())) {
             logRouteNotReadyRejection("Route table propagating; registry has it, snapshot not refreshed yet",
                                       method,
                                       request.path(),
@@ -1647,6 +1647,14 @@ class AppHttpServerAdapter implements AppHttpServer {
                     "No route found for " + method + " " + printedKey(request.path()),
                     request.path(),
                     requestId);
+    }
+
+    /// The registry holds a route whose shape matches, so only the route table is behind and a retry is served. A base that admits
+    /// `path` by prefix alone does not count: no refresh makes it serve `path`, and the retry would never end (#3941).
+    private boolean registryServes(String method, String path) {
+        return routeRegistry.findRoute(method, path)
+                            .flatMap(route -> route.matchingShape(normalizePath(path)))
+                            .isPresent();
     }
 
     /// How long a client waits before it retries a declared route that is still loading (#3389, owner ruling Q4: 2 s). A short fixed
@@ -1709,10 +1717,10 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     private record RoutingDecision(Artifact artifact, ActiveRouting activeRouting) {}
 
+    /// Every locally served request comes here, so the strategy is asked first: finding a target scans the whole remote view.
     private boolean shouldForwardForStrategy(RoutePick.Local local, String normalizedPath, RouteTable routeTable) {
-        return strategyTarget(local, normalizedPath, routeTable).isPresent() && resolveRoutingDecision(local.resolution()
-                                                                                                            .route()).map(AppHttpServerAdapter::evaluateRoutingDecision)
-                                                                                                      .or(false);
+        return resolveRoutingDecision(local.resolution().route()).map(AppHttpServerAdapter::evaluateRoutingDecision)
+                                     .or(false) && strategyTarget(local, normalizedPath, routeTable).isPresent();
     }
 
     /// #1678 (C1), #3941: a deployment strategy chooses the version, never the route, so it forwards only to a node serving

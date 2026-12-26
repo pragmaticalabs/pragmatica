@@ -17,7 +17,8 @@ import org.pragmatica.lang.Option;
 ///
 /// It reads the live registry and the live publisher, not the route-table snapshot: the snapshot is empty while a node is
 /// quiesced or starting, and picking from it would let a broader local route take the request. A local route the registry
-/// does not know yet (its publication is held or in flight) is still picked when nothing published is more specific.
+/// does not know yet (its publication is held or in flight) is still picked, unless a published route has a longer prefix, or
+/// the same prefix and a sibling this node does not serve whose shape admits the path.
 public record HttpRouteIndex(HttpRouteRegistry registry, Option<HttpRoutePublisher> publisher) {
     /// What serves a request. A caller that authorizes, bounds or dispatches it reads all of that from one pick.
     public sealed interface RoutePick {

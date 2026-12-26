@@ -43,7 +43,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /// The hand-off target of the production dispatch (#3389, CTO ruling on v3880a F1: the parity oracle is the production path, which picks the
-/// LONGEST matching prefix, `AppHttpServer.findMatchingRemoteRoute`, #1659). The parity test cannot tell the longest prefix from the shortest:
+/// LONGEST matching prefix, `HttpRouteIndex.pick`, #1659, #3941). The parity test cannot tell the longest prefix from the shortest:
 /// its server has no forwarder, so a request handed to either route is the same 503. Here the server holds a forwarder whose network records the
 /// node each frame is sent to, and the two routes are hosted by different nodes, so the node a frame is sent to tells which route the request was handed to.
 class DeclaredRouteHandOffTargetTest {
