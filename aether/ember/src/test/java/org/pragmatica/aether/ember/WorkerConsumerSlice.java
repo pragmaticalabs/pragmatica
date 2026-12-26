@@ -187,7 +187,12 @@ final class WorkerConsumerSlice {
 
     /// Writes a slice jar for `artifact` under `root` in Maven layout, whose manifest names `sliceClass` (a factory on the test classpath).
     static void stageJar(Path root, Artifact artifact, String sliceClass) throws IOException {
-        writeJar(jarPath(root, artifact), artifact, sliceClass);
+        writeJar(jarPath(root, artifact), artifact, sliceClass, "");
+    }
+
+    /// [#stageJar] with a slice manifest that names no resource, so a publish records that the slice uses nothing durable.
+    static void stageJarUsingNothingDurable(Path root, Artifact artifact, String sliceClass) throws IOException {
+        writeJar(jarPath(root, artifact), artifact, sliceClass, "slice.name=Rolled\n");
     }
 
     private static Path jarPath(Path root, Artifact artifact) throws IOException {
@@ -200,7 +205,7 @@ final class WorkerConsumerSlice {
         return directory.resolve(artifact.artifactId().id() + "-" + artifact.version().withQualifier() + ".jar");
     }
 
-    private static void writeJar(Path jar, Artifact artifact, String sliceClass) throws IOException {
+    private static void writeJar(Path jar, Artifact artifact, String sliceClass, String sliceManifest) throws IOException {
         var manifest = new Manifest();
 
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
@@ -210,6 +215,11 @@ final class WorkerConsumerSlice {
             out.putNextEntry(new JarEntry("META-INF/dependencies/" + sliceClass));
             out.write("".getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
+            if (!sliceManifest.isEmpty()) {
+                out.putNextEntry(new JarEntry("META-INF/slice/Rolled.manifest"));
+                out.write(sliceManifest.getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
         }
     }
 }

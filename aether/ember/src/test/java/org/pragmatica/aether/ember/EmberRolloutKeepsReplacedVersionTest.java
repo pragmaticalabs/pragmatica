@@ -7,6 +7,7 @@ package org.pragmatica.aether.ember;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -154,8 +155,8 @@ class EmberRolloutKeepsReplacedVersionTest {
     }
 
     private void startWithOldVersion() throws IOException {
-        WorkerConsumerSlice.stageJar(repository, OLD, RolloutOldFactory.class.getName());
-        WorkerConsumerSlice.stageJar(repository, NEW, RolloutNewFactory.class.getName());
+        WorkerConsumerSlice.stageJarUsingNothingDurable(repository, OLD, RolloutOldFactory.class.getName());
+        WorkerConsumerSlice.stageJarUsingNothingDurable(repository, NEW, RolloutNewFactory.class.getName());
         cluster = EmberTestPorts.startedCluster(PORTS, this::stagedCluster, START_BOUND);
         awaitUntil(() -> cluster.currentLeader().isPresent(), STATE_BOUND_MS, "a leader");
 
@@ -185,7 +186,7 @@ class EmberRolloutKeepsReplacedVersionTest {
         var slice = ResolvedSlice.resolvedSlice(NEW, CORES, CORES, false, Set.of()).unwrap();
         var expanded = ExpandedBlueprint.expandedBlueprint(NEW_APP, List.of(slice), Option.none());
         List<KVCommand<AetherKey>> registration = List.of(new KVCommand.Put<AetherKey, AetherValue>(AetherKey.AppBlueprintKey.appBlueprintKey(NEW_APP),
-                                                                                                    AetherValue.AppBlueprintValue.appBlueprintValue(expanded, true, 1L)));
+                                                                                                    registeredUsingNothingDurable(expanded)));
 
         leader().<Object> apply(registration).await(CALL_BOUND).onFailure(cause -> failed("the blueprint of 2.0.0 must commit: " + cause.message()));
 
@@ -196,6 +197,15 @@ class EmberRolloutKeepsReplacedVersionTest {
         assertThat(id.find()).as("the start answers the deployment id: %s", body).isTrue();
 
         return id.group(1);
+    }
+
+    private static AetherValue registeredUsingNothingDurable(ExpandedBlueprint blueprint) {
+        return AetherValue.AppBlueprintValue.appBlueprintValue(blueprint,
+                                                               true,
+                                                               AetherValue.AppBlueprintValue.NO_ATTEMPT,
+                                                               Map.of(),
+                                                               Map.of(NEW, List.of()),
+                                                               1L);
     }
 
     private String post(String path, String json) {
