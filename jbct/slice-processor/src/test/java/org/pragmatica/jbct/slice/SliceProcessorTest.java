@@ -6219,6 +6219,63 @@ class SliceProcessorTest {
         assertThat(manifestContent).contains("reactive.0.messageType=test.dto.OrderEvent");
     }
 
+    /// #4548: the invalid handler was left out of the generated code and the build passed, so it never ran.
+    @Test
+    void should_fail_when_subscription_method_of_a_step_has_an_invalid_signature() throws Exception {
+        var orderTopic = JavaFileObjects.forSourceString("test.annotation.OrderTopic",
+                                                         """
+            package test.annotation;
+            import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+            import org.pragmatica.aether.slice.Subscriber;
+            import java.lang.annotation.*;
+            @ResourceQualifier(type = Subscriber.class, config = "messaging.order-events")
+            @Retention(RetentionPolicy.RUNTIME)
+            @Target(ElementType.METHOD)
+            public @interface OrderTopic {}
+            """);
+        var orderEvent = JavaFileObjects.forSourceString("test.dto.OrderEvent",
+                                                         """
+            package test.dto;
+            public record OrderEvent(String orderId) {}
+            """);
+        // Step interface with a subscription annotation on its method
+        var orderListener = JavaFileObjects.forSourceString("test.steps.OrderListener",
+                                                             """
+            package test.steps;
+            import org.pragmatica.lang.Unit;
+            import test.annotation.OrderTopic;
+            import test.dto.OrderEvent;
+            public interface OrderListener {
+                @OrderTopic
+                Unit onOrderPlaced(OrderEvent event);
+                static OrderListener orderListener() { return null; }
+            }
+            """);
+        var source = JavaFileObjects.forSourceString("test.OrderService",
+                                                     """
+            package test;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+            import test.steps.OrderListener;
+            @Slice
+            public interface OrderService {
+                Promise<String> placeOrder(String orderId);
+                static OrderService orderService(OrderListener listener) { return null; }
+            }
+            """);
+
+        var sources = subscriberSources();
+        sources.add(orderTopic);
+        sources.add(orderEvent);
+        sources.add(orderListener);
+        sources.add(source);
+
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
+        assertCompilation(compilation).failed();
+        assertCompilation(compilation).hadErrorContaining("Step interface 'OrderListener'");
+        assertCompilation(compilation).hadErrorContaining("Slice method 'onOrderPlaced' must return Promise<T>");
+    }
+
     /// #386 D5: the envelope context a durable subscriber may declare. Stubbed here exactly as the
     /// other framework types are, so these pins do not wait on slice-api.
     private static final JavaFileObject MESSAGE_CONTEXT = JavaFileObjects.forSourceString(

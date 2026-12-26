@@ -217,18 +217,19 @@ public final class ClusterBootstrapConfigParser {
         var operations = parseOperations(doc);
 
         return Result.all(sources,
+                          runtimes,
                           operations,
                           CommunityPolicyParser.parse(doc),
                           parseFleetMaxNodes(doc))
-                     .flatMap((s, ops, policy, maxNodes) -> CommunityPlacementParser.parse(doc, s).map(communities -> ClusterBootstrapConfig.clusterBootstrapConfig(cluster,
-                                                                                                                                                                    coreTopology,
-                                                                                                                                                                    s,
-                                                                                                                                                                    runtimes,
-                                                                                                                                                                    infrastructure,
-                                                                                                                                                                    ops,
-                                                                                                                                                                    communities,
-                                                                                                                                                                    policy,
-                                                                                                                                                                    maxNodes)));
+                     .flatMap((s, runtimeProfiles, ops, policy, maxNodes) -> CommunityPlacementParser.parse(doc, s).map(communities -> ClusterBootstrapConfig.clusterBootstrapConfig(cluster,
+                                                                                                                                                                                     coreTopology,
+                                                                                                                                                                                     s,
+                                                                                                                                                                                     runtimeProfiles,
+                                                                                                                                                                                     infrastructure,
+                                                                                                                                                                                     ops,
+                                                                                                                                                                                     communities,
+                                                                                                                                                                                     policy,
+                                                                                                                                                                                     maxNodes)));
     }
 
     /// `[cluster] max_nodes` — the fleet-wide node cap, a first-class cluster field (rc6 spec §8.1).
@@ -843,32 +844,43 @@ public final class ClusterBootstrapConfigParser {
         };
     }
 
-    private static Map<String, RuntimeProfile> parseRuntimes(TomlDocument doc) {
+    private static Result<Map<String, RuntimeProfile>> parseRuntimes(TomlDocument doc) {
+        return Result.allOf(doc.sectionNames()
+                               .stream()
+                               .filter(ClusterBootstrapConfigParser::isRuntimeSection)
+                               .map(section -> parseNamedRuntime(doc, section))
+                               .toList()).map(ClusterBootstrapConfigParser::runtimesByName);
+    }
+
+    private static Result<Map.Entry<String, RuntimeProfile>> parseNamedRuntime(TomlDocument doc, String section) {
+        return parseOneRuntime(doc, section).map(profile -> Map.entry(runtimeName(section), profile));
+    }
+
+    private static Map<String, RuntimeProfile> runtimesByName(List<Map.Entry<String, RuntimeProfile>> profiles) {
         var runtimes = new LinkedHashMap<String, RuntimeProfile>();
 
-        for (var section : doc.sectionNames()) {
-            if (!section.startsWith(RUNTIME_PREFIX)) {
-                continue;
-            }
-
-            var name = section.substring(RUNTIME_PREFIX.length());
-
-            if (name.contains(".")) {
-                continue;
-            }
-
-            parseOneRuntime(doc, section).onSuccess(profile -> runtimes.put(name, profile));
-        }
+        profiles.forEach(entry -> runtimes.put(entry.getKey(), entry.getValue()));
 
         return runtimes;
+    }
+
+    private static boolean isRuntimeSection(String section) {
+        return section.startsWith(RUNTIME_PREFIX) && !runtimeName(section).contains(".");
+    }
+
+    private static String runtimeName(String section) {
+        return section.substring(RUNTIME_PREFIX.length());
     }
 
     private static Result<RuntimeProfile> parseOneRuntime(TomlDocument doc, String section) {
         return doc.getString(section, "type")
                   .toResult(parseFailed("Missing required field: " + section + ".type"))
-                  .flatMap(RuntimeType::runtimeType)
-                  .mapError(ClusterBootstrapConfigParser::wrapError)
+                  .flatMap(raw -> parseRuntimeType(section, raw))
                   .map(type -> buildRuntimeProfile(doc, section, type));
+    }
+
+    private static Result<RuntimeType> parseRuntimeType(String section, String raw) {
+        return RuntimeType.runtimeType(raw).mapError(cause -> notListed(section + ".type", cause, raw));
     }
 
     private static RuntimeProfile buildRuntimeProfile(TomlDocument doc, String section, RuntimeType type) {

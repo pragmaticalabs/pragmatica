@@ -361,6 +361,44 @@ class ClusterBootstrapConfigParserTest {
                 });
         }
 
+        /// #4548: the section vanished, so with an implicit runtime name its image and jar settings were ignored.
+        @Test
+        void parse_runtimeTypeMisspelt_refusesNamingSectionAndKey() {
+            ClusterBootstrapConfigParser.parse(forgeWithRuntime("type = \"dokcer\"\nimage = \"registry/node:1\""))
+                .onSuccess(config -> Assertions.fail("accepted with runtimes " + config.runtimes().keySet()))
+                .onFailure(cause -> assertThat(cause.message()).contains("runtime.default.type")
+                                                               .contains("Invalid runtime type")
+                                                               .contains("dokcer"))
+                .onFailure(cause -> assertThat(cause.clientMessage()).contains("runtime.default.type")
+                                                                     .doesNotContain("dokcer"));
+        }
+
+        @Test
+        void parse_runtimeTypeMissing_refusesNamingSectionAndKey() {
+            ClusterBootstrapConfigParser.parse(forgeWithRuntime("image = \"registry/node:1\""))
+                .onSuccess(config -> Assertions.fail("accepted with runtimes " + config.runtimes().keySet()))
+                .onFailure(cause -> assertThat(cause.message()).contains("Missing required field: runtime.default.type"));
+        }
+
+        private static String forgeWithRuntime(String runtimeLines) {
+            return """
+                config_version = "1.0.0"
+
+                [cluster]
+                name = "rt"
+                version = "1.0.0"
+
+                [source.local]
+                type = "forge"
+
+                [source.local.core]
+                count = 3
+
+                [runtime.default]
+                %s
+                """.formatted(runtimeLines);
+        }
+
         @Test
         void parse_databaseDotNotation_parsesCorrectly() {
             var toml = """

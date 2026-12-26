@@ -377,7 +377,7 @@ public record SimulatorConfig(Map<String, EntryPointConfig> entryPoints,
 
     public static Result<SimulatorConfig> simulatorConfig(Path path, Cause errorCause) {
         return readString(path).mapError(_ -> errorCause)
-                         .map(content -> simulatorConfig(content, true));
+                         .flatMap(content -> simulatorConfig(content, true));
     }
 
     public static SimulatorConfig simulatorConfig(Path path) {
@@ -394,30 +394,35 @@ public record SimulatorConfig(Map<String, EntryPointConfig> entryPoints,
                               .or(simulatorConfig());
     }
 
-    public static SimulatorConfig simulatorConfig(String json, boolean fromJson) {
+    public static Result<SimulatorConfig> simulatorConfig(String json, boolean fromJson) {
         var config = simulatorConfig();
         var parsedEntryPoints = new HashMap<>(config.entryPoints());
         var parsedSlices = new HashMap<>(config.slices());
-
-        parseEntryPointRates(json, parsedEntryPoints);
         var multiplier = parseDoubleField(json, "globalRateMultiplier", config.globalRateMultiplier());
         var enabled = parseBooleanField(json, "loadGeneratorEnabled", config.loadGeneratorEnabled());
 
-        return simulatorConfig(parsedEntryPoints, parsedSlices, enabled, multiplier).unwrap();
+        return parseEntryPointRates(json, parsedEntryPoints).flatMap(_ -> simulatorConfig(parsedEntryPoints,
+                                                                                          parsedSlices,
+                                                                                          enabled,
+                                                                                          multiplier));
     }
 
     private static final Pattern ENTRY_POINT_PATTERN = Pattern.compile("\"(\\w+)\"\\s*:\\s*\\{[^}]*\"callsPerSecond\"\\s*:\\s*(\\d+)");
 
-    @Contract
-    private static void parseEntryPointRates(String json, Map<String, EntryPointConfig> entryPoints) {
-        ENTRY_POINT_PATTERN.matcher(json).results().forEach(match -> updateEntryPointRate(match, entryPoints));
+    private static Result<Unit> parseEntryPointRates(String json, Map<String, EntryPointConfig> entryPoints) {
+        return Result.allOf(ENTRY_POINT_PATTERN.matcher(json)
+                                               .results()
+                                               .map(match -> updateEntryPointRate(match, entryPoints))
+                                               .toList()).mapToUnit();
     }
 
-    @Contract
-    private static void updateEntryPointRate(MatchResult match, Map<String, EntryPointConfig> entryPoints) {
+    private static Result<Unit> updateEntryPointRate(MatchResult match, Map<String, EntryPointConfig> entryPoints) {
         var name = match.group(1);
 
-        Number.parseInt(match.group(2)).onSuccess(rate -> rateUpdate(name, rate, entryPoints));
+        return Number.parseInt(match.group(2))
+                     .mapError(cause -> Causes.cause("callsPerSecond of '" + name + "': " + cause.message()))
+                     .onSuccess(rate -> rateUpdate(name, rate, entryPoints))
+                     .mapToUnit();
     }
 
     @Contract

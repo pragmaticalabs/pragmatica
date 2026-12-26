@@ -160,4 +160,20 @@ class UpgradeStatusPollTest {
         assertThat(poll.get().unwrap()).contains(C);
         assertThat(inForce.get()).isEqualTo(C);
     }
+
+    /// #4548: an unreadable member list was dropped, so `--wait` had nowhere to go and the reader did not know why.
+    @Test
+    void poll_memberListUnreadable_isNotedOnce() {
+        var poll = UpgradeStatusPoll.upgradeStatusPoll(A,
+                                                       this::status,
+                                                       () -> Causes.cause("HTTP 503").result(),
+                                                       this::sameCluster,
+                                                       inForce::set,
+                                                       notes::add);
+
+        poll.get();
+        poll.get();
+
+        assertThat(notes).singleElement().asString().contains("HTTP 503").contains("0 members");
+    }
 }

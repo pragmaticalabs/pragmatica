@@ -17,6 +17,7 @@ import java.security.spec.RSAPublicKeySpec;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -48,6 +49,8 @@ class JwksKeyStore implements AutoCloseable {
     private final HttpClient httpClient;
     final ConcurrentHashMap<String, PublicKey> keyCache = new ConcurrentHashMap<>();
     final AtomicLong lastFetchTime = new AtomicLong(0);
+    /// The ids already reported as unusable, so a key that stays broken is reported once and not on every refresh.
+    private final Set<String> reportedKeys = ConcurrentHashMap.newKeySet();
 
     private final AtomicReference<List<Map<String, Object>>> rawKeys = new AtomicReference<>(List.of());
 
@@ -116,8 +119,9 @@ class JwksKeyStore implements AutoCloseable {
         rawKeys.set(keys);
         keyCache.clear();
         keyCache.putAll(newCache);
+        reportedKeys.retainAll(keys.stream().map(keyData -> stringValue(keyData, "kid")).toList());
         lastFetchTime.set(System.currentTimeMillis());
-        log.debug("JWKS refreshed: {} keys cached from {}", keys.size(), jwksUrl);
+        log.debug("JWKS refreshed: {} of {} keys cached from {}", newCache.size(), keys.size(), jwksUrl);
     }
 
     private void cacheKeyInto(ConcurrentHashMap<String, PublicKey> targetCache, Map<String, Object> keyData) {
@@ -128,7 +132,16 @@ class JwksKeyStore implements AutoCloseable {
             return;
         }
 
-        buildPublicKey(kty, keyData).onSuccess(key -> targetCache.put(kid, key));
+        buildPublicKey(kty, keyData).onSuccess(key -> targetCache.put(kid, key))
+                      .onFailure(cause -> reportUnusableKey(kid, cause));
+    }
+
+    private void reportUnusableKey(String kid, Cause cause) {
+        if (reportedKeys.add(kid)) {
+            log.warn("The published verification key '{}' cannot be used, tokens signed with it are refused: {}",
+                     kid,
+                     cause.message());
+        }
     }
 
     private void cacheKey(Map<String, Object> keyData) {

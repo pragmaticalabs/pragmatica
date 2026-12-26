@@ -145,13 +145,13 @@ public record SliceModel(String packageName,
     private static Result<PlainInterfaceModel> plainInterfaceModel(DependencyModel dep, ProcessingEnvironment env) {
         var factoryMethodName = Character.toLowerCase(dep.interfaceSimpleName().charAt(0)) + dep.interfaceSimpleName()
                                                                                                 .substring(1);
-        var annotatedMethods = scanPlainInterfaceAnnotatedMethods(dep, env);
 
-        return stepFactoryResources(dep, factoryMethodName, env).map(resources -> new PlainInterfaceModel(dep.interfaceLocalName(),
-                                                                                                          factoryMethodName,
-                                                                                                          dep.parameterName(),
-                                                                                                          resources,
-                                                                                                          annotatedMethods));
+        return Result.all(stepFactoryResources(dep, factoryMethodName, env),
+                          scanPlainInterfaceAnnotatedMethods(dep, env)).map((resources, annotatedMethods) -> new PlainInterfaceModel(dep.interfaceLocalName(),
+                                                                                                                                     factoryMethodName,
+                                                                                                                                     dep.parameterName(),
+                                                                                                                                     resources,
+                                                                                                                                     annotatedMethods));
     }
 
     /// The `@ResourceQualifier` parameters of a step's factory, modelled exactly as slice factory parameters are and
@@ -188,16 +188,17 @@ public record SliceModel(String packageName,
                                                                                      + "_" + model.parameterName()));
     }
 
-    /// Scan a plain interface's non-static, non-default methods for reactive annotations.
-    private static List<MethodModel> scanPlainInterfaceAnnotatedMethods(DependencyModel dep,
-                                                                        ProcessingEnvironment env) {
+    /// Scan a plain interface's non-static, non-default methods for reactive annotations. An annotated method with an
+    /// invalid signature fails the scan, as it does on the slice itself: left out, its handler would never run.
+    private static Result<List<MethodModel>> scanPlainInterfaceAnnotatedMethods(DependencyModel dep,
+                                                                                ProcessingEnvironment env) {
         var typeElement = env.getElementUtils().getTypeElement(dep.interfaceQualifiedName());
 
         if (typeElement == null) {
-            return List.of();
+            return Result.success(List.of());
         }
 
-        var annotated = new ArrayList<MethodModel>();
+        var annotated = new ArrayList<Result<MethodModel>>();
 
         for (var enclosed : typeElement.getEnclosedElements()) {
             if (enclosed.getKind() != ElementKind.METHOD) {
@@ -213,11 +214,18 @@ public record SliceModel(String packageName,
             var annotations = MethodModel.extractMethodAnnotations(method, env);
 
             if (MethodModel.hasReactiveAnnotations(annotations)) {
-                MethodModel.methodModel(method, env).onSuccess(annotated::add);
+                annotated.add(stepMethodModel(dep, method, env));
             }
         }
 
-        return annotated;
+        return Result.allOf(annotated);
+    }
+
+    private static Result<MethodModel> stepMethodModel(DependencyModel step,
+                                                       ExecutableElement method,
+                                                       ProcessingEnvironment env) {
+        return MethodModel.methodModel(method, env).mapError(cause -> Causes.cause("Step interface '" + step.interfaceLocalName()
+                                                                                  + "': " + cause.message()));
     }
 
     private static Result<List<MethodModel>> extractMethods(TypeElement element, ProcessingEnvironment env) {

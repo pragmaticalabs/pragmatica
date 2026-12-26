@@ -816,7 +816,9 @@ final class NettyHttpServer implements HttpServer {
         @Contract
         @Override
         public void write(HttpStatus status, byte[] body, ContentType contentType) {
-            writeAsync(status, body, contentType);
+            writeAsync(status, body, contentType).onFailure(cause -> log.debug("HTTP/1.1 response for request {} was not delivered: {}",
+                                                                               requestId,
+                                                                               cause.message()));
         }
 
         /// #2310: a response that cannot be built (a content type that throws, a header value Netty refuses) is answered

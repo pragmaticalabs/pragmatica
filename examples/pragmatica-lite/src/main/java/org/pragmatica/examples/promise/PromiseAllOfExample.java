@@ -13,7 +13,7 @@ public class PromiseAllOfExample {
         Promise.allOf(promises)
                .onSuccess(results -> results.forEach(System.out::println))
                .onFailure(System.err::println);
-        Promise.allOf(promises).map(results -> Result.allOf(results).async()).onFailure(System.err::println);
+        Promise.allOf(promises).flatMap(results -> Result.allOf(results).async()).onFailure(System.err::println);
         var promise = Promise.success("Success");
 
         promise.recover(cause -> "Alternative result");

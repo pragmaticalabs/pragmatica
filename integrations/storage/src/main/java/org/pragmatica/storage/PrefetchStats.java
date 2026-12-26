@@ -12,6 +12,7 @@ package org.pragmatica.storage;
 /// @param droppedInFlight hints ignored because the in-flight cap was reached (never queued: hints go stale quickly)
 /// @param droppedUntracked accesses not observed because the observation table was full
 /// @param droppedDormant hints that arrived while the manager was dormant (the node not yet ready, or stopping)
+/// @param droppedMalformed hints ignored because their block id could not be read
 /// @param failed started prefetches whose warm resolved as a failure (including an expiry); started = warmed + notCopied + failed + running
 /// @param notCopied started prefetches whose warm resolved without making a copy (a node-private tier held the block, the block was
 ///                  not found, or the copy could not be tracked)
@@ -27,6 +28,7 @@ public record PrefetchStats(boolean active,
                             long droppedInFlight,
                             long droppedUntracked,
                             long droppedDormant,
+                            long droppedMalformed,
                             long failed,
                             long notCopied,
                             long expired) {
@@ -40,6 +42,7 @@ public record PrefetchStats(boolean active,
                                               long droppedInFlight,
                                               long droppedUntracked,
                                               long droppedDormant,
+                                              long droppedMalformed,
                                               long failed,
                                               long notCopied,
                                               long expired) {
@@ -53,6 +56,7 @@ public record PrefetchStats(boolean active,
                                  droppedInFlight,
                                  droppedUntracked,
                                  droppedDormant,
+                                 droppedMalformed,
                                  failed,
                                  notCopied,
                                  expired);

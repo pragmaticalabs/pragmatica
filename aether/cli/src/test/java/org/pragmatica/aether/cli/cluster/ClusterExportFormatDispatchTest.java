@@ -12,6 +12,7 @@ import org.pragmatica.aether.cli.OutputOptions;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 
+import org.pragmatica.lang.utils.Causes;
 import picocli.CommandLine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -130,5 +131,12 @@ class ClusterExportFormatDispatchTest {
         Holder(OutputOptions options) {
             this.options = options;
         }
+    }
+
+    /// #4548: the live status lines were left out without a word. The output is TOML, so the reason stays on one comment line.
+    @Test
+    void liveStatusUnavailable_multiLineCause_isOneCommentLine() {
+        assertEquals("# Live status unavailable: HTTP 503: {  \"error\": \"x\" }",
+                     ClusterExportCommand.liveStatusUnavailable(Causes.cause("HTTP 503: { \n\"error\": \"x\"\r\n}")));
     }
 }

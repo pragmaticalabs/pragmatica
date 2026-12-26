@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -20,24 +21,32 @@ public interface SecretsProvider {
         return resolveSecret(secretPath).map(value -> new SecretValue(value, Option.empty(), Option.empty()));
     }
 
+    /// Resolves every path, or fails naming each one that could not be resolved; a partial map is never returned.
     default Promise<Map<String, String>> resolveSecrets(List<String> secretPaths) {
         var futures = secretPaths.stream()
-                                 .map(path -> resolveSecret(path).map(value -> Map.entry(path, value)))
+                                 .map(path -> resolveSecret(path).map(value -> Map.entry(path, value))
+                                                           .mapError(cause -> namingTheSecret(path, cause)))
                                  .toList();
 
-        return Promise.allOf(futures).map(SecretsProvider::collectEntries);
+        return Promise.allOf(futures)
+                      .flatMap(results -> Result.allOf(results).async())
+                      .map(SecretsProvider::collectEntries);
     }
 
     default Promise<Unit> watchRotation(String secretPath, SecretRotationCallback callback) {
         return Promise.success(Unit.unit());
     }
 
-    private static Map<String, String> collectEntries(List<Result<Map.Entry<String, String>>> results) {
+    private static Cause namingTheSecret(String secretPath, Cause cause) {
+        return cause instanceof EnvironmentError.SecretResolutionFailed
+               ? cause
+               : EnvironmentError.secretResolutionFailed(secretPath, new IllegalStateException(cause.message()));
+    }
+
+    private static Map<String, String> collectEntries(List<Map.Entry<String, String>> entries) {
         var map = new HashMap<String, String>();
 
-        for (var result : results) {
-            result.onSuccess(entry -> map.put(entry.getKey(), entry.getValue()));
-        }
+        entries.forEach(entry -> map.put(entry.getKey(), entry.getValue()));
 
         return Map.copyOf(map);
     }
