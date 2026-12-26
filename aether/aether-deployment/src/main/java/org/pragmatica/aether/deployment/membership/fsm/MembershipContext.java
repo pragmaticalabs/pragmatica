@@ -32,11 +32,17 @@ public final class MembershipContext {
     private final MembershipState.Member memberState;
     private final MembershipState.Suspect suspect;
     private final MembershipState.Departing departing;
+    private final MembershipState.Departing orderedDeparting;
+    private final MembershipState.Departing acknowledgedDeparting;
     /// Highest SWIM incarnation observed for this identity. Stamped onto [`MembershipState.Dead`] on
     /// entry, so the terminal DEAD edge records the last incarnation the cluster ever attributed to
     /// this identity — even when the DEAD-triggering event (`Stopped`, `JoinGraceExpiredNeverHealthy`,
     /// drain) carries no incarnation of its own.
     private final AtomicLong lastSeenIncarnation = new AtomicLong(0);
+    /// The highest incarnation learned from a sign of life during an ordered, unacknowledged departure (#4648). It is not in the
+    /// mark yet: if the departure ends in DEAD, the process may never have got the order, and this incarnation has to be able to
+    /// reopen the record. The way back to MEMBER and the acknowledgement both move it into the mark ([`#adoptHeldIncarnation`]).
+    private final AtomicLong heldIncarnation = new AtomicLong(0);
     /// The per-process random boot token this identity's process evidence carries; `0` until first
     /// sight. Governor reports and direct worker admission share this domain, never the SWIM mark.
     /// Compared by EQUALITY only (owner ruling, session 28): a different token for a known identity is
@@ -58,7 +64,9 @@ public final class MembershipContext {
         this.observed = new MembershipState.Observed(this);
         this.memberState = new MembershipState.Member(this);
         this.suspect = new MembershipState.Suspect(this);
-        this.departing = new MembershipState.Departing(this);
+        this.departing = new MembershipState.Departing(this, MembershipState.Departure.UNORDERED);
+        this.orderedDeparting = new MembershipState.Departing(this, MembershipState.Departure.ORDERED);
+        this.acknowledgedDeparting = new MembershipState.Departing(this, MembershipState.Departure.ACKNOWLEDGED);
     }
 
     public Fsm<MembershipState, MembershipEvent> fsm() {
@@ -93,6 +101,23 @@ public final class MembershipContext {
         return lastSeenIncarnation.get();
     }
 
+    /// Keep a newer incarnation out of the mark for now; see [`#heldIncarnation`].
+    @Contract
+    public void holdIncarnation(long incarnation) {
+        heldIncarnation.accumulateAndGet(incarnation, Math::max);
+    }
+
+    /// Move the held incarnation into the mark. One held in an earlier departure is never above the mark, so nothing is reset.
+    @Contract
+    public void adoptHeldIncarnation() {
+        observeIncarnation(heldIncarnation.get());
+    }
+
+    /// Whether the member was seen alive, at an incarnation above the mark, since its departure was ordered.
+    public boolean aliveSinceOrder() {
+        return heldIncarnation.get() > lastSeenIncarnation.get();
+    }
+
     /// Accept process evidence carrying `token` when it is the first token seen for this identity
     /// (recording it) or equals the recorded one. A different token is a different process.
     public boolean acceptBootToken(long token) {
@@ -125,12 +150,28 @@ public final class MembershipContext {
         return suspect;
     }
 
+    /// DEPARTING from silence or a graceful leave.
     public MembershipState.Departing departing() {
         return departing;
     }
 
-    /// Fresh DEAD instance per entry, stamped with the SWIM incarnation high-water mark.
+    /// DEPARTING because a drain was ordered, which the member has not acknowledged.
+    public MembershipState.Departing orderedDeparting() {
+        return orderedDeparting;
+    }
+
+    /// DEPARTING because a drain was ordered, and the member acknowledged it.
+    public MembershipState.Departing acknowledgedDeparting() {
+        return acknowledgedDeparting;
+    }
+
+    /// Fresh DEAD instance per entry, stamped with the SWIM incarnation high-water mark. A newer incarnation reopens it.
     public MembershipState.Dead dead() {
-        return new MembershipState.Dead(this, lastSeenIncarnation.get());
+        return new MembershipState.Dead(this, lastSeenIncarnation.get(), false);
+    }
+
+    /// Fresh DEAD instance for the end of an acknowledged drain, which no incarnation reopens (#4648).
+    public MembershipState.Dead drainedDead() {
+        return new MembershipState.Dead(this, lastSeenIncarnation.get(), true);
     }
 }

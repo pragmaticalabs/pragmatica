@@ -12,13 +12,13 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.management.route.DisruptionBudgetRefusal;
 import org.pragmatica.aether.management.route.LeaderRefusal;
 import org.pragmatica.aether.environment.NodeAddress;
 import org.pragmatica.aether.cli.ExitCode;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
@@ -49,7 +49,6 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// happen.
     static final int DRAIN_POLL_INTERVAL_MS = 2000;
     static final int DRAIN_TIMEOUT_SECONDS = 120;
-    static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     /// Lifecycle states of a node that has accepted a drain or a shutdown and not yet left.
     private static final java.util.Set<String> DRAINING_STATES = java.util.Set.of("DRAINING", "SETTLED");
@@ -1018,7 +1017,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
     private static Result<List<String>> listNodes() {
         return ClusterHttpClient.fetch(NODE_LIFECYCLE_LIST)
-                                .flatMap(MAPPER::readTree)
+                                .flatMap(CliJson.mapper()::readTree)
                                 .map(ClusterDestroyCommand::extractNodeIds);
     }
 
@@ -1200,7 +1199,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
     private static org.pragmatica.lang.Option<String> nodeTransportHost(DestroyRequests requests, String nodeId) {
         return requests.fetch(NODE_ENDPOINT_GET, nodeId)
-                       .flatMap(MAPPER::readTree)
+                       .flatMap(CliJson.mapper()::readTree)
                        .map(node -> node.path("address")
                                         .asText(""))
                        .option()
@@ -1338,7 +1337,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private static boolean isDraining(Result<String> poll) {
-        return poll.flatMap(MAPPER::readTree)
+        return poll.flatMap(CliJson.mapper()::readTree)
                    .map(node -> node.path("state")
                                     .asText(""))
                    .fold(_ -> false, DRAINING_STATES::contains);
@@ -1357,10 +1356,11 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private static String problemType(String body) {
-        return MAPPER.readTree(body)
-                     .map(problem -> problem.path("type")
-                                            .asText(""))
-                     .or("");
+        return CliJson.mapper()
+                      .readTree(body)
+                      .map(problem -> problem.path("type")
+                                             .asText(""))
+                      .or("");
     }
 
     /// The typed refusal of a drain or a shutdown of the current leader: HTTP 409 whose problem body carries the wording

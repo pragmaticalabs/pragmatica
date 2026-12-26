@@ -23,6 +23,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
 import org.pragmatica.dht.DepartureDirectRuns.Direct;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.List;
 import java.util.Set;
@@ -111,11 +112,11 @@ class DepartureCurrentTenureTest {
     private static Reply observeLater(TimedSend sent, Script script) {
         if (isTarget(sent, script) && script.returnedAt().get() == 0) {
             leaveAndReturn(script);
-            script.returnedAt().set(System.nanoTime());
+            script.returnedAt().set(Time.nanos());
             return Reply.DROP;
         }
         if (script.returnedAt().get() != 0
-            && System.nanoTime() - script.returnedAt().get() >= 300_000_000L
+            && Time.nanos() - script.returnedAt().get() >= 300_000_000L
             && script.observed().compareAndSet(false, true)) {
             script.handle().get().onViewChange();
         }

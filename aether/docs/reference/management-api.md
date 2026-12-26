@@ -327,7 +327,8 @@ No authentication required.
     {"name": "consensus", "status": "UP", "detail": "Cluster active"},
     {"name": "routes", "status": "UP", "detail": "Route sync received"},
     {"name": "quorum", "status": "UP", "detail": "Reachable core members: 3 / required: 2"},
-    {"name": "dht-admission", "status": "UP", "detail": "No DHT-backed storage instance awaiting its encryption-marker check"}
+    {"name": "dht-admission", "status": "UP", "detail": "No DHT-backed storage instance awaiting its encryption-marker check"},
+    {"name": "resources", "status": "DEGRADED", "detail": "database.audit (SqlConnector, warn): UNHEALTHY since 2026-12-25T09:14:07Z"}
   ]
 }
 ```
@@ -342,6 +343,19 @@ Components checked:
   encryption-marker check? DOWN names the instances still pending (`#1052`). The check retries while
   the DHT cannot answer, for example while the ring is still converging after a join. The node stays
   `JOINING` until it completes, so the overall status is DOWN (503) for as long as this is DOWN.
+- **resources** — Do the resources that slices on this node have open still answer (`#3943`)? The detail lists each one:
+  section, type, `required` or `warn`, state (`PENDING`, `NOT_CHECKED`, `HEALTHY`, `UNHEALTHY`) and since when. A resource is
+  UNHEALTHY after three failed checks in a row, 10 s apart, and HEALTHY again after one good answer.
+  A pool that several sections share is listed once, and keeps the section it was first seen with, here and in the warning.
+  - `UP` — no resource is unhealthy.
+  - `DEGRADED` — only resources marked `warn` (the default) are unhealthy. The overall status stays UP and the answer stays 200.
+  - `DOWN` — a resource whose section says `health = "required"` is unhealthy. The overall status is DOWN (503) until it is
+    healthy again or no slice uses it any more.
+
+  The component changes this answer only: the node's cluster state, placement and `/health/live` do not depend on it. The
+  cause of a failure is not shown here, because the probe needs no authentication and a cause can name hosts and users; the
+  node's log has it in full, and the `resource-unhealthy` event its client text (for a PostgreSQL server refusal the severity and SQLSTATE with the async driver and `Database connection failed` with a JDBC connector, for any other exception a fixed text). How to set the key, and why `required` is not the default:
+  [Health Check](../slice-developers/resource-reference.md#health-check-health).
 
 ### GET /health/ready/{id}
 
@@ -617,6 +631,8 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `consensus-restore-recovered` (INFO — the recovery: the node restored a readable snapshot; published only after a published `consensus-restore-refused` for the same `subject`)
 - `consensus-quorum-incomplete` (WARNING — a node waits to start consensus because fewer core peers than a quorum have completed their handshake with it; it casts no ballot until a quorum has handshaken and agrees on every label the cluster requires to agree, and waits without a deadline; raised once per wait episode, after the join wait bound; `subject` is the waiting node, the message names the core peers not yet handshaken; issue #3525)
 - `consensus-quorum-complete` (INFO — the recovery, same subject: the wait ended because a quorum of the core has handshaken and agrees on every required label; published only after a published `consensus-quorum-incomplete` for the same `subject`)
+- `resource-unhealthy` (WARNING — a resource that slices on this node have open, for example a database, failed three checks in a row; the message names its type, its section, the slices that use it and the cause's client text (for a PostgreSQL server refusal the severity and SQLSTATE with the async driver and `Database connection failed` with a JDBC connector, for any other exception a fixed text; the node's log has the full cause); `subject` is the node and the section, `<node>/<section>`; `/health/ready` answers 503 only if the section says `health = "required"`)
+- `resource-healthy` (INFO — the recovery, same subject: no resource of the section is unhealthy on this node any more; the last one answered a check or was released by the slices that used it, and the message says which)
 - `observer-consensus-lagging` (WARNING — an observer, a node outside the voter roster such as an auto-heal replacement still joining, stopped applying consensus decisions while it catches up or after it lost sight of the quorum; it is not a voter, so this is not a quorum loss and no `QUORUM_LOST` is raised; routing on that node is quiesced until it observes again; `subject` is the node, issue #2306)
 - `observer-consensus-resumed` (INFO — the recovery: the observer applies committed decisions again, or left the lagging state by being promoted to a voter, removed from the cluster or shut down (the message says which); published only after a published `observer-consensus-lagging` for the same `subject`, so an observer that never lagged shows none)
 - `core-voter-syncing-stuck` (WARNING — raised by the leader, once per episode: a core voter stayed in one SYNCING episode for the stuck bound (5 minutes, a guess, not measured) while this leader led without interruption, its own consensus was active and the voter's reports kept arriving; it now counts as failed for the core voter reconciler: at most one such voter at a time, only while no voter has other failure evidence, replaced only by an admitted READY candidate, one seat per settled roster change; with no candidate nothing is removed; `subject` is the voter, the message names the elapsed time; recovery action: none when a candidate exists, otherwise restart or replace the voter or add core capacity; issue #2136)
@@ -3366,10 +3382,16 @@ Membership diagnostics — the responding node's authoritative `MembershipFsm` l
 > **Why core-absence is on a LOCAL endpoint and not the leader's.** A node approaching its core-absence
 > fence is, by definition, one the core is losing contact with — so a leader-forwarded answer is the one
 > answer nobody can obtain during the incident it describes. Query the suspect node's own management
-> port. The leader's complementary view (which communities the core has stopped counting, on the longer
-> `timeouts.cluster.community_absence` window) is what re-places slices; the two windows are ordered
-> `core_absence < community_absence`, refused at config load otherwise, so a community always stops
-> serving before its work is handed to anyone else.
+> port. The leader's complementary view (which members the core reads as absent, on the longer
+> `timeouts.cluster.community_absence` window) does not time the re-placement of a Dead worker's slices.
+> That window times a silent governor's replacement, and is one term of the longer wait after which the
+> leader records as departed a worker that is absent without a Dead verdict. The slices of a worker declared
+> Dead are placed again once the worker's stop bound (`core_absence` + 2 x `ping_interval` + 5 s, 17 s at
+> the defaults) has passed since the leader took the departure (#3374). The config load refuses a stop bound
+> that is not below `community_absence`, and a `core_absence` + 2 x `ping_interval` of 30 s or more, the
+> time after which a core accepts the connection of a removed node again. A node started from a config file
+> does not use its `[timeouts.cluster]` values yet and runs the defaults. The cases this does not cover are
+> in [known limitations](known-limitations.md).
 
 ### GET /api/v1/ownership/{domain}
 
@@ -3762,21 +3784,53 @@ the definitive `RouteMismatch` and the transient "Current core leader required f
   "configVersion": 8,
   "clusterName": "production",
   "coreCount": 5,
-  "updatedAt": 1711468800000
+  "updatedAt": 1711468800000,
+  "outcome": "STORED"
 }
 ```
 
-**Response (dry-run / no actionable changes):**
+**Response (no actionable changes, nothing stored):**
 ```json
 {
   "clusterName": "production",
   "fromVersion": 7,
   "toVersion": 7,
-  "plannedChanges": ["[NOOP] core.count unchanged"],
+  "plannedChanges": [],
   "changeCount": 0,
-  "rejectedCount": 0
+  "rejectedCount": 0,
+  "outcome": "UNCHANGED"
 }
 ```
+
+`outcome` says what the server did: `STORED`, `UNCHANGED`, or `WOULD_STORE` (preview only).
+
+### POST /api/v1/cluster/config-preview
+
+Answer what `POST /api/v1/cluster/config` would do with the same request, storing nothing (#4480). The
+request body, the parsing and the planning refusals are those of the apply route, `expectedVersion` and `route`
+included. No path from this route writes the configuration store. [mechanism: the preview handler plans and
+describes; only the apply handler executes a plan]
+
+**RBAC:** ADMIN
+
+An apply can still be refused at commit time where its preview was not: the preview does not check that this
+node is the current leader, and another write, or a flip of the auto-heal record, can land in between.
+
+**Response (the apply would store a version):**
+```json
+{
+  "clusterName": "production",
+  "fromVersion": 7,
+  "toVersion": 8,
+  "plannedChanges": ["..."],
+  "changeCount": 1,
+  "rejectedCount": 0,
+  "outcome": "WOULD_STORE"
+}
+```
+
+With no stored configuration `fromVersion` is `0`. When there is nothing to change the answer is the
+`UNCHANGED` response of the apply route.
 
 ### POST /api/v1/cluster/scale
 
@@ -4829,7 +4883,10 @@ Which guard applied — and why — is always visible in `message`, both on succ
 
 **Slice `minAvailable` floor (#1720).** Independently of the budget above, and for workers as well as cores (slices run on workers), a drain is refused with `409 Conflict` when it would leave a slice the target hosts below its `minAvailable` ACTIVE instances on the remaining nodes. The remaining nodes are the cluster's counted members minus the leader's pending drains minus the target, the same rule the automatic drain (leader reconciler) applies. The refusal names every such slice and its counts. Admission is serialised against concurrent operator drains by the drain ledger's one admission (`DrainLedgerTransitions.admit`, applied in ledger order on every replica), so two requests cannot both pass against one pending-drains snapshot, whichever leader issued them: the later in ledger order is refused with the slice-floor `409`. Add the query parameter `force=true` (`aether nodes drain <id> --override-floor`) to override: the drain is admitted and an `OPERATOR_WARNING` event with code `slice-floor-breached-by-force` (subject: the node, message: each breached slice and its counts) is raised, so a forced breach is never silent. A REFUSED drain raises `slice-floor-drain-refused` once per target (on entering refusal), and the next admission of that target, or its leaving the membership, raises its recovery event `slice-floor-drain-admitted` (severity `INFO`). Across a leader change the new leader reads the open refusal from the retained cluster event log before it raises either event: there is one refusal event and one recovery event while the refusal is still in the retained log and was delivered before the new leader reads `[verified: aether/ember/src/test/java/org/pragmatica/aether/ember/EmberSliceFloorEventsTest.java]`. If it was lost, evicted or not yet delivered, the recovery is missing or the refusal is reported twice; if the log cannot be read, the drain proceeds, no recovery event is raised and the leader logs `Cannot read from the cluster event log`; a target that leaves before the new leader has taken over keeps its refusal open `[design intent — unverified]`. A refusal left open in the feed needs no operator action on the node: whether a drain is admitted is judged from committed state on every request, so check the target with `aether nodes` and repeat the drain if it is still wanted. `aether cluster destroy` passes `force` on every drain and shutdown, because destroying a cluster takes every slice below its floor by definition.
 
-**The current leader is not drained (#3348).** A drain whose target is the current leader, or the node that is handling the request, is refused with `409 Conflict`. Every request for this route is forwarded to the node the receiver believes is the leader, so the handling node is the leader or a node just elected that has not yet applied its own election; both are refused. The decision uses only state the node holds, runs before any readiness lookup, budget read or dispatch, and nothing is commanded. The product has no leadership step-down command: stop the leader's process from outside the cluster (the service manager or the container runtime), the cluster elects another leader, then drain the node once it is no longer the leader. `shutdown` of the leader is refused the same way (see `POST /api/v1/nodes/shutdown/{id}`). When no leader is known and the target is another node, the leader rule does not apply and the target is answered as any target is (`404 Node lifecycle not found` if it has no reported state).
+**A target absent from the readiness view (#2054).** The drain reads the target's reported state from the readiness view, which can lack a live node (right after formation or a leader election, after a transient disconnect, or after missed heartbeats). A target that membership still tracks and has not seen depart answers `503 Service Unavailable` with `detail` `readiness of <id> is unknown: it is a member that has not departed (leaderId=..., leaderAddress=...)`: nothing was queued, retry. `404 Not Found` is reserved for a departed or unknown node. The per-node lifecycle GET applies the same rule to a member absent from the leader's view.
+`[mechanism: NodeLifecycleRoutes.absentFromReadinessView, shared by the lifecycle GET and the drain POST; verified: aether/node/src/test/java/org/pragmatica/aether/api/routes/NodeLifecycleRoutesDepartureVerdictTest.java]`
+
+**The current leader is not drained (#3348).** A drain whose target is the current leader, or the node that is handling the request, is refused with `409 Conflict`. Every request for this route is forwarded to the node the receiver believes is the leader, so the handling node is the leader or a node just elected that has not yet applied its own election; both are refused. The decision uses only state the node holds, runs before any readiness lookup, budget read or dispatch, and nothing is commanded. The product has no leadership step-down command: stop the leader's process from outside the cluster (the service manager or the container runtime), the cluster elects another leader, then drain the node once it is no longer the leader. `shutdown` of the leader is refused the same way (see `POST /api/v1/nodes/shutdown/{id}`). When no leader is known and the target is another node, the leader rule does not apply and the target is answered as any target is (with no reported state, by the rule of the #2054 paragraph above: `503` readiness unknown or `404 Node lifecycle not found`).
 
 **Response (target is the current leader, 409 Conflict):**
 ```json

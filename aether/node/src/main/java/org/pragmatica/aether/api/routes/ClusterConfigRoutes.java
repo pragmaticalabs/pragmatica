@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigResponse;
+import org.pragmatica.aether.api.ManagementApiResponses.ApplyOutcome;
 import org.pragmatica.aether.api.ManagementApiResponses.CertificateStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigTextResponse;
@@ -132,6 +133,9 @@ public final class ClusterConfigRoutes implements RouteSource {
                          ManagementRoutes.<Object> route(ManagementRoute.CLUSTER_CONFIG_APPLY)
                                          .withBody(ApplyConfigRequest.class)
                                          .toJson(this::handleApplyConfig),
+                         ManagementRoutes.<Object> route(ManagementRoute.CLUSTER_CONFIG_PREVIEW)
+                                         .withBody(ApplyConfigRequest.class)
+                                         .toJson(this::handlePreviewConfig),
                          ManagementRoutes.<ScaleClusterResponse> route(ManagementRoute.CLUSTER_SCALE)
                                          .withBody(ScaleRequest.class)
                                          .toJson(this::handleScale),
@@ -450,6 +454,17 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// Package-visible so the apply pipeline can be driven from a test with a constructed request,
     /// exercising the real routing/store path without faking JSON deserialization.
     Promise<Object> handleApplyConfig(ApplyConfigRequest request) {
+        return planFor(request).flatMap(this::executePlan);
+    }
+
+    /// `POST /api/v1/cluster/config-preview` (#4480): what applying the same request would do, refusals included. It plans
+    /// and describes; it has no path to [#executePlan], the one place a plan is stored. What an apply refuses only while
+    /// committing (no leader, a competing write) depends on the moment of the commit and is not previewed.
+    Promise<Object> handlePreviewConfig(ApplyConfigRequest request) {
+        return planFor(request).flatMap(ClusterConfigRoutes::describePlan);
+    }
+
+    private Promise<ApplyPlan> planFor(ApplyConfigRequest request) {
         return parseAndValidateConfig(request.tomlContent()).async()
                                      .flatMap(desired -> routeApply(desired, request));
     }
@@ -463,8 +478,8 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// re-run as a first-time store, answering the operator with success for a request the cluster
     /// had just rejected. Asking "is anything stored?" before the apply runs leaves an apply failure
     /// nowhere to fall through to, so it propagates to the caller as the response.
-    private Promise<Object> routeApply(ClusterBootstrapConfig desired, ApplyConfigRequest request) {
-        return storedClusterConfig().fold(() -> storeInitialConfig(desired, request.tomlContent()),
+    private Promise<ApplyPlan> routeApply(ClusterBootstrapConfig desired, ApplyConfigRequest request) {
+        return storedClusterConfig().fold(() -> planInitialStore(desired, request.tomlContent()),
                                           stored -> processApply(stored, desired, request));
     }
 
@@ -489,20 +504,12 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// Version stamped on the first config a cluster ever commits.
     private static final long INITIAL_CONFIG_VERSION = 1L;
 
-    /// First store on a cluster with nothing committed yet — the SAME confirmed fenced put as every
-    /// other write ([#storeUpdatedConfig]), differing only in the version it stamps.
-    ///
-    /// This used to issue a bare `KVCommand.Put` and map the apply result to a success response
-    /// unconditionally. The RFC-0018 successor fence in the applier rejects a stale put SILENTLY —
-    /// invisible in the apply result, exactly the trap [#storeFencedConfig]
-    /// exists to close — so a rejected first store answered the operator with a config version and a
-    /// timestamp for a write that never landed. Sharing the one write path means a rejection can
-    /// only surface as a failure, and there is no second place for the trap to reappear.
-    private Promise<Object> storeInitialConfig(ClusterBootstrapConfig desired, String tomlContent) {
-        return storeUpdatedConfig(desired,
-                                  tomlContent,
-                                  INITIAL_CONFIG_VERSION,
-                                  WriteFence.writeFence(Option.none()));
+    private static Promise<ApplyPlan> planInitialStore(ClusterBootstrapConfig desired, String tomlContent) {
+        return Promise.success(ApplyPlan.Store.store(intendedConfig(desired, tomlContent, INITIAL_CONFIG_VERSION),
+                                                     WriteFence.writeFence(Option.none()),
+                                                     desired.derivedCoreCount(),
+                                                     0,
+                                                     List.of("Store the first cluster configuration; there is none to compare with.")));
     }
 
     /// The BootstrapModule self-seed is REPLACED, never diffed.
@@ -522,24 +529,34 @@ public final class ClusterConfigRoutes implements RouteSource {
     ///
     /// #686: a request carrying a `route` must carry a real `expectedVersion`; the wildcard `0` is refused before anything
     /// else, whatever is stored, because the route check judges the plan against one exact committed config.
-    private Promise<Object> processApply(ClusterConfigValue stored,
-                                         ClusterBootstrapConfig desired,
-                                         ApplyConfigRequest request) {
+    private Promise<ApplyPlan> processApply(ClusterConfigValue stored,
+                                            ClusterBootstrapConfig desired,
+                                            ApplyConfigRequest request) {
         if (request.route().isPresent() && request.expectedVersion() == 0) {
             return new ClusterConfigError.UnfencedOverwrite(stored.configVersion()).promise();
         }
 
         return stored.tomlContent()
-                     .fold(() -> storeUpdatedConfig(desired,
-                                                    request.tomlContent(),
-                                                    stored.configVersion() + 1,
-                                                    WriteFence.writeFence(Option.some(stored))),
+                     .fold(() -> planSeedReplacement(stored,
+                                                     desired,
+                                                     request.tomlContent()),
                            toml -> checkVersionAsync(stored.configVersion(),
                                                      request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parseStored(toml).async())
                                                     .flatMap(storedConfig -> executeDiff(stored,
                                                                                          storedConfig,
                                                                                          desired,
                                                                                          request)));
+    }
+
+    /// A stored value without a document cannot be compared, so the apply replaces it without a version check.
+    private static Promise<ApplyPlan> planSeedReplacement(ClusterConfigValue stored,
+                                                          ClusterBootstrapConfig desired,
+                                                          String tomlContent) {
+        return Promise.success(ApplyPlan.Store.store(intendedConfig(desired, tomlContent, stored.configVersion() + 1),
+                                                     WriteFence.writeFence(Option.some(stored)),
+                                                     desired.derivedCoreCount(),
+                                                     stored.configVersion(),
+                                                     List.of("Replace the self-written seed, which has no document to compare with.")));
     }
 
     /// Pure decision for the #289 fence — package-visible so it can be unit-tested without standing up
@@ -552,10 +569,10 @@ public final class ClusterConfigRoutes implements RouteSource {
         return storedVersion >= 1 && expectedVersion == 0;
     }
 
-    private Promise<Object> executeDiff(ClusterConfigValue stored,
-                                        ClusterBootstrapConfig storedConfig,
-                                        ClusterBootstrapConfig desired,
-                                        ApplyConfigRequest request) {
+    private Promise<ApplyPlan> executeDiff(ClusterConfigValue stored,
+                                           ClusterBootstrapConfig storedConfig,
+                                           ClusterBootstrapConfig desired,
+                                           ApplyConfigRequest request) {
         var plan = ClusterBootstrapConfigDiff.diff(storedConfig, desired);
         var removed = storedConfig.communities()
                                   .keySet()
@@ -579,10 +596,10 @@ public final class ClusterConfigRoutes implements RouteSource {
         }
 
         if (plan.isEmpty()) {
-            // No-op (e.g. an idempotent bootstrap retry of the identical config) — return a dry-run.
+            // No-op (e.g. an idempotent bootstrap retry of the identical config): nothing to store, answered as UNCHANGED.
             // The #289 fence is intentionally NOT applied here so a benign retry-after-success stays
             // idempotent; only a real mutation is fenced below.
-            return buildDryRunResponse(stored, plan);
+            return Promise.success(ApplyPlan.Unchanged.unchanged(stored));
         }
         // #289: a real mutation against an already-populated config must carry a real expectedVersion;
         // reject the unfenced `expectedVersion=0` push that would blind-overwrite mutable config.
@@ -600,10 +617,16 @@ public final class ClusterConfigRoutes implements RouteSource {
         return request.route()
                       .fold(() -> applier.validate(validationActions),
                             route -> applier.validateRoute(route, validationActions, storedConfig, desired))
-                      .flatMap(_ -> storeUpdatedConfig(desired,
-                                                       request.tomlContent(),
-                                                       stored.configVersion() + 1,
-                                                       fence));
+                      .map(_ -> ApplyPlan.Store.store(intendedConfig(desired,
+                                                                     request.tomlContent(),
+                                                                     stored.configVersion() + 1),
+                                                      fence,
+                                                      desired.derivedCoreCount(),
+                                                      stored.configVersion(),
+                                                      plan.allActions()
+                                                          .stream()
+                                                          .map(ClusterConfigRoutes::formatAction)
+                                                          .toList()));
     }
 
     /// M7 / S8: a write is fenced on the config it was checked against; a routed one also on the auto-heal value, `none` included.
@@ -714,10 +737,9 @@ public final class ClusterConfigRoutes implements RouteSource {
         return Promise.unitPromise().map(u -> (Object) u);
     }
 
-    private Promise<Object> storeUpdatedConfig(ClusterBootstrapConfig desired,
-                                               String tomlContent,
-                                               long newVersion,
-                                               WriteFence fence) {
+    private static ClusterConfigValue intendedConfig(ClusterBootstrapConfig desired,
+                                                     String tomlContent,
+                                                     long newVersion) {
         var cluster = desired.cluster();
         var coreCount = desired.derivedCoreCount();
         var coreMin = desired.coreTopology().min().or(coreCount);
@@ -736,22 +758,56 @@ public final class ClusterConfigRoutes implements RouteSource {
                                                  newVersion,
                                                  System.currentTimeMillis());
 
-        return storeFencedConfig(fence, configValue).map(fresh -> (Object) new ApplyConfigResponse(fresh.configVersion(),
-                                                                                                   cluster.name()
-                                                                                                          .value(),
-                                                                                                   coreCount,
-                                                                                                   configValue.updatedAt()));
+        return configValue;
     }
 
-    private static Promise<Object> buildDryRunResponse(ClusterConfigValue stored, DiffPlan plan) {
-        var descriptions = plan.allActions().stream().map(ClusterConfigRoutes::formatAction).toList();
+    /// The only place an apply stores, the first store of an empty cluster included. All of them go through the confirmed
+    /// fenced write: the RFC-0018 successor fence rejects a stale put SILENTLY, so a bare `Put` would answer the operator
+    /// with a version for a write that never landed.
+    private Promise<Object> executePlan(ApplyPlan plan) {
+        return switch (plan) {
+            case ApplyPlan.Unchanged unchanged -> Promise.success(unchangedResponse(unchanged.stored()));
+            case ApplyPlan.Store store -> storePlanned(store);
+        };
+    }
 
-        return Promise.success((Object) new DryRunResponse(stored.clusterName(),
-                                                           stored.configVersion(),
-                                                           stored.configVersion(),
-                                                           descriptions,
-                                                           0,
-                                                           0));
+    private Promise<Object> storePlanned(ApplyPlan.Store plan) {
+        var intended = plan.intended();
+
+        return storeFencedConfig(plan.fence(), intended).map(fresh -> new ApplyConfigResponse(fresh.configVersion(),
+                                                                                              intended.clusterName(),
+                                                                                              plan.coreCount(),
+                                                                                              intended.updatedAt(),
+                                                                                              ApplyOutcome.STORED));
+    }
+
+    private static Promise<Object> describePlan(ApplyPlan plan) {
+        return switch (plan) {
+            case ApplyPlan.Unchanged unchanged -> Promise.success(unchangedResponse(unchanged.stored()));
+            case ApplyPlan.Store store -> describeStore(store).async();
+        };
+    }
+
+    /// [ClusterReplication#admissible] is the refusal [#storeFencedConfig] would give, so a preview gives it too.
+    private static Result<Object> describeStore(ApplyPlan.Store plan) {
+        return ClusterReplication.admissible(plan.intended()).map(intended -> new DryRunResponse(intended.clusterName(),
+                                                                                                 plan.fromVersion(),
+                                                                                                 intended.configVersion(),
+                                                                                                 plan.plannedChanges(),
+                                                                                                 plan.plannedChanges()
+                                                                                                     .size(),
+                                                                                                 0,
+                                                                                                 ApplyOutcome.WOULD_STORE));
+    }
+
+    private static Object unchangedResponse(ClusterConfigValue stored) {
+        return new DryRunResponse(stored.clusterName(),
+                                  stored.configVersion(),
+                                  stored.configVersion(),
+                                  List.of(),
+                                  0,
+                                  0,
+                                  ApplyOutcome.UNCHANGED);
     }
 
     private static String formatAction(DiffAction action) {
@@ -1150,6 +1206,30 @@ public final class ClusterConfigRoutes implements RouteSource {
         return nodeSupplier.get()
                            .kvStore()
                            .getTyped(AetherKey.AutoHealStateKey.SINGLETON, AutoHealStateValue.class);
+    }
+
+    /// What an apply decided to do with a document, before anything is stored. Planning makes the refusals an apply makes
+    /// from what it can read before committing.
+    private sealed interface ApplyPlan {
+        record Store(ClusterConfigValue intended,
+                     WriteFence fence,
+                     int coreCount,
+                     long fromVersion,
+                     List<String> plannedChanges) implements ApplyPlan {
+            static Store store(ClusterConfigValue intended,
+                               WriteFence fence,
+                               int coreCount,
+                               long fromVersion,
+                               List<String> plannedChanges) {
+                return new Store(intended, fence, coreCount, fromVersion, plannedChanges);
+            }
+        }
+
+        record Unchanged(ClusterConfigValue stored) implements ApplyPlan {
+            static Unchanged unchanged(ClusterConfigValue stored) {
+                return new Unchanged(stored);
+            }
+        }
     }
 
     /// What a write is fenced on. `expected` is the config the caller read and checked the request against: the CAS value of

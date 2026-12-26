@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -321,8 +322,22 @@ public interface SliceStore {
         private Promise<LoadedSliceEntry> startLoading(Artifact artifact) {
             log.debug("Loading slice {}", artifact);
             var alreadyRegistered = registry.lookup(artifact).isPresent();
+            var ownProvider = new AtomicReference<Option<ResourceProviderFacade>>(Option.none());
 
-            return loadFromLocation(artifact).onFailure(_ -> unwindFailedLoad(artifact, alreadyRegistered));
+            return loadFromLocation(artifact, loader -> rememberOwnProvider(ownProvider, loader)).onFailure(_ -> unwindFailedLoad(artifact,
+                                                                                                                                  alreadyRegistered,
+                                                                                                                                  ownProvider.get()));
+        }
+
+        /// The provider of the slice's own resource types is built during the load and is otherwise reachable only from
+        /// the loading context, which a failed load never hands back. `ownProvider` belongs to ONE load.
+        private Option<ResourceProviderFacade> rememberOwnProvider(AtomicReference<Option<ResourceProviderFacade>> ownProvider,
+                                                                   ClassLoader sliceClassLoader) {
+            var built = resourceOverlayBuilder.apply(sliceClassLoader);
+
+            ownProvider.set(built);
+
+            return built;
         }
 
         /// A load can fail AFTER the slice was created, subscribed and registered (its codec cannot be bound, say): no
@@ -335,14 +350,21 @@ public interface SliceStore {
         /// slice's scope (`artifact.asString()`). Without it every failed load leaked what it had provisioned before the
         /// failure (pools, connectors, subscribers), and with node-shared pools (#2973) such a leak would pin a shared
         /// pool for the life of the node.
-        Promise<Unit> unwindFailedLoad(Artifact artifact, boolean alreadyRegistered) {
+        ///
+        /// `ownProvider` is the slice's own provider, when it has one. It delegates to the node's, so its `releaseAll`
+        /// releases both sides and is called INSTEAD of the node's: a second release of the same scope could take what a
+        /// retried load has provisioned in the meantime.
+        Promise<Unit> unwindFailedLoad(Artifact artifact,
+                                       boolean alreadyRegistered,
+                                       Option<ResourceProviderFacade> ownProvider) {
             if (alreadyRegistered) {
                 return Promise.unitPromise();
             }
 
             return Promise.success(unregisterQuietly(artifact))
                           .flatMap(_ -> releaseConfigWatches(artifact))
-                          .flatMap(_ -> resourceFacade.releaseAll(artifact.asString()));
+                          .flatMap(_ -> ownProvider.or(resourceFacade)
+                                                   .releaseAll(artifact.asString()));
         }
 
         /// A failure that happened before registration leaves nothing to unregister; the release must happen regardless.
@@ -355,7 +377,8 @@ public interface SliceStore {
             return Unit.unit();
         }
 
-        private Promise<LoadedSliceEntry> loadFromLocation(Artifact artifact) {
+        private Promise<LoadedSliceEntry> loadFromLocation(Artifact artifact,
+                                                           Fn1<Option<ResourceProviderFacade>, ClassLoader> ownProviderBuilder) {
             return DependencyResolver.resolveWithContext(artifact,
                                                          compositeRepository(),
                                                          registry,
@@ -364,7 +387,7 @@ public interface SliceStore {
                                                          resourceFacade,
                                                          Option.some(this::buildSliceCompositeFromClassLoader),
                                                          nodeCodec,
-                                                         resourceOverlayBuilder,
+                                                         ownProviderBuilder,
                                                          configFeed)
                                      .map(resolved -> {
                                               var sliceClassLoader = resolved.slice()

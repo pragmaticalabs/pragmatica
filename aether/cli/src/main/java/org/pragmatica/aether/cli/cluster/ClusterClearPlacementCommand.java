@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -32,7 +32,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.COMMUNITY_P
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
 class ClusterClearPlacementCommand implements Callable<Integer> {
     private static final int HTTP_NOT_FOUND = 404;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     /// The request seam (community id, JSON request body) -> response body; tests replace it, the default is the management route.
     static BiFunction<String, String, Result<String>> requester = ClusterClearPlacementCommand::request;
 
@@ -68,7 +67,7 @@ class ClusterClearPlacementCommand implements Callable<Integer> {
 
         fields.put("reason", reason);
 
-        return MAPPER.writeAsString(fields);
+        return CliJson.mapper().writeAsString(fields);
     }
 
     /// The route parameters of the clear: the community id, which is the route's one path parameter.

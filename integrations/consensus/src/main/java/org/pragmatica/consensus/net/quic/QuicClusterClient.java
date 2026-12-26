@@ -33,6 +33,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.StreamType;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -103,7 +104,7 @@ public sealed interface QuicClusterClient {
     /// already dialed keep the context they were built with until they end. One client (and so one owned event-loop
     /// group and one per-peer datagram-channel map) therefore serves the network across every rotation.
     Unit renewSslContext(QuicSslContext newContext);
-    /// Shut down the client and release resources.
+    /// Shut down the client and release resources. The close happens once: a later call returns the first call's outcome.
     Promise<Unit> close();
     /// Close the per-peer datagram (UDP) channel allocated by [#connect].
     ///
@@ -267,6 +268,10 @@ final class QuicClusterClientInstance implements QuicClusterClient {
 
     private static final long INITIAL_MAX_STREAM_DATA = 32_000_000;
     private static final long INITIAL_MAX_STREAMS = 64;
+    /// #4645: the owned loop ends with no quiet period and within this bound. A quiet period protects no write: Netty
+    /// closes every registered channel when shutdown begins, so peer connections are closed (and their close frames
+    /// written) before this end asks the loop to end.
+    private static final long SHUTDOWN_TIMEOUT_MS = 5_000L;
 
     /// Data-lane streams the dialer opens after the CONTROL handshake stream, in this fixed
     /// order. Excludes CONTROL (already established by the handshake). Seven lanes.
@@ -280,6 +285,8 @@ final class QuicClusterClientInstance implements QuicClusterClient {
 
     /// The bound on the Hello answer. A field only so a test can shorten it; production leaves the default.
     private volatile long helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS;
+    /// How long one close may take before its callers are told it failed.
+    private volatile TimeSpan closeBound = TimeSpan.timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis();
 
     /// Test seam: shorten the Hello bound (applies to dials started after the call).
     @Contract
@@ -324,6 +331,11 @@ final class QuicClusterClientInstance implements QuicClusterClient {
     private final Map<NodeId, Channel> datagramChannels = new ConcurrentHashMap<>();
     /// #1578: the newest dial attempt per peer whose promise has not resolved yet, for [#abandonPendingDial].
     private final Map<NodeId, DialAttempt> pendingDials = new ConcurrentHashMap<>();
+    /// #4705: the one close of this client; unset until the first [#close].
+    private final AtomicReference<Promise<Unit>> closing = new AtomicReference<>();
+    /// #4705 test seam: runs after the channels' close was requested and before the listeners are attached, so a test can
+    /// call `close()` again in that window. No-op unless a test installs a hook.
+    private volatile Runnable beforeCloseListeners = Unit::unit;
 
     private enum DialStage {
         PENDING,
@@ -435,9 +447,29 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         return unit();
     }
 
+    /// #4705: one close, shared by every caller. A second one would find the channel map already drained and end the
+    /// event loop while the first still waits for the channels' close.
     @Override
     public Promise<Unit> close() {
-        return Promise.promise(this::initiateClose);
+        var first = Promise.<Unit> promise();
+
+        if (closing.compareAndSet(null, first)) {
+            first.async(this::initiateClose).timeout(closeBound);
+        }
+
+        return closing.get();
+    }
+
+    /// #4705 test seam: shortens [#closeBound].
+    @Contract
+    void closeBoundForTest(TimeSpan bound) {
+        closeBound = bound;
+    }
+
+    /// #4705 test seam, see [#beforeCloseListeners].
+    @Contract
+    void beforeCloseListenersForTest(Runnable hook) {
+        beforeCloseListeners = hook;
     }
 
     /// A resolved address with a real `InetAddress` behind it — the two things Netty's QUIC
@@ -688,13 +720,16 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         }
 
         var pending = new AtomicInteger(snapshot.size());
+        var closes = snapshot.stream().map(Channel::close).toList();
 
-        for (var ch : snapshot) {
-            ch.close().addListener(_ -> {
-                if (pending.decrementAndGet() == 0) {
-                    shutdownEventLoop(promise);
-                }
-            });
+        beforeCloseListeners.run();
+        closes.forEach(close -> close.addListener(_ -> shutdownWhenLast(pending, promise)));
+    }
+
+    @Contract
+    private void shutdownWhenLast(AtomicInteger pending, Promise<Unit> promise) {
+        if (pending.decrementAndGet() == 0) {
+            shutdownEventLoop(promise);
         }
     }
 
@@ -734,7 +769,8 @@ final class QuicClusterClientInstance implements QuicClusterClient {
             return;
         }
 
-        eventLoopGroup.shutdownGracefully().addListener(_ -> promise.succeed(unit()));
+        eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                      .addListener(_ -> promise.succeed(unit()));
     }
 
     /// Per-connection initializer (no-op for raw QUIC client).

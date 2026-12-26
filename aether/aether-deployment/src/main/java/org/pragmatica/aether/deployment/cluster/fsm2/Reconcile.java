@@ -107,7 +107,7 @@ public sealed interface Reconcile {
                          .filter(pair -> !m.pendingGoals.containsKey(pair))
                          .forEach(pair -> Gc.removeDesired(m, pair));
         DepartureFlow.sweep(m, ctx);
-        DepartureFlow.sweepStaleTopicRows(m);
+        DepartureFlow.sweepStaleRows(m, ctx);
         DepartureFlow.rereadOverdue(m, ctx);
 
         return Joins.retryPending(m, ctx);

@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.membership.fsm;
 
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DownHysteresisMet;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainAcknowledged;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainRequested;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainUnacknowledged;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.JoinGraceExpiredNeverHealthy;
@@ -46,7 +47,8 @@ import org.pragmatica.statemachine.TransitionRequest;
 /// The `Stopped` / `JoinGraceExpiredNeverHealthy` / drain-driven DEAD edges therefore stamp the
 /// last incarnation the cluster ever attributed to this identity. Rejoin fencing (spec §4 bug #2):
 /// a `SwimHealthy(inc)` arriving in DEAD reopens the identity (→ OBSERVED) only when
-/// `inc > terminalIncarnation`; a same-or-lower incarnation is a stale gossip echo and is ignored.
+/// `inc > terminalIncarnation`; a same-or-lower incarnation is a stale gossip echo and is ignored. The
+/// end of an acknowledged drain is not reopened by any incarnation (#4648).
 /// Governor/admission evidence uses a separate durable process-epoch high-water and terminal
 /// fence. A SWIM refutation cannot advance that epoch, and a process restart cannot rewrite SWIM
 /// history. Each evidence path compares only values from its own domain.
@@ -80,9 +82,9 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                 case DownHysteresisMet _ -> tx.ignore();
                 case SwimDeparted e -> departViaSwim(ctx, e, tx);
                 case SwimUnknown _ -> tx.ignore();
-                case DrainRequested _ -> tx.transitionTo(ctx.departing());
+                case DrainRequested _ -> tx.transitionTo(ctx.orderedDeparting());
                 case Stopped _ -> tx.transitionTo(ctx.dead());
-                case DrainUnacknowledged _ -> tx.ignore();
+                case DrainAcknowledged _, DrainUnacknowledged _ -> tx.ignore();
                 case JoinGraceExpiredNeverHealthy _ -> tx.transitionTo(ctx.dead());
             }
         }
@@ -111,9 +113,9 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                 case DownHysteresisMet _ -> tx.ignore();
                 case SwimDeparted e -> departViaSwim(ctx, e, tx);
                 case SwimUnknown _ -> tx.ignore();
-                case DrainRequested _ -> tx.transitionTo(ctx.departing());
+                case DrainRequested _ -> tx.transitionTo(ctx.orderedDeparting());
                 case Stopped _ -> tx.transitionTo(ctx.dead());
-                case DrainUnacknowledged _ -> tx.ignore();
+                case DrainAcknowledged _, DrainUnacknowledged _ -> tx.ignore();
                 case JoinGraceExpiredNeverHealthy _ -> tx.ignore();
             }
         }
@@ -149,9 +151,9 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                 case DownHysteresisMet _ -> tx.transitionTo(ctx.departing());
                 case SwimDeparted e -> departViaSwim(ctx, e, tx);
                 case SwimUnknown _ -> tx.ignore();
-                case DrainRequested _ -> tx.transitionTo(ctx.departing());
+                case DrainRequested _ -> tx.transitionTo(ctx.orderedDeparting());
                 case Stopped _ -> tx.transitionTo(ctx.dead());
-                case DrainUnacknowledged _ -> tx.ignore();
+                case DrainAcknowledged _, DrainUnacknowledged _ -> tx.ignore();
                 case JoinGraceExpiredNeverHealthy _ -> tx.ignore();
             }
         }
@@ -160,14 +162,17 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
     /// Confirmed leaving — decision pending. Does not count toward the effective set. No longer an
     /// inescapable trap (H2, cluster-topology-overhaul Wave 7): besides the terminal `Stopped`
     /// edge, a `SwimHealthy` carrying a STRICTLY HIGHER incarnation than the high-water mark
-    /// recovers the member back to MEMBER (it refuted / restarted mid-drain — mere liveness at the
-    /// known incarnation does NOT cancel a drain), and the manager-armed DEPARTING timeout
-    /// ([`MembershipFsm`]) terminalizes a drainer that goes silent via a delayed `Stopped`. When
+    /// recovers a member whose departure was not ordered back to MEMBER (it refuted the suspicion),
+    /// and the manager-armed DEPARTING timeout ([`MembershipFsm`]) terminalizes a drainer that goes silent via a delayed `Stopped`. When
     /// that timeout finds a drain-initiated departure the target never acknowledged and no death
     /// evidence corroborates, the manager dispatches `DrainUnacknowledged` instead, which withdraws
     /// the drain back to MEMBER (#1054 — the DRAIN never reached a live target). All other signals
     /// are absorbed.
-    record Departing(MembershipContext ctx) implements MembershipState {
+    ///
+    /// #4648: a sign of life never undoes an ORDERED departure, whatever its incarnation ([`#aliveWhileDeparting`]). The
+    /// withdrawal at expiry is its only way back, and an acknowledged one has none. An order that finds a departure from silence
+    /// makes it an ordered one, once; a repeated order changes nothing.
+    record Departing(MembershipContext ctx, Departure departure) implements MembershipState {
         @Override
         public boolean countsTowardEffective() {
             return false;
@@ -177,22 +182,40 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
         @Override
         public void handle(MembershipEvent event, TransitionRequest<MembershipState, MembershipEvent> tx) {
             switch (event) {
-                case Stopped _ -> tx.transitionTo(ctx.dead());
-                case DrainUnacknowledged _ -> tx.transitionTo(ctx.memberState());
+                case Stopped _ -> tx.transitionTo(departure == Departure.ACKNOWLEDGED
+                                                  ? ctx.drainedDead()
+                                                  : ctx.dead());
+                case DrainRequested _ -> orderWhileDeparting(ctx, departure, tx);
+                case DrainAcknowledged _ -> acknowledgeDrain(ctx, departure, tx);
+                case DrainUnacknowledged _ -> withdrawDrain(ctx, tx);
                 case SwimDeparted e -> tx.handle(() -> ctx.observeIncarnation(e.incarnation()));
-                case SwimHealthy e -> recoverFromDepartingIfNewer(ctx, e.incarnation(), tx);
+                case SwimFaulty e -> faultyWhileDeparting(ctx, departure, e.incarnation(), tx);
+                case SwimHealthy e -> aliveWhileDeparting(ctx, departure, e.incarnation(), tx);
                 // Process evidence never cancels a departure: a departing identity only goes forward.
                 case MembershipEvent.GovernorHealthy _ -> tx.ignore();
                 case MembershipEvent.WorkerAdmissionHealthy _ -> tx.ignore();
-                case PeerConnected _, UpHysteresisMet _, SwimSuspect _, SwimFaulty _, PeerDisconnected _, LivenessGone _, DownHysteresisMet _, SwimUnknown _, DrainRequested _, JoinGraceExpiredNeverHealthy _ -> tx.ignore();
+                case PeerConnected _, UpHysteresisMet _, SwimSuspect _, PeerDisconnected _, LivenessGone _, DownHysteresisMet _, SwimUnknown _, JoinGraceExpiredNeverHealthy _ -> tx.ignore();
             }
         }
+    }
+
+    /// What put a member into [`Departing`] (#4648).
+    enum Departure {
+        /// Sustained silence or a graceful SWIM leave.
+        UNORDERED,
+        /// A drain was ordered. The member may not have got the order.
+        ORDERED,
+        /// A drain was ordered and the member acknowledged it. From here its process only ends.
+        ACKNOWLEDGED
     }
 
     /// Confirmed gone; terminal for this identity. Carries the incarnation it died at. A
     /// higher-incarnation `SwimHealthy` reopens the identity (rejoin → OBSERVED); a same-or-lower
     /// incarnation is a stale echo and is ignored. Does not count toward the effective set.
-    record Dead(MembershipContext ctx, long terminalIncarnation) implements MembershipState {
+    ///
+    /// #4648: `drained` marks the end of an acknowledged drain. The process is on its way out, so no incarnation reopens the
+    /// record. A new process under the same node id is refused by its boot token before its incarnation gets here.
+    record Dead(MembershipContext ctx, long terminalIncarnation, boolean drained) implements MembershipState {
         @Override
         public boolean countsTowardEffective() {
             return false;
@@ -218,7 +241,7 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                 case SwimUnknown _ -> tx.ignore();
                 case DrainRequested _ -> tx.ignore();
                 case Stopped _ -> tx.ignore();
-                case DrainUnacknowledged _ -> tx.ignore();
+                case DrainAcknowledged _, DrainUnacknowledged _ -> tx.ignore();
                 case JoinGraceExpiredNeverHealthy _ -> tx.ignore();
             }
         }
@@ -252,11 +275,65 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
         tx.transitionTo(ctx.departing());
     }
 
+    /// A drain was ordered for a member that already departs from silence (#4648): from here the rules of an ordered departure
+    /// apply. The manager restarts the DEPARTING timeout on this transition, so a repeated order must not make it again.
+    private static void orderWhileDeparting(MembershipContext ctx,
+                                            Departure departure,
+                                            TransitionRequest<MembershipState, MembershipEvent> tx) {
+        if (departure == Departure.UNORDERED) {
+            tx.transitionTo(ctx.orderedDeparting());
+        } else {
+            tx.ignore();
+        }
+    }
+
+    /// The member acknowledged its drain. What it announced before is recorded: from here the departure only goes forward.
+    private static void acknowledgeDrain(MembershipContext ctx,
+                                         Departure departure,
+                                         TransitionRequest<MembershipState, MembershipEvent> tx) {
+        if (departure == Departure.ORDERED) {
+            ctx.adoptHeldIncarnation();
+            tx.transitionTo(ctx.acknowledgedDeparting());
+        } else {
+            tx.ignore();
+        }
+    }
+
+    /// The drain never reached a live target (#1054): back to MEMBER, at the incarnation learned meanwhile.
+    private static void withdrawDrain(MembershipContext ctx, TransitionRequest<MembershipState, MembershipEvent> tx) {
+        ctx.adoptHeldIncarnation();
+        tx.transitionTo(ctx.memberState());
+    }
+
+    /// SWIM declared the member faulty at `incarnation` while its drain is unacknowledged: that incarnation is over, so a DEAD
+    /// record that follows carries it. The other departures have no incarnation held outside the mark.
+    private static void faultyWhileDeparting(MembershipContext ctx,
+                                             Departure departure,
+                                             long incarnation,
+                                             TransitionRequest<MembershipState, MembershipEvent> tx) {
+        if (departure == Departure.ORDERED) {
+            tx.handle(() -> ctx.observeIncarnation(incarnation));
+        } else {
+            tx.ignore();
+        }
+    }
+
+    /// A sign of life in DEPARTING, by what caused the departure (#4648). Only an unordered one is taken back by it.
+    private static void aliveWhileDeparting(MembershipContext ctx,
+                                            Departure departure,
+                                            long incarnation,
+                                            TransitionRequest<MembershipState, MembershipEvent> tx) {
+        switch (departure) {
+            case UNORDERED -> recoverFromDepartingIfNewer(ctx, incarnation, tx);
+            case ORDERED -> tx.handle(() -> ctx.holdIncarnation(incarnation));
+            case ACKNOWLEDGED -> tx.handle(() -> ctx.observeIncarnation(incarnation));
+        }
+    }
+
     /// DEPARTING recovery (H2, cluster-topology-overhaul Wave 7): a `SwimHealthy(inc)` recovers a
-    /// drainer back to MEMBER ONLY when `inc` STRICTLY exceeds the incarnation high-water mark — the
-    /// node refuted a suspicion / restarted mid-drain, i.e. fresh evidence of life. Mere liveness at
-    /// an already-seen incarnation does NOT cancel a drain (an operator-drained node keeps gossiping
-    /// healthy at its current incarnation while it drains). Mirrors [`#rejoinIfNewer`]'s fencing.
+    /// member that departs without an order back to MEMBER ONLY when `inc` STRICTLY exceeds the
+    /// incarnation high-water mark — the node refuted a suspicion, i.e. fresh evidence of life.
+    /// Mirrors [`#rejoinIfNewer`]'s fencing.
     ///
     /// #2936: a refutation proves the node is alive, not that it can write to the quorum. While the member itself
     /// reports quorum loss ([`MembershipContext#reportsQuorumLoss`]) the newer incarnation is recorded but the member
@@ -277,7 +354,8 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
     }
 
     /// Rejoin fencing in DEAD: a `SwimHealthy(inc)` reopens the identity only when `inc` exceeds the
-    /// incarnation this identity died at; otherwise the gossip is stale and is ignored.
+    /// incarnation this identity died at; otherwise the gossip is stale and is ignored. The end of an acknowledged drain
+    /// ([`Dead#drained`]) is not reopened (#4648).
     ///
     /// #2936: while the member itself reports quorum loss ([`MembershipContext#reportsQuorumLoss`]) a newer
     /// incarnation does not reopen it either; the report's clearing arrives with a further incarnation bump, which
@@ -287,7 +365,7 @@ public sealed interface MembershipState extends FsmState<MembershipState, Member
                                       Dead current,
                                       long incarnation,
                                       TransitionRequest<MembershipState, MembershipEvent> tx) {
-        if (incarnation <= current.terminalIncarnation() || ctx.quorumLossHoldsOut()) {
+        if (current.drained() || incarnation <= current.terminalIncarnation() || ctx.quorumLossHoldsOut()) {
             tx.ignore();
         } else {
             tx.transitionTo(ctx.observedRejoin(incarnation));

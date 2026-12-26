@@ -14,7 +14,7 @@ import conduit.domain.Profile;
 import conduit.domain.Username;
 import conduit.persistence.ProfilePersistence;
 import conduit.persistence.ProfilePersistenceFactory;
-import conduit.persistence.Transaction;
+import conduit.io.persistence.Transaction;
 import conduit.shared.Profiles;
 import conduit.shared.Views;
 import conduit.view.ProfileResponse;

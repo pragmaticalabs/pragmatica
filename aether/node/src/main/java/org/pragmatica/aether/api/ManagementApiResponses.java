@@ -997,14 +997,28 @@ public sealed interface ManagementApiResponses {
     /// action and refuses the plan on a mismatch, so the claim selects the check and never decides the outcome.
     record ApplyConfigRequest(String tomlContent, long expectedVersion, Option<ApplyRoute> route) {}
 
-    record ApplyConfigResponse(long configVersion, String clusterName, int coreCount, long updatedAt) {}
+    /// What happened to the stored configuration (#4480): an apply answers `STORED` or `UNCHANGED`, a preview
+    /// `WOULD_STORE` or `UNCHANGED`.
+    enum ApplyOutcome {
+        STORED,
+        UNCHANGED,
+        WOULD_STORE
+    }
 
+    record ApplyConfigResponse(long configVersion,
+                               String clusterName,
+                               int coreCount,
+                               long updatedAt,
+                               ApplyOutcome outcome) {}
+
+    /// Answers a preview, and an apply that had nothing to store.
     record DryRunResponse(String clusterName,
                           long fromVersion,
                           long toVersion,
                           List<String> plannedChanges,
                           int changeCount,
-                          int rejectedCount) {}
+                          int rejectedCount,
+                          ApplyOutcome outcome) {}
 
     /// Scale one (source, role) to `count` (RFC-0017 C1).
     ///

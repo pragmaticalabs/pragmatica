@@ -27,10 +27,6 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// package tree rule JBCT-TREE-01 judges sideways imports from `[project] basePackage` instead (#2526).
 /// The rule is silent when the file's own package is unclassifiable (never guess-flag).
 ///
-/// Lineage: this rule absorbs the layering concern that [CstDomainIoRule] (JBCT-MIX-01) covers for
-/// JDK I/O. MIX-01 keeps its own ID/severity and its precise `java.io` / `java.nio` / ... catalog;
-/// ARCH-01's framework set is disjoint from it, so the two are complementary, not redundant.
-///
 /// FP surface: a same-root-group project package whose segment happens to be a layer keyword without
 /// layering intent. FN surface (syntax only, no cross-file resolution): a framework reached through a
 /// star import or a simple name whose package is not otherwise referenced; a framework not in the
@@ -39,7 +35,7 @@ public class CstArchDirectionRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-ARCH-01";
 
     /// Framework / infrastructure package prefixes a `domain` file must not depend on. Curated and
-    /// deliberately disjoint from [CstDomainIoRule]'s JDK-I/O catalog (which JBCT-MIX-01 owns).
+    /// deliberately disjoint from the JDK I/O packages, which JBCT-IO-01 judges.
     private static final Set<String> FRAMEWORK_PREFIXES = Set.of("org.springframework",
                                                                  "jakarta.persistence",
                                                                  "jakarta.ws",

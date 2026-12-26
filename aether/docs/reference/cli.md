@@ -735,6 +735,8 @@ datasource.
 
 Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
 
+**A plain publish has downtime.** `aether deploy` with no strategy flag does not keep the old version of a changed slice serving while the new one loads. See [What a plain publish does to traffic](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic).
+
 **Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash
@@ -2659,7 +2661,13 @@ aether cluster apply <config-file> [--cluster <name>] [--dry-run]
 | Option | Description |
 |--------|-------------|
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
-| `--dry-run` | Show planned changes without executing |
+| `--dry-run` | Ask the server what applying the file would do (`POST /api/v1/cluster/config-preview`); nothing is stored |
+
+The command prints what the server reports it did: the stored version, that there was nothing to change, or
+(with `--dry-run`) the planned changes and the version a real apply would store. An answer that does not say
+exits 1. A server without the preview route answers `--dry-run` with an error and stores nothing; a plain apply
+is carried out by such a server and the command then exits 1. With no configuration stored yet, the apply and its
+dry run go out as version 0.
 
 **`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or

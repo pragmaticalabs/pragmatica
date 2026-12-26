@@ -5,11 +5,13 @@
 package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
@@ -33,6 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// freshly elected leader's empty map. In each the node is still a tracked, non-departed member, so the answer
 /// must be 503 "unknown", never the 404 a drain wait reads as completion. (Found by the v1872 verifier, whose
 /// probe asserted the old 404 for all three.)
+///
+/// #2054 — the drain POST answers a node absent from the view by the same verdict as the GET: 503 with the leader
+/// hint while the member is tracked and not departed, 404 only for a departed or unknown node.
 class NodeLifecycleRoutesDepartureVerdictTest {
     private static final NodeId SELF = new NodeId("core-1");
     private static final NodeId DRAINING = new NodeId("core-2");
@@ -52,7 +57,8 @@ class NodeLifecycleRoutesDepartureVerdictTest {
         leaderManager, ClusterSyncPongSignalFan.ReadyCandidateSink.NOOP, clock::get);
     private final org.pragmatica.aether.deployment.membership.fsm.MembershipFsm fsm = trackedLiveMember();
     private final ClusterSyncCollector collector = wiredCollector();
-    private final NodeLifecycleRoutes routes = routes(collector, fsm);
+    private final Set<NodeId> drainRequests = new LinkedHashSet<>();
+    private final NodeLifecycleRoutes routes = routes(collector, fsm, drainRequests::add);
 
     private static org.pragmatica.aether.deployment.membership.fsm.MembershipFsm trackedLiveMember() {
         var membership = org.pragmatica.aether.deployment.membership.fsm.MembershipFsm.membershipFsm();
@@ -75,18 +81,21 @@ class NodeLifecycleRoutesDepartureVerdictTest {
         return c;
     }
 
-    private static NodeLifecycleRoutes routes(ClusterSyncCollector collector, org.pragmatica.aether.deployment.membership.fsm.MembershipFsm fsm) {
+    private static NodeLifecycleRoutes routes(ClusterSyncCollector collector,
+                                              org.pragmatica.aether.deployment.membership.fsm.MembershipFsm fsm,
+                                              Consumer<NodeId> onDrain) {
         var node = (ManageableNode) Proxy.newProxyInstance(ManageableNode.class.getClassLoader(),
                                                            new Class[]{ManageableNode.class},
                                                            (_, method, _) -> switch (method.getName()) {
                                                                case "metricsCollector" -> collector;
                                                                case "membershipFsm" -> fsm;
-                                                               case "leader" -> Option.none();
+                                                               case "leader" -> Option.some(SELF);
+                                                               case "self" -> SELF;
                                                                case "topologyManager" -> noTopology();
                                                                default -> throw new UnsupportedOperationException(method.getName());
                                                            });
 
-        return NodeLifecycleRoutes.nodeLifecycleRoutes(() -> node, _ -> {}, Set::of);
+        return NodeLifecycleRoutes.nodeLifecycleRoutes(() -> node, onDrain, Set::of);
     }
 
     private static org.pragmatica.consensus.topology.TopologyManager noTopology() {
@@ -177,5 +186,45 @@ class NodeLifecycleRoutesDepartureVerdictTest {
                               .fold(cause -> String.valueOf(((HttpError) cause).status().code()), entry -> entry.state());
 
         assertThat(status).isEqualTo("404");
+    }
+
+    private String drainAnswer(NodeId target) {
+        return routes.drainNodeForTest(target.id())
+                     .await()
+                     .fold(cause -> String.valueOf(((HttpError) cause).status().code()), result -> result.state());
+    }
+
+    /// The POST's "readiness unknown" answer is the GET's, word for word, and names the leader to retry against.
+    @Test
+    void drain_trackedMemberAbsentFromTheView_answers503ReadinessUnknownWithTheLeaderHint() {
+        fan.fan(drainingPong(DRAINING));
+        fan.evict(DRAINING);
+
+        assertThat(drainAnswer(DRAINING)).isEqualTo("503");
+
+        var drainRefusal = routes.drainNodeForTest(DRAINING.id()).await().fold(cause -> cause.message(), _ -> "");
+        var getRefusal = routes.getNodeLifecycleForTest(DRAINING.id()).await().fold(cause -> cause.message(), _ -> "");
+
+        assertThat(drainRefusal).contains("readiness of " + DRAINING.id() + " is unknown")
+                                .contains("leaderId=" + SELF.id())
+                                .isEqualTo(getRefusal);
+        assertThat(drainRequests).isEmpty();
+    }
+
+    @Test
+    void drain_departedMember_answers404() {
+        fan.fan(drainingPong(DRAINING));
+        fan.evict(DRAINING);
+        fsm.onSwimDeparted(DRAINING, 7L);
+
+        assertThat(fsm.memberStates().get(DRAINING)).as("precondition: membership committed the departure").isEqualTo("Dead");
+        assertThat(drainAnswer(DRAINING)).isEqualTo("404");
+        assertThat(drainRequests).isEmpty();
+    }
+
+    @Test
+    void drain_neverAMember_answers404() {
+        assertThat(drainAnswer(new NodeId("core-9"))).isEqualTo("404");
+        assertThat(drainRequests).isEmpty();
     }
 }

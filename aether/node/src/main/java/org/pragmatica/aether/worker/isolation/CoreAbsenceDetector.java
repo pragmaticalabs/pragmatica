@@ -265,7 +265,7 @@ public final class CoreAbsenceDetector {
                                "core",
                                "CORE ABSENCE fence firing: no accepted ClusterSyncPing for {} ms (threshold {} ms) — "
                               + "dissolving locally. This node stops serving without writing to the core, which it cannot "
-                              + "reach; the core independently re-places this community's slices on a strictly longer window.",
+                              + "reach; once the core declares this node dead it re-places the slices after the node's stop bound.",
                                intent.sinceLastPingNanos() / 1_000_000,
                                intent.thresholdNanos() / 1_000_000);
         listener.accept(intent);

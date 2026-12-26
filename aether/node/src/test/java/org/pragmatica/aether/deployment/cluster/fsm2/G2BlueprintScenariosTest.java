@@ -7,11 +7,13 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.List;
 import java.util.Set;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
@@ -19,6 +21,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
@@ -53,6 +56,20 @@ class G2BlueprintScenariosTest {
                       .map(AppBlueprintValue.class::cast);
     }
 
+    private static Option<SliceGoal> committedGoal(FsmHarness h, Artifact artifact) {
+        return h.store.get(new SliceDesiredKey(CORE_1, artifact))
+                      .filter(SliceDesiredValue.class::isInstance)
+                      .map(SliceDesiredValue.class::cast)
+                      .map(SliceDesiredValue::goal);
+    }
+
+    private static Option<SliceObservedState> observedState(FsmHarness h, Artifact artifact) {
+        return h.store.get(new SliceObservedKey(CORE_1, artifact))
+                      .filter(SliceObservedValue.class::isInstance)
+                      .map(SliceObservedValue.class::cast)
+                      .map(SliceObservedValue::state);
+    }
+
     /// FIRST deployed and settled on CORE_1, then SECOND published over it (previous = FIRST) and loading.
     private static NodeSim republished(FsmHarness h) {
         var node = node(h, CORE_1, 11);
@@ -67,6 +84,19 @@ class G2BlueprintScenariosTest {
         h.drain();
 
         return node;
+    }
+
+    // Pins current behaviour: a republish with no version routing orders the replaced version out without waiting for the new one.
+    // Red when: a target change stops ordering the replaced version to unload, or orders it only once the new version serves. The guides
+    // that describe the outage of a plain publish then change with it.
+    @Test
+    void republish_newVersionStillLoading_replacedVersionAlreadyOrderedToUnload() {
+        var h = active();
+
+        republished(h);
+
+        assertThat(committedGoal(h, ORDERS)).as("the replaced version").isEqualTo(Option.some(SliceGoal.UNLOADED));
+        assertThat(observedState(h, ORDERS_V2)).as("the new version").isEqualTo(Option.some(SliceObservedState.LOADING));
     }
 
     // G2 P2 blueprintDelete_targetRemoveFailed_removedAndUnloaded
@@ -91,10 +121,7 @@ class G2BlueprintScenariosTest {
         h.policy = FsmHarness.SettlePolicy.APPLY;
         h.advanceBySeconds(TICK_SECONDS * 3);
         assertThat(h.store.get(new SliceTargetKey(ORDERS.base()))).as("the target is removed").isEqualTo(Option.none());
-        assertThat(h.store.get(new SliceDesiredKey(CORE_1, ORDERS))
-                          .map(SliceDesiredValue.class::cast)
-                          .map(SliceDesiredValue::goal)).as("the instance is unloaded")
-                  .isEqualTo(Option.some(SliceGoal.UNLOADED));
+        assertThat(committedGoal(h, ORDERS)).as("the instance is unloaded").isEqualTo(Option.some(SliceGoal.UNLOADED));
     }
 
     // G2 P2 succeeded_writeFailed_singleSlice_recorded

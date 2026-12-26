@@ -19,7 +19,7 @@ import conduit.persistence.ArticlePersistence;
 import conduit.persistence.ArticlePersistenceFactory;
 import conduit.persistence.CommentPersistence;
 import conduit.persistence.CommentPersistenceFactory;
-import conduit.persistence.Transaction;
+import conduit.io.persistence.Transaction;
 import conduit.shared.Ownership;
 
 
