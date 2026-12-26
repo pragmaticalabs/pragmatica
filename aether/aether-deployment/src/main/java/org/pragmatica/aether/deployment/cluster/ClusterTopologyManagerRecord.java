@@ -2913,7 +2913,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// here instead of reading again. `e == 0` is the manager not being active. `ticket` carries the incarnation of the same decision (I-T, #4284):
     /// no step below mints a newer one, and the terminate is issued only while the ticket still holds.
     /// `carried` is the attempt the chain read before it asked: it decides whether an answer is applied, as the ticket decides whether the terminate is issued.
-    private Promise<Unit> reapRetiredIn(long e, ReapTicket ticket, Attempt carried, SourceName source, boolean seenBefore) {
+    private Promise<Unit> reapRetiredIn(long e,
+                                        ReapTicket ticket,
+                                        Attempt carried,
+                                        SourceName source,
+                                        boolean seenBefore) {
         var node = ticket.node();
 
         if (!tenure.holds(e)) {
@@ -3967,7 +3971,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                      // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
                      // No order between this hook and the two handlers is guaranteed (#4414), and none is needed: see [#e4AfterReap].
                      .onResult(_ -> e4AfterReap(nodeId))
-                     .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId, epoch, ticket, carried, retriesLeft, cause),
+                     .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId,
+                                                                          epoch,
+                                                                          ticket,
+                                                                          carried,
+                                                                          retriesLeft,
+                                                                          cause),
                                                  _ -> whileCurrent(epoch,
                                                                    REAP_CHAIN,
                                                                    nodeId,
@@ -4024,7 +4033,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Contract
-    void afterConfirmedListing(NodeId nodeId, long epoch, ReapTicket ticket, Attempt carried, int retriesLeft, List<InstanceInfo> listed) {
+    void afterConfirmedListing(NodeId nodeId,
+                               long epoch,
+                               ReapTicket ticket,
+                               Attempt carried,
+                               int retriesLeft,
+                               List<InstanceInfo> listed) {
         if (!tenure.holds(epoch)) {
             return;
         }
@@ -4062,7 +4076,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // Nothing new under the id: the answer is the confirmed no-op, reached WITHOUT [#reapOf]/[#reapRetired]. Going through them would read the
         // confirmation later, and a concurrent chain that saw a new instance may have dropped it in between: this chain would then
         // list and terminate without ever having passed the gate. Here a terminate is unreachable, so the decision and the action cannot be split.
-        reapedAgain(nodeId, carried).onFailure(cause -> reapUnconfirmed(nodeId, epoch, ticket, carried, retriesLeft, cause));
+        reapedAgain(nodeId, carried).onFailure(cause -> reapUnconfirmed(nodeId,
+                                                                        epoch,
+                                                                        ticket,
+                                                                        carried,
+                                                                        retriesLeft,
+                                                                        cause));
     }
 
     /// As [#listingRefused]: a confirmation that ended the attempt does not cover an instance it did not list, and a clear leaves the work to a new ask.
@@ -5454,7 +5473,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                           Attempt carried,
                                           int retriesLeft,
                                           org.pragmatica.lang.Cause cause) {
-        return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> attemptFailed(nodeId, epoch, ticket, carried, retriesLeft, cause));
+        return whileCurrent(epoch,
+                            REAP_CHAIN,
+                            nodeId,
+                            () -> attemptFailed(nodeId, epoch, ticket, carried, retriesLeft, cause));
     }
 
     Promise<Unit> attemptFailed(NodeId nodeId,
