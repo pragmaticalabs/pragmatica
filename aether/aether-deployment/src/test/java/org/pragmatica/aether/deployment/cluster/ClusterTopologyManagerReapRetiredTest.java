@@ -97,7 +97,8 @@ class ClusterTopologyManagerReapRetiredTest {
     /// The manager over a lifecycle whose reservation records the given instance, as the capacity boundary answers it.
     private void reservationRecords(String instanceId) {
         ctm.deactivate();
-        ctm = ctmOver(new RecordingLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())), instanceId));
+        ctm = ctmOver(TicketedLifecycle.ticketed(new RecordingLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())),
+                                                                        instanceId)));
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.activate();
     }
