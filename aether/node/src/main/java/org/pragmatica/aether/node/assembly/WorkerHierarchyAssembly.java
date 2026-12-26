@@ -892,20 +892,8 @@ public sealed interface WorkerHierarchyAssembly {
     }
 
     private static void sendObservationProbe(RabiaNode<KVCommand<AetherKey>> clusterNode, NodeId peer) {
-        clusterNode.network()
-                   .send(peer,
-                         new org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing(clusterNode.self(),
-                                                                                               Map.of(),
-                                                                                               0,
-                                                                                               0,
-                                                                                               0,
-                                                                                               0,
-                                                                                               Set.of(),
-                                                                                               Map.of(),
-                                                                                               Map.of(),
-                                                                                               Set.of(),
-                                                                                               false,
-                                                                                               false));
+        clusterNode.network().send(peer,
+                                   ClusterSyncMessage.ClusterSyncPing.observationProbe(clusterNode.self()));
     }
 
     /// #3193 ruling item 2: this node's own-directive observer, over the drain state and the local halt (#3330: no store read).

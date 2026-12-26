@@ -272,9 +272,12 @@ public sealed interface DepartureFlow {
         var previous = m.records.get(node);
 
         Indexer.indexRecord(m, node, value);
+        if (m.departed.contains(node)) {
+            Holds.onRecord(m, ctx, node, previous, value);
+        }
+
         resolveInFlight(m, ctx, node);
         if (m.departed.contains(node)) {
-            Holds.onRecord(m, ctx, node, value);
             departed(m, ctx, node);
         } else if (value.state() == DepartureState.ADMITTED) {
             admitted(m, ctx, node, previous);
@@ -444,11 +447,10 @@ public sealed interface DepartureFlow {
     }
 
     /// R3 (#3828), #3374: an id is retirable when it is a departed WORKER's ([RetirementUnit#isDepartedWorker]), or when this leader took its
-    /// departure as a worker's. C17b is then the one remover of its record, directive, receipt and rows.
+    /// departure as a worker's and its directive is gone, whatever role its receipt names (#4678). C17b is then the one remover of its record,
+    /// directive, receipt and rows.
     static boolean retirable(ClusterModel m, NodeId node) {
-        return RetirementUnit.retirementUnit(mirror(m), node).isDepartedWorker() || (m.departureHolds.containsKey(node)
-                                                                                     && !m.directives.containsKey(node)
-                                                                                     && !m.receipts.containsKey(node));
+        return RetirementUnit.retirementUnit(mirror(m), node).isDepartedWorker() || (m.departureHolds.containsKey(node) && !m.directives.containsKey(node));
     }
 
     /// A WORKER by its directive's role, else by its receipt's role. A CORE receipt is not evidence of a worker.
@@ -570,6 +572,9 @@ public sealed interface DepartureFlow {
     ///   /\ \E x \in RecDom, i \in 1..Len(history) : NextEpoch(i, x) <= E_max /\ Submit(AdmitTx(L, x, NextEpoch(i, x), P, G))
     ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
     /// ```
+    ///
+    /// The one admission that does not ask [Holds#mayAdmit] (#4678): this leader has the node joined, so it is not departed and its slots were never
+    /// free. Leaving the record would silence the cores towards a running worker.
     static ClusterModel admittedRewrite(ClusterModel m, Ctx ctx, NodeId node) {
         var record = m.records.get(node);
 

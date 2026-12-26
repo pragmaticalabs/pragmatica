@@ -54,6 +54,11 @@ public record CloudSection(String name, Map<String, String> values) {
         return optional(key, Number::parseLong, WHOLE_NUMBER);
     }
 
+    /// Exactly `true` or `false`, in any letter case: any other word used to read as `false`.
+    public Result<Option<Boolean>> flag(String key) {
+        return optional(key, CloudSection::parseFlag, "true or false");
+    }
+
     public Result<List<Long>> longList(String key) {
         return readable(key,
                         Result.allOf(Arrays.stream(text(key).or("").split(","))
@@ -76,6 +81,10 @@ public record CloudSection(String name, Map<String, String> values) {
         return missing.isEmpty() || missing.size() == keys.size()
                ? Result.unitResult()
                : SettingsIncomplete.settingsIncomplete(name, missing).result();
+    }
+
+    private static Result<Boolean> parseFlag(String raw) {
+        return Verify.ensure(raw, Verify.Is::matches, "(?i)true|false").map(Boolean::parseBoolean);
     }
 
     private <T> Result<Option<T>> optional(String key, Fn1<Result<T>, String> parser, String expected) {
