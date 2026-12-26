@@ -63,8 +63,10 @@ class ClusterApplyCommand implements Callable<Integer> {
     }
 
     private Result<String> readConfigFile() {
-        return Result.lift(failure -> UnreadableFile.unreadableFile(configFile, failure), () -> Files.readString(configFile)).flatMap(raw -> withClusterNameOverride(raw,
-                                                                                                      option(clusterTarget.clusterName())));
+        return Result.lift(failure -> UnreadableFile.unreadableFile(configFile, failure),
+                           () -> Files.readString(configFile))
+                     .flatMap(raw -> withClusterNameOverride(raw,
+                                                             option(clusterTarget.clusterName())));
     }
 
     /// #1487 — `--cluster <name>` (from [ClusterTargetMixin]) both selects the target cluster and, mirroring

@@ -37,7 +37,9 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 class EverydayFailureTest {
     private static final String MARK = "qzmark";
     private static final String KEY = "k" + MARK;
+
     private static final String USER_INFO = "operator:" + MARK + "@";
+
     private static final String LEFT_OUT = "The error message is left out";
 
     @TempDir
@@ -46,7 +48,6 @@ class EverydayFailureTest {
     private DeadEndpoint dead;
     private HttpServer server;
     private int refusal;
-
     private final SoftAssertions softly = new SoftAssertions();
 
     @BeforeEach
@@ -105,7 +106,9 @@ class EverydayFailureTest {
     }
 
     private String jar() throws IOException {
-        return Files.writeString(home.resolve("slice.jar"), "jar").toString();
+        return Files.writeString(home.resolve("slice.jar"),
+                                 "jar")
+                    .toString();
     }
 
     private InProcessCli.Outcome deploy(String connect, String file) throws IOException {
@@ -114,8 +117,7 @@ class EverydayFailureTest {
 
     @Test
     void unreachableServer_nodeCommand_namesHostAndReason() throws IOException {
-        assertNamed(run("", "--connect", deadWithUserInfo(), "status"),
-                    "Connection failed: http://" + deadAddress());
+        assertNamed(run("", "--connect", deadWithUserInfo(), "status"), "Connection failed: http://" + deadAddress());
     }
 
     @Test
@@ -169,7 +171,8 @@ class EverydayFailureTest {
 
     @Test
     void missingFileArgument_namesTheFile() throws IOException {
-        assertFileNamed(home.resolve("absent").toString(), "not");
+        assertFileNamed(home.resolve("absent").toString(),
+                        "not");
     }
 
     @Test
@@ -206,9 +209,9 @@ class EverydayFailureTest {
     private InProcessCli.Outcome refused(int status, String... command) throws IOException {
         refusal = status;
         var line = new ArrayList<>(List.of("--connect",
-                                                     "http://" + USER_INFO + "127.0.0.1:" + server.getAddress().getPort(),
-                                                     "--api-key",
-                                                     KEY));
+                                           "http://" + USER_INFO + "127.0.0.1:" + server.getAddress().getPort(),
+                                           "--api-key",
+                                           KEY));
 
         line.addAll(List.of(command));
 

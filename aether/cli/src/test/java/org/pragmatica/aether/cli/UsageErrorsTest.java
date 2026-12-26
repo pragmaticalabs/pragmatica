@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+
 import picocli.CommandLine;
 import picocli.CommandLine.MaxValuesExceededException;
 import picocli.CommandLine.MissingParameterException;
@@ -59,51 +60,78 @@ class UsageErrorsTest {
         return "(argument " + position + ")";
     }
 
-    private static final List<Refused> LINES =
-        List.of(refused(at(1), "--api-kye=" + TYPED, "status"),
-                refused(at(1), "--api-kye", TYPED, "status"),
-                refused(at(2), "status", "--api-kye", TYPED),
-                refused(at(2), "status", "--api-kye=" + TYPED),
-                refused(at(1), "-api-key=" + TYPED, "status"),
-                refused(at(2), "--api-key=", TYPED, "status"),
-                refused(at(1), "--api-key" + TYPED, "status"),
-                refused(at(1), "--api", TYPED, "status"),
-                refused(at(1), "--api-k=" + TYPED, "status"),
-                refused(at(1), "--apikey:" + TYPED, "status"),
-                refused(at(1), "api-key=" + TYPED, "status"),
-                refused(at(1), "\u2014api-key", TYPED, "status"),
-                refused(at(3), "--api-key", "=", TYPED, "status"),
-                refused(at(3), "--api-key", "=", "-z" + TYPED, "status"),
-                refused(at(2), "-vvv", "--api-kye=" + TYPED, "status"),
-                refused(at(3), "--api-key", TYPED, "staus"),
-                refused(at(2), "cluster", "staus", "--api-key", TYPED),
-                refused(at(1), "staus", "--api-key=" + TYPED),
-                refused(at(1), TYPED),
-                refused(at(3), "status", "node-a", TYPED),
-                refused(at(2), "-k", TYPED, "status"),
-                refused(PART, "-k" + TYPED, "status"),
-                refused(KEY, "--api-key", "-k" + TYPED, "status"),
-                refused(KEY, "--api-key=-k" + TYPED, "status"),
-                refused(at(2), "status", "--api-key", "-k" + TYPED),
-                refused(at(2), "status", "--api-key=-k" + TYPED),
-                refused(KEY, "-vvv", "--api-key", "-k" + TYPED, "status"),
-                refused(KEY, "--api-key", TYPED, "--api-key", TYPED + "2", "status"),
-                refused(KEY, "--api-key=" + TYPED, "--api-key=" + TYPED + "2", "status"),
-                refused("'--instances'", "scale", "g:a:1.0.0", "--api-key", "-n" + TYPED),
-                refused("'--instances'", "scale", "g:a:1.0.0", "--api-kye", "-n" + TYPED),
-                refused("<artifact>", "--api-key", TYPED, "scale"),
-                refused("'--instances'", "--api-key", TYPED, "scale", "g:a:1.0.0"),
-                refused("'--request-timeout'", "--api-key", TYPED, "--request-timeout", TYPED, "status"),
-                refused("'--request-timeout'", "--api-ky", TYPED, "--request-timeout", TYPED, "status"),
-                refused("'--request-timeout'", "--request-timeout", TYPED, "status"));
+    private static final List<Refused> LINES = List.of(refused(at(1), "--api-kye=" + TYPED, "status"),
+                                                       refused(at(1), "--api-kye", TYPED, "status"),
+                                                       refused(at(2), "status", "--api-kye", TYPED),
+                                                       refused(at(2), "status", "--api-kye=" + TYPED),
+                                                       refused(at(1), "-api-key=" + TYPED, "status"),
+                                                       refused(at(2), "--api-key=", TYPED, "status"),
+                                                       refused(at(1), "--api-key" + TYPED, "status"),
+                                                       refused(at(1), "--api", TYPED, "status"),
+                                                       refused(at(1), "--api-k=" + TYPED, "status"),
+                                                       refused(at(1), "--apikey:" + TYPED, "status"),
+                                                       refused(at(1), "api-key=" + TYPED, "status"),
+                                                       refused(at(1), "\u2014api-key", TYPED, "status"),
+                                                       refused(at(3), "--api-key", "=", TYPED, "status"),
+                                                       refused(at(3), "--api-key", "=", "-z" + TYPED, "status"),
+                                                       refused(at(2), "-vvv", "--api-kye=" + TYPED, "status"),
+                                                       refused(at(3), "--api-key", TYPED, "staus"),
+                                                       refused(at(2), "cluster", "staus", "--api-key", TYPED),
+                                                       refused(at(1), "staus", "--api-key=" + TYPED),
+                                                       refused(at(1), TYPED),
+                                                       refused(at(3), "status", "node-a", TYPED),
+                                                       refused(at(2), "-k", TYPED, "status"),
+                                                       refused(PART, "-k" + TYPED, "status"),
+                                                       refused(KEY, "--api-key", "-k" + TYPED, "status"),
+                                                       refused(KEY, "--api-key=-k" + TYPED, "status"),
+                                                       refused(at(2), "status", "--api-key", "-k" + TYPED),
+                                                       refused(at(2), "status", "--api-key=-k" + TYPED),
+                                                       refused(KEY, "-vvv", "--api-key", "-k" + TYPED, "status"),
+                                                       refused(KEY,
+                                                               "--api-key",
+                                                               TYPED,
+                                                               "--api-key",
+                                                               TYPED + "2",
+                                                               "status"),
+                                                       refused(KEY,
+                                                               "--api-key=" + TYPED,
+                                                               "--api-key=" + TYPED + "2",
+                                                               "status"),
+                                                       refused("'--instances'",
+                                                               "scale",
+                                                               "g:a:1.0.0",
+                                                               "--api-key",
+                                                               "-n" + TYPED),
+                                                       refused("'--instances'",
+                                                               "scale",
+                                                               "g:a:1.0.0",
+                                                               "--api-kye",
+                                                               "-n" + TYPED),
+                                                       refused("<artifact>", "--api-key", TYPED, "scale"),
+                                                       refused("'--instances'", "--api-key", TYPED, "scale", "g:a:1.0.0"),
+                                                       refused("'--request-timeout'",
+                                                               "--api-key",
+                                                               TYPED,
+                                                               "--request-timeout",
+                                                               TYPED,
+                                                               "status"),
+                                                       refused("'--request-timeout'",
+                                                               "--api-ky",
+                                                               TYPED,
+                                                               "--request-timeout",
+                                                               TYPED,
+                                                               "status"),
+                                                       refused("'--request-timeout'",
+                                                               "--request-timeout",
+                                                               TYPED,
+                                                               "status"));
 
     /// What an argument file holds; the line is `@file status`.
-    private static final List<Refused> FILES =
-        List.of(refused(at(1), "--api-kye", TYPED),
-                refused(at(1), "--api-kye=" + TYPED),
-                refused(at(1), "--api-key=", TYPED),
-                refused(KEY, "--api-key", "-k" + TYPED),
-                refused(KEY, "--api-key=-k" + TYPED));
+    private static final List<Refused> FILES = List.of(refused(at(1), "--api-kye", TYPED),
+                                                       refused(at(1), "--api-kye=" + TYPED),
+                                                       refused(at(1), "--api-key=", TYPED),
+                                                       refused(KEY, "--api-key", "-k" + TYPED),
+                                                       refused(KEY, "--api-key=-k" + TYPED));
 
     private InProcessCli.Outcome run(String lines, String... args) throws IOException {
         var variables = new HashMap<>(System.getenv());
@@ -129,7 +157,10 @@ class UsageErrorsTest {
         var lines = new ArrayList<>(LINES);
 
         for (int i = 0; i < FILES.size(); i++) {
-            lines.add(refused(FILES.get(i).expected(), fileOf(i, FILES.get(i).args()), "status"));
+            lines.add(refused(FILES.get(i).expected(),
+                              fileOf(i,
+                                     FILES.get(i).args()),
+                              "status"));
         }
 
         return lines;
@@ -140,7 +171,8 @@ class UsageErrorsTest {
         var softly = new SoftAssertions();
 
         for (var line : everyLine()) {
-            var outcome = run("", line.args().toArray(String[]::new));
+            var outcome = run("",
+                              line.args().toArray(String[]::new));
 
             softly.assertThat(outcome.exit()).as("exit of %s", line).isEqualTo(2);
             softly.assertThat(outcome.output()).as("%s", line).contains(line.expected()).doesNotContain(TYPED);
@@ -193,11 +225,12 @@ class UsageErrorsTest {
     void sessionLineWithConfig_isRefusedWithoutItsValue() throws IOException {
         for (var args : List.of(List.of("--config", TYPED, "status"),
                                 List.of("--config=" + TYPED, "status"),
-                                List.of(fileOf(FILES.size(), List.of("--config", TYPED)), "status"))) {
+                                List.of(fileOf(FILES.size(), List.of("--config", TYPED)),
+                                        "status"))) {
             assertThat(session(args.toArray(String[]::new))).contains("--config is read only when a session is started",
                                                                       "Nothing was changed and nothing was sent",
                                                                       "leave the session")
-                                                            .doesNotContain(TYPED);
+                      .doesNotContain(TYPED);
         }
     }
 
@@ -218,7 +251,9 @@ class UsageErrorsTest {
 
             assertThat(outcome.exit()).as(outcome.output()).isEqualTo(1);
             assertThat(outcome.output()).contains("could not be read", at(2)).doesNotContain(TYPED, "Exception");
-            assertThat(session("-v", file, "status")).contains("could not be read", at(2)).doesNotContain(TYPED, "Exception");
+            assertThat(session("-v", file, "status")).contains("could not be read",
+                                                               at(2))
+                      .doesNotContain(TYPED, "Exception");
         }
     }
 
@@ -226,9 +261,20 @@ class UsageErrorsTest {
     @Test
     void anyFormAnywhere_isNotRepeated() throws IOException {
         var directory = "@" + Files.createDirectories(home.resolve(TYPED));
-        var forms = List.of(TYPED, "-k" + TYPED, "-n" + TYPED, "-v" + TYPED, "-v=" + TYPED, "--" + TYPED,
-                            "--" + TYPED + "=" + TYPED, TYPED + "=" + TYPED, "--api-key=" + TYPED,
-                            "--request-timeout=" + TYPED, "--format=" + TYPED, "\u2014" + TYPED, "@" + TYPED, directory);
+        var forms = List.of(TYPED,
+                            "-k" + TYPED,
+                            "-n" + TYPED,
+                            "-v" + TYPED,
+                            "-v=" + TYPED,
+                            "--" + TYPED,
+                            "--" + TYPED + "=" + TYPED,
+                            TYPED + "=" + TYPED,
+                            "--api-key=" + TYPED,
+                            "--request-timeout=" + TYPED,
+                            "--format=" + TYPED,
+                            "\u2014" + TYPED,
+                            "@" + TYPED,
+                            directory);
         var softly = new SoftAssertions();
         var seen = new StringBuilder();
 
@@ -249,16 +295,23 @@ class UsageErrorsTest {
         }
 
         softly.assertAll();
-        assertThat(seen).contains("Unknown option or argument (argument", PART, "No value for", "More than one value for",
-                                  "Invalid value for", "could not be read");
+        assertThat(seen).contains("Unknown option or argument (argument",
+                                  PART,
+                                  "No value for",
+                                  "More than one value for",
+                                  "Invalid value for",
+                                  "could not be read");
     }
 
-    private static final List<List<String>> ORDINARY =
-        List.of(List.of("status", "node-a"),
-                List.of("--api-key", "word", "status"),
-                List.of("--config", "aether.toml", "--format", "json", "status"),
-                List.of("--request-timeout", "5", "cluster", "list-keys"),
-                List.of("scale", "g:a:1.0.0", "--instances", "2"));
+    private static final List<List<String>> ORDINARY = List.of(List.of("status", "node-a"),
+                                                               List.of("--api-key", "word", "status"),
+                                                               List.of("--config",
+                                                                       "aether.toml",
+                                                                       "--format",
+                                                                       "json",
+                                                                       "status"),
+                                                               List.of("--request-timeout", "5", "cluster", "list-keys"),
+                                                               List.of("scale", "g:a:1.0.0", "--instances", "2"));
 
     private static String parsed(List<String> typed) {
         return printed(typed, _ -> 0);
@@ -280,22 +333,39 @@ class UsageErrorsTest {
     /// A picocli version with a new kind of error fails here first.
     @Test
     void everyKindOfParserError_isReportedInOurWords() {
-        var kinds = List.<Function<CommandLine, ParameterException>>of(
-            command -> new ParameterException(command, TYPED),
-            command -> new ParameterException(command, TYPED, new IllegalStateException(TYPED), option(command), TYPED),
-            command -> new UnmatchedArgumentException(command, TYPED),
-            command -> new UnmatchedArgumentException(command, List.of(TYPED), TYPED),
-            command -> new MissingParameterException(command, option(command), TYPED),
-            command -> new MissingParameterException(command, List.of(), TYPED),
-            command -> new OverwrittenOptionException(command, option(command), TYPED),
-            command -> new MaxValuesExceededException(command, TYPED),
-            command -> new MutuallyExclusiveArgsException(command, TYPED),
-            command -> new MissingTypeConverterException(command, TYPED));
+        var kinds = List.<Function<CommandLine, ParameterException>> of(command -> new ParameterException(command, TYPED),
+                                                                        command -> new ParameterException(command,
+                                                                                                          TYPED,
+                                                                                                          new IllegalStateException(TYPED),
+                                                                                                          option(command),
+                                                                                                          TYPED),
+                                                                        command -> new UnmatchedArgumentException(command,
+                                                                                                                  TYPED),
+                                                                        command -> new UnmatchedArgumentException(command,
+                                                                                                                  List.of(TYPED),
+                                                                                                                  TYPED),
+                                                                        command -> new MissingParameterException(command,
+                                                                                                                 option(command),
+                                                                                                                 TYPED),
+                                                                        command -> new MissingParameterException(command,
+                                                                                                                 List.of(),
+                                                                                                                 TYPED),
+                                                                        command -> new OverwrittenOptionException(command,
+                                                                                                                  option(command),
+                                                                                                                  TYPED),
+                                                                        command -> new MaxValuesExceededException(command,
+                                                                                                                  TYPED),
+                                                                        command -> new MutuallyExclusiveArgsException(command,
+                                                                                                                      TYPED),
+                                                                        command -> new MissingTypeConverterException(command,
+                                                                                                                     TYPED));
         var softly = new SoftAssertions();
         var covered = new HashSet<Class<?>>();
 
         for (var kind : kinds) {
-            var output = printed(List.of("status"), parsed -> refuse(kind.apply(parsed.commandSpec().commandLine()), covered));
+            var output = printed(List.of("status"),
+                                 parsed -> refuse(kind.apply(parsed.commandSpec().commandLine()),
+                                                  covered));
 
             softly.assertThat(output).as("after %s", covered).isNotBlank().doesNotContain(TYPED);
         }
@@ -308,11 +378,13 @@ class UsageErrorsTest {
     }
 
     private static CommandLine.Model.ArgSpec option(CommandLine command) {
-        return command.getCommandSpec().findOption("--api-key");
+        return command.getCommandSpec()
+                      .findOption("--api-key");
     }
 
     private static int refuse(ParameterException error, Set<Class<?>> covered) {
         covered.add(error.getClass());
+
         throw error;
     }
 }

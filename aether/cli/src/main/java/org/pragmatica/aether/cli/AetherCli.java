@@ -386,7 +386,8 @@ public class AetherCli implements Runnable {
 
     /// A config file that cannot be read at all is reported by its path and why, not by the loader's text.
     private static Cause unreadableOr(Path path, Cause loaded) {
-        return Result.lift(failure -> UnreadableFile.unreadableFile(path, failure), () -> Files.readAllBytes(path))
+        return Result.lift(failure -> UnreadableFile.unreadableFile(path, failure),
+                           () -> Files.readAllBytes(path))
                      .fold(unreadable -> unreadable, _ -> loaded);
     }
 
@@ -423,7 +424,8 @@ public class AetherCli implements Runnable {
     }
 
     private void runRepl(CommandLine cmd) {
-        System.out.println("Aether v" + BuildInfo.current().displayString() + " - Connected to " + DeferredHttpOperations.withoutUserInfo(nodeAddress));
+        System.out.println("Aether v" + BuildInfo.current().displayString()
+                          + " - Connected to " + DeferredHttpOperations.withoutUserInfo(nodeAddress));
         System.out.println("Type 'help' for available commands, 'exit' to quit.");
         System.out.println();
         try (var reader = new BufferedReader(new InputStreamReader(System.in))) {
@@ -561,7 +563,9 @@ public class AetherCli implements Runnable {
     /// that stdout stays parseable under `--format json`.
     @Contract
     public void announceEndpoint() {
-        System.err.println("Endpoint: " + DeferredHttpOperations.withoutUserInfo(resolveEndpointUrl()) + " (from " + endpointSource.label() + ")");
+        System.err.println("Endpoint: " + DeferredHttpOperations.withoutUserInfo(resolveEndpointUrl())
+                          + " (from " + endpointSource.label()
+                          + ")");
     }
 
     @Contract

@@ -100,8 +100,8 @@ public sealed interface ClusterHttpClient {
 
     private static HttpOperations verifyingWith(SSLContext sslContext) {
         return DeferredHttpOperations.deferredHttpOperations(() -> JdkHttpOperations.jdkHttpOperations(HttpClient.newBuilder()
-                                                                                                            .sslContext(sslContext)
-                                                                                                            .build()));
+                                                                                                                 .sslContext(sslContext)
+                                                                                                                 .build()));
     }
 
     /// Extended, because the JDK wraps a plain [javax.net.ssl.X509TrustManager] in one that still matches the certificate's

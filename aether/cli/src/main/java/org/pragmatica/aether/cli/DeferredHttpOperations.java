@@ -16,7 +16,6 @@ import org.pragmatica.aether.cli.cluster.ApiKey;
 import org.pragmatica.http.HttpClientError.ConnectionFailed;
 import org.pragmatica.http.HttpClientError.Failure;
 import org.pragmatica.http.HttpClientError.Timeout;
-
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.http.JdkHttpOperations;
@@ -32,6 +31,7 @@ import org.pragmatica.lang.Promise;
 public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements HttpOperations {
     /// Everything up to the last `@` behind the scheme: an unencoded password may itself hold `@`, `/` or `?`.
     private static final Pattern USER_INFO = Pattern.compile("^((?:[A-Za-z][A-Za-z0-9+.-]*://)?).*@");
+
     private static final String MASKED = "***";
     private static final int CAUSE_DEPTH = 16;
 
@@ -57,13 +57,13 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
         return delegate.get()
                        .send(request, handler)
                        .map(answer -> withoutKey(request, answer))
-                       .mapError(cause -> naming(request.uri(), cause));
+                       .mapError(cause -> naming(request.uri(),
+                                                 cause));
     }
 
     /// The address without the `user:password@` in front of the host, as every output shows it.
     public static String withoutUserInfo(String address) {
-        return USER_INFO.matcher(address)
-                        .replaceFirst("$1");
+        return USER_INFO.matcher(address).replaceFirst("$1");
     }
 
     /// A refusal can repeat the key it was sent; the answer is handed on without it.
@@ -97,7 +97,8 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
 
     private static Cause namedConnection(String server, ConnectionFailed failed) {
         return failed.cause()
-                     .map(thrown -> (Cause) ConnectionFailed.connectionFailed(server + ": " + reason(thrown), thrown))
+                     .map(thrown -> (Cause) ConnectionFailed.connectionFailed(server + ": " + reason(thrown),
+                                                                              thrown))
                      .or(failed);
     }
 
@@ -112,10 +113,10 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
     private static String reason(Throwable failure) {
         return isUnresolvedHost(failure)
                ? "the host name cannot be resolved"
-               : Option.option(failure.getMessage())
-                       .or(() -> failure instanceof ConnectException
-                                 ? "Connection refused"
-                                 : failure.getClass().getSimpleName());
+               : Option.option(failure.getMessage()).or(() -> failure instanceof ConnectException
+                                                              ? "Connection refused"
+                                                              : failure.getClass()
+                                                                       .getSimpleName());
     }
 
     private static boolean isUnresolvedHost(Throwable failure) {

@@ -158,7 +158,9 @@ sealed interface UsageErrors {
     }
 
     private static Option<Integer> filePosition(String refused, String[] typed) {
-        return position(typed, i -> !refused.startsWith("-") && isFile(typed[i]) && holds(typed[i], refused));
+        return position(typed, i -> !refused.startsWith("-")
+                                    && isFile(typed[i])
+                                    && holds(typed[i], refused));
     }
 
     private static Option<Integer> position(String[] typed, IntPredicate matches) {
