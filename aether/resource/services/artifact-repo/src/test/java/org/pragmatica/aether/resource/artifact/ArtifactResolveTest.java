@@ -57,7 +57,7 @@ class ArtifactResolveTest {
             .contains("named by the pointer is missing");
     }
 
-    @Disabled("PR-4e (recover through StorageTier.locate): enable when a block miss is recovered from another replica")
+    @Disabled("#420: enable when a block miss is recovered from another replica")
     @Test
     void T7a_real_missOnQuorumReplicasIsRecoveredByLocate() {
         var af = artifactTestFixture();
@@ -82,7 +82,7 @@ class ArtifactResolveTest {
         assertThat(failureName(resolved)).as("T7t TRIPWIRE failure cause must be the Timeout. PR-4e flips it. Got: " + resolved).isEqualTo("Timeout");
     }
 
-    @Disabled("PR-4e (locate bounds the read): enable when resolve returns inside the leg")
+    @Disabled("#420: enable when resolve returns inside the leg")
     @Test
     void T7t_real_slowQuorumReadOfABlockResolvesInsideTheLeg() {
         var af = deployedWithASlowFirstBlockRead();

@@ -102,6 +102,17 @@ class NodeAdmissionTest {
         assertThat(asked).isEmpty();
     }
 
+    /// A machine that joins after its reservation was given up: the pass does not ask for it, although the reservation still says NOT_ADMITTED.
+    @Test
+    void aNodeWhoseReservationIsReleased_isNotAskedFor() {
+        report(A, JOINER);
+        members.add(JOINER);
+        reserve(JOINER, CapacityReservationPhase.RELEASED, AdmissionState.NOT_ADMITTED);
+        admission.admitSeen().await().unwrap();
+        assertThat(asked).isEmpty();
+        assertThat(admission.ready()).containsExactly(A);
+    }
+
     @Test
     void aNodeThatDoesNotLead_admitsNobody() {
         leading.set(false);
@@ -197,7 +208,7 @@ class NodeAdmissionTest {
 
         assertThat(code).containsOnlyOnce("stableCdmReadyNodesSupplier=nodeAdmission::ready;");
         assertThat(code).containsOnlyOnce("config.self()).map(nodeAdmission::candidates)");
-        assertThat(code).containsOnlyOnce("SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitSeen,");
+        assertThat(code).containsOnlyOnce("periodicTasks.defer(()->SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitSeen,");
     }
 
     private Option<Set<NodeId>> placementReady() {
@@ -265,7 +276,11 @@ class NodeAdmissionTest {
     }
 
     private void reserve(NodeId node, AdmissionState state) {
+        reserve(node, CapacityReservationPhase.OBSERVED, state);
+    }
+
+    private void reserve(NodeId node, CapacityReservationPhase phase, AdmissionState state) {
         committed.put(new CapacityReservationKey(node),
-                      new CapacityReservationValue("east", "binding", "core", CapacityReservationPhase.OBSERVED).withAdmission(state));
+                      new CapacityReservationValue("east", "binding", "core", phase).withAdmission(state));
     }
 }

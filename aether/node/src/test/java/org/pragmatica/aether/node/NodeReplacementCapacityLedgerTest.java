@@ -165,8 +165,9 @@ class NodeReplacementCapacityLedgerTest {
         // the lifecycle returns the slot once.
         var observed = store.getTyped(key, CapacityReservationValue.class).unwrap();
 
-        transaction(List.of(new KVCommand.Mutation<>(key, Option.<AetherValue> some(observed),
-                                                     Option.<AetherValue> some(new CapacityReservationValue(observed.sourceName(), observed.sourceBinding(), observed.intendedRole(), CapacityReservationPhase.RELEASED)))));
+        var released = observed.withPhase(CapacityReservationPhase.RELEASED);
+
+        transaction(List.of(new KVCommand.Mutation<>(key, Option.<AetherValue> some(observed), Option.<AetherValue> some(released))));
         lifecycle.reconcileRefusals().await().unwrap();
 
         assertThat(ledger().allocated()).as("retiring it returns the slot, once").isEqualTo(4);

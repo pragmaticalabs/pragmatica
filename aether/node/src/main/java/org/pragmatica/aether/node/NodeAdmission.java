@@ -12,6 +12,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.CapacityView;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -62,9 +63,11 @@ public record NodeAdmission(Supplier<Set<NodeId>> reportingReady,
                      .distinct();
     }
 
+    /// A reservation in phase RELEASED was given up: its node is not let in on it.
     private boolean isAwaitingAdmission(NodeId node) {
         return reservations.reservation(node)
                            .filter(reservation -> reservation.admission() == AdmissionState.NOT_ADMITTED)
+                           .filter(reservation -> reservation.phase() != CapacityReservationPhase.RELEASED)
                            .isPresent();
     }
 

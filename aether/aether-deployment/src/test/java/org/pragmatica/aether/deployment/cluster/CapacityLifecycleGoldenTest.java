@@ -169,7 +169,7 @@ class CapacityLifecycleGoldenTest {
     @Test
     void everyPublicOperation_hasRows() {
         build();
-        var exempt = Set.of("capacityControlledLifecycle", "isExternalBinding", "setOperatorWarningSink");
+        var exempt = Set.of("capacityControlledLifecycle", "isExternalBinding", "setOperatorWarningSink", "setOrderedDrains");
         var components = new TreeSet<String>();
 
         for (var component : CapacityControlledLifecycle.class.getRecordComponents()) {

@@ -43,8 +43,19 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         return Map.of();
     }
 
+    /// [#allocatedNodes(String)] of one source (#2360). An allocation first met in a listing carries no role; it is answered for the blank
+    /// role only, because it may be a core.
+    default Map<NodeId, AetherValue.CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+        return Map.of();
+    }
+
     /// Where the lifecycle's operator events go (default: nowhere, the log line stands).
     default Unit setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink sink) {
+        return Unit.unit();
+    }
+
+    /// #4761: the ordered drains the deletion of a node's machine waits for. Default: this lifecycle asks none.
+    default Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
         return Unit.unit();
     }
 

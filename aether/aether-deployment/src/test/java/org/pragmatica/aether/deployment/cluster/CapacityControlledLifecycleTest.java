@@ -277,6 +277,8 @@ class CapacityControlledLifecycleTest {
             Map.entry(new NodeId("dispatched-core"), AetherValue.CapacityReservationPhase.DISPATCHED),
             Map.entry(new NodeId("observed-core"), AetherValue.CapacityReservationPhase.OBSERVED));
         assertThat(lifecycle.allocatedNodes("worker")).containsOnlyKeys(new NodeId("a-worker"));
+        assertThat(lifecycle.allocatedNodes("worker", lifecycle.sourceOf(new NodeId("a-worker")).unwrap())).containsOnlyKeys(new NodeId("a-worker"));
+        assertThat(lifecycle.allocatedNodes("worker", SourceName.sourceName("another").unwrap())).isEmpty();
     }
 
     /// F6 (s25), the removal half: provider-confirmed absence deletes the dead worker's NodePlacement in the transaction that releases its slot.
@@ -1861,6 +1863,41 @@ class CapacityControlledLifecycleTest {
         return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)), AetherValue.CapacityReservationValue.class)
                     .unwrap()
                     .admission();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"DRAINED", "DELETING"})
+    void aRefusedRejoinOfAFinalRecord_takesNoWork(AetherValue.AdmissionState released) {
+        var refused = afterReleaseOf("first", released).readmitExternal(new NodeId("first")).await();
+
+        assertThat(refused.isFailure()).isTrue();
+        assertThat(CapacityView.overStore(store).takesWork(new NodeId("first"))).as("the refused node may take work").isFalse();
+    }
+
+    @Test
+    void aPresentDrainedReservation_takesNoWork() {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.OBSERVED, AetherValue.AdmissionState.DRAINED);
+
+        assertThat(CapacityView.overStore(store).takesWork(new NodeId("first"))).isFalse();
+    }
+
+    @Test
+    void aReservationWhosePhaseIsReleased_isNotAdmitted() {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.RELEASED, AetherValue.AdmissionState.NOT_ADMITTED);
+
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.NOT_ADMITTED);
+    }
+
+    /// The lifecycle over a store that remembers a released reservation of `node`.
+    NodeLifecycleManager afterReleaseOf(String node, AetherValue.AdmissionState released) {
+        initialize(0);
+        seedReleased(node, released);
+
+        return lifecycle;
     }
 
     /// The marker a release leaves behind: it remembers the operator's reservation it deleted.

@@ -362,7 +362,9 @@ public sealed interface WorkerHierarchyAssembly {
                                                                                                                                            config.topology()
                                                                                                                                                  .coreNodes()),
                                                                                                                 membershipFsm,
-                                                                                                                swimHealthDetector))
+                                                                                                                swimHealthDetector,
+                                                                                                                () -> clusterNode.network()
+                                                                                                                                 .connectedPeers()))
                                 : Option.<org.pragmatica.aether.node.health.WorkerPeerScope> none();
         Supplier<Set<NodeId>> routingCoreIds = () -> metadataPeerScope.map(org.pragmatica.aether.node.health.WorkerPeerScope::routingCoreIds)
                                                                       .or(() -> installedVoterIds(clusterNode));
