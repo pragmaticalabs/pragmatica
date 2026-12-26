@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.CapacityView;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
@@ -47,15 +48,18 @@ public record NodeAdmission(Supplier<Set<NodeId>> reportingReady,
         return reservations.takingWork(reporting);
     }
 
-    /// One pass of the leader: every node that reports ready and is not admitted yet is admitted.
+    /// One pass of the leader: every node it sees, as a member or by its READY report, that is not admitted yet is admitted. A new leader's first
+    /// pass thereby completes what the previous leader left open.
     public Promise<Unit> admitSeen() {
         return leader.getAsBoolean()
-               ? Promise.allOf(reportingReady.get()
-                                             .stream()
-                                             .filter(this::isAwaitingAdmission)
-                                             .map(this::admitOne)
-                                             .toList()).mapToUnit()
+               ? Promise.allOf(seen().filter(this::isAwaitingAdmission).map(this::admitOne).toList()).mapToUnit()
                : Promise.unitPromise();
+    }
+
+    private Stream<NodeId> seen() {
+        return Stream.concat(members.get().stream(),
+                             reportingReady.get().stream())
+                     .distinct();
     }
 
     private boolean isAwaitingAdmission(NodeId node) {
@@ -64,7 +68,7 @@ public record NodeAdmission(Supplier<Set<NodeId>> reportingReady,
                            .isPresent();
     }
 
-    /// FER: a refused step leaves the node without work, and the next pass asks again while the node reports ready.
+    /// FER: a refused step leaves the node without work, and the next pass asks again while the leader sees the node.
     private Promise<Unit> admitOne(NodeId node) {
         return admit.apply(node)
                     .onFailure(cause -> LOG.warn("Node {} is not admitted: {}",
