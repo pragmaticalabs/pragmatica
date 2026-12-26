@@ -3349,6 +3349,7 @@ class ClusterEventAggregatorTest {
         assertThat(java.util.Arrays.stream(OperatorWarningCode.values()).filter(OperatorWarningCode::hasRecovery).toList())
             .containsExactlyInAnyOrder(new OperatorWarningCode[]{
                 OperatorWarningCode.GOSSIP_KEY_UNKNOWN_FROM_PEER,
+                OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
                 OperatorWarningCode.BACKUP_STOP_FLUSH_FAILED,
                 OperatorWarningCode.STREAM_DATA_ABANDONED,
                 OperatorWarningCode.STORAGE_STREAM_WAL_ORPHANED,
