@@ -608,7 +608,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `slice-start-deferral-ended` (INFO — the recovery: the target arrived, or the parked entry was superseded, removed or dropped as stale; raised only for a subject whose `slice-start-awaiting-target` was raised)
 - `apply-deadline-exceeded` (WARNING — an FSM2 blueprint apply (LEGACY ignores the deadline) did not resolve (every declared slice ACTIVE) within `[timeouts.deployment] apply_deadline` and was closed by the deadline: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, issue #970; `subject` is the blueprint; recovery: republish or delete the blueprint; leader churn shorter than the deadline can postpone it, see #3120)
 - `apply-deadline-cleared` (INFO — the recovery: the blueprint's outcome was replaced by a republish or removed; raised only for a subject whose `apply-deadline-exceeded` was raised)
-- `rollout-dropped-target` (INFO — the start of a rolling update dropped the version of an earlier publish that had not taken the slice yet, because the rolling update decides which version the slice runs; `subject` is the slice, and the message names the dropped version and both versions of the rolling update; a point event with no recovery)
+- `rollout-dropped-target` (INFO — the start of a rolling update dropped the version of an earlier publish that had not taken the slice yet, because the rolling update decides which version the slice runs; `subject` is the slice, and the message names the dropped version, its instance count, the application and version that published it and both versions of the rolling update, and says to publish that version again after the rolling update if it is still wanted; the leader also logs the message at WARN; not raised when the earlier publish was of the version being rolled out, because that version is deployed; a point event with no recovery)
 - `placement-audience-empty` (WARNING — a committed target is not placed because its placement audience is empty (#3815): under `WORKERS_ONLY`, no worker sits in an ACTIVE community, which on a small cluster means every community has fewer live members than `[community_policy] viability_floor` (default 3, the DHT replication factor); under the other policies, no core is ready; raised once per episode; `subject` is the target (the artifact without its version), the message names the policy, each community with its state and live members, and the floor. Add workers, or lower `viability_floor` and set `allow_below_rf = true`)
 - `placement-audience-available` (INFO — the recovery, same subject: the audience is no longer empty, the placement no longer parses, or the target was removed; published only after a published `placement-audience-empty` for the same `subject`)
 - `deployment-engine-mismatch` (WARNING — this node's deployment engine disagrees with the engine the cluster committed, or the cluster has an incarnation and no engine marker (formed by rc4 or earlier); the node refuses itself and exits when its window ends; `subject` is the node; recovery: a production node has no engine setting, so an rc4 cluster cannot be upgraded in place and its backups do not restore into rc5 (#3310): form a new cluster on this build started with `restore = "fresh"`; a wrong committed marker needs re-genesis; closed by `deployment-engine-matched`)
@@ -1480,6 +1480,13 @@ blueprint, so `activeInstances`/`failedInstances` are typically all-zero until a
 
 It is refused with **409 Conflict**, and stores nothing, while an apply of the same blueprint version is open; the `detail` says
 when the apply opened. Publish again once it has ended.
+
+It is refused with **409 Conflict** (`BlueprintRegistrationWhileRunning`), and stores nothing, when this blueprint version owns a slice
+target and the artifact has other content, because a register-only publish deploys nothing and the running slices belong to the stored
+content; publish it with `POST /api/v1/blueprints/deploy` to deploy the new content. With the same content the request succeeds and
+changes nothing.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/RegisteredVersionRolloutTest.java`]
 
 ### POST /api/v1/blueprints/validate
 

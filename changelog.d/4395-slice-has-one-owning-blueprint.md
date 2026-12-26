@@ -23,7 +23,12 @@
   replace the version being rolled out. [verified: CrossBlueprintDependencyTest]
 - A version that is only registered keeps no slice target when a deployment is rolled back to it. [verified: CrossBlueprintDependencyTest]
 - New operator warning `rollout-dropped-target` (INFO): the start of a rolling update drops the version of an earlier publish that has not taken the
-  slice yet, and names it, because the rolling update decides which version the slice runs. [verified: CrossBlueprintDependencyTest]
+  slice yet, because the rolling update decides which version the slice runs. It names the dropped version, its instance count and the application
+  that published it, and says to publish it again after the rolling update if it is still wanted; the leader also logs it at WARN. It is not raised
+  when the earlier publish was of the version being rolled out. [verified: CrossBlueprintDependencyTest, EffectTranslatorTest]
+- The rollback of a failed publish gives a slice back to the version that ran it, also when another version was rolled out before and left again,
+  because only a version published after the failed one keeps the slice.
+  [verified: RegisteredVersionRolloutTest]
 - The start of a rolling update is refused with 409 while an apply of a version of the blueprint is open, because that apply still decides which
   versions run; start it again once the apply has ended. [verified: CrossBlueprintDependencyTest]
 - Nothing is rolled back automatically while any slice the blueprint declares is in a rolling update, because the rolling update decides which
