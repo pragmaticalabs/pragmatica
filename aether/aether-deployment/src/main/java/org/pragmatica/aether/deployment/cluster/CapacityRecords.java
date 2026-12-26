@@ -80,6 +80,11 @@ public interface CapacityRecords extends CapacityView {
             }
 
             @Override
+            public Option<CapacityReservationValue> lastReleased(NodeId node) {
+                return view.lastReleased(node);
+            }
+
+            @Override
             public Map<NodeId, CapacityReservationValue> reservations() {
                 return view.reservations();
             }

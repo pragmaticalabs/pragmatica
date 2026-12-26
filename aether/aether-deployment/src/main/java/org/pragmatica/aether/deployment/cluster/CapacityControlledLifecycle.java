@@ -32,6 +32,7 @@ import org.pragmatica.aether.config.cluster.SourceType;
 import org.pragmatica.aether.environment.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
@@ -1013,12 +1014,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                      new CapacityReservationValue(source.value(),
                                                                                                   binding,
                                                                                                   intendedRole.toLowerCase(java.util.Locale.ROOT),
-                                                                                                  CapacityReservationPhase.DISPATCHED)))));
+                                                                                                  CapacityReservationPhase.DISPATCHED).withAdmission(AdmissionState.NOT_ADMITTED)))));
     }
 
     /// Confirms the reservation of every listed instance and records the instance's id in it (#2146). An OBSERVED reservation without an id gets it here and
     /// is not counted again; one that has an id keeps it, whatever else is listed for the node. The reservation of a node the operator started
-    /// ([#isExternalBinding]) records no instance: its machine is not ours.
+    /// ([#isExternalBinding]) records no instance: its machine is not ours. The recorded admission is carried over; a reservation built here from the
+    /// listing alone has none (UNKNOWN).
     private Promise<Unit> observeBound(List<InstanceInfo> instances, SourceName source, String binding) {
         var current = ledger();
         var before = current.or(new CapacityLedgerValue(0, 0, false));
@@ -1060,7 +1062,9 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                      existing.map(CapacityReservationValue::intendedRole)
                                                                              .or(""),
                                                                      CapacityReservationPhase.OBSERVED,
-                                                                     recordableInstance(instance, binding))));
+                                                                     recordableInstance(instance, binding),
+                                                                     existing.map(CapacityReservationValue::admission)
+                                                                             .or(AdmissionState.UNKNOWN))));
         }
 
         if (mutations.isEmpty()) {
@@ -1431,6 +1435,48 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return source(node).orElse(() -> delegate.committedSourceOf(node));
     }
 
+    /// Records that `node` is let in: its reservation goes from NOT_ADMITTED to ADMITTED. Any other reservation, one in phase RELEASED, or none, has nothing
+    /// to commit and succeeds, except DELETING, which is refused. Success is not a permission to place work: [CapacityView#takesWork] is.
+    public Promise<Unit> admit(NodeId node) {
+        return records().reservation(node)
+                      .fold(Promise::unitPromise,
+                            read -> admit(node, read));
+    }
+
+    private Promise<Unit> admit(NodeId node, CapacityReservationValue read) {
+        return switch (read.admission()) {
+            case NOT_ADMITTED -> read.phase() == CapacityReservationPhase.RELEASED
+                                 ? Promise.unitPromise()
+                                 : commitAdmitted(node, read);
+            case DELETING -> notAdmitted(node);
+            case ADMITTED, DRAINED, KEPT, UNKNOWN -> Promise.unitPromise();
+        };
+    }
+
+    /// The commit holds only while the reservation is still `read`. When another step came first, that step decides.
+    private Promise<Unit> commitAdmitted(NodeId node, CapacityReservationValue read) {
+        var admitted = records().replace(node, read, read.withAdmission(AdmissionState.ADMITTED));
+
+        return transact(records().recordKey(node), List.of(admitted)).flatMap(done -> admissionOutcome(node, done));
+    }
+
+    private Promise<Unit> admissionOutcome(NodeId node, boolean committed) {
+        return committed || tookWorkMeanwhile(node)
+               ? Promise.unitPromise()
+               : notAdmitted(node);
+    }
+
+    private boolean tookWorkMeanwhile(NodeId node) {
+        return records().reservation(node)
+                      .filter(current -> current.admission()
+                                                .takesWork())
+                      .isPresent();
+    }
+
+    private static Promise<Unit> notAdmitted(NodeId node) {
+        return Causes.cause("The reservation of " + node.id() + " does not let the node in").promise();
+    }
+
     private static final int READMISSION_ATTEMPTS = 3;
 
     @Override
@@ -1552,9 +1598,17 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     /// The release of the previous incarnation committed first: the node is a member with no reservation and no slot. It is admitted again, as a new
     /// admission (an expected-absent reservation and, when counted, its slot in the ledger), keeping the invariant that the ledger counts the live
-    /// reservations. A counted reservation the ledger cannot count again is a REFUSAL.
+    /// reservations. A counted reservation the ledger cannot count again is a REFUSAL, and so is a released reservation that was DRAINED or DELETING:
+    /// both are final for this node id, and the machine comes back under a new one. Otherwise the node has joined, so its new reservation is ADMITTED.
     private Promise<Unit> admitAgain(NodeId node, CapacityReservationValue released) {
-        var reservation = records().create(node, released);
+        return switch (released.admission()) {
+            case DRAINED, DELETING -> new ReadmissionRefused("The released reservation of " + node.id() + " was " + released.admission() + ", which is final for this node id").promise();
+            case NOT_ADMITTED, ADMITTED, KEPT, UNKNOWN -> admitAsNew(node, released);
+        };
+    }
+
+    private Promise<Unit> admitAsNew(NodeId node, CapacityReservationValue released) {
+        var reservation = records().create(node, released.withAdmission(AdmissionState.ADMITTED));
         var bump = bumpMarker(node, marker(node));
         var counted = !UNCOUNTED_BINDING.equals(released.sourceBinding());
         var accepted = counted

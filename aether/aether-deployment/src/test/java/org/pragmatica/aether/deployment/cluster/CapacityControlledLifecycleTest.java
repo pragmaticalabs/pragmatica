@@ -6,6 +6,8 @@ package org.pragmatica.aether.deployment.cluster;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.pragmatica.aether.environment.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -1656,6 +1658,272 @@ class CapacityControlledLifecycleTest {
 
         assertThat(phaseOf("ext")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
         assertThat(recordedInstance("ext")).isEqualTo(Option.none());
+    }
+
+    /// The first listing writes a new reservation over the one of the create: every admission is carried over (#4778).
+    @ParameterizedTest
+    @EnumSource(AetherValue.AdmissionState.class)
+    void theFirstListingOfACreate_keepsTheRecordedAdmission(AetherValue.AdmissionState admission) {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.DISPATCHED, admission);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(phaseOf("first")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
+        assertThat(admissionOf("first")).isEqualTo(admission);
+    }
+
+    @ParameterizedTest
+    @EnumSource(AetherValue.AdmissionState.class)
+    void aListingThatRecordsTheMissingInstance_keepsTheRecordedAdmission(AetherValue.AdmissionState admission) {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.OBSERVED, admission);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-first"));
+        assertThat(admissionOf("first")).isEqualTo(admission);
+    }
+
+    /// Nothing but the provider's listing speaks for this node, so its reservation does not say that it was never admitted.
+    @Test
+    void aReservationBuiltFromTheListingAlone_isNotNotAdmitted() {
+        initialize(0);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.UNKNOWN);
+    }
+
+    @Test
+    void admit_recordsThatTheNodeIsLetIn() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+    }
+
+    /// Without a reservation, or with one that does not record an admission, there is nothing to commit and the node is let in as before.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"UNKNOWN", "ADMITTED", "DRAINED", "KEPT"})
+    void admit_leavesEveryOtherAdmissionAsItIs(AetherValue.AdmissionState admission) {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.OBSERVED, admission);
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+        lifecycle.admit(new NodeId("without-reservation")).await().unwrap();
+        assertThat(admissionOf("first")).isEqualTo(admission);
+    }
+
+    /// The operator released the node after its record became final. Under the same id it is not admitted again, however often it joins.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"DRAINED", "DELETING"})
+    void aRejoinAfterTheRelease_isRefusedWhenTheReleasedRecordWasFinal(AetherValue.AdmissionState released) {
+        initialize(0);
+        seedReleased("first", released);
+
+        for (var join = 0; join < 2; join++) {
+            var refusal = lifecycle.readmitExternal(new NodeId("first")).await();
+
+            refusal.onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("the node was admitted again"))
+                   .onFailure(cause -> assertThat(cause).isInstanceOf(NodeLifecycleManager.ReadmissionRefused.class));
+        }
+
+        assertThat(store.getTyped(new AetherKey.CapacityReservationKey(new NodeId("first")), AetherValue.CapacityReservationValue.class)).isEqualTo(Option.none());
+        assertThat(ledger().allocated()).isZero();
+    }
+
+    /// The control of the refusal above: the same rejoin after a release of a node that worked, or whose admission was not recorded.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"ADMITTED", "UNKNOWN"})
+    void aRejoinAfterTheRelease_isAdmittedAgainWhenTheReleasedRecordWasNotFinal(AetherValue.AdmissionState released) {
+        initialize(0);
+        seedReleased("first", released);
+
+        lifecycle.readmitExternal(new NodeId("first")).await().unwrap();
+
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+        assertThat(ledger().allocated()).isEqualTo(1);
+    }
+
+    @Test
+    void admit_isRefusedForADeletingReservation() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.DELETING);
+        assertThat(lifecycle.admit(new NodeId("first")).await().isFailure()).isTrue();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.DELETING);
+    }
+
+    /// Both steps are built from the same NOT_ADMITTED reservation and DELETING reaches the store first.
+    @Test
+    void admittedAndDeletingFromOneRead_deletingFirst_onlyDeletingIsCommitted() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+        var overtaken = committingAfter(() -> proposeAdmission("first",
+                                                               read,
+                                                               AetherValue.AdmissionState.DELETING,
+                                                               LEADER));
+
+        assertThat(overtaken.admit(new NodeId("first")).await().isFailure()).isTrue();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.DELETING);
+    }
+
+    /// The same two steps, ADMITTED first.
+    @Test
+    void admittedAndDeletingFromOneRead_admittedFirst_onlyAdmittedIsCommitted() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+        proposeAdmission("first", read, AetherValue.AdmissionState.DELETING, LEADER);
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+    }
+
+    /// The leader changes while ADMITTED is on its way, and the next leader commits DELETING.
+    @Test
+    void admittedOfThePreviousLeader_afterDeletingOfTheNext_isRefused() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+        var next = new LeaderValue(SUCCESSOR, 2);
+        var overtaken = committingAfter(() -> {
+            seed(new KVCommand.Put<>(LeaderKey.INSTANCE, next));
+            proposeAdmission("first", read, AetherValue.AdmissionState.DELETING, next);
+        });
+
+        assertThat(overtaken.admit(new NodeId("first")).await().isFailure()).isTrue();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.DELETING);
+    }
+
+    /// A step another pass of the leader committed first is the wanted one: not a refusal.
+    @Test
+    void admit_overtakenByTheSameStep_succeeds() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+
+        committingAfter(() -> proposeAdmission("first", read, AetherValue.AdmissionState.ADMITTED, LEADER)).admit(new NodeId("first"))
+                       .await()
+                       .unwrap();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+    }
+
+    /// A lifecycle whose commits reach the store after `before` ran.
+    private CapacityControlledLifecycle committingAfter(Runnable before) {
+        return CapacityControlledLifecycle.capacityControlledLifecycle(provider,
+                                                                       CORE,
+                                                                       store,
+                                                                       commands -> {
+                                                                           before.run();
+
+                                                                           return Promise.success(store.process(store.createBatch(commands)));
+                                                                       },
+                                                                       () -> true,
+                                                                       () -> 1);
+    }
+
+    private void proposeAdmission(String node,
+                                  AetherValue.CapacityReservationValue read,
+                                  AetherValue.AdmissionState next,
+                                  LeaderValue leader) {
+        var key = new AetherKey.CapacityReservationKey(new NodeId(node));
+
+        seed(new KVCommand.LeaderTransaction<>(key,
+                                               UUID.randomUUID().toString(),
+                                               leader,
+                                               List.of(),
+                                               List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
+                                                                                                      Option.some(read),
+                                                                                                      Option.some(read.withAdmission(next))))));
+    }
+
+    private AetherValue.CapacityReservationValue reservationOf(String node) {
+        return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)),
+                              AetherValue.CapacityReservationValue.class)
+                    .unwrap();
+    }
+
+    private AetherValue.AdmissionState admissionOf(String node) {
+        return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)), AetherValue.CapacityReservationValue.class)
+                    .unwrap()
+                    .admission();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"DRAINED", "DELETING"})
+    void aRefusedRejoinOfAFinalRecord_takesNoWork(AetherValue.AdmissionState released) {
+        var refused = afterReleaseOf("first", released).readmitExternal(new NodeId("first")).await();
+
+        assertThat(refused.isFailure()).isTrue();
+        assertThat(CapacityView.overStore(store).takesWork(new NodeId("first"))).as("the refused node may take work").isFalse();
+    }
+
+    @Test
+    void aPresentDrainedReservation_takesNoWork() {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.OBSERVED, AetherValue.AdmissionState.DRAINED);
+
+        assertThat(CapacityView.overStore(store).takesWork(new NodeId("first"))).isFalse();
+    }
+
+    @Test
+    void aReservationWhosePhaseIsReleased_isNotAdmitted() {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.RELEASED, AetherValue.AdmissionState.NOT_ADMITTED);
+
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.NOT_ADMITTED);
+    }
+
+    /// The lifecycle over a store that remembers a released reservation of `node`.
+    NodeLifecycleManager afterReleaseOf(String node, AetherValue.AdmissionState released) {
+        initialize(0);
+        seedReleased(node, released);
+
+        return lifecycle;
+    }
+
+    /// The marker a release leaves behind: it remembers the operator's reservation it deleted.
+    private void seedReleased(String node, AetherValue.AdmissionState admission) {
+        var key = new AetherKey.CapacityAdmissionKey(new NodeId(node));
+        var released = new AetherValue.CapacityReservationValue("east", "", "core", AetherValue.CapacityReservationPhase.OBSERVED).withAdmission(admission);
+
+        seed(new KVCommand.LeaderTransaction<>(key, UUID.randomUUID().toString(), LEADER, List.of(), List.of(
+            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.none(), Option.some(new AetherValue.CapacityAdmissionValue(1, Option.some(released)))))));
+    }
+
+    /// Reaches `admission` by the steps the store accepts: the first write is a reservation whose admission is not known, or NOT_ADMITTED itself.
+    private void seedReservationInState(String node, AetherValue.CapacityReservationPhase phase, AetherValue.AdmissionState admission) {
+        var unrecorded = new AetherValue.CapacityReservationValue("east", "binding", "core", phase);
+
+        if (admission == AetherValue.AdmissionState.NOT_ADMITTED) {
+            seedReservation(node, unrecorded.withAdmission(admission));
+            return;
+        }
+
+        var key = new AetherKey.CapacityReservationKey(new NodeId(node));
+
+        seedReservation(node, unrecorded);
+        seed(new KVCommand.LeaderTransaction<>(key, UUID.randomUUID().toString(), LEADER, List.of(), List.of(
+            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.some(unrecorded), Option.some(unrecorded.withAdmission(admission))))));
+        assertThat(admissionOf(node)).as("the seeded admission").isEqualTo(admission);
     }
 
     /// The registry refuses an external binding, so the clear of an external node asks the provider nothing: a provider that is down does not hold its slot.

@@ -45,6 +45,7 @@ ENUM org.pragmatica.aether.slice.generation.ClusterMode CORE_ONLY=0,HIERARCHICAL
 ENUM org.pragmatica.aether.slice.generation.ClusterQuiescence QUIESCED=0,CONVERGING=1,DEGRADED=2,UNKNOWN=3
 ENUM org.pragmatica.aether.slice.generation.CommunityQuiescence QUIESCED=0,CONVERGING=1,DEGRADED=2,DISSOLVING=3,UNKNOWN=4
 ENUM org.pragmatica.aether.slice.generation.HealthHint HEALTHY=0,SUSPECTED=1,FAULTY=2,UNKNOWN=3
+ENUM org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionState NOT_ADMITTED=0,ADMITTED=1,DRAINED=2,KEPT=3,DELETING=4,UNKNOWN=5
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$BackupRemoteState NO_REMOTE=0,REMOTE=1,UNKNOWN=2
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$BackupRestoreOutcome IN_PROGRESS=0,RESTORED=1,FRESH=2,SKIPPED_EXISTING_STATE=3,DISABLED=4,ABANDONED=5,UNKNOWN=6
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$CapacityPhase DISPATCHED=0,OBSERVED=1,RELEASED=2,FREED=3,UNKNOWN=4
@@ -330,7 +331,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$BlueprintStreamBindingsVal
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$CapacityAdmissionValue (admissions:long,released:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$CapacityReservationValue>,supersededBy:org.pragmatica.lang.Option<java.lang.String>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$CapacityFacet (sourceName:java.lang.String,sourceBinding:java.lang.String,intendedRole:java.lang.String,phase:org.pragmatica.aether.slice.kvstore.AetherValue$CapacityPhase,freedCause:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$FreedCause>,freedAt:org.pragmatica.lang.Option<java.lang.Long>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$CapacityLedgerValue (allocated:int,version:long,inventoryComplete:boolean)
-SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$CapacityReservationValue (sourceName:java.lang.String,sourceBinding:java.lang.String,intendedRole:java.lang.String,phase:org.pragmatica.aether.slice.kvstore.AetherValue$CapacityReservationPhase,instanceId:org.pragmatica.lang.Option<java.lang.String>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$CapacityReservationValue (sourceName:java.lang.String,sourceBinding:java.lang.String,intendedRole:java.lang.String,phase:org.pragmatica.aether.slice.kvstore.AetherValue$CapacityReservationPhase,instanceId:org.pragmatica.lang.Option<java.lang.String>,admission:org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionState)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ClusterConfigValue (tomlContent:org.pragmatica.lang.Option<java.lang.String>,clusterName:java.lang.String,version:java.lang.String,desiredTopology:java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$TopologyEntry>,coreMin:int,coreMax:int,deploymentType:java.lang.String,configVersion:long,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ClusterIncarnationValue (lineageId:java.lang.String,incarnation:long,incarnationId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$CommunityPlacementAvailabilityValue (policyIdentity:java.lang.String,sourceBinding:java.lang.String,refusedNode:org.pragmatica.consensus.NodeId,refusedAt:long,attempts:int)
@@ -906,6 +907,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowClaimKey 2223
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowRunKey 2220
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ActivationDirectiveValue 1602
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionEpochValue 3341
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionState 3390
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AlertThresholdValue 1603
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyAuditValue 1604
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyValue 1605

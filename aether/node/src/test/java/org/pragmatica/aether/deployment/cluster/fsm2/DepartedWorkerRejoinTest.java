@@ -289,6 +289,7 @@ class DepartedWorkerRejoinTest {
                                         mock(ForwardingClusterNode.class),
                                         new AtomicReference<Supplier<Set<NodeId>>>(),
                                         this::joined,
+                                        _ -> Promise.unitPromise(),
                                         leader,
                                         new AtomicReference<BooleanSupplier>(),
                                         mock(NodeReportedStateHolder.class),
