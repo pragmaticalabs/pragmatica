@@ -43,7 +43,7 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 class DiscardedFailureCountTest {
     private static final long SEED = 20261226L;
     private static final int SAMPLE = 20;
-    private static final int TIMED_PAIRS = 4;
+    private static final int TIMED_PAIRS = 10;
     private static final Path REPOSITORY = Path.of("../..").toAbsolutePath().normalize();
     private static final Set<String> TODAY = Set.of("map", "flatMap", "filter", "recover", "fold", "onSuccess", "onFailure",
                                                     "onSuccessRun", "allOf", "anyOf", "async", "delay", "race", "or", "orElse",
@@ -144,19 +144,37 @@ class DiscardedFailureCountTest {
         all.stream().filter(hit -> hit.ruleId().endsWith("09")).forEach(hit -> out(hit.key()));
     }
 
-    /// Whole-repository lint (read, parse, every registered rule) without and with the probes, in turn; the first pair warms up.
+    /// Whole-repository lint (read, parse, every registered rule) without and with the probes and their name index, the
+    /// order alternating; the first two pairs warm up.
     private static void timing(List<Path> sources, Set<String> names) {
         var before = CstLinter.fileRules(CstLinter.rulesFor(LintContext.defaultContext().mode()));
         var after = Stream.concat(before.stream().filter(rule -> !(rule instanceof CstDiscardedResultRule)),
-                                  Stream.of(rule(names, true, true), new CstUnreadAllOfRule(true)))
+                                  Stream.of(new NameIndexCost(), rule(names, true, true), new CstUnreadAllOfRule(true)))
                           .toList();
 
         for (var pair = 0; pair < TIMED_PAIRS; pair++) {
-            var first = timed(sources, before);
-            var second = timed(sources, after);
+            var beforeFirst = pair % 2 == 0;
+            var one = timed(sources, beforeFirst ? before : after);
+            var two = timed(sources, beforeFirst ? after : before);
+            var without = beforeFirst ? one : two;
+            var with = beforeFirst ? two : one;
 
-            out((pair == 0 ? "warm-up " : "pair " + pair + " ") + "wall ms before " + first + " after " + second
-                + " growth % " + String.format("%.1f", 100.0 * (second - first) / first));
+            out((pair < 2 ? "warm-up " : "pair ") + pair + " wall ms before " + without + " after " + with
+                + " growth % " + String.format("%.1f", 100.0 * (with - without) / without));
+        }
+    }
+
+    /// Collects the file's method names as a rule, so that the timed run pays for the index the probe needs.
+    private static final class NameIndexCost implements CstLintRule {
+        @Override
+        public String ruleId() {
+            return "JBCT-RET-07";
+        }
+
+        @Override
+        public Stream<Diagnostic> analyze(Cursor root, String source, LintContext ctx) {
+            collect(root, new Names(new HashSet<>(), new HashSet<>()));
+            return Stream.empty();
         }
     }
 
