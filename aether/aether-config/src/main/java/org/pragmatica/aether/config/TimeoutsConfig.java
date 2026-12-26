@@ -85,8 +85,8 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// sweeps burning minutes per operation against a 30s client.
     ///
     /// `appTimeout` and `requestBudget` default to the HTTP server's response timeout (`HttpServerConfig`, 60s), so an
-    /// application request may take as long when it is forwarded as when it is served where it arrived (#4766). The
-    /// management pair keeps the defaults sized under the integration harness's 30s curl cap (owner ruling 2026-08-24).
+    /// application request from an HTTP/1.1 client may take as long when it is forwarded as when it is served where it
+    /// arrived (#4766). The management pair keeps the defaults sized under the integration harness's 30s curl cap (owner ruling 2026-08-24).
     public record ForwardingTimeouts(TimeSpan retryDelay,
                                      int maxRetries,
                                      TimeSpan appTimeout,
