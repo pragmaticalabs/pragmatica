@@ -1977,26 +1977,27 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.provisionedNodeIds()).as("no termination was accepted").isEmpty();
     }
 
-    /// The first chain waits for a termination past the limit, so the next pass replaces it. When its call is answered at last, it takes no further step:
-    /// only the second chain, still waiting for its own call, may ask for the other expired worker.
+    /// The first chain waits for its second termination past the limit, so the next pass replaces it. When that call is answered at last, the first chain
+    /// takes no further step: only the second one, still waiting for its own call, may ask for the other expired worker again.
     @Test
     void reconcile_replacedChain_takesNoFurtherStep() {
+        var y = "primary-worker-1";
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
-        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", y));
         ctm.activate();
         lifecycleManager.holdTerminations = true;
         passAfter(PAST_THE_LIMIT_MS);
-        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        await().atMost(java.time.Duration.ofSeconds(60)).until(() -> lifecycleManager.terminationGates.size() == 2);
         passAfter(PAST_THE_LIMIT_MS);
-        await().until(() -> lifecycleManager.terminationGates.size() == 2);
+        await().until(() -> lifecycleManager.terminationGates.size() == 3);
 
-        lifecycleManager.terminationGates.getFirst().succeed(unit());
+        lifecycleManager.terminationGates.get(1).succeed(unit());
         await().pollDelay(java.time.Duration.ofMillis(500)).until(() -> true);
-        assertThat(lifecycleManager.terminatedNodeIds()).as("the replaced chain is over").containsExactly(X, X);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the replaced chain is over").containsExactly(X, y, X);
 
-        lifecycleManager.terminationGates.getLast().succeed(unit());
+        lifecycleManager.terminationGates.get(2).succeed(unit());
         await().untilAsserted(() -> assertThat(lifecycleManager.terminatedNodeIds()).as("CONTROL: the running one goes on")
-                                                                                   .containsExactly(X, X, "primary-worker-1"));
+                                                                                   .containsExactly(X, y, X, y));
     }
 
     /// The listing call throws once instead of answering: the next pass lists again.
