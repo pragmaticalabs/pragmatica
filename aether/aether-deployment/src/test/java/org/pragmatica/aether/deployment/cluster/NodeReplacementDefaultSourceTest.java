@@ -192,7 +192,9 @@ class NodeReplacementDefaultSourceTest {
                                    "",
                                    retired,
                                    "",
-                                   "");
+                                   "",
+                                   false,
+                                   joined);
         }
 
         @Override

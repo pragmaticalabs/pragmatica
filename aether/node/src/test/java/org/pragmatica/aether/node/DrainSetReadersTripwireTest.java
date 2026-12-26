@@ -86,13 +86,17 @@ class DrainSetReadersTripwireTest {
     /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more;
     /// #4457 made it 10: building the pin moved out of `projection` into `pinOf`, whose return type names it. It reads nothing more of the registry: the
     /// listener told of each pin gets the ledger's entry.
+    /// #4715 and #4761 added `TopologyAssembly` (4): its one gate (`RegistryOrderedDrains`) reads the time of the command and holds every deletion
+    /// while the drain may still run; the replacement wiring asks the gate and no longer the registry (5 became 4). The owner went from 4 to 5
+    /// with the factory overload that takes the clock.
     @Test
     void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
                                                                      Map.entry("DrainAssembly.java", 2),
-                                                                     Map.entry("DrainCommandRegistry.java", 4),
+                                                                     Map.entry("DrainCommandRegistry.java", 5),
                                                                      Map.entry("DrainLedgerWriter.java", 10),
-                                                                     Map.entry("MembershipAssembly.java", 2));
+                                                                     Map.entry("MembershipAssembly.java", 2),
+                                                                     Map.entry("TopologyAssembly.java", 4));
     }
 
     /// P10b: exactly the collector's ping handler and the leader's stamp offer a view to the holder (r3:201-206, a pinned limit: the

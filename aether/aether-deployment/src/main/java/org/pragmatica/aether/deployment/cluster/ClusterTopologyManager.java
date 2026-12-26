@@ -276,6 +276,35 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
+    default org.pragmatica.lang.Unit setOrderedDrains(OrderedDrains drains) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// #4761: the drains the leader has ordered. No automatic deletion of a node's machine goes ahead while its drain may
+    /// still be running.
+    interface OrderedDrains {
+        /// Ordered to drain, no report of its end yet, and the drain's time limit has not passed.
+        boolean mayStillRun(NodeId node);
+        /// The machine is gone or the node joined again: a later holder of the id starts without this order.
+        void forget(NodeId node);
+        /// The committed record says that the node left with its drain unfinished: without a time of its own for the command, the time limit
+        /// starts now, once.
+        void leftUnfinished(NodeId node);
+
+        OrderedDrains NONE = new OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                return false;
+            }
+
+            @Override
+            public void forget(NodeId node) {}
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
+        };
+    }
+
     /// E4 (#3413): where the manager reads the committed drain ledger. Unset, no ledger is read and E4 reads nothing.
     default org.pragmatica.lang.Unit setDrainLedgerReader(Supplier<Option<DrainLedger>> reader) {
         return org.pragmatica.lang.Unit.unit();

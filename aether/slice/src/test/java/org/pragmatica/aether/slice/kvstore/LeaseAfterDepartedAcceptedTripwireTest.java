@@ -86,7 +86,7 @@ class LeaseAfterDepartedAcceptedTripwireTest {
         assertThat(store.get(lease).isPresent()).as("flip in L10: enable NoLeaseForDepartedNode (a lease put for a DEPARTED node is refused)").isTrue();
     }
 
-    @Disabled("flip in L10: enable NoLeaseForDepartedNode; delete leasePut_afterTheNodeIsDeparted_isAccepted_today")
+    @Disabled("#4776: enable when a lease write for a departed node is refused, and delete leasePut_afterTheNodeIsDeparted_isAccepted_today")
     @Test
     void leasePut_afterTheNodeIsDeparted_isRefused() {
         var lease = NodeLeaseKey.nodeLeaseKey(NODE);

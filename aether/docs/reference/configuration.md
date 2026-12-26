@@ -318,11 +318,13 @@ at boot with `StoragePathsOverlap` naming both. Give each instance its own paths
 refuses to boot (`Storage mount ... is already claimed by node '...'`), because two nodes sharing a mount would each collect the
 other's blocks as orphans. The kernel drops the lock when its holder exits, however it exits, so nothing guesses whether a
 holder is alive and no stale claim is ever reclaimed or deleted; the node id and process id inside the file only name the
-holder in the refusal. A graceful shutdown (and a boot refused after the claim was taken) empties the file and drops the lock.
+holder in the refusal. A graceful shutdown (and a boot refused after the claim was taken) empties the file and drops the lock
+once the last running write or delete in the directory has ended; every later one is refused.
 What this does and does not guarantee:
 - It excludes every process that takes the claim on the same host kernel, including other containers that bind-mount the same
   directory. Inside one JVM (Ember, Forge) a second node id on a held mount is refused too; the same node id taking its mount
-  again is a node restarted in that JVM and takes over.
+  again is a node restarted in that JVM: it waits for the previous holder to drop the claim, at most for the stop budget, and
+  is refused after that.
 - The lock is advisory: a process that does not take the claim (an operator's `cp`, another program) is not excluded.
 - A mount shared between hosts (NFS and other network filesystems) is excluded only as far as that filesystem's lock service
   is: it must enforce byte-range locks across clients, and a lock service that loses state can release a live holder's lock.

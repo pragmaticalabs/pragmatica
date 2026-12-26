@@ -171,7 +171,7 @@ class HoldAnswerSeamTest {
         }
 
         @Test
-        @Disabled("enable the re-read arm when D2 binds a real HoldAnswerSource: a hold released after the push settled takes the quiesced exit")
+        @Disabled("#3413: enable when a hold released after the push settled ends the drain before the grace period")
         void holdReleasedAfterPushSettles_exitsBeforeGrace() {
             var exits = new AtomicInteger(0);
             var asked = new AtomicInteger(0);

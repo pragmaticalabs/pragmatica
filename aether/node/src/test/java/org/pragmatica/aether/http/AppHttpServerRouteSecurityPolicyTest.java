@@ -452,7 +452,7 @@ class AppHttpServerRouteSecurityPolicyTest {
                                            SecurityOverrides.EMPTY,
                                            SecurityPolicy.publicRoute(),
                                            path -> !path.contains("/admin"),
-                                           Option.some(Set.of(HttpRouteRegistry.RouteInfo.shapeKeyOf(1, List.of())))),
+                                           Option.some(Set.of(HttpRouteRegistry.RouteInfo.shapeKeyOf(1, List.of(), List.of())))),
                     registry);
 
         assertThat(get("/orders/5/admin").statusCode()).as("no credential, remote admin sibling").isEqualTo(401);
@@ -483,7 +483,7 @@ class AppHttpServerRouteSecurityPolicyTest {
                                                       SecurityOverrides.EMPTY,
                                                       SecurityPolicy.publicRoute(),
                                                       path -> !path.contains("/admin"),
-                                                      Option.some(Set.of(HttpRouteRegistry.RouteInfo.shapeKeyOf(1, List.of())))),
+                                                      Option.some(Set.of(HttpRouteRegistry.RouteInfo.shapeKeyOf(1, List.of(), List.of())))),
                                registry);
 
         var response = get("/orders/5");
