@@ -76,6 +76,8 @@ public final class DrainCommandRegistry {
     private final AtomicLong sequence = new AtomicLong();
     private final Map<NodeId, Long> commandedAt = new ConcurrentHashMap<>();
     private final LongSupplier nanoClock;
+    /// The latest tenure the command times are of; read and written under this object's monitor.
+    private long timedTenure = DrainPins.NO_TERM;
 
     private final AtomicReference<LongSupplier> leadershipTerm = new AtomicReference<>(() -> DrainPins.NO_TERM);
 
@@ -130,10 +132,16 @@ public final class DrainCommandRegistry {
     /// ping ships the pins only while it is the current term (I3).
     /// The result is a function of the arguments alone, so of two interleaved calls the last write wins whatever order they computed in. The one caller is
     /// the drain ledger writer's projection.
+    /// A tenure starts with no pin and no command time (am9): another leader may have commanded a new drain of the same life and process since, so what
+    /// an earlier tenure held says nothing about the drain that runs.
     @Contract
     public synchronized void projectExactly(Option<Head> head, long term) {
-        var held = published.get().pins();
+        var last = published.get();
+        var held = term > last.term()
+                   ? Map.<Slot, DrainPin> of()
+                   : last.pins();
 
+        startTenure(term);
         published.set(new Published(term,
                                     head.map(pinned -> pinOfHead(held, pinned)).or(Map.<Slot, DrainPin> of())));
     }
@@ -194,10 +202,31 @@ public final class DrainCommandRegistry {
                      .isPresent();
     }
 
-    /// Takes now as the time of a command this process did not see. A time already held stands, so a repeated call moves nothing.
+    /// Takes now as the time of a command this process did not see. A time already held in this tenure stands, so a repeated call moves nothing. It may
+    /// come before the tenure's first projection, so it starts the tenure's times itself. A leader whose tenure has not begun yet holds only times of
+    /// earlier ones: now replaces them.
     @Contract
-    public synchronized void commandedUnseen(NodeId node) {
-        commandedAt.putIfAbsent(node, nanoClock.getAsLong());
+    public void commandedUnseen(NodeId node) {
+        timeUnseen(node, currentTerm());
+    }
+
+    @Contract
+    private synchronized void timeUnseen(NodeId node, long term) {
+        startTenure(term);
+        if (term == DrainPins.NO_TERM) {
+            commandedAt.put(node, nanoClock.getAsLong());
+        } else {
+            commandedAt.putIfAbsent(node, nanoClock.getAsLong());
+        }
+    }
+
+    /// Drops the times of an earlier tenure, once. Terms increase, so a late call of an ended tenure drops nothing.
+    @Contract
+    private void startTenure(long term) {
+        if (term > timedTenure) {
+            timedTenure = term;
+            commandedAt.clear();
+        }
     }
 
     /// Drops the remembered time. An order still pinned stands, so its time stays.

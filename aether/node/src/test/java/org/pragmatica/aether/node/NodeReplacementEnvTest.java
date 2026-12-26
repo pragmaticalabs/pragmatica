@@ -139,6 +139,8 @@ class NodeReplacementEnvTest {
     /// The production gate over a registry of this leader's own, which mirrors the commanded set at each question.
     private ClusterTopologyManager.OrderedDrains orderedDrains() {
         var registry = DrainCommandRegistry.drainCommandRegistry(() -> now * 1_000_000L);
+
+        registry.bindTerm(() -> 1L);
         var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, _ -> oldDrainSettled.get(), Set::of, _ -> false);
 
         return new ClusterTopologyManager.OrderedDrains() {

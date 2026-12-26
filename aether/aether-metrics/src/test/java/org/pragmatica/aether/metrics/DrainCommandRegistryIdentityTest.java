@@ -87,6 +87,63 @@ class DrainCommandRegistryIdentityTest {
         assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
     }
 
+    /// am9: this node leads, commands the drain, loses the lead; the drain ends and is ordered again under another leader; this node leads again
+    /// and commands it. Its first command is long past, the drain that runs is not.
+    @Test
+    void aDrainCommandedAgainInALaterTenure_runsFromThatCommand_notFromTheOneOfTheEarlierTenure() {
+        project(NODE);
+        var earlier = registry.pinOf(NODE).unwrap();
+
+        nanos.addAndGet(BOUND.nanos());
+        projectIn(2L);
+
+        assertThat(registry.commandedWithin(NODE, BOUND)).as("counted from the command of this tenure").isTrue();
+        assertThat(registry.pinOf(NODE).unwrap().id()).as("a new command is a new pin").isNotEqualTo(earlier.id());
+        nanos.addAndGet(BOUND.nanos() - 1);
+        projectIn(2L);
+        nanos.incrementAndGet();
+        assertThat(registry.commandedWithin(NODE, BOUND)).as("a repeated projection of one tenure moves nothing").isFalse();
+    }
+
+    /// The time of a drain that is over in the new tenure goes too: first sight then takes a new one.
+    @Test
+    void aNewTenure_startsWithoutTheTimesOfTheEarlierOne() {
+        project(NODE);
+        nanos.addAndGet(BOUND.nanos());
+        registry.projectExactly(Option.none(), 2L);
+        registry.commandedUnseen(NODE);
+
+        assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
+    }
+
+    /// First sight may come before the first projection of its tenure, which must not take the time away again.
+    @Test
+    void aFirstSightBeforeTheFirstProjectionOfItsTenure_stands() {
+        project(NODE);
+        nanos.addAndGet(BOUND.nanos());
+        registry.bindTerm(() -> 2L);
+        registry.commandedUnseen(NODE);
+        registry.projectExactly(Option.none(), 2L);
+
+        assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
+    }
+
+    /// The replacement's tick asks for leadership alone, so a leader that is back may take first sight before its tenure begins.
+    @Test
+    void aFirstSightBeforeTheTenureBegins_isNotTheTimeOfAnEarlierTenure() {
+        project(NODE);
+        registry.projectExactly(Option.none(), 1L);
+        nanos.addAndGet(BOUND.nanos());
+        registry.bindTerm(() -> DrainPins.NO_TERM);
+        registry.commandedUnseen(NODE);
+
+        assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
+    }
+
+    private void projectIn(long term) {
+        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, incarnation.get(), process.get())), term);
+    }
+
     @Test
     void nullNode_isIgnored() {
         assertThat(registry.pinOf(null).isPresent()).isFalse();
