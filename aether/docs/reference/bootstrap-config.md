@@ -334,7 +334,8 @@ at least one replica that acknowledged the last write when the replica set has n
 [mechanism: R + W = RF + 1 > RF]. A ring smaller than `replication_factor` holds every key on every node, with the
 quorums capped at the ring size. Unlike a stream, the DHT applies a changed value **live**:
 - **Gate:** ANY change of `replication_factor` or `confirmation_factor` re-opens the catch-up gate on every partition a
-  node replicates.
+  node replicates. After such a live change, reads of the partitions a node owns are refused with a retriable error until
+  its catch-up has ended.
 - **Transitional quorums:** every node, workers included, writes to max(old, new) and reads from max(old, new)
   replicas, capped at the new factor, until the cluster COMMITS that the change has settled. No node switches on its
   own.
