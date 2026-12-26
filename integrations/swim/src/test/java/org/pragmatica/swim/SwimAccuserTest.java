@@ -37,6 +37,7 @@ class SwimAccuserTest {
     private static final NodeId SUSPECT = new NodeId("n001");
     private static final NodeId RELAY = new NodeId("n002");
     private static final NodeId WITNESS = new NodeId("n003");
+    private static final NodeId OTHER = new NodeId("n004");
     private static final int SELF_WIRE = 1;
     private static final int SUSPECT_WIRE = 2;
     private static final int RELAY_WIRE = 3;
@@ -46,8 +47,12 @@ class SwimAccuserTest {
 
     @BeforeEach
     void startNode() {
+        startNode(SELF);
+    }
+
+    private void startNode(NodeId id) {
         network = new SwimManualNetwork();
-        node = network.node(SELF, SELF_WIRE, 1, 10 * PERIOD, 0, Map.of(SUSPECT, SUSPECT_WIRE, RELAY, RELAY_WIRE));
+        node = network.node(id, SELF_WIRE, 1, 10 * PERIOD, 0, Map.of(SUSPECT, SUSPECT_WIRE, RELAY, RELAY_WIRE));
         gossip(MemberState.ALIVE, Option.none());
     }
 
@@ -89,6 +94,32 @@ class SwimAccuserTest {
                   .allMatch(update -> update.accuser().equals(Option.some(WITNESS)));
     }
 
+    /// The entry a holder adds to its ack to the suspect (#4797), when its gossip buffer has the suspicion no more. Heard
+    /// by the accuser it is no second witness; heard by another node that accuses the suspect itself, it is.
+    @Test
+    void suspicionToldToTheSuspect_namesItsAccuser_andCountsAsThatOneWitness() {
+        gossip(MemberState.SUSPECT, Option.some(WITNESS));
+        sendOutAllGossip();
+        var toldBefore = network.toldBy(SELF_WIRE, SUSPECT).size();
+
+        pingFrom(RELAY, RELAY_WIRE, List.of());
+        assertThat(network.toldBy(SELF_WIRE, SUSPECT)).as("control: the gossip buffer has it no more").hasSize(toldBefore);
+
+        pingFrom(SUSPECT, SUSPECT_WIRE, List.of());
+        assertThat(network.toldBy(SELF_WIRE, SUSPECT)).hasSize(toldBefore + 1);
+        var told = network.toldBy(SELF_WIRE, SUSPECT).getLast();
+
+        assertThat(told.state()).isEqualTo(MemberState.SUSPECT);
+        assertThat(told.accuser()).isEqualTo(Option.some(WITNESS));
+
+        accuseAndHear(WITNESS, told);
+        assertThat(held()).isEqualTo("SUSPECT");
+        assertThat(toldStates()).doesNotContain(MemberState.FAULTY);
+
+        accuseAndHear(OTHER, told);
+        assertThat(toldStates()).contains(MemberState.FAULTY);
+    }
+
     @Test
     void ownFailedProbe_isGossipedUnderOwnName() {
         awaitOwnAccusation();
@@ -122,6 +153,21 @@ class SwimAccuserTest {
         assertThat(toldStates()).contains(MemberState.FAULTY);
     }
 
+    /// No time passes, so this node's own probe does not fail meanwhile.
+    private void sendOutAllGossip() {
+        for (int i = 0; i < 100; i++) {
+            pingFrom(RELAY, RELAY_WIRE, List.of());
+        }
+    }
+
+    /// A new node `observer`, whose own probe of the suspect fails and which then hears `update`.
+    private void accuseAndHear(NodeId observer, MembershipUpdate update) {
+        startNode(observer);
+        awaitOwnAccusation();
+        pingFrom(RELAY, RELAY_WIRE, List.of(update));
+        network.run(PAST_EVERY_WINDOW_MS);
+    }
+
     private void awaitOwnAccusation() {
         for (int i = 0; i < 30 && !held().equals("SUSPECT"); i++) {
             network.run(PERIOD);
@@ -139,7 +185,11 @@ class SwimAccuserTest {
                                                        Map.of(),
                                                        accuser);
 
-        node.onMessage(SwimManualNetwork.addressOf(RELAY_WIRE), new Ping(RELAY, 1L, List.of(update)));
+        pingFrom(RELAY, RELAY_WIRE, List.of(update));
+    }
+
+    private void pingFrom(NodeId sender, int wire, List<MembershipUpdate> updates) {
+        node.onMessage(SwimManualNetwork.addressOf(wire), new Ping(sender, 1L, updates));
     }
 
     private String held() {
