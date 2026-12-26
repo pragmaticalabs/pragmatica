@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.deployment.DeploymentMap;
@@ -39,8 +41,10 @@ import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -1842,6 +1846,83 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.provisionedNodeIds()).as("the slot of the dead worker").hasSize(1);
     }
 
+    /// The end of a chain of an earlier tenure leaves the chain of this one running.
+    @Test
+    void workerJoinWatch_endOfAnEarlierTenure_leavesTheRunningChain() {
+        var watch = WorkerJoinWatch.workerJoinWatch();
+        assertThat(watch.begins("primary/worker", 1L)).isTrue();
+        watch.reset();
+        assertThat(watch.begins("primary/worker", 2L)).isTrue();
+
+        watch.ends("primary/worker", 1L);
+
+        assertThat(watch.begins("primary/worker", 2L)).as("the chain of tenure 2 still runs").isFalse();
+    }
+
+    /// The provider never answers the termination of X: it is asked again after the join limit, and only then.
+    @Test
+    void reconcile_terminationNeverAnswered_isAskedAgainAfterTheLimit() {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        ctm.activate();
+        lifecycleManager.holdTerminations = true;
+        passAfter(PAST_THE_LIMIT_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        awaitALaterPass();
+        settledPass();
+        assertThat(lifecycleManager.terminatedNodeIds()).as("CONTROL: within the limit it is not asked again").containsExactly(X);
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        await().untilAsserted(() -> assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(X, X));
+        assertThat(lifecycleManager.provisionedNodeIds()).as("no termination was accepted").isEmpty();
+    }
+
+    /// The listing call throws once instead of answering: the next pass lists again.
+    @Test
+    void reconcile_listingThrowsOnce_theEntryIsListedAgain() {
+        seedOneWorker();
+        lifecycleManager.listingThrows = true;
+        ctm.activate();
+        lifecycleManager.listingThrows = false;
+
+        settledPass();
+
+        assertThat(lifecycleManager.listCalls()).isEqualTo(1);
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(1);
+    }
+
+    /// The termination of X throws instead of answering: it is a refused one, so the other expired worker is terminated by the same chain.
+    @Test
+    void reconcile_terminationThrows_holdsOnlyItsOwnSlot() {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        ctm.activate();
+        lifecycleManager.terminationThrowsFor = X;
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.terminatedNodeIds()).containsExactly("primary-worker-1");
+        assertThat(lifecycleManager.provisionedNodeIds()).as("the replacement of the terminated one").hasSize(1);
+    }
+
+    /// A deficit of thousands: every create is refused at once, or answered later. The chain takes its steps on no growing stack and ends.
+    @ParameterizedTest
+    @CsvSource({"1000,true", "3000,true", "3000,false"})
+    void reconcile_largeDeficit_theChainEnds_andTheEntryIsListedAgain(int count, boolean refusedAtOnce) {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", count));
+        lifecycleManager.createFails = refusedAtOnce;
+        lifecycleManager.answerCreatesLater = !refusedAtOnce;
+        ctm.activate();
+        await().atMost(java.time.Duration.ofSeconds(90))
+               .until(() -> refusedAtOnce || lifecycleManager.provisionedNodeIds().size() == count);
+        var listings = lifecycleManager.listCalls();
+
+        awaitALaterPass();
+
+        assertThat(lifecycleManager.listCalls()).isGreaterThan(listings);
+    }
+
     private static final class StubSnapshotSource implements GenerationSnapshotSource {
         @Override public Option<MembershipView> currentMembershipView() {
             return Option.none();
@@ -1878,6 +1959,9 @@ class ClusterTopologyManagerWorkerReconcileTest {
         private volatile boolean holdTerminations;
         private volatile boolean holdCreates;
         private volatile boolean createFails;
+        private volatile boolean answerCreatesLater;
+        private volatile boolean listingThrows;
+        private volatile String terminationThrowsFor = "";
         private final CopyOnWriteArrayList<Promise<Unit>> terminationGates = new CopyOnWriteArrayList<>();
 
         /// Workers that are listed and have joined.
@@ -1973,16 +2057,33 @@ class ClusterTopologyManagerWorkerReconcileTest {
                 reservations.put(nodeId(id).unwrap(), AetherValue.CapacityReservationPhase.OBSERVED);
             });
 
-            return Promise.success(info);
+            return answerCreatesLater
+                   ? Promise.promise(() -> Result.success(info))
+                   : Promise.success(info);
+        }
+
+        /// As the source registry of a cloud: only the configured source can be asked, and no source is named `default`.
+        private static Option<Cause> unknownSource(SourceName source) {
+            return source.value().equals("primary")
+                   ? Option.none()
+                   : Option.some(org.pragmatica.lang.utils.Causes.cause("Unknown compute source: " + source.value()));
         }
 
         @Override
         public Promise<List<InstanceInfo>> readInstancesForNode(NodeId nodeId, SourceName source) {
+            return unknownSource(source).fold(() -> listedFor(nodeId), Cause::promise);
+        }
+
+        private Promise<List<InstanceInfo>> listedFor(NodeId nodeId) {
             return Promise.success(inventory.stream().filter(info -> info.nodeId().or("").equals(nodeId.id())).toList());
         }
 
         @Override
         public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
+            return unknownSource(source).fold(() -> statusOf(instanceId), Cause::promise);
+        }
+
+        private Promise<InstanceInfo> statusOf(InstanceId instanceId) {
             return Option.from(inventory.stream().filter(info -> info.id().equals(instanceId)).findFirst())
                          .fold(() -> org.pragmatica.aether.environment.EnvironmentError.instanceNotFound(instanceId).promise(), Promise::success);
         }
@@ -1996,6 +2097,10 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         @Override
         public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
+            if (listingThrows) {
+                throw new IllegalStateException("the listing throws");
+            }
+
             listCalls.incrementAndGet();
             lastFilter.set(tagFilter);
 
@@ -2022,6 +2127,10 @@ class ClusterTopologyManagerWorkerReconcileTest {
         public Promise<Unit> terminateNode(NodeId nodeId) {
             if (terminationFails) {
                 return org.pragmatica.lang.utils.Causes.cause("provider refused the termination").promise();
+            }
+
+            if (terminationThrowsFor.equals(nodeId.id())) {
+                throw new IllegalStateException("the termination throws");
             }
 
             terminated.add(nodeId.id());
