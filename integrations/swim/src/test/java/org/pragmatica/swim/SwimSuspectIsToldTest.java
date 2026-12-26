@@ -48,12 +48,57 @@ class SwimSuspectIsToldTest {
 
     @Test
     void brieflyCutNode_hearsOfItsSuspicion_of20() {
-        brieflyCutNodeHearsOfItsSuspicion(20, 10);
+        brieflyCutNodeHearsOfItsSuspicion(20, 40);
     }
 
     @Test
-    void brieflyCutNode_hearsOfItsSuspicion_of100() {
-        brieflyCutNodeHearsOfItsSuspicion(100, 1);
+    void brieflyCutNode_hearsOfItsSuspicion_of50() {
+        brieflyCutNodeHearsOfItsSuspicion(50, 6);
+    }
+
+    @Test
+    void oneLinkCut_suspectHearsOfItsSuspicion_of3() {
+        oneLinkCutSuspectHearsOfItsSuspicion(3);
+    }
+
+    @Test
+    void oneLinkCut_suspectHearsOfItsSuspicion_of5() {
+        oneLinkCutSuspectHearsOfItsSuspicion(5);
+    }
+
+    /// The Ember scene of #4761: one peer loses its link to the node and suspects it on the transport's word; every other
+    /// link is whole, so the others can tell the suspect what that peer tells them.
+    private static void oneLinkCutSuspectHearsOfItsSuspicion(int size) {
+        var untold = new ArrayList<String>();
+        var rounds = 30;
+
+        for (int seed = 0; seed < rounds; seed++) {
+            var random = new Random(seed);
+            var network = new SwimManualNetwork();
+            var nodes = start(network, size, random);
+            var suspect = nodes.get(id(1));
+
+            network.run(2L * size * SwimManualNetwork.PERIOD_MS + 2_000 + random.nextInt((int) SwimManualNetwork.PERIOD_MS));
+
+            var before = suspect.selfIncarnation();
+            var since = network.passedMs();
+
+            network.cut(BASE_PORT, BASE_PORT + 1);
+            SwimManualNetwork.reportLinkLost(nodes.get(id(0)), id(1));
+            network.run(17 * SwimManualNetwork.PERIOD_MS);
+
+            var history = network.historyOf(id(1), since);
+
+            assertThat(history).as("scene, seed " + seed).contains("-> SUSPECT");
+
+            if (suspect.selfIncarnation() == before) {
+                untold.add("seed=" + seed + "\n" + head(history));
+            }
+        }
+
+        System.out.println("TRACE oneLink size=" + size + " rounds=" + rounds + " unraised=" + untold.size());
+        untold.stream().limit(1).forEach(round -> System.out.println("TRACE oneLink size=" + size + " " + round));
+        assertThat(untold.size()).as("rounds in which the suspect never raised its incarnation, of " + rounds).isZero();
     }
 
     private static void brieflyCutNodeHearsOfItsSuspicion(int size, int rounds) {
@@ -85,21 +130,7 @@ class SwimSuspectIsToldTest {
     private static Round play(int size, long seed) {
         var random = new Random(seed);
         var network = new SwimManualNetwork();
-        var ports = new HashMap<NodeId, Integer>();
-        var nodes = new HashMap<NodeId, SwimProtocol>();
-
-        for (int i = 0; i < size; i++) {
-            ports.put(id(i), BASE_PORT + i);
-        }
-
-        for (int i = 0; i < size; i++) {
-            var peers = new HashMap<>(Map.copyOf(ports));
-
-            peers.remove(id(i));
-            nodes.put(id(i),
-                      network.node(id(i), BASE_PORT + i, 1, SUSPECT_MS, random.nextInt(size * (int) SwimManualNetwork.PERIOD_MS), peers));
-        }
-
+        var nodes = start(network, size, random);
         var victim = random.nextInt(size);
         var departures = new AtomicLong();
 
@@ -129,6 +160,25 @@ class SwimSuspectIsToldTest {
                          history.contains("-> FAULTY"),
                          departures.get(),
                          history);
+    }
+
+    private static Map<NodeId, SwimProtocol> start(SwimManualNetwork network, int size, Random random) {
+        var ports = new HashMap<NodeId, Integer>();
+        var nodes = new HashMap<NodeId, SwimProtocol>();
+
+        for (int i = 0; i < size; i++) {
+            ports.put(id(i), BASE_PORT + i);
+        }
+
+        for (int i = 0; i < size; i++) {
+            var peers = new HashMap<>(Map.copyOf(ports));
+
+            peers.remove(id(i));
+            nodes.put(id(i),
+                      network.node(id(i), BASE_PORT + i, 1, SUSPECT_MS, random.nextInt(size * (int) SwimManualNetwork.PERIOD_MS), peers));
+        }
+
+        return nodes;
     }
 
     private static List<Integer> others(int size, int victim) {
