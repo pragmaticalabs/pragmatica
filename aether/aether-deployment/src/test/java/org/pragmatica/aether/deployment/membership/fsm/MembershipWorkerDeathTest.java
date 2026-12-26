@@ -5,15 +5,18 @@
 package org.pragmatica.aether.deployment.membership.fsm;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -23,55 +26,38 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// an explicit non-core role EITHER plane arms the eviction backstop, and evidence inside the window vetoes it.
 class MembershipWorkerDeathTest {
     private static final long BACKSTOP_MS = 300;
+    private static final long STEP_MS = 5;
+
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     private static MembershipFsm fsm() {
-        return MembershipFsm.membershipFsm(0L, timeSpan(BACKSTOP_MS).millis(), timeSpan(BACKSTOP_MS).millis(), timeSpan(BACKSTOP_MS).millis());
+        var membership = MembershipFsm.membershipFsm(0L, timeSpan(BACKSTOP_MS).millis(), timeSpan(BACKSTOP_MS).millis(), timeSpan(BACKSTOP_MS).millis());
+
+        // The same clock as the timers, so that the order of evidence and death signal follows the test's time.
+        membership.setMonotonicClock(Time::nanos);
+
+        return membership;
     }
 
     private static MemberDescriptor worker() {
         return new MemberDescriptor(Option.none(), "worker", "source");
     }
 
-    private static boolean awaitTrue(BooleanSupplier condition, long timeoutMs) {
-        var deadline = System.currentTimeMillis() + timeoutMs;
-
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) {
-                return true;
-            }
-
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-
-                return condition.getAsBoolean();
-            }
+    private boolean awaitTrue(BooleanSupplier condition, long timeoutMs) {
+        for (var waited = 0L; waited < timeoutMs && !condition.getAsBoolean(); waited += STEP_MS) {
+            pause(STEP_MS);
         }
 
         return condition.getAsBoolean();
     }
 
-    private static void pause(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+    private void pause(long ms) {
+        time.advance(timeSpan(ms).millis());
     }
 
     private static boolean removedEmitted(List<MembershipDeltaEdge> edges) {
         return edges.stream().anyMatch(edge -> edge.kind() == MembershipDeltaEdge.Kind.REMOVED);
-    }
-
-    private static void parkUntil(CountDownLatch parked, CountDownLatch release) {
-        parked.countDown();
-
-        try {
-            release.await(10, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private static String state(MembershipFsm fsm, NodeId id) {
@@ -97,29 +83,26 @@ class MembershipWorkerDeathTest {
     }
 
     /// #2137 — the REMOVED edge is emitted AFTER the monitor is released and after `onEnteredDead` (#929), so a
-    /// reader can see `Dead` before the edge exists. Park the Dead fan-out to hold that window open: state
-    /// reads Dead, the edge is absent, and it still arrives once the fan-out resumes. A test that asserts the
+    /// reader can see `Dead` before the edge exists. The Dead fan-out records what a reader sees at that point:
+    /// state reads Dead, the edge is absent, and it still arrives once the fan-out returns. A test that asserts the
     /// edge at the instant state reads Dead is racy by design; it must wait for the edge itself.
     @Test
-    void killedWorker_deadStateIsVisibleBeforeTheRemovedEdge_andTheEdgeStillArrives() throws InterruptedException {
+    void killedWorker_deadStateIsVisibleBeforeTheRemovedEdge_andTheEdgeStillArrives() {
         var membership = fsm();
         var edges = new CopyOnWriteArrayList<MembershipDeltaEdge>();
+        var seenByFanOut = new CopyOnWriteArrayList<String>();
         var id = new NodeId("worker-seam");
-        var parked = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
 
         membership.onMembershipDelta(edges::add);
-        membership.onConfirmedDeparture(_ -> parkUntil(parked, release));
+        membership.onConfirmedDeparture(_ -> seenByFanOut.add(CompletableFuture.supplyAsync(() -> state(membership, id))
+                                                                                .orTimeout(5, TimeUnit.SECONDS)
+                                                                                .join() + " removed=" + removedEmitted(edges)));
         membership.onWorkerAdmissionHealthy(id, 1, worker());
         membership.onSwimFaulty(id, 1);
 
-        assertThat(parked.await(3, TimeUnit.SECONDS)).as("control: the Dead fan-out started").isTrue();
-        assertThat(state(membership, id)).as("state already reads Dead while the fan-out is parked").isEqualTo("Dead");
-        assertThat(removedEmitted(edges)).as("the REMOVED edge follows the Dead fan-out, so it is not there yet").isFalse();
-
-        release.countDown();
-
-        assertThat(awaitTrue(() -> removedEmitted(edges), 3_000)).as("the REMOVED edge arrives after the fan-out resumes").isTrue();
+        assertThat(awaitTrue(() -> removedEmitted(edges), 3_000)).as("the REMOVED edge arrives after the fan-out").isTrue();
+        assertThat(seenByFanOut).as("state already reads Dead in the fan-out, and the REMOVED edge is not there yet")
+                                .containsExactly("Dead removed=false");
     }
 
     @Test
@@ -201,7 +184,7 @@ class MembershipWorkerDeathTest {
     /// window (production cadence is the 1 s ping interval against a 15 s window). Never DEAD, even when the
     /// signal repeats.
     @Test
-    void slowButAliveWorker_evidenceInsideTheWindow_isNeverEvicted() throws InterruptedException {
+    void slowButAliveWorker_evidenceInsideTheWindow_isNeverEvicted() {
         var membership = fsm();
         var id = new NodeId("worker-slow");
         var governor = new NodeId("governor");
@@ -210,7 +193,7 @@ class MembershipWorkerDeathTest {
         for (int round = 0; round < 4; round++) {
             membership.onSwimFaulty(id, 1);
             membership.onLivenessGone(id);
-            Thread.sleep(BACKSTOP_MS * 2 / 3);
+            pause(BACKSTOP_MS * 2 / 3);
             membership.onGovernorHealthy(id, "community", governor, 1, 1, worker());
         }
 
@@ -438,11 +421,11 @@ class MembershipWorkerDeathTest {
         membership.onGovernorHealthy(id, "community", governor, 1, 4, worker());
         membership.onLivenessGone(id);
         pause(100);
-        long between = System.currentTimeMillis();
+        long between = Time.millis();
         pause(100);
         membership.onSwimFaulty(id, 1);
         pause(5);
-        membership.onGovernorHealthy(id, "community", governor, 1, 4, worker(), System.currentTimeMillis() - between);
+        membership.onGovernorHealthy(id, "community", governor, 1, 4, worker(), Time.millis() - between);
 
         assertThat(awaitTrue(() -> "Dead".equals(state(membership, id)), 15_000))
             .as("evidence older than the latest death signal; state=%s", state(membership, id)).isTrue();

@@ -214,11 +214,6 @@ class MigrationFenceSessionStatementsTest {
             return config;
         }
 
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
-
         private static final Map<String, Map<String, Object>> DEFAULTS = Map.of("pg_try_advisory_lock", Map.of("granted", 1),
                                                                                 "AS n FROM pg_locks", Map.of("n", 1),
                                                                                 "version()", Map.of("v", "PostgreSQL 16.4"),

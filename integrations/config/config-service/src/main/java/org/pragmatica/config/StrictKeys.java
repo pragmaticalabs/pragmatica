@@ -21,4 +21,7 @@ import java.lang.annotation.Target;
 /// change to the shared binder's default behavior.
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
-public @interface StrictKeys {}
+public @interface StrictKeys {
+    /// Keys of the section that another reader owns. They are accepted although no component carries them.
+    String[] foreignKeys() default {};
+}

@@ -588,6 +588,7 @@ class BackstopTest {
 
     // #2868 (3), regression: Red when: the seed set leaks into the class of a node outside it (every directive-less node classed CORE). A
     // directive-less non-seed node that left the views stays an unassigned worker: with no rosters it is UNJUDGEABLE, never recorded.
+    // No WORKER directive and no record guard its observed row, so the stale row sweep removes it (#3374).
     @Test
     void nonSeedWorker_withoutDirective_keepsTheWorkerClass_andIsNeverRecorded() {
         var w = withoutCore2(departedSeedCore(Set.of(CORE_1)));
@@ -597,8 +598,23 @@ class BackstopTest {
         assertThat(Absence.classOf(w.h.model(), new Ctx(w.h.settings, w.h.wallMs, w.h.monoNs), CORE_1)).as("control: the seed core").isEqualTo(Absence.NodeClass.CORE);
         w.h.advance(3 * BRM);
         assertThat(w.inferred()).isEmpty();
-        assertThat(w.present(new SliceObservedKey(CORE_2, ORDERS))).isTrue();
+        assertThat(w.present(new SliceObservedKey(CORE_2, ORDERS))).as("swept: no directive").isFalse();
         assertThat(w.h.warns("worker-absence-unjudgeable")).singleElement().satisfies(warn -> assertThat(warn.subject()).isEqualTo("worker"));
+    }
+
+    // #3374, control of the case above: the same node WITH a WORKER directive and still no record keeps its row across a leader change.
+    // Red when: the stale row sweep takes the row of a node whose committed directive is WORKER because no record covers it.
+    @Test
+    void nonSeedWorker_withWorkerDirectiveAndNoRecord_keepsItsRow_acrossALeaderChange() {
+        var w = withoutCore2(departedSeedCore(Set.of(CORE_1)));
+
+        w.h.seedQuietly(new ActivationDirectiveKey(CORE_2), ActivationDirectiveValue.worker());
+        w.activate();
+        w.h.deliver(new ClusterInput.Deactivate());
+        w.h.activate();
+        w.h.advance(3 * BRM);
+        assertThat(w.recordOf(CORE_2).isEmpty()).as("control: no record").isTrue();
+        assertThat(w.present(new SliceObservedKey(CORE_2, ORDERS))).isTrue();
     }
 
     // Red when: a directive-less seed core recorded STALE by the backstop is not re-admitted by membership's join (J2, same process).

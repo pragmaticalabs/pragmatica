@@ -121,6 +121,7 @@ class ChurnGrowthTest {
                                                     "declaredByOwner",
                                                     "declaredRoutes",
                                                     "departing",
+                                                    "departureHolds",
                                                     "dependencies",
                                                     "dependents",
                                                     "desired",
