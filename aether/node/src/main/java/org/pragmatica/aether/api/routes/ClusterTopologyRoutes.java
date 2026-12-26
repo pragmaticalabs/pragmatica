@@ -152,7 +152,7 @@ public final class ClusterTopologyRoutes implements RouteSource {
                      .filter(Verify.Is::present)
                      .fold(() -> Result.success(Option.<String> none()),
                            _ -> request.jsonBody(RESET_REQUEST)
-                                       .map(body -> Option.option(body.source())));
+                                       .map(CircuitBreakerResetRequest::source));
     }
 
     private static Result<Option<SourceName>> requestedSource(Option<String> raw) {
