@@ -709,6 +709,12 @@ jobs:
           done
           echo "JBCT-checked ${#poms[@]} standalone pom(s)"
 
+      # #4724: needs the installed plugins and processors, so it runs here and not with the other script checks.
+      - name: Refuse code generated from a changed routes.toml (two builds without clean)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
+        run: tools/ci/test-changed-processor-inputs.sh
+        timeout-minutes: 10
+
       - name: Run Forge tests
         if: needs.push-dedupe.outputs.no_tests != 'true'
         run: >
