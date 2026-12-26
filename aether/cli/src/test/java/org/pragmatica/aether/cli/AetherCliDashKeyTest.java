@@ -216,6 +216,11 @@ class AetherCliDashKeyTest {
     }
 
     @Test
+    void nameRunningOn_isReportedAsTheKeyOption() throws IOException {
+        assertNamedWithoutValue("--api-key", "--api-keykfixed-plain-key", "status");
+    }
+
+    @Test
     void replLine_misspelledAssignment_doesNotRepeatTheValue() throws IOException {
         var outcome = run(Option.empty(), "--api-kye=kfixed-plain-key status\nexit\n", "--connect", endpoint());
 

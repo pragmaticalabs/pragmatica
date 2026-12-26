@@ -66,7 +66,7 @@ sealed interface UsageErrors {
     }
 
     private static ParameterException namedOnly(ParameterException error, String name) {
-        return name.equals(KEY_OPTION)
+        return name.startsWith(KEY_OPTION)
                ? new ParameterException(error.getCommandLine(), KEY_REFUSED)
                : new UnmatchedArgumentException(error.getCommandLine(), List.of(name));
     }
