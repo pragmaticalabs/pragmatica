@@ -7,8 +7,6 @@ package org.pragmatica.aether.http;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.slice.MethodHandle;
@@ -29,8 +27,11 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #755 / #4771, the GATEWAY half. A node that does not host a route selects over the REPLICATED entry
@@ -59,10 +60,10 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
                                 stubInvokerFacade())
                  .await(timeSpan(30).seconds())
                  .onFailure(cause -> Assertions.fail("route publication must succeed: " + cause.message()));
-
         assertThat(cluster.nodeRoutePuts()).as("the publisher must have replicated its routes").isNotEmpty();
 
-        return new Published(publisher, cluster.nodeRoutePuts().getLast());
+        return new Published(publisher,
+                             cluster.nodeRoutePuts().getLast());
     }
 
     private static HttpRouteRegistry.RouteInfo gatewayRoute(Published... publications) {
@@ -74,7 +75,8 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
 
         assertThat(registry.allRoutes()).hasSize(1);
 
-        return registry.allRoutes().getFirst();
+        return registry.allRoutes()
+                       .getFirst();
     }
 
     private static Published idThenEdit() {
@@ -129,7 +131,8 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
         var remote = publish(PEER, EDIT_THEN_ID, new SpacerPositionSliceRoutes.EditThenIdSlice());
         var route = gatewayRoute(local, remote);
         var remoteView = local.publisher()
-                              .localShapeKeys("GET", route.pathPrefix())
+                              .localShapeKeys("GET",
+                                              route.pathPrefix())
                               .flatMap(route::withoutShapeKeys)
                               .unwrap();
 
@@ -144,9 +147,9 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
         for (var index = 0; index < 16; index++) {
             var artifact = Artifact.artifact("org.example:mixed-" + index + ":1.0.0").unwrap();
 
-            assertThat(policyAt(mixedPolicyRoute(artifact), "/users/edit/edit")).as(artifact.asString())
-                                                                               .isEqualTo(SecurityPolicy.roleRequired("admin")
-                                                                                                        .asString());
+            assertThat(policyAt(mixedPolicyRoute(artifact),
+                                "/users/edit/edit")).as(artifact.asString())
+                      .isEqualTo(SecurityPolicy.roleRequired("admin").asString());
         }
     }
 
@@ -200,14 +203,12 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
         @SuppressWarnings("unchecked")
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
             for (var command : commands) {
-                if (command instanceof KVCommand.Put<AetherKey, ?> put
-                    && put.key() instanceof NodeRoutesKey key
-                    && put.value() instanceof NodeRoutesValue value) {
+                if (command instanceof KVCommand.Put<AetherKey, ?> put && put.key() instanceof NodeRoutesKey key && put.value() instanceof NodeRoutesValue value) {
                     puts.add(new ValuePut<>(new KVCommand.Put<>(key, value), Option.none()));
                 }
             }
 
-            return (Promise<List<R>>) (Promise<?>) Promise.success(List.of());
+            return (Promise<List<R>>)(Promise<?>) Promise.success(List.of());
         }
     }
 }
