@@ -26,6 +26,7 @@ import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.HexFormat;
 import java.util.List;
@@ -335,7 +336,7 @@ class DepartureRiskByHoldingsTest {
         var named = new Named(new CopyOnWriteArrayList<>());
         network.ackVia(rebalancer::onMigrationDataAck);
         network.viewChangeVia(rebalancer::onViewChange);
-        var deadline = System.nanoTime() + ms(WINDOW_MS).nanos() + tuning.eventDeliveryWait().nanos();
+        var deadline = Time.nanos() + ms(WINDOW_MS).nanos() + tuning.eventDeliveryWait().nanos();
         var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline), tuning, drainSet, named).await().unwrap();
         return new Run(report, named);
     }

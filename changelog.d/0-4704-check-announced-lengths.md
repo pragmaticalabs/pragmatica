@@ -1,0 +1,2 @@
+### Fixed (2026-12-25 — announced lengths are checked before reading)
+- **The binary codec compares every announced length or element count of strings, byte arrays, lists, sets and maps with the bytes left in the frame before it reads the value, and refuses a larger or negative one as a decode failure.** `BigDecimal` and `BigInteger` already did; all of them now share one check. Valid frames are read as before.

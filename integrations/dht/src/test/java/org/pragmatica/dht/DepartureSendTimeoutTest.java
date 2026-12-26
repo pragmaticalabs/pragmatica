@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Set;
 
@@ -51,9 +52,9 @@ class DepartureSendTimeoutTest {
         node.putLocal(k, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         network.probeSendsHang();
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
-        var elapsedMs = (System.nanoTime() - started) / 1_000_000;
+        var elapsedMs = (Time.nanos() - started) / 1_000_000;
 
         assertThat(network.ackedKeys()).as("control: the page was acked").hasSize(1);
         assertThat(network.probes()).as("control: the exit and the deadline probe round both sent a probe").hasSizeGreaterThanOrEqualTo(2);

@@ -26,6 +26,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.utility.IdGenerator;
 
 import org.slf4j.Logger;
@@ -132,7 +133,7 @@ public final class DHTRebalancer {
                                                         DeparturePushTuning tuning,
                                                         Supplier<Set<NodeId>> drainSet,
                                                         DeparturePushObserver observer) {
-        var t0 = System.nanoTime();
+        var t0 = Time.nanos();
 
         node.storage().closeToWrites();
 

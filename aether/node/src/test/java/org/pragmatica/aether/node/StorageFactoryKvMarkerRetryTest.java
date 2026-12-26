@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
@@ -280,39 +281,51 @@ class StorageFactoryKvMarkerRetryTest {
         assertThat(markers.barriers()).isEqualTo(2);
     }
 
-    /// #1052 fix round 2 (SF-2): the per-attempt WARN is the operator's only signal while the check
-    /// retries (`configuration.md`'s recovery step reads it), so it is pinned, not eyeballed: one WARN per
-    /// failed attempt, none for the attempt that succeeds, each naming the instance and its attempt
-    /// number in order. A WARN demoted to DEBUG, or one that drops the instance or the count, reds here.
+    /// #1052 fix round 2 (SF-2): the WARN is the operator's signal while the check retries (`configuration.md`'s recovery
+    /// step reads it), so it is pinned, not eyeballed. #4664: not one line per attempt -- the first failed attempt and every
+    /// twelfth one, each naming the instance and its attempt number. A WARN demoted to DEBUG, one per attempt again, or one
+    /// that drops the instance or the count, reds here.
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyKvMarker_warnsOncePerFailedAttempt_namingInstanceAndAttemptNumber() {
+    void verifyKvMarker_warnsForTheFirstAndEveryTwelfthFailedAttempt_namingInstanceAndAttemptNumber() {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
 
-        markers.failNextBarriers(3);
+        markers.failNextBarriers(25);
 
         StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
-                      .onFailure(cause -> fail("three transient failures then success must verify - " + cause.message()));
+                      .onFailure(cause -> fail("twenty-five transient failures then success must verify - " + cause.message()));
 
-        assertThat(markers.barriers()).as("PRECONDITION: three failed attempts and one successful retry").isEqualTo(4);
+        assertThat(markers.barriers()).as("PRECONDITION: twenty-five failed attempts and one successful retry").isEqualTo(26);
 
         var attemptWarnings = capture.messages()
                                       .stream()
                                       .filter(message -> message.startsWith(ATTEMPT_WARN_PREFIX))
                                       .toList();
 
-        assertThat(attemptWarnings).as("exactly one WARN per FAILED attempt: three, not four (the successful "
-                                       + "retry is not a failure) and not zero (DEBUG is silent at the default level)")
+        assertThat(attemptWarnings).as("the first failed attempt and every twelfth one, not all twenty-five and not zero "
+                                       + "(DEBUG is silent at the default level)")
                                    .hasSize(3);
         assertThat(attemptWarnings).allSatisfy(message -> assertThat(message).as("each WARN must name the storage instance")
                                                                               .contains("instance '" + INSTANCE + "'"));
         assertThat(attemptWarnings).as("each WARN must carry its 1-based attempt number, in order")
                                    .satisfiesExactly(first -> assertThat(first).startsWith(ATTEMPT_WARN_PREFIX + "1 for instance"),
-                                                     second -> assertThat(second).startsWith(ATTEMPT_WARN_PREFIX + "2 for instance"),
-                                                     third -> assertThat(third).startsWith(ATTEMPT_WARN_PREFIX + "3 for instance"));
+                                                     second -> assertThat(second).startsWith(ATTEMPT_WARN_PREFIX + "12 for instance"),
+                                                     third -> assertThat(third).startsWith(ATTEMPT_WARN_PREFIX + "24 for instance"));
+    }
+
+    /// #4664: nothing wakes the retry when the marker becomes readable, so the largest delay between two attempts is how long
+    /// a node can stay not-ready after that.
+    @Test
+    void markerRetryBackoff_neverWaitsLongerThanFiveSeconds() {
+        var longest = IntStream.rangeClosed(1, 1_000)
+                               .mapToLong(attempt -> StorageFactory.DHT_MARKER_RETRY_BACKOFF.nextTimeout(attempt).nanos())
+                               .max()
+                               .orElse(0);
+
+        assertThat(longest).isEqualTo(timeSpan(5).seconds().nanos());
     }
 
     /// #1052 fix round 2 (N-3): an instance IS present, so `allMatch(isEmpty)` is a real check, not a

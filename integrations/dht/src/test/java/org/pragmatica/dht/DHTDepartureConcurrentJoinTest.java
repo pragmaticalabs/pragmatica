@@ -2,6 +2,7 @@ package org.pragmatica.dht;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.MemoryStorageEngine;
@@ -22,6 +23,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -43,6 +45,10 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// there are replicas can lose a key: the control and its exact-set counterpart drain one more. Those two only show that the harness
 /// sees a loss, so they run in every [#CONTROL_EVERY]th topology; the drain under test runs in all of them. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureConcurrentJoinTest {
+    /// The departure window runs on this clock: a push that waits it out costs no real time.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;

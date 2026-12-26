@@ -2939,16 +2939,18 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                    node,
                                                    source,
                                                    listed,
-                                                   seenBefore || before.seen() || before.attested()));
+                                                   seenBefore || before.seen(),
+                                                   before.attested()));
     }
 
     private Promise<Unit> listingApplied(long e,
                                          NodeId node,
                                          SourceName source,
                                          List<InstanceInfo> listed,
-                                         boolean seen) {
+                                         boolean seen,
+                                         boolean attested) {
         return allTerminated(listed)
-               ? confirmedAbsent(node, listed, seen)
+               ? confirmedAbsent(node, listed, seen, attested)
                : terminateThenConfirm(e, node, source);
     }
 
@@ -3068,7 +3070,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// #1111: an in-flight replacement the leader dropped is looked up by its node-id label and reaped. What was known of its instance decides what
     /// an EMPTY lookup means: [DroppedInstance#LISTED] and [DroppedInstance#CREATED] are handed to the confirmed reap (an instance the provider
     /// never listed stays unconfirmed, as for a retirement), [DroppedInstance#MAYBE] (a create that failed, so the instance may never have
-    /// existed) is confirmed absent only by [#ABSENT_LISTINGS_TO_CONFIRM] consecutive successful empty listings, and then quietly: no mark, no event.
+    /// existed) is confirmed absent only by [#ABSENT_LISTINGS_TO_CONFIRM] consecutive successful empty listings with no instance recorded for the node, and
+    /// then quietly: no mark, no event.
     /// A listing that fails goes to the confirmed reap, whose bounded retries end in the unconfirmed event, so a lookup that cannot be answered is
     /// never read as "absent".
     @Override
@@ -3264,15 +3267,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int absentListings,
                                 Runnable start) {
         if (absentListings >= ABSENT_LISTINGS_TO_CONFIRM) {
-            replacementSources.remove(node);
-            log.info("CTM: in-flight replacement {} dropped ({}): {} consecutive listings of source={}, {} ms apart, show no instance of it; treated as absent, nothing to terminate (an instance that appears later is left to the next activation's orphan replay)",
-                     node,
-                     reason,
-                     absentListings,
-                     source,
-                     failedReapInterval().millis());
-
-            return unit();
+            return lifecycleManager.recordedInstance(node)
+                                   .fold(() -> absenceConfirmed(node, source, reason, absentListings),
+                                         recorded -> recordedNotAbsent(node, source, reason, recorded, start));
         }
 
         SharedScheduler.schedule(() -> recheckAbsence(node,
@@ -3284,6 +3281,35 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                       0,
                                                       start),
                                  failedReapInterval());
+
+        return unit();
+    }
+
+    private Unit absenceConfirmed(NodeId node, SourceName source, String reason, int absentListings) {
+        replacementSources.remove(node);
+        log.info("CTM: in-flight replacement {} dropped ({}): {} consecutive listings of source={}, {} ms apart, show no instance of it; treated as absent, nothing to terminate (an instance that appears later is left to the next activation's orphan replay)",
+                 node,
+                 reason,
+                 absentListings,
+                 source,
+                 failedReapInterval().millis());
+
+        return unit();
+    }
+
+    /// C-2146-ID for a dropped replacement: a reservation that still records an instance was not released on a proof by any of the listings, so they do not
+    /// say it is absent. The confirmed reap decides, as for a lookup that found the instance; its bounded retries end in the unconfirmed event.
+    private static Unit recordedNotAbsent(NodeId node,
+                                          SourceName source,
+                                          String reason,
+                                          NodeLifecycleManager.RecordedInstance recorded,
+                                          Runnable start) {
+        log.warn("CTM: in-flight replacement {} dropped ({}); source={}, the provider lists no instance of it, but the instance recorded for it, {}, was not shown to be gone: not confirmed absent, the confirmed reap decides",
+                 node,
+                 reason,
+                 source,
+                 recorded.id());
+        start.run();
 
         return unit();
     }
@@ -3359,16 +3385,39 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           node,
                                                           () -> lifecycleManager.instancesForNode(node, source)))
                                .flatMap(after -> allTerminated(after)
-                                                 ? Promise.unitPromise()
+                                                 ? recordedGone(node, after)
                                                  : stillListed(after));
     }
 
-    /// An empty listing is absence only for an instance seen before; a listing that shows only TERMINATED instances saw it just now.
-    private static Promise<Unit> confirmedAbsent(NodeId node, List<InstanceInfo> listed, boolean seen) {
-        return listed.isEmpty() && !seen
-               ? Causes.cause("the provider lists no instance of " + node.id()
-                             + " and has never listed one (an unlabelled or unattributable VM, or a lagging listing): not confirmed gone").promise()
-               : Promise.unitPromise();
+    /// An empty listing is absence only for an instance seen before, and only with the machine recorded for the node gone too ([#recordedGone]); a listing
+    /// that shows only TERMINATED instances saw it just now. An operator's clear answers both: it asked about the recorded machine, or was forced past it.
+    private Promise<Unit> confirmedAbsent(NodeId node, List<InstanceInfo> listed, boolean seen, boolean attested) {
+        return attested
+               ? Promise.unitPromise()
+               : listed.isEmpty() && !seen
+                 ? neverListed(node)
+                 : recordedGone(node, listed);
+    }
+
+    /// C-2146-ID for the reap: an empty label listing alone does not say the machine is gone. The capacity boundary answered that listing by reading the
+    /// recorded instance by id and releasing the reservation when it is gone, so a reservation that still records one was not proven gone: the machine
+    /// runs, or the read of it failed. No provider call of its own.
+    private Promise<Unit> recordedGone(NodeId node, List<InstanceInfo> listed) {
+        return lifecycleManager.recordedInstance(node)
+                               .filter(_ -> listed.isEmpty())
+                               .fold(Promise::unitPromise,
+                                     recorded -> recordedNotGone(node, recorded));
+    }
+
+    private static Promise<Unit> recordedNotGone(NodeId node, NodeLifecycleManager.RecordedInstance recorded) {
+        return Causes.cause("the provider lists no instance of " + node.id()
+                           + ", but the instance recorded for it, " + recorded.id()
+                           + ", was not shown to be gone: not confirmed gone").promise();
+    }
+
+    private static Promise<Unit> neverListed(NodeId node) {
+        return Causes.cause("the provider lists no instance of " + node.id()
+                           + " and has never listed one (an unlabelled or unattributable VM, or a lagging listing): not confirmed gone").promise();
     }
 
     /// Nothing listed, or every listed instance TERMINATED. Anything else is NOT gone: provisioning, running, a status the provider could
@@ -4141,6 +4190,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                         CLEAR_CHAIN,
                                                         nodeId,
                                                         clearDropped(nodeId, CAPACITY_DONE),
+                                                        () -> recordedGoneNow(nodeId,
+                                                                              cleared.forced())))
+                             .flatMap(_ -> whileCurrent(epoch,
+                                                        CLEAR_CHAIN,
+                                                        nodeId,
+                                                        clearDropped(nodeId, CAPACITY_DONE),
                                                         () -> retireForcedClear(nodeId,
                                                                                 cleared.forced())))
                              .flatMap(_ -> whileCurrent(epoch,
@@ -4152,6 +4207,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                      : CAPACITY_DONE),
                                                         () -> deleteExactMark(nodeId, persisted)))
                              .flatMap(delete -> afterClear(epoch, nodeId, carried, delete, cleared));
+    }
+
+    /// The last provider read before the mark delete (#2146, C-2146-ID). The earlier answers can be stale by now: an instance may have been recorded while
+    /// the attested one was read, and the release asks the provider again and keeps the slot without failing. A reservation that still records an instance
+    /// here was not released on a proof, so that instance is read once more and judged as in [#providerState]. Nothing recorded: no provider call.
+    private Promise<Unit> recordedGoneNow(NodeId nodeId, boolean forced) {
+        return lifecycleManager.recordedInstance(nodeId)
+                               .filter(_ -> !forced)
+                               .fold(Promise::unitPromise,
+                                     recorded -> readRecorded(recorded,
+                                                              lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT)).flatMap(read -> judge(nodeId,
+                                                                                                                                              Result.success(List.of()),
+                                                                                                                                              List.of(read),
+                                                                                                                                              false))
+                                                             .mapToUnit());
     }
 
     /// A forced clear retires the node's identity (directive and departure record) before the mark delete; the retirement retries itself until it commits or
@@ -4187,9 +4257,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                            String cause) {}
 
     /// Looks the instance up at the node's source provider two ways, and refuses on either: by the node's LABELS (a wrong or `unknown` attested id cannot
-    /// hide a listed instance) and, when the operator names an id, by that ID (an instance the operator names that the provider shows without the node's
-    /// labels is refused too). A listed instance that is not terminated, or a read that fails (a not-found for the id is an answer, not a failure), refuses
-    /// the clear unless forced; the state seen is returned for the event. An EXTERNAL node has no provider of ours to ask: refused unless forced.
+    /// hide a listed instance) and by ID ([#readById]): the id the node's reservation records, whatever the operator attests (#2146), and the id the
+    /// operator names (an instance the provider shows without the node's labels is refused too). A listed instance that is not terminated, or a read that
+    /// fails (a not-found for the id is an answer, not a failure), refuses the clear unless forced; the state seen is returned for the event. An EXTERNAL
+    /// node has no provider of ours to ask: refused unless forced.
     private Promise<ProviderSeen> providerState(NodeId nodeId, String attested, boolean force, long epoch) {
         if (lifecycleManager.externalNode(nodeId)) {
             return force
@@ -4204,15 +4275,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               CLEAR_CHAIN,
                                                               nodeId,
                                                               clearDropped(nodeId, NOTHING_DONE),
-                                                              () -> readById(attested, source)).flatMap(byId -> whileCurrent(epoch,
-                                                                                                                             CLEAR_CHAIN,
-                                                                                                                             nodeId,
-                                                                                                                             clearDropped(nodeId,
-                                                                                                                                          NOTHING_DONE),
-                                                                                                                             () -> judge(nodeId,
-                                                                                                                                         labelled,
-                                                                                                                                         byId,
-                                                                                                                                         force))));
+                                                              () -> readById(nodeId, attested, source, epoch)).flatMap(byId -> whileCurrent(epoch,
+                                                                                                                                            CLEAR_CHAIN,
+                                                                                                                                            nodeId,
+                                                                                                                                            clearDropped(nodeId,
+                                                                                                                                                         NOTHING_DONE),
+                                                                                                                                            () -> judge(nodeId,
+                                                                                                                                                        labelled,
+                                                                                                                                                        byId,
+                                                                                                                                                        force))));
     }
 
     /// What the provider reads showed: the state for the event, and whether NO read showed the instance live or failed (only then may the clear return the capacity).
@@ -4239,7 +4310,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// What the by-id read answered. `Skipped`: the operator attested `unknown`, there is no id to read.
+    /// What the by-id read answered. `Skipped`: the operator attested `unknown` and the node's reservation records no instance, there is no id to read.
     private sealed interface ByIdRead {
         record Skipped() implements ByIdRead {}
 
@@ -4250,22 +4321,79 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         record Failed(String id, Cause cause) implements ByIdRead {}
     }
 
-    private Promise<ByIdRead> readById(String attested, SourceName source) {
+    /// The by-id reads [#judge] is handed, in the order they were made (#2146, C-2146-ID). An instance the node's reservation records is read whatever the
+    /// operator attests, and what it shows is judged as an attested one's: unless it is gone, it is the only answer. Only then, or with nothing recorded,
+    /// is the attested id read.
+    private Promise<List<ByIdRead>> readById(NodeId nodeId, String attested, SourceName source, long epoch) {
+        return lifecycleManager.recordedInstance(nodeId)
+                               .fold(() -> readAttested(attested, source),
+                                     recorded -> readRecordedFirst(nodeId, recorded, attested, source, epoch));
+    }
+
+    /// The tenure is checked again between the two reads: a replaced one asks the provider nothing more.
+    private Promise<List<ByIdRead>> readRecordedFirst(NodeId nodeId,
+                                                      NodeLifecycleManager.RecordedInstance recorded,
+                                                      String attested,
+                                                      SourceName source,
+                                                      long epoch) {
+        return readRecorded(recorded, source).flatMap(read -> whileCurrent(epoch,
+                                                                           CLEAR_CHAIN,
+                                                                           nodeId,
+                                                                           clearDropped(nodeId, NOTHING_DONE),
+                                                                           () -> readAnotherAttested(recorded,
+                                                                                                     read,
+                                                                                                     attested,
+                                                                                                     source)));
+    }
+
+    /// Read in the account the reservation was made in: another account's "not found" says nothing about this machine.
+    private Promise<ByIdRead> readRecorded(NodeLifecycleManager.RecordedInstance recorded, SourceName source) {
+        return InstanceId.instanceId(recorded.id())
+                         .async()
+                         .flatMap(instance -> lifecycleManager.instanceStatus(instance,
+                                                                              source,
+                                                                              recorded.binding()))
+                         .fold(result -> Promise.success(byIdRead(recorded.id(),
+                                                                  result)));
+    }
+
+    /// The recorded instance is gone and the operator names another one: that one is read too.
+    private Promise<List<ByIdRead>> readAnotherAttested(NodeLifecycleManager.RecordedInstance recorded,
+                                                        ByIdRead read,
+                                                        String attested,
+                                                        SourceName source) {
+        return ! gone(read) || attested.equals(UNKNOWN_INSTANCE) || attested.equals(recorded.id())
+               ? Promise.success(List.of(read))
+               : readInstance(attested, source).map(another -> List.of(read, another));
+    }
+
+    private static boolean gone(ByIdRead read) {
+        return switch (read) {
+            case ByIdRead.NotFound _ -> true;
+            case ByIdRead.Found(var info) -> info.status() instanceof InstanceStatus.Terminated;
+            case ByIdRead.Failed _, ByIdRead.Skipped _ -> false;
+        };
+    }
+
+    private Promise<List<ByIdRead>> readAttested(String attested, SourceName source) {
         if (attested.equals(UNKNOWN_INSTANCE)) {
-            return Promise.success(new ByIdRead.Skipped());
+            return Promise.success(List.of(new ByIdRead.Skipped()));
         }
 
-        return readInstance(attested, source);
+        return readInstance(attested, source).map(read -> List.of(read));
     }
 
     /// The by-id read of `id` at `source`, answered as what it showed: the instance, `NotFound` for the provider's not-found cause, `Failed` for any
-    /// other cause. Shared by the operator's clear (through [#readById], which skips the `unknown` attestation first) and by E4's read (#3413), which
+    /// other cause. Shared by the operator's clear (through [#readAttested], which skips the `unknown` attestation first) and by E4's read (#3413), which
     /// reads a reported id as it is and never answers `Skipped`.
     private Promise<ByIdRead> readInstance(String id, SourceName source) {
         return lifecycleManager.instanceStatus(new InstanceId(id),
                                                source)
-                               .fold(result -> Promise.success(result.fold(cause -> byIdFailure(id, cause),
-                                                                           ByIdRead.Found::new)));
+                               .fold(result -> Promise.success(byIdRead(id, result)));
+    }
+
+    private static ByIdRead byIdRead(String id, Result<InstanceInfo> result) {
+        return result.fold(cause -> byIdFailure(id, cause), ByIdRead.Found::new);
     }
 
     private static ByIdRead byIdFailure(String attested, Cause cause) {
@@ -4557,13 +4685,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     private static Promise<ProviderSeen> judge(NodeId nodeId,
                                                org.pragmatica.lang.Result<List<org.pragmatica.aether.environment.InstanceInfo>> labelled,
-                                               ByIdRead byId,
+                                               List<ByIdRead> byId,
                                                boolean force) {
         var labelledInstances = labelled.fold(_ -> List.<org.pragmatica.aether.environment.InstanceInfo> of(),
                                               listed -> listed);
-        var found = byId instanceof ByIdRead.Found(var info)
-                    ? List.of(info)
-                    : List.<org.pragmatica.aether.environment.InstanceInfo> of();
+        var found = byId.stream()
+                        .filter(ByIdRead.Found.class::isInstance)
+                        .map(ByIdRead.Found.class::cast)
+                        .map(ByIdRead.Found::info)
+                        .toList();
         var running = java.util.stream.Stream.concat(found.stream(),
                                                      labelledInstances.stream())
                                              .filter(instance -> !(instance.status() instanceof InstanceStatus.Terminated))
@@ -4587,32 +4717,40 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 false));
     }
 
+    /// Every read that failed, the by-id one with its id: a listing that failed too must not hide which instance was not read.
     private static Option<String> unreachableCause(org.pragmatica.lang.Result<List<org.pragmatica.aether.environment.InstanceInfo>> labelled,
-                                                   ByIdRead byId) {
-        var labelFailure = labelled.fold(cause -> Option.some(cause.message()),
-                                         _ -> Option.<String> none());
+                                                   List<ByIdRead> byId) {
+        var failures = java.util.stream.Stream.concat(labelled.fold(cause -> java.util.stream.Stream.of(cause.message()),
+                                                                    _ -> java.util.stream.Stream.<String> empty()),
+                                                      byId.stream()
+                                                          .filter(ByIdRead.Failed.class::isInstance)
+                                                          .map(ByIdRead.Failed.class::cast)
+                                                          .map(failed -> "instance " + failed.id()
+                                                                        + ": " + failed.cause()
+                                                                                       .message()))
+                                              .toList();
 
-        if (labelFailure.isPresent()) {
-            return labelFailure;
-        }
-
-        return byId instanceof ByIdRead.Failed(var id, var cause)
-               ? Option.some("instance " + id + ": " + cause.message())
-               : Option.none();
+        return Option.some(String.join("; ", failures)).filter(_ -> !failures.isEmpty());
     }
 
     private static String stateSeen(org.pragmatica.lang.Result<List<org.pragmatica.aether.environment.InstanceInfo>> labelled,
-                                    ByIdRead byId) {
+                                    List<ByIdRead> byId) {
         var byLabels = labelled.fold(cause -> "provider unreachable: " + OperatorWarnings.recordedText(cause),
                                      listed -> listed.isEmpty()
                                                ? "no instance listed"
                                                : describe(listed));
 
+        return byId.stream()
+                   .map(ClusterTopologyManagerRecord::readSeen)
+                   .collect(java.util.stream.Collectors.joining("", byLabels, ""));
+    }
+
+    private static String readSeen(ByIdRead byId) {
         return switch (byId) {
-            case ByIdRead.Skipped _ -> byLabels;
-            case ByIdRead.NotFound(var id) -> byLabels + "; by id " + id + ": not found";
-            case ByIdRead.Found(var info) -> byLabels + "; by id " + info.id().value() + ": " + statusName(info);
-            case ByIdRead.Failed(var id, var cause) -> byLabels + "; by id " + id + ": unreachable: " + OperatorWarnings.recordedText(cause);
+            case ByIdRead.Skipped _ -> "";
+            case ByIdRead.NotFound(var id) -> "; by id " + id + ": not found";
+            case ByIdRead.Found(var info) -> "; by id " + info.id().value() + ": " + statusName(info);
+            case ByIdRead.Failed(var id, var cause) -> "; by id " + id + ": unreachable: " + OperatorWarnings.recordedText(cause);
         };
     }
 

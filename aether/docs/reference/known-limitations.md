@@ -17,6 +17,7 @@ Each entry below is a **deliberate boundary with a rationale**, not an apology. 
 | Hierarchical scale | Multi-community barrier designed, **under validation** | The one barrier Aether has not yet crossed | #367 |
 | Performance numbers | Single-machine / simulated | Multi-node benchmark not yet run | #365 |
 | Transport certificate rotation | Renewal restarts the node's QUIC server on the same port: connections the node accepted drop and their dialers reconnect; connections the node dialed keep the old certificate; a restart that cannot rebind the port leaves the node not accepting inbound connections | Rotation replaces the TLS material by rebuilding the server, not by swapping the TLS context in place | — |
+| Kafka bridge: first records on a new partition | With `acks=ALL`, the first records sent to a partition that was just created can fail while later ones are stored; resending puts them after the later ones | Decided by the broker; see [below](#first-records-on-a-new-kafka-partition-can-fail) | #4690 |
 | State transfer size | A whole-snapshot state transfer must fit one transport frame: 32 MiB less 64 KiB. Above it adding a voter is refused with `STATE_TRANSFER_TOO_LARGE` and a catch-up response is answered with `SyncRejected` after an ERROR log | The cluster transport frames messages with a 32 MiB length-field cap; state transfer is one message | — |
 | Transport offline buffer | A peer that is not connected has its frames held in a memory-only buffer of at most 10,000 frames, each for at most the offline-buffer cap (30 s by default); beyond either bound frames are dropped, oldest first | Bounded memory; the layer above owns end-to-end delivery (see [Guarantees](guarantees.md), row 32) | — |
 | Stream reference holders | A reference is one per-holder key; a crashed holder's slice reference stays until its node is swept after leaving membership; holder-less entry records stay invisible in the store | The departure sweep and the leader's level reconcile bound the first; the second is metadata, one record per stream address ever used | #2160 |
@@ -60,6 +61,14 @@ Certificate renewal (at 40% of remaining validity, about day 2.8 of a 7-day cert
 - Because the cadence is about every 2.8 days per node, the reconnect is routine, not exceptional.
 
 See [TLS Certificate Management](../operators/tls-certificates.md) for the renewal schedule.
+
+## First records on a new Kafka partition can fail
+
+**Limit.** This applies to the Kafka producer bridge (`integrations/kafka-client`) with `acks=ALL`, on a partition that was just created. The first records sent to it can fail while records sent after them are stored. Each failed send is reported with "outcome unknown" once the delivery timeout has passed. Resending a failed record puts it after the later ones.
+
+**What to do.** Create the topic beforehand, and await one send per partition before sending more.
+
+**Why.** The broker decides this. It was measured on single brokers of Apache Kafka 4.1.0 and 4.4.0. Kafka lists a change for 4.5.0 ([KAFKA-15591](https://issues.apache.org/jira/browse/KAFKA-15591)), which has not been tested here.
 
 ## State transfer is bounded by the transport frame (32 MiB)
 
@@ -141,8 +150,33 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   left, about 2 s of sending at most, and reports what it could not confirm. The 5 s is a guess, not a measured value,
   and is not configurable. A drain that core absence does not touch keeps its 30 s.
   `[mechanism: DrainProcedure adds a second exit timer of ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE on the first CORE_ABSENCE; the earlier timer ends the drain]`
-  `core_absence >= community_absence` (default 20s) is refused at config load. The ordering is a timing
-  margin, not a no-double-active guarantee.
+  The latest stop of a cut-off worker, its **stop bound**, is `core_absence` + 2 x `ping_interval` + 5 s, 17 s at the
+  defaults. A stop bound that is not below `community_absence` (default 20s) is refused at config load. The
+  ordering is a timing margin, not a no-double-active guarantee.
+- **The slices of a crashed worker are placed again after 17 s at the defaults, not at once (#3374).** The Dead verdict
+  says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
+  stop bound has passed since it took the departure. A new leader waits the full bound again. Other instances of the
+  slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
+  - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
+    stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
+  - **A commanded drain that is cut off.** A worker that acknowledged a commanded drain is not held: its slots are refilled
+    when it is declared Dead. If it lost the core before the drain ended, it can still run its slices beside the
+    replacements, until its own stop bound at the latest: 17 s at the defaults, counted from the loss of the core.
+  - **Single-node scheduled tasks.** A single-node task whose worker is declared dead may start elsewhere while the first
+    run still goes on; tasks must be idempotent or fenced. See the [resource reference](../slice-developers/resource-reference.md).
+  - **A new governor right after a worker is cut off.** A slot is free as soon as its worker leaves the ready view. After
+    its last pong a worker stays there for `community_absence`, which is longer than the stop bound, but a new governor
+    voids the report of the previous one at once. If the new governor never heard the worker, the slot is refilled before
+    any departure, and two instances can run side by side for up to about 10 s at the defaults.
+  - **A dead worker that still reaches a core.** The stop bound counts from a worker's last contact with any core. A dead
+    worker that still reaches a core which has not declared it dead can keep its instances running beside the
+    replacements for longer than the bound (#4678).
+  - **A new leader that has no Dead verdict.** A core that joined after the worker died is not told of that death: the
+    view a core sends to a joiner leaves dead members out, and what the joiner may still pick up from ordinary gossip is
+    not guaranteed. If the leader changes to such a core before the departure is recorded, and the worker's community has
+    no live governor to report it, the worker's directive and its slice rows stay. The operator's forced clear of the
+    node ends it.
+  `[mechanism: Holds starts the wait when the leader takes the departure and placement writes no goal for a held slot; pinned in-JVM by DepartureHoldTest]`
 - **A community with silent members is not demoted (#4451).** The deployment engine counts every roster
   member as live until that member departs, so a community whose members the core has observed absent
   stays ACTIVE. New placements still require the member to be in the READY view. The legacy engine dropped
@@ -264,6 +298,11 @@ The precise per-operation consistency, durability, and delivery guarantees — i
 - **A drain that reports no data at risk has not shown that nothing is lost (#3256).** With partial replication the departing node closes its DHT storage to writes, then lists its keys, and counts a key as safe only where a node that is not leaving acknowledged its current version and then answered a probe sent after that acknowledgement `[mechanism: DeparturePushRun.safe / evidenced]`. `dataAtRisk()` = false says that the keys were listed and that each had such a copy when the push ended. It does not prove that nothing was lost, and neither does a drain outcome of `COMPLETED`: a holder can fail after its probe, a node halted during the push reports nothing, and with full replication the push returns complete without asking any node `[mechanism: DHTRebalancer.pushOnDeparture]`. Operator action: treat every `DeparturePushIncomplete` event as possible loss, whatever it says about sole copies, and check the keys owed; republish what is missing. The event names at most 16 keys; take the full list from the departing node's WARN log "Departure push incomplete".
 - **While a node drains, DHT writes that need its acknowledgement fail (#3256).** When its departure push starts, the draining node closes its storage to writes and refuses every later put and remove `[mechanism: DHTRebalancer.pushOnDeparture, StorageEngine.closeToWrites]`. A write of a key that the node replicates then fails wherever the replication factor minus one is smaller than the write quorum, both capped at the ring size `[mechanism: DHTConfig.effectiveReplicationFactor, effectiveWriteQuorum]`: with the default of 3 replicas and a write quorum of 2 that is a two-node cluster, where every write fails; where the write quorum equals the replication factor it is a cluster of any size. The write fails with the retriable `ReplicationFenceUnknown` `[mechanism: QuorumCollector]`. This lasts until the writer's own ring no longer holds the draining node. The drain command changes no ring: the leader only records it `[mechanism: MembershipFsm.onDrainRequested, DHTTopologyListener.onNodeDraining]`, and a node takes the draining node out when it sees it leave or when its removal is decided `[mechanism: DHTTopologyListener.onNodeDeparting, onNodeRemoved]`. This page gives no bound for that time: a drain waits up to 30 s by default (5 s once a worker has fenced itself on core absence, #3374) before it halts the node `[mechanism: DrainProcedure]`, and the time from the halt to the removal has not been measured.
 - **A drain can report a key at risk that has a copy, and a full stop reports every key held (#3256).** Both apply with partial replication (with full replication the push asks no node and reports nothing at risk). Per operation: (1) **A drain set naming a node that is in fact still up** — that node's acknowledgement never makes a key safe, so a key whose only acknowledgements came from named nodes is reported as a sole copy at risk although they hold it. This errs towards reporting: the report cannot tell such a key from a lost one. `[mechanism: DeparturePushRun.safeAtAny excludes the drain set]` (2) **A full stop, the drain set naming every node** — each departing node still addresses each key it holds to every other node in its ring (a node that has refused because it is draining is not sent to again). A node that holds keys does not end its push early, even after every other node has refused: it runs to the push deadline and then reports every key it listed as a sole copy at risk. `[mechanism: DeparturePushRun.claimExit needs every key safe]` Operator action: as above, treat the listed keys as possibly lost and check them.
+
+## Cluster timeouts in a config file do not reach the node
+
+A node started from a config file does not use its `[timeouts.cluster]` values yet: they are read and checked, but the node runs
+with the defaults.
 
 ## Related Documents
 

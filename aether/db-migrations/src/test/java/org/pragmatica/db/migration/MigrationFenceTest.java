@@ -703,11 +703,6 @@ class MigrationFenceTest {
             return config;
         }
 
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
-
         private Option<Map<String, Object>> lostFence(String sql) {
             return heldChecksLeft.filter(_ -> sql.contains("AS n FROM pg_locks"))
                                  .filter(left -> left.getAndDecrement() <= 0)

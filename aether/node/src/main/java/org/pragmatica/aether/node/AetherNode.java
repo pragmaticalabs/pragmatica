@@ -104,6 +104,8 @@ import org.pragmatica.aether.http.AppHttpServer;
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.SecurityOverrideSynchronizer;
 import org.pragmatica.aether.http.forward.HttpForwardMessage;
+import org.pragmatica.aether.resource.ResourceHealthMonitor;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.resource.SpiResourceProvider;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.MavenProtocolHandler;
@@ -237,6 +239,7 @@ import org.pragmatica.aether.environment.PeerInfo;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.aether.node.assembly.DrainAssembly;
 import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.node.assembly.SwimAssembly;
@@ -252,6 +255,8 @@ import org.pragmatica.aether.node.assembly.EntityAssembly;
 import org.pragmatica.aether.node.assembly.DhtAssembly;
 import org.pragmatica.aether.node.assembly.ClusterSyncAssembly;
 import org.pragmatica.aether.node.assembly.ClusterBootstrapAssembly;
+import org.pragmatica.aether.node.assembly.ResourceHealthAssembly;
+import org.pragmatica.aether.node.assembly.ResourceHealthAssembly.ResourceHealthInputs;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.node.journal.TransitionJournal;
 import org.pragmatica.net.tcp.Server;
@@ -2021,6 +2026,7 @@ public interface AetherNode extends ManageableNode {
                           Map<String, StorageFactory.StorageSetup> storageSetups,
                           Option<StorageIdentityLock> storageLock,
                           StorageMaintenanceDriver storageMaintenanceDriver,
+                          Option<ResourceHealthMonitor> resourceHealthMonitor,
                           ClusterTopologyManager clusterTopologyManagerInstance,
                           EventLoopMetricsCollector eventLoopMetricsCollector,
                           CoreSwimHealthDetector swimHealthDetector,
@@ -2094,6 +2100,12 @@ public interface AetherNode extends ManageableNode {
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
+
+            @Override
+            public List<ResourceHealthStatus> resourceHealth() {
+                return resourceHealthMonitor.map(ResourceHealthMonitor::snapshot)
+                                            .or(List.of());
+            }
 
             @Override
             public StorageMaintenanceProgress storageMaintenanceProgress() {
@@ -2392,7 +2404,7 @@ public interface AetherNode extends ManageableNode {
             /// follows a drain finds the reads closed already; the earlier deadline stands.
             @Contract
             private void closeDhtReads() {
-                dhtNode.onPresent(dht -> dht.closeToReadsAt(System.nanoTime()));
+                dhtNode.onPresent(dht -> dht.closeToReadsAt(Time.nanos()));
             }
 
             /// Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the components' step waits for it. Know 6ee3dc3f0d: every
@@ -3429,6 +3441,10 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentWiring.applyRecords());
 
         ClusterEventsAssembly.eventTick(new ClusterEventsAssembly.EventTickInputs(eventAggregator, periodicTasks::defer));
+        var resourceHealthMonitor = ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(config.self(),
+                                                                                                                        resourceProviderSetup.spiProvider(),
+                                                                                                                        operatorWarningSink,
+                                                                                                                        periodicTasks::defer));
         var placementReconciler = TopologyAssembly.placementReconciler(new TopologyAssembly.PlacementReconcilerInputs(config,
                                                                                                                       kvStore,
                                                                                                                       clusterNode,
@@ -3609,6 +3625,7 @@ public interface AetherNode extends ManageableNode {
         var leaderDeactivation = LeaderDeactivation.leaderDeactivation();
         var aetherEntries = collectRouteEntries(kvStore,
                                                 deploymentWiring,
+                                                () -> runtimeReady(clusterNode),
                                                 endpointRegistry,
                                                 topicSubscriptionRegistry,
                                                 streamConsumerRegistry,
@@ -4278,6 +4295,7 @@ public interface AetherNode extends ManageableNode {
                                   storageSetups,
                                   storageIdentity.lock(),
                                   storageMaintenanceDriver,
+                                  resourceHealthMonitor,
                                   clusterTopologyManager,
                                   eventLoopMetricsCollector,
                                   swimHealthDetector,
@@ -4409,8 +4427,10 @@ public interface AetherNode extends ManageableNode {
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM
         // stuck in Dormant (self-ready/subsystemsReady never fire) so the node reports SYNCING forever.
-        // This tick re-dispatches QuorumEstablished only while still Dormant AND consensus is live —
+        // This tick re-dispatches entry only while still Dormant AND consensus is live —
         // a dropped edge self-heals within one interval; a no-op on every healthy node thereafter.
+        // An observer has its own edge (#2221, `ObserverResumedNotification`); the tick also covers an observer
+        // whose signal arrived before the system was attached or while `runtimeReady` was still false.
         var activationDriver = deploymentWiring.activationDriver(() -> runtimeReady(clusterNode));
 
         periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(activationDriver,
@@ -5415,6 +5435,7 @@ public interface AetherNode extends ManageableNode {
 
     private static List<MessageRouter.Entry<?>> collectRouteEntries(KVStore<AetherKey, AetherValue> kvStore,
                                                                     DeploymentWiring deploymentWiring,
+                                                                    BooleanSupplier consensusReady,
                                                                     EndpointRegistry endpointRegistry,
                                                                     TopicSubscriptionRegistry topicSubscriptionRegistry,
                                                                     StreamConsumerRegistry streamConsumerRegistry,
@@ -5800,7 +5821,7 @@ public interface AetherNode extends ManageableNode {
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class, lbm::onMembershipDecision));
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class, lbm::onMembershipDecision));
         });
-        deploymentWiring.registerEntries(entries);
+        deploymentWiring.registerEntries(entries, consensusReady);
 
         return entries;
     }

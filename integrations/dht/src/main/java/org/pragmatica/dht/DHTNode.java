@@ -44,6 +44,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -1608,7 +1609,7 @@ public final class DHTNode {
     }
 
     private static long systemMonotonicMillis() {
-        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
+        return TimeUnit.NANOSECONDS.toMillis(Time.nanos());
     }
 
     /// Partitions this node stopped replicating at or before `cutoffMillis` and still holds copies of.
