@@ -73,8 +73,7 @@ class GapFailureTest {
     void exhaustion_repeated_isReportedOncePerEpisode() {
         var h = exhaustedOrders();
 
-        h.seed(new ArtifactJudgmentKey(ORDERS),
-               new ArtifactJudgmentValue(false, Map.of(CORE_1, 5), Map.of(), Set.of()));
+        h.seed(new ArtifactJudgmentKey(ORDERS), new ArtifactJudgmentValue(false, Map.of(CORE_1, 5), Map.of(), Set.of()));
         h.drain();
         node(h, CORE_1, 11L).fails(ORDERS, false);
         h.drain();
@@ -93,8 +92,7 @@ class GapFailureTest {
         SlFixtures.seedJudgment(h,
                                 ORDERS,
                                 new ArtifactJudgmentValue(false, Map.of(CORE_1, 5), Map.of(), Set.of()));
-        h.seed(FsmWarningKey.fsmWarningKey("retry-exhausted-unsettled", ORDERS.asString()),
-               Fixtures.otherNodesRow(Map.of(), true, "retry exhausted"));
+        h.seed(FsmWarningKey.fsmWarningKey("retry-exhausted-unsettled", ORDERS.asString()), Fixtures.otherNodesRow(Map.of(), true, "retry exhausted"));
         h.activate();
         node(h, CORE_1, 11L).fails(ORDERS, false);
         h.drain();
@@ -203,9 +201,7 @@ class GapFailureTest {
         assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();
         assertThat(h.store.get(new AppBlueprintKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isTrue();
         assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the other slice stays placed").isTrue();
-        assertThat(h.mutations(SliceDesiredKey.class)).noneMatch(mutation -> mutation.key()
-                                                                                     .asString()
-                                                                                     .contains(BILLING.asString()));
+        assertThat(h.mutations(SliceDesiredKey.class)).noneMatch(mutation -> mutation.key().asString().contains(BILLING.asString()));
     }
 
     /// Red when: under BEST_EFFORT a fatal failure of one slice takes the healthy slices or the blueprint with it, or the
@@ -267,6 +263,7 @@ class GapFailureTest {
         activateAll(control);
         assertThat(outcome(control).map(DeploymentOutcomeValue::status)).as("control: without the failure it succeeds")
                   .isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+
         var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
 
         seedFailedOutcome(h, ORDERS.asString(), ATTEMPT);
@@ -314,6 +311,7 @@ class GapFailureTest {
         }
 
         h.drain();
+
         for (int round = 0; round < 3; round++) {
             for (var artifact : new Artifact[]{ORDERS, BILLING}) {
                 for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
@@ -357,8 +355,7 @@ class GapFailureTest {
     }
 
     private static Option<Version> ordersTarget(FsmHarness h) {
-        return h.store.get(new SliceTargetKey(ORDERS.base()))
-                      .map(value -> ((SliceTargetValue) value).currentVersion());
+        return h.store.get(new SliceTargetKey(ORDERS.base())).map(value -> ((SliceTargetValue) value).currentVersion());
     }
 
     /// Red when: a fatal failure with a prior version recorded under ANOTHER blueprint id restores it by overwriting the failed id
@@ -372,30 +369,16 @@ class GapFailureTest {
         h.seed(new AppBlueprintKey(prior.blueprint().id()),
                prior);
         h.seed(new SliceTargetKey(ORDERS.base()),
-               new SliceTargetValue(ORDERS.version(),
-                                    1,
-                                    1,
-                                    prior.blueprint().id(),
-                                    "CORE_ONLY",
-                                    h.wallMs,
-                                    Option.none(),
-                                    Option.none(),
-                                    Option.none()));
+               new SliceTargetValue(ORDERS.version(), 1, 1, prior.blueprint().id(), "CORE_ONLY", h.wallMs, Option.none(), Option.none(), Option.none()));
         h.activate();
         var next = blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS_V2, 1, 1, Set.of()));
         var nextId = next.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(nextId), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(nextId),
-               DeploymentApplyValue.deploymentApplyValue(nextId,
-                                                         ATTEMPT,
-                                                         Option.some(prior),
-                                                         h.wallMs,
-                                                         h.targetsBefore(next, Option.some(prior))));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(nextId), DeploymentApplyValue.deploymentApplyValue(nextId, ATTEMPT, Option.some(prior), h.wallMs, h.targetsBefore(next, Option.some(prior))));
         h.seed(new AppBlueprintKey(nextId), next);
         h.drain();
-        assertThat(ordersTarget(h)).as("control: the failed version is the target")
-                  .isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(ordersTarget(h)).as("control: the failed version is the target").isEqualTo(Option.some(ORDERS_V2.version()));
         var sim = node(h, CORE_1, 11L);
 
         sim.follows(ORDERS_V2);
@@ -483,9 +466,7 @@ class GapFailureTest {
         h.drain();
         assertThat(h.model().desired(SlicePair.slicePair(CORE_1, ORDERS)).map(value -> value.goal())).as("re-driven after the retry delay")
                   .isEqualTo(Option.some(SliceGoal.LOADED));
-        assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS))
-                          .map(v -> ((ArtifactJudgmentValue) v).retries()
-                                                               .get(CORE_1))).as("the retry is counted")
+        assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS)).map(v -> ((ArtifactJudgmentValue) v).retries().get(CORE_1))).as("the retry is counted")
                   .isEqualTo(Option.some(1));
     }
 }
