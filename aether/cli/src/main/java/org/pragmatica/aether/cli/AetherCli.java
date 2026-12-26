@@ -151,14 +151,14 @@ public class AetherCli implements Runnable {
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
-        cmd.setParameterExceptionHandler(UsageErrors.withoutValues(cmd.getParameterExceptionHandler()));
         // Before picocli executes: a usage error is printed by `execute` too.
         var parsed = parseArguments(args);
 
         cli.sessionWithoutColor = withoutColor(parsed, args, false);
         cmd.setColorScheme(colorScheme(cli.sessionWithoutColor));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        int code = parsed.map(arguments -> cli.start(cmd, args, arguments)).or(() -> cmd.execute(args));
+        int code = parsed.map(arguments -> cli.start(cmd, args, arguments))
+                         .or(() -> UsageErrors.execute(cmd, args, args));
 
         DeferredHttpOperations.release(cli.httpOps);
 
@@ -228,7 +228,7 @@ public class AetherCli implements Runnable {
             return 0;
         }
 
-        return cmd.execute(args);
+        return UsageErrors.execute(cmd, args, args);
     }
 
     private String resolveEndpointUrl() {
@@ -449,7 +449,8 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            lineConfig(replArgs).onPresent(AetherCli::refuseLineConfig).onEmpty(() -> runSessionLine(cmd, replArgs));
+            lineConfig(replArgs).onPresent(_ -> UsageErrors.refuseLineConfig(cmd))
+                      .onEmpty(() -> runSessionLine(cmd, replArgs));
         }
     }
 
@@ -458,13 +459,6 @@ public class AetherCli implements Runnable {
     private static Option<String> lineConfig(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--config"));
-    }
-
-    @Contract
-    private static void refuseLineConfig(String path) {
-        System.err.println("Error: --config " + path
-                          + " is read only when a session is started, so this line would ignore it. Nothing was changed and "
-                          + "nothing was sent. Remove it, or leave the session and give --config on the command line.");
     }
 
     @Contract
@@ -566,7 +560,7 @@ public class AetherCli implements Runnable {
 
     @Contract
     private void runReplLine(CommandLine cmd, String[] replArgs) {
-        cmd.execute(buildReplArgs(replArgs));
+        UsageErrors.execute(cmd, replArgs, buildReplArgs(replArgs));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")

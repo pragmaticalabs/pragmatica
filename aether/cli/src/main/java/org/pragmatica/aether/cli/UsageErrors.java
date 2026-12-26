@@ -5,133 +5,145 @@ package org.pragmatica.aether.cli;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.stream.IntStream;
 
-import picocli.CommandLine.IParameterExceptionHandler;
-import picocli.CommandLine.MaxValuesExceededException;
+import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+
+import picocli.CommandLine;
 import picocli.CommandLine.MissingParameterException;
 import picocli.CommandLine.Model.ArgSpec;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Model.OptionSpec;
+import picocli.CommandLine.OverwrittenOptionException;
 import picocli.CommandLine.ParameterException;
 import picocli.CommandLine.UnmatchedArgumentException;
 
 import static org.pragmatica.lang.Option.option;
 
 
-/// picocli quotes what was typed in the message of a refused command line. These messages do not:
-///
-/// - refused options and arguments are reported by the first refused element that begins with `-`, cut at `=`, with
-///   picocli's suggestions for it; only that one, because a later element can be the value given with it;
-/// - a refused or missing value is reported by what was expected, when the line can hold a key: it has `--api-key`, or an
-///   element beginning with `-` that names no option.
-///
-/// A message is picked by the kind of error and by what the line holds, never by searching its text for a value.
+/// Every message about a refused command line is built here, from the kind of error, the command's own options and the
+/// position of the refused argument. picocli's message and the refused value are never read: both repeat what was typed.
 sealed interface UsageErrors {
-    String KEY_OPTION = "--api-key";
-    String BLANK_KEY = KEY_OPTION + "=";
+    String LINE_REFUSED = "The command line was refused.";
 
-    String KEY_REFUSED = "The command line was refused at option '" + KEY_OPTION
-                       + "' (its value is not repeated here). Give the option before the command, or set AETHER_API_KEY, "
-                       + "which takes any key.";
+    String LINE_CONFIG_REFUSED = "Error: --config is read only when a session is started, so this line would ignore it. "
+                               + "Nothing was changed and nothing was sent. Remove it, or leave the session and give "
+                               + "--config on the command line.";
 
-    String VALUE_REFUSED = "Invalid or missing value for %s (what was typed is not repeated here).";
-    String LINE_REFUSED = "The command line was refused (what was typed is not repeated here).";
+    /// Runs `line` and reports a refusal by the arguments of `typed`: a session puts its own arguments before those
+    /// typed on the line.
+    static int execute(CommandLine command, String[] typed, String[] line) {
+        command.setParameterExceptionHandler((error, _) -> report(error, typed));
 
-    static IParameterExceptionHandler withoutValues(IParameterExceptionHandler print) {
-        return (error, args) -> print.handleParseException(withoutValues(error, args), args);
+        return position(typed,
+                        i -> isFile(typed[i]) && expand(typed[i]).isFailure()).map(unreadable -> refuseFile(command,
+                                                                                                            unreadable))
+                       .or(() -> command.execute(line));
     }
 
-    private static ParameterException withoutValues(ParameterException error, String[] args) {
-        return error instanceof UnmatchedArgumentException unmatched && !unmatched.getUnmatched()
-                                                                                  .isEmpty()
-               ? withoutRefusedElements(unmatched, args)
-               : withoutRefusedValue(error, args);
+    /// A session line picocli accepts and the session refuses (C-4420-TARGET).
+    @Contract
+    static void refuseLineConfig(CommandLine command) {
+        command.getErr().println(LINE_CONFIG_REFUSED);
     }
 
-    /// A line with no element beginning with `-` among the refused ones keeps picocli's message.
-    private static ParameterException withoutRefusedElements(UnmatchedArgumentException error, String[] args) {
-        return Arrays.asList(args).contains(BLANK_KEY)
-               ? new ParameterException(error.getCommandLine(), KEY_REFUSED)
-               : error.getUnmatched()
-                      .stream()
-                      .filter(item -> item.startsWith("-"))
-                      .findFirst()
-                      .map(item -> namedOnly(error,
-                                             nameOf(item)))
-                      .orElse(error);
+    /// picocli answers an argument file it cannot open with a stack trace, before any handler is asked.
+    private static int refuseFile(CommandLine command, int position) {
+        print(command, "The argument file could not be read (argument " + position + ").");
+
+        return command.getCommandSpec()
+                      .exitCodeOnExecutionException();
     }
 
-    private static ParameterException namedOnly(ParameterException error, String name) {
-        return name.startsWith(KEY_OPTION)
-               ? new ParameterException(error.getCommandLine(), KEY_REFUSED)
-               : new UnmatchedArgumentException(error.getCommandLine(), List.of(name));
-    }
+    /// picocli's own handling with our message: suggestions name declared options and commands only.
+    private static int report(ParameterException error, String[] typed) {
+        var command = error.getCommandLine();
 
-    private static ParameterException withoutRefusedValue(ParameterException error, String[] args) {
-        return quotesValue(error) && mayHoldKey(error.getCommandLine().getCommandSpec(),
-                                                args)
-               ? new ParameterException(error.getCommandLine(), expectation(refusedArguments(error)))
-               : error;
-    }
-
-    /// The kinds of error whose message can carry typed text. A refused blank value is none: its message says so, and
-    /// it cannot be a key.
-    private static boolean quotesValue(ParameterException error) {
-        return error instanceof MissingParameterException || error instanceof MaxValuesExceededException || error instanceof UnmatchedArgumentException || refusesTypedValue(error);
-    }
-
-    private static boolean refusesTypedValue(ParameterException error) {
-        return option(error.getArgSpec()).isPresent() && option(error.getValue()).filter(String::isBlank)
-                                                               .isEmpty();
-    }
-
-    private static List<ArgSpec> refusedArguments(ParameterException error) {
-        return error instanceof MissingParameterException missing
-               ? missing.getMissing()
-               : option(error.getArgSpec()).map(argument -> List.of(argument))
-                       .or(List.of());
-    }
-
-    private static String expectation(List<ArgSpec> refused) {
-        if (refused.stream().anyMatch(UsageErrors::isKeyOption)) {
-            return KEY_REFUSED;
+        print(command, message(error, typed));
+        if (!UnmatchedArgumentException.printSuggestions(error, command.getErr())) {
+            command.usage(command.getErr(), command.getColorScheme());
         }
 
-        return refused.isEmpty()
-               ? LINE_REFUSED
-               : VALUE_REFUSED.formatted(refused.stream().map(UsageErrors::describe).collect(Collectors.joining(", ")));
+        return command.getCommandSpec()
+                      .exitCodeOnInvalidInput();
     }
 
-    private static boolean isKeyOption(ArgSpec argument) {
-        return argument instanceof OptionSpec named && named.longestName()
-                                                            .equals(KEY_OPTION);
+    private static void print(CommandLine command, String message) {
+        command.getErr().println(command.getColorScheme().errorText(message));
+    }
+
+    private static String message(ParameterException error, String[] typed) {
+        return switch (error) {
+            case UnmatchedArgumentException unmatched when!unmatched.getUnmatched().isEmpty() -> unknown(unmatched,
+                                                                                                         typed);
+            case MissingParameterException missing when!missing.getMissing().isEmpty() -> "No value for " + describe(missing.getMissing()) + ". A value that looks like an option is read as one.";
+            case OverwrittenOptionException repeated -> "More than one value for " + describe(repeated.getOverwritten()) + ".";
+            default -> option(error.getArgSpec()).map(UsageErrors::invalidValue).or(LINE_REFUSED);
+        };
+    }
+
+    private static String unknown(UnmatchedArgumentException error, String[] typed) {
+        return "Unknown option or argument (" + place(error.getUnmatched().getFirst(),
+                                                      typed) + ").";
+    }
+
+    private static String invalidValue(ArgSpec argument) {
+        return "Invalid value for " + describe(argument) + (refusesBlank(argument)
+                                                            ? ": " + NonBlankTarget.REFUSAL
+                                                            : ".");
+    }
+
+    private static boolean refusesBlank(ArgSpec argument) {
+        return Arrays.stream(argument.converters()).anyMatch(NonBlankTarget.class::isInstance);
+    }
+
+    private static String describe(List<ArgSpec> arguments) {
+        return arguments.stream()
+                        .map(UsageErrors::describe)
+                        .collect(Collectors.joining(", "));
     }
 
     private static String describe(ArgSpec argument) {
         var subject = argument instanceof OptionSpec named
-                      ? "option '" + named.longestName() + "', which expects "
-                      : "a parameter, which expects ";
+                      ? "option '" + named.longestName() + "'"
+                      : "a parameter";
 
-        return subject + argument.paramLabel() + " (" + argument.type()
-                                                                .getSimpleName() + ")";
+        return subject + ", which expects " + argument.paramLabel() + " (" + argument.type()
+                                                                                     .getSimpleName() + ")";
     }
 
-    private static boolean mayHoldKey(CommandSpec command, String[] args) {
-        return Arrays.stream(args)
-                     .filter(arg -> arg.startsWith("-"))
-                     .map(UsageErrors::nameOf)
-                     .anyMatch(name -> name.equals(KEY_OPTION) || !isDeclared(command, name));
+    /// picocli hands over the very object it was given, so `==` tells the refused one of two equal words. An element of
+    /// an argument file is placed at the file. A piece picocli cut out of an argument has no place of its own.
+    @SuppressWarnings("StringEquality")
+    private static String place(String refused, String[] typed) {
+        return position(typed, i -> typed[i] == refused).orElse(() -> position(typed,
+                                                                               i -> holds(typed[i], refused)))
+                       .map(found -> "argument " + found)
+                       .or("part of an argument");
     }
 
-    private static boolean isDeclared(CommandSpec command, String name) {
-        return Stream.iterate(command, Objects::nonNull, CommandSpec::parent).anyMatch(spec -> option(spec.findOption(name)).isPresent());
+    private static Option<Integer> position(String[] typed, IntPredicate matches) {
+        return Option.from(IntStream.range(0, typed.length).filter(matches).mapToObj(i -> i + 1).findFirst());
     }
 
-    private static String nameOf(String element) {
-        return element.split("=", 2) [0];
+    private static boolean holds(String argument, String element) {
+        return isFile(argument) && expand(argument).map(elements -> elements.contains(element))
+                                         .or(false);
+    }
+
+    private static boolean isFile(String argument) {
+        return argument.startsWith("@");
+    }
+
+    /// The elements picocli reads from an argument file, nested files included.
+    private static Result<List<String>> expand(String file) {
+        return Result.lift(() -> new CommandLine(CommandSpec.create()).setUnmatchedArgumentsAllowed(true)
+                                                                      .parseArgs(file)
+                                                                      .unmatched());
     }
 
     record unused() implements UsageErrors {}

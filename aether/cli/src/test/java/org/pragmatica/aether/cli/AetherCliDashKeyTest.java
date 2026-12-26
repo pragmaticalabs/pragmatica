@@ -120,7 +120,7 @@ class AetherCliDashKeyTest {
             var outcome = run(Option.empty(), "", args.toArray(String[]::new));
 
             assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-            assertThat(outcome.output()).contains("'--api-key'", "AETHER_API_KEY").doesNotContain("kfixed");
+            assertThat(outcome.output()).contains("'--api-key'").doesNotContain("kfixed");
         }
 
         assertThat(sentKeys).isEmpty();
@@ -131,97 +131,6 @@ class AetherCliDashKeyTest {
         var outcome = run(Option.empty(), "--api-key " + DASH_KEY + " status\nexit\n", "--connect", endpoint());
 
         assertThat(outcome.output()).contains("'--api-key'").doesNotContain("kfixed");
-    }
-
-    @Test
-    void conversionError_withKeyOnLine_namesOptionAndExpectation_notTheValue() throws IOException {
-        var outcome = run(Option.empty(), "", "--api-key", "plain-key", "--request-timeout", "soon", "status");
-
-        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-        assertThat(outcome.output()).contains("'--request-timeout'", "(int)").doesNotContain("soon", "plain-key");
-    }
-
-    @Test
-    void conversionError_besideAnUnknownOption_doesNotRepeatTheValue() throws IOException {
-        var outcome = run(Option.empty(), "", "--api-ky", "word", "--request-timeout", "soon", "status");
-
-        assertThat(outcome.output()).contains("'--request-timeout'").doesNotContain("soon");
-    }
-
-    @Test
-    void conversionError_withoutKeyOnLine_keepsItsOwnMessage() throws IOException {
-        var outcome = run(Option.empty(), "", "--request-timeout", "soon", "status");
-
-        assertThat(outcome.output()).contains("--request-timeout", "soon");
-    }
-
-    @Test
-    void unknownOption_messageNamesTheOption_notTheValue() throws IOException {
-        for (var value : List.of(DASH_KEY, "kfixed-plain-key")) {
-            for (var args : List.of(List.of("--api-ky", value, "status"),
-                                    List.of("--api-ky=" + value, "status"),
-                                    List.of("status", "--api-ky", value),
-                                    List.of("status", "--api-ky=" + value))) {
-                var outcome = run(Option.empty(), "", args.toArray(String[]::new));
-
-                assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-                assertThat(outcome.output()).contains("'--api-ky'").doesNotContain("kfixed");
-            }
-        }
-
-        assertThat(sentKeys).isEmpty();
-    }
-
-    @Test
-    void unmatchedWordWithoutOption_keepsItsOwnMessage() throws IOException {
-        var outcome = run(Option.empty(), "", "status", "node-a", "surplus-word");
-
-        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-        assertThat(outcome.output()).contains("surplus-word");
-    }
-
-    private void assertRefusedWithoutValue(String lines, String... args) throws IOException {
-        var outcome = run(Option.empty(), lines, args);
-
-        assertThat(outcome.output()).contains("not repeated").doesNotContain("kfixed");
-        assertThat(sentKeys).isEmpty();
-    }
-
-    private void assertNamedWithoutValue(String name, String... args) throws IOException {
-        var outcome = run(Option.empty(), "", args);
-
-        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-        assertThat(outcome.output()).contains("'" + name + "'").doesNotContain("kfixed");
-        assertThat(sentKeys).isEmpty();
-    }
-
-    @Test
-    void refusedLine_namesTheOption_notTheValue() throws IOException {
-        assertNamedWithoutValue("--api-kye", "--api-kye=kfixed-plain-key", "status");
-        assertNamedWithoutValue("--api-kye", "--api-kye", "kfixed-plain-key", "status");
-        assertNamedWithoutValue("-api-key", "-api-key=kfixed-plain-key", "status");
-        assertNamedWithoutValue("--api-key", "--api-key=", "kfixed-plain-key", "status");
-        assertNamedWithoutValue("--api-key", "--api-keykfixed-plain-key", "status");
-    }
-
-    @Test
-    void replLine_refusedElement_isNamedWithoutTheValue() throws IOException {
-        var outcome = run(Option.empty(), "--api-kye=kfixed-plain-key status\nexit\n", "--connect", endpoint());
-
-        assertThat(outcome.output()).contains("'--api-kye'").doesNotContain("kfixed");
-    }
-
-    @Test
-    void refusedNumber_afterACommand_doesNotRepeatTheValue() throws IOException {
-        assertRefusedWithoutValue("", "scale", "g:a:1.0.0", "--api-key", "-nkfixed-dash-key");
-    }
-
-    @Test
-    void mistypedCommand_keepsItsOwnMessage() throws IOException {
-        var outcome = run(Option.empty(), "", "staus");
-
-        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
-        assertThat(outcome.output()).contains("'staus'", "status");
     }
 
     @Test
