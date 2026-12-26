@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.cluster.CommunityPlacement;
 import org.pragmatica.aether.config.cluster.CommunityPlacement.Location;
 import org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler;
+import org.pragmatica.aether.deployment.cluster.IncarnationGate;
+import org.pragmatica.aether.deployment.cluster.ReapTicket;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
@@ -29,6 +31,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
@@ -168,8 +171,15 @@ class CommunityKeyWritersInterleaveTest {
             return Promise.unitPromise();
         }
 
+        private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
         @Override
-        public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation) {
+        public IncarnationGate gate() {
+            return gate;
+        }
+
+        @Override
+        public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation, ReapTicket ticket) {
             return Promise.unitPromise();
         }
 

@@ -167,7 +167,13 @@ public interface CommunityPlacementReconciler {
         Promise<Unit> create(CommunityPlacementOperationValue operation);
         Promise<Boolean> retirementSafe(CommunityPlacementOperationValue operation);
         Promise<Unit> drain(CommunityPlacementOperationValue operation);
-        Promise<Unit> terminate(CommunityPlacementOperationValue operation);
+
+        /// The terminate gate the topology manager bumps on every join (#4284, design-4226 2.1). It must be that very instance: a ticket of
+        /// another gate never sees a join.
+        IncarnationGate gate();
+
+        /// Terminates the previous node under `ticket`: the provider is asked only while the ticket is still the gate's (I-T).
+        Promise<Unit> terminate(CommunityPlacementOperationValue operation, ReapTicket ticket);
         Promise<Boolean> previousInstanceExists(CommunityPlacementOperationValue operation);
     }
 
@@ -230,7 +236,8 @@ public interface CommunityPlacementReconciler {
                                        clock,
                                        new java.util.concurrent.ConcurrentHashMap<>(),
                                        new java.util.concurrent.atomic.AtomicReference<>(OperatorWarningSink.logOnly()),
-                                       new java.util.concurrent.atomic.AtomicReference<>(_ -> false));
+                                       new java.util.concurrent.atomic.AtomicReference<>(_ -> false),
+                                       new java.util.concurrent.ConcurrentHashMap<>());
     }
 }
 
@@ -252,7 +259,8 @@ record PlacementReconciler(NodeId self,
                            java.util.function.LongSupplier clock,
                            java.util.concurrent.ConcurrentHashMap<String, Long> emptySince,
                            java.util.concurrent.atomic.AtomicReference<OperatorWarningSink> warnings,
-                           java.util.concurrent.atomic.AtomicReference<Predicate<String>> autonomyHold) implements CommunityPlacementReconciler {
+                           java.util.concurrent.atomic.AtomicReference<Predicate<String>> autonomyHold,
+                           java.util.concurrent.ConcurrentHashMap<String, ReapTicket> drainTickets) implements CommunityPlacementReconciler {
     private static final Logger LOG = LoggerFactory.getLogger(CommunityPlacementReconciler.class);
 
     @Override
@@ -302,6 +310,8 @@ record PlacementReconciler(NodeId self,
         }
 
         var snapshot = aetherSnapshot();
+
+        dropSettledTickets(snapshot);
 
         return configuration(snapshot).fold(Promise::unitPromise,
                                             config -> reconcileConfiguration(config, snapshot))
@@ -1036,13 +1046,55 @@ record PlacementReconciler(NodeId self,
                : Promise.unitPromise();
     }
 
+    /// The decision to retire the previous worker, and so the mint of its terminate ticket (#4284, design-4226 2.2): minted BEFORE the
+    /// transition, because a mint after it would absorb a join learned while the decision commits.
     private Promise<Unit> commitDrain(CommunityPlacementOperationValue operation, LeaderValue leader) {
         var draining = operation.withPhase(PlacementOperationPhase.DRAIN_REQUESTED, leader, "", clock.getAsLong());
+        var ticket = operation.previousNode().map(node -> actuator.gate()
+                                                                  .decide(node, Option.none()));
 
-        return transition(operation, draining).flatMap(accepted -> accepted && targetReady(operation) && currentLeader().filter(leader::equals)
-                                                                                                                      .isPresent()
-                                                                   ? actuator.drain(draining)
-                                                                   : Promise.unitPromise());
+        return transition(operation, draining).withSuccess(accepted -> holdTicket(accepted, operation, ticket))
+                         .flatMap(accepted -> accepted && targetReady(operation) && currentLeader().filter(leader::equals)
+                                                                                                 .isPresent()
+                                              ? actuator.drain(draining)
+                                              : Promise.unitPromise());
+    }
+
+    /// Held only for the accepted decision, under the operation's id: no other operation can use it, a later one of the same node included.
+    @Contract
+    private void holdTicket(boolean accepted, CommunityPlacementOperationValue operation, Option<ReapTicket> ticket) {
+        ticket.filter(_ -> accepted)
+              .onPresent(minted -> drainTickets.put(operation.operationId(), minted));
+    }
+
+    /// The one place a held ticket is dropped: its operation is no longer active (completed, cleared by an operator, or superseded).
+    @Contract
+    private void dropSettledTickets(Map<AetherKey, AetherValue> snapshot) {
+        drainTickets.keySet().retainAll(snapshot.values()
+                                                .stream()
+                                                .filter(CommunityPlacementOperationValue.class::isInstance)
+                                                .map(CommunityPlacementOperationValue.class::cast)
+                                                .filter(CommunityPlacementOperationValue::active)
+                                                .map(CommunityPlacementOperationValue::operationId)
+                                                .collect(Collectors.toSet()));
+    }
+
+    /// The ticket minted at the decision while its tenure lasts, otherwise the baseline of the current tenure (design-4226 2.2): a ticket of
+    /// an ended tenure is refused for good and would wedge the operation. The baseline is not a new decision: it is incarnation `0`, so any
+    /// join this tenure learned refuses it, one before a decision whose commit answer was lost included. A join learned only by an earlier
+    /// tenure is not seen here; that needs the persisted incarnation pair (design-4226 P4).
+    private ReapTicket terminateTicket(CommunityPlacementOperationValue operation, NodeId previous) {
+        var baseline = actuator.gate().baseline(previous, Option.none());
+
+        return Option.option(drainTickets.get(operation.operationId()))
+                     .filter(held -> held.tenure() == baseline.tenure())
+                     .or(baseline);
+    }
+
+    private Promise<Unit> terminatePrevious(CommunityPlacementOperationValue operation) {
+        return operation.previousNode()
+                        .fold(Promise::unitPromise,
+                              previous -> actuator.terminate(operation, terminateTicket(operation, previous)));
     }
 
     private Promise<Unit> beginTerminate(CommunityPlacementOperationValue operation, LeaderValue leader) {
@@ -1072,6 +1124,8 @@ record PlacementReconciler(NodeId self,
                                 });
     }
 
+    /// A refused ticket fails the pass of this community only: the batch logs it and goes on, and the operation stays TERMINATING. Each later
+    /// pass asks once more, until the previous instance is gone or a new tenure mints its baseline (until design-4226 P4 completes it).
     private Promise<Unit> terminateIfSafe(CommunityPlacementOperationValue operation, LeaderValue leader) {
         if (!targetReady(operation)) {
             return Promise.unitPromise();
@@ -1080,7 +1134,7 @@ record PlacementReconciler(NodeId self,
         return actuator.retirementSafe(operation)
                        .flatMap(safe -> safe && targetReady(operation) && currentLeader().filter(leader::equals)
                                                                                        .isPresent()
-                                        ? actuator.terminate(operation)
+                                        ? terminatePrevious(operation)
                                         : Promise.unitPromise());
     }
 

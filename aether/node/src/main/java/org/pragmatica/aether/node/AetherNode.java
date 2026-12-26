@@ -3471,7 +3471,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                                       drain,
                                                                                                                       clusterTopologyManager,
                                                                                                                       eventAggregator,
-                                                                                                                      operatorWarningSink));
+                                                                                                                      operatorWarningSink,
+                                                                                                                      topologyManagerOut.gate()));
 
         ClusterEventsAssembly.eventSinks(new ClusterEventsAssembly.EventSinksInputs(config,
                                                                                     clusterNode,

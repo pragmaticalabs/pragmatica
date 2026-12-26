@@ -461,7 +461,8 @@ class CommunityPlacementTerminateGateTest {
                                                                                                    mock(DrainAssembly.Infrastructure.class),
                                                                                                    manager,
                                                                                                    mock(ClusterEventAggregator.class),
-                                                                                                   OperatorWarningSink.logOnly()));
+                                                                                                   OperatorWarningSink.logOnly(),
+                                                                                                   gate));
     }
 
     private ClusterTopologyManager manager() {

@@ -80,7 +80,14 @@ class CommunityPlacementParkedTest {
         @Override public Promise<Unit> create(CommunityPlacementOperationValue operation) { return Promise.unitPromise(); }
         @Override public Promise<Boolean> retirementSafe(CommunityPlacementOperationValue operation) { return Promise.success(true); }
         @Override public Promise<Unit> drain(CommunityPlacementOperationValue operation) { return Promise.unitPromise(); }
-        @Override public Promise<Unit> terminate(CommunityPlacementOperationValue operation) { return Promise.unitPromise(); }
+        private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
+        @Override
+        public IncarnationGate gate() {
+            return gate;
+        }
+
+        @Override public Promise<Unit> terminate(CommunityPlacementOperationValue operation, ReapTicket ticket) { return Promise.unitPromise(); }
         @Override public Promise<Boolean> previousInstanceExists(CommunityPlacementOperationValue operation) { return Promise.success(true); }
     };
 

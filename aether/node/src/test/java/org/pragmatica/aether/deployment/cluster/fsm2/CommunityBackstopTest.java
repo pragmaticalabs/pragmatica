@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Set;
 
 import org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler;
+import org.pragmatica.aether.deployment.cluster.IncarnationGate;
+import org.pragmatica.aether.deployment.cluster.ReapTicket;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -38,6 +40,7 @@ import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.Test;
 
@@ -135,8 +138,15 @@ class CommunityBackstopTest {
                 return Promise.unitPromise();
             }
 
+            private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
             @Override
-            public Promise<Unit> terminate(CommunityPlacementOperationValue operation) {
+            public IncarnationGate gate() {
+                return gate;
+            }
+
+            @Override
+            public Promise<Unit> terminate(CommunityPlacementOperationValue operation, ReapTicket ticket) {
                 return Promise.unitPromise();
             }
 

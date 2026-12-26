@@ -26,6 +26,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -66,7 +67,14 @@ class CommunityPlacementDerivedTest {
         @Override public Promise<Unit> create(AetherValue.CommunityPlacementOperationValue operation) { return Promise.unitPromise(); }
         @Override public Promise<Boolean> retirementSafe(AetherValue.CommunityPlacementOperationValue operation) { return Promise.success(true); }
         @Override public Promise<Unit> drain(AetherValue.CommunityPlacementOperationValue operation) { return Promise.unitPromise(); }
-        @Override public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation) { return Promise.unitPromise(); }
+        private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
+        @Override
+        public IncarnationGate gate() {
+            return gate;
+        }
+
+        @Override public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation, ReapTicket ticket) { return Promise.unitPromise(); }
         @Override public Promise<Boolean> previousInstanceExists(AetherValue.CommunityPlacementOperationValue operation) { return Promise.success(false); }
     };
 

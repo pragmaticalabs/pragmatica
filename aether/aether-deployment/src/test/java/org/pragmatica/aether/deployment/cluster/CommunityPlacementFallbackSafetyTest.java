@@ -21,6 +21,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -89,7 +90,14 @@ class CommunityPlacementFallbackSafetyTest {
             effects.add("drain");
             return Promise.unitPromise();
         }
-        @Override public Promise<Unit> terminate(CommunityPlacementOperationValue operation) {
+        private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
+        @Override
+        public IncarnationGate gate() {
+            return gate;
+        }
+
+        @Override public Promise<Unit> terminate(CommunityPlacementOperationValue operation, ReapTicket ticket) {
             assertThat(current().phase()).isEqualTo(PlacementOperationPhase.TERMINATING);
             providerOperations.add(operation);
             effects.add("terminate");

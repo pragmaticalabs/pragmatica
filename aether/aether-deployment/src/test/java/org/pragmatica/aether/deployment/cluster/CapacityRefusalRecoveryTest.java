@@ -23,6 +23,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -209,7 +210,14 @@ class CapacityRefusalRecoveryTest {
             }
             @Override public Promise<Boolean> retirementSafe(CommunityPlacementOperationValue op) { return Promise.success(true); }
             @Override public Promise<Unit> drain(CommunityPlacementOperationValue op) { effects.add("drain"); return Promise.unitPromise(); }
-            @Override public Promise<Unit> terminate(CommunityPlacementOperationValue op) { effects.add("terminate"); return Promise.unitPromise(); }
+            private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
+            @Override
+            public IncarnationGate gate() {
+                return gate;
+            }
+
+            @Override public Promise<Unit> terminate(CommunityPlacementOperationValue op, ReapTicket ticket) { effects.add("terminate"); return Promise.unitPromise(); }
             @Override public Promise<Boolean> previousInstanceExists(CommunityPlacementOperationValue op) { return Promise.success(true); }
         };
         return CommunityPlacementReconciler.communityPlacementReconciler(CORE, store, this::auditedProcess, () -> true, ready::contains,

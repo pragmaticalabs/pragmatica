@@ -25,6 +25,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
@@ -114,8 +115,15 @@ class CommunityPlacementReconcilerTest {
             return Promise.unitPromise();
         }
 
+        private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
         @Override
-        public Promise<Unit> terminate(CommunityPlacementOperationValue operation) {
+        public IncarnationGate gate() {
+            return gate;
+        }
+
+        @Override
+        public Promise<Unit> terminate(CommunityPlacementOperationValue operation, ReapTicket ticket) {
             assertThat(current().phase()).isEqualTo(PlacementOperationPhase.TERMINATING);
             providerOperations.add(operation);
             effects.add("terminate");

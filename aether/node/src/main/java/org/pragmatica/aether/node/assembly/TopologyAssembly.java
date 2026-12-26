@@ -37,6 +37,7 @@ import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.deployment.cluster.NodeLifecycleManager;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
+import org.pragmatica.aether.deployment.cluster.ReapTicket;
 import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery;
 import org.pragmatica.aether.deployment.cluster.SourceComputeRegistry;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunIndex;
@@ -227,7 +228,8 @@ public sealed interface TopologyAssembly {
                                   ClusterTopologyManager clusterTopologyManager,
                                   CoreAdmission coreAdmission,
                                   StuckSyncingVoters stuckSyncingVoters,
-                                  CoreMembershipSource coreMembership) {}
+                                  CoreMembershipSource coreMembership,
+                                  IncarnationGate gate) {}
 
     /// The cluster phase view, the topology manager with its setters, core admission, the core voter reconciler and the phase watcher, all deferred until start.
     static TopologyManagerOutputs topologyManager(TopologyManagerInputs in) {
@@ -416,7 +418,8 @@ public sealed interface TopologyAssembly {
                                           clusterTopologyManager,
                                           coreAdmission,
                                           stuckSyncingVoters,
-                                          coreMembership);
+                                          coreMembership,
+                                          gate);
     }
 
     /// E4 and E5 (#3413 P14c): the manager reads the ledger the node's writer reads, submits through that writer, and asks the membership liveness bound
@@ -430,7 +433,8 @@ public sealed interface TopologyAssembly {
         return Unit.unit();
     }
 
-    /// What `placementReconciler` reads from the assembly built so far.
+    /// What `placementReconciler` reads from the assembly built so far. `gate` is the topology manager's own terminate gate
+    /// ([TopologyManagerOutputs#gate]): the joins that refuse a community terminate are bumped only there.
     record PlacementReconcilerInputs(AetherNodeConfig config,
                                      KVStore<AetherKey, AetherValue> kvStore,
                                      RabiaNode<KVCommand<AetherKey>> clusterNode,
@@ -445,7 +449,8 @@ public sealed interface TopologyAssembly {
                                      DrainAssembly.Infrastructure drain,
                                      ClusterTopologyManager clusterTopologyManager,
                                      ClusterEventAggregator eventAggregator,
-                                     OperatorWarningSink operatorWarningSink) {}
+                                     OperatorWarningSink operatorWarningSink,
+                                     IncarnationGate gate) {}
 
     /// The community placement reconciler, installed into the topology manager.
     static CommunityPlacementReconciler placementReconciler(PlacementReconcilerInputs in) {
@@ -508,11 +513,15 @@ public sealed interface TopologyAssembly {
                                                                                                                                          }
 
                                                                                                                                          @Override
-                                                                                                                                         public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation) {
-                                                                                                                                             return operation.previousNode()
-                                                                                                                                                             .fold(Promise::unitPromise,
-                                                                                                                                                                   node -> lifecycleManager.terminateNode(node,
-                                                                                                                                                                                                          SourceName.sourceNameOrDefault(operation.previousSource())));
+                                                                                                                                         public IncarnationGate gate() {
+                                                                                                                                             return in.gate();
+                                                                                                                                         }
+
+                                                                                                                                         @Override
+                                                                                                                                         public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation,
+                                                                                                                                                                        ReapTicket ticket) {
+                                                                                                                                             return lifecycleManager.terminateNode(ticket,
+                                                                                                                                                                                   SourceName.sourceNameOrDefault(operation.previousSource()));
                                                                                                                                          }
 
                                                                                                                                          @Override

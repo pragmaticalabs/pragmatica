@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -24,6 +25,7 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
+import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.artifact.Artifact;
@@ -44,6 +46,7 @@ import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.NodeAddress;
 
@@ -90,8 +93,28 @@ class CoreRetirementCallSiteTest {
                               .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the floor refused the drain of the only host").isEmpty()));
     }
 
-    @SuppressWarnings("unchecked")
+    /// #4284: the gate the assembly hands on (to the community placement actuator) is the one its topology manager bumps on a join.
+    /// Red when: the assembly returns another instance, whose tickets no join ever refuses.
+    @Test
+    void returnedGate_isTheOneTheManagersJoinHandlerBumps() throws Exception {
+        runAssembly(new AtomicReference<>(), (_, outputs) -> assertJoinBumpsReturnedGate(outputs));
+    }
+
+    private static void assertJoinBumpsReturnedGate(TopologyAssembly.TopologyManagerOutputs outputs) {
+        var joined = new NodeId("joined-worker");
+
+        outputs.clusterTopologyManager()
+               .onWorkerJoin(WorkerJoinDecision.workerJoinDecision(joined, "worker", HlcClock.hlcClock(SELF).now()));
+        assertThat(outputs.gate().decide(joined, Option.none()).incarnation()).isEqualTo(1L);
+    }
+
     private void run(AtomicReference<SliceRowSource> sliceRows, Consumer<LedgerIssuerHarness> check) throws Exception {
+        runAssembly(sliceRows, (harness, _) -> check.accept(harness));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void runAssembly(AtomicReference<SliceRowSource> sliceRows,
+                             BiConsumer<LedgerIssuerHarness, TopologyAssembly.TopologyManagerOutputs> check) throws Exception {
         var config = mock(AetherNodeConfig.class);
 
         when(config.self()).thenReturn(SELF);
@@ -188,7 +211,7 @@ class CoreRetirementCallSiteTest {
         var task = deferred.getFirst().get();
 
         try {
-            check.accept(h);
+            check.accept(h, outputs);
         } finally {
             task.cancel(false);
         }

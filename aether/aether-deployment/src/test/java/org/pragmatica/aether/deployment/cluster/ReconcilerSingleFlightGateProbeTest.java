@@ -44,6 +44,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -221,7 +222,14 @@ class ReconcilerSingleFlightGateProbeTest {
                                                                                        @Override public Promise<Unit> create(AetherValue.CommunityPlacementOperationValue operation) {return LateResolution.later(Unit.unit());}
                                                                                        @Override public Promise<Boolean> retirementSafe(AetherValue.CommunityPlacementOperationValue operation) {return LateResolution.later(true);}
                                                                                        @Override public Promise<Unit> drain(AetherValue.CommunityPlacementOperationValue operation) {return LateResolution.later(Unit.unit());}
-                                                                                       @Override public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation) {return LateResolution.later(Unit.unit());}
+                                                                                       private final IncarnationGate gate = IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly);
+
+                                                                                       @Override
+                                                                                       public IncarnationGate gate() {
+                                                                                           return gate;
+                                                                                       }
+
+                                                                                       @Override public Promise<Unit> terminate(AetherValue.CommunityPlacementOperationValue operation, ReapTicket ticket) {return LateResolution.later(Unit.unit());}
                                                                                        @Override public Promise<Boolean> previousInstanceExists(AetherValue.CommunityPlacementOperationValue operation) {return LateResolution.later(true);}
                                                                                    },
                                                                                    escalation -> {},
