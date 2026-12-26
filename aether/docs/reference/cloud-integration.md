@@ -139,6 +139,21 @@ Optional. Peer discovery parameters.
 
 Optional. Secrets backend configuration. If omitted, `${secrets:...}` placeholders in config are not resolved.
 
+### Settings That Cannot Be Read
+
+For `hetzner`, `aws` and `gcp`, a setting that is absent or blank keeps its default. One that is present and cannot be read refuses the cloud integration, and the node does not start (exit code 69). The message names the key and the expected form, never the value.
+
+| Refused when | Keys |
+|--------------|------|
+| Not a whole number | `[cloud.discovery] poll_interval_ms`; GCP `[cloud.load_balancer] port`; Hetzner `[cloud.load_balancer] load_balancer_id`, `destination_port` |
+| Not whole numbers separated by commas | Hetzner `[cloud.compute] ssh_key_ids`, `network_ids`, `firewall_ids` |
+| Not a valid cluster name | `[cloud.discovery] cluster_name` |
+| Only one of the two is set | GCP `neg_name` and `port`; Hetzner `load_balancer_id` and `destination_port` |
+
+`[cloud.load_balancer]` and `[cloud.discovery]` values are not interpolated, so an `${env:...}` reference in a key listed for them is refused.
+
+The `aether-port` tag or label of a discovered machine is different: if it cannot be read, the peer keeps port 9100 and the node logs one warning per machine and value.
+
 ### Environment Variable Interpolation
 
 Any value in `[cloud.credentials]` or `[cloud.compute]` that matches the pattern `${env:VAR_NAME}` is resolved from the process environment at config load time. If the environment variable is not set, the raw placeholder string is passed through.

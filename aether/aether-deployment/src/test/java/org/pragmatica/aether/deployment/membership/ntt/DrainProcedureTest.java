@@ -15,6 +15,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.testing.ControlledTime;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testlogging.LogCapture;
 
@@ -823,6 +824,69 @@ class DrainProcedureTest {
             seen.set(window);
 
             return push;
+        }
+    }
+
+    /// #4715: a commanded drain stays up until a ping has had its `SETTLED` report, so that whoever deletes the machine knows the
+    /// drain ended. The wait is bounded.
+    @Nested
+    class SettledReport {
+        private final AtomicInteger exits = new AtomicInteger();
+        private final AtomicInteger settled = new AtomicInteger();
+
+        private DrainProcedure procedure(TimeSpan wait) {
+            var procedure = DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                          () -> {},
+                                                          reason -> {},
+                                                          _ -> Promise.success(DepartureOutcome.COMPLETED),
+                                                          exits::incrementAndGet,
+                                                          () -> HoldAnswer.NOT_HELD,
+                                                          _ -> settled.incrementAndGet());
+
+            procedure.awaitSettledReport(wait);
+
+            return procedure;
+        }
+
+        private static void awaitCount(AtomicInteger counter, String what) {
+            PollUntil.pollUntil(counter::get, count -> count == 1, timeSpan(10).seconds().duration()).assertMet(what);
+        }
+
+        @Test
+        void aCommandedDrain_haltsOnlyOnceItsReportWasAnswered() {
+            var procedure = procedure(timeSpan(60).seconds());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            awaitCount(settled, "the report is latched");
+            var early = PollUntil.pollUntil(exits::get, count -> count > 0, timeSpan(300).millis().duration());
+
+            assertThat(early.met()).as("no halt before the report was answered").isFalse();
+
+            procedure.onSettledReportAnswered();
+
+            assertThat(exits.get()).isEqualTo(1);
+        }
+
+        @Test
+        void aReportThatNobodyTakes_holdsTheHaltForTheWaitOnly() {
+            var procedure = procedure(timeSpan(200).millis());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            awaitCount(settled, "the report is latched");
+
+            assertThat(exits.get()).isZero();
+
+            // Time is held, so the bound passes only when the test moves it.
+            time.until(() -> exits.get() == 1, timeSpan(1).seconds());
+        }
+
+        @Test
+        void aSelfDrain_doesNotWaitForTheReport() {
+            var procedure = procedure(timeSpan(60).seconds());
+
+            procedure.initiate(DrainReason.QUORUM_LOSS);
+
+            awaitCount(exits, "the node halts");
         }
     }
 }

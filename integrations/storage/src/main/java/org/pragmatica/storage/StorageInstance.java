@@ -416,6 +416,12 @@ public interface StorageInstance {
     @Contract
     void shutdown();
 
+    /// Resolves when, after [#shutdown], every tier has given up what it held ([StorageTier#released]): no write or delete is running in a
+    /// claimed directory any more, and none starts. It has no bound of its own; the caller sets one.
+    default Promise<Unit> released() {
+        return Promise.unitPromise();
+    }
+
     /// Create a storage instance with write-through policy and in-memory metadata store.
     static StorageInstance storageInstance(String name, List<StorageTier> tiers) {
         return storageInstance(name, tiers, WritePolicy.WRITE_THROUGH);
@@ -1210,6 +1216,11 @@ final class DefaultStorageInstance implements StorageInstance {
         writeBehindQueue.onPresent(WriteBehindQueue::deactivate);
         tiers.forEach(StorageTier::release);
         log.info("Storage instance '{}' shut down", name);
+    }
+
+    @Override
+    public Promise<Unit> released() {
+        return Promise.allOf(tiers.stream().map(StorageTier::released).toList()).mapToUnit();
     }
 
     @Override

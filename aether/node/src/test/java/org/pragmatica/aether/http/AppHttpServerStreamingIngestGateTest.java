@@ -141,7 +141,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
     // ---- U1 tests whose expectation the streaming path changes, each replaced with what streaming promises
 
-    private static final String NO_PART_WORKER = "U2: the streaming path has no part-limit worker; the decoder enforces the part "
+    private static final String NO_PART_WORKER = "design: the streaming path has no part-limit worker; the decoder enforces the part "
                                                  + "limits as the body streams (MultipartDecoderTest, the maxFiles/maxFileSize/"
                                                  + "maxFields/maxFieldSize tests of this class). The override is empty on purpose: without "
                                                  + "it the inherited test would run here";
@@ -176,7 +176,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Disabled(NO_PART_WORKER)
     void aFailureOnThePartLimitWorker_isAnswered500_overHttp3() {}
 
-    private static final String RESERVES_WRITE_BUFFER = "U2: a streamed upload reserves the smaller of its length and its write "
+    private static final String RESERVES_WRITE_BUFFER = "design: a streamed upload reserves the smaller of its length and its write "
                                                         + "buffer, not its declared length: "
                                                         + "streamedUpload_reservesTheSmallerOfItsLengthAndItsWriteBuffer. The override is empty "
                                                         + "on purpose: without it the inherited test would run here";

@@ -1,0 +1,5 @@
+# @Disabled tests whose reason names no ticket yet: `path Class#method`, read by scripts/disabled-check.py.
+# Give the reason a ticket number and remove the line; do not add one.
+aether/node/src/test/java/org/pragmatica/aether/node/DrainSetReadersTripwireTest.java DrainSetReadersTripwireTest#afterP10c_noReaderOfTheDeletedChainRemains
+integrations/consensus/src/test/java/org/pragmatica/consensus/net/quic/CertificateRotationTripwireTest.java CertificateRotationTripwireTest#rotateCertificate_afterAFailedRestart_recovers
+integrations/consensus/src/test/java/org/pragmatica/consensus/net/quic/CertificateRotationTripwireTest.java CertificateRotationTripwireTest#rotateCertificate_keepsTheLinksTheNodeAccepted

@@ -215,6 +215,7 @@ public final class EffectTranslator {
             case ClusterEffect.Warn warn -> raise(warn.code(), warn.subject(), warn.message());
             case ClusterEffect.Audit audit -> audited(audit.action(), audit.detail());
             case ClusterEffect.Log line -> clusterLog.info("{}", line.message());
+            case ClusterEffect.LogWarning line -> clusterLog.warn("{}", line.message());
             case ClusterEffect.Metric metric -> counted(metric.name(), metric.tags(), metric.delta());
             case ClusterEffect.Gauge gauge -> gauged(gauge.name(), gauge.tags(), gauge.value());
             case ClusterEffect.DispatchMigration migration -> dispatched(migration.datasource());

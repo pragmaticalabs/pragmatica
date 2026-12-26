@@ -118,6 +118,7 @@ import org.pragmatica.aether.stream.replication.AlignedRecovery;
 import org.pragmatica.aether.stream.replication.ForwardCatchupTransport;
 import org.pragmatica.aether.stream.replication.GovernorFailoverHandler;
 import org.pragmatica.aether.stream.replication.IsrMonitor;
+import org.pragmatica.aether.stream.replication.OwnershipChangeLog;
 import org.pragmatica.aether.stream.replication.PartitionBackfill;
 import org.pragmatica.aether.stream.replication.PartitionKey;
 import org.pragmatica.aether.stream.replication.ReplicaRegistry;
@@ -1863,11 +1864,13 @@ public sealed interface StreamAssembly {
     private static Promise<Unit> lineageWrite(java.util.function.Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                               KVCommand.LeaderTransaction<AetherKey, AetherValue> write) {
         var transactionId = write.transactionId();
+        List<KVCommand<AetherKey>> commands = List.of(write);
 
-        return applier.apply(List.of(write))
-                      .flatMap(results -> acceptedBy(results, transactionId)
-                                          ? Promise.success(Unit.unit())
-                                          : OwnerActivation.ActivationError.LINEAGE_NOT_COMMITTED.<Unit> promise());
+        return OwnershipChangeLog.logged(applier.apply(commands),
+                                         OwnershipChangeLog.ownerComputed(commands))
+                                 .flatMap(results -> acceptedBy(results, transactionId)
+                                                     ? Promise.success(Unit.unit())
+                                                     : OwnerActivation.ActivationError.LINEAGE_NOT_COMMITTED.<Unit> promise());
     }
 
     static boolean acceptedBy(List<Object> results, String transactionId) {
@@ -2034,7 +2037,7 @@ public sealed interface StreamAssembly {
               .onFailure(retry::refused)
               .onSuccess(_ -> applyStreamOwnershipBatch(applier,
                                                         retry,
-                                                        writer.writeOwnershipChanges(EntityOwnershipReconciler.withoutEntityArcs(reconciled))));
+                                                        writer.proposeOwnershipChanges(EntityOwnershipReconciler.withoutEntityArcs(reconciled))));
     }
 
     /// A finished reconcile pass (#2960): the replica set and the ownership may have moved, so the open all-stalled warnings are re-derived
@@ -2055,15 +2058,18 @@ public sealed interface StreamAssembly {
     @Contract
     private static void applyStreamOwnershipBatch(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                   StreamOwnershipRetry retry,
-                                                  List<KVCommand<AetherKey>> commands) {
-        if (commands.isEmpty()) {
+                                                  List<OwnershipChangeLog.Proposal> proposals) {
+        if (proposals.isEmpty()) {
             return;
         }
 
-        applier.apply(commands)
-               .onSuccess(results -> retry.settled(refusedCount(results)))
-               .onFailure(cause -> retry.failed(commands.size(),
-                                                cause));
+        var commands = proposals.stream().map(OwnershipChangeLog.Proposal::command).toList();
+
+        OwnershipChangeLog.logged(applier.apply(commands),
+                                  proposals)
+                          .onSuccess(results -> retry.settled(refusedCount(results)))
+                          .onFailure(cause -> retry.failed(commands.size(),
+                                                           cause));
     }
 
     /// #1730: the guarded ownership transactions of a batch the applier refused because their record moved.

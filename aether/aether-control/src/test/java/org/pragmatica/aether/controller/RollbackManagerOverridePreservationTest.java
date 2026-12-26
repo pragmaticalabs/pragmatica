@@ -15,6 +15,7 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.config.RollbackConfig;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.PreviousVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -50,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the operator's per-slice autoscaler overrides (`maxInstances`/thresholds) onto the rolled-back
 /// version instead of resetting them to `none()`.
 class RollbackManagerOverridePreservationTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final ArtifactBase BASE = Artifact.artifact("org.test:my-slice:2.0.0").unwrap().base();
     private static final Version V1 = Version.version("1.0.0").unwrap();
@@ -97,7 +99,7 @@ class RollbackManagerOverridePreservationTest {
         return SliceTargetValue.sliceTargetValue(V2,
                                                  3,
                                                  1,
-                                                 Option.none(),
+                                                 TARGET_OWNER,
                                                  Option.some(5),
                                                  Option.some(0.8),
                                                  Option.some(0.2));

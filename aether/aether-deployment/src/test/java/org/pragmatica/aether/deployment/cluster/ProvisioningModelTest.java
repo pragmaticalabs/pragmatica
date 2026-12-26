@@ -295,7 +295,7 @@ class ProvisioningModelTest {
         }
 
         @Test
-        @Disabled("enable with G1-d")
+        @Disabled("#1842: enable when a leftover server no longer adds to the deficit")
         void k11_i2_theLeftoverVmDoesNotExceedTheDeficit() {
             var world = lateVisibleCreate();
 
@@ -319,7 +319,7 @@ class ProvisioningModelTest {
         }
 
         @Test
-        @Disabled("enable with G1-d: a server whose reservation is DISPATCHED/OBSERVED is never deleted automatically")
+        @Disabled("#1842: enable when a reserved server is never deleted automatically")
         void k5_i6_noAutomaticDeleteOfAReservedServer() {
             var world = lostReplyWorld();
 
@@ -353,7 +353,7 @@ class ProvisioningModelTest {
         }
 
         @Test
-        @Disabled("enable when the O3-4 flip writes the first lifecycle record (the tripwire above goes red then): every create is preceded by a committed NodeIdentityKey whose capacity facet is DISPATCHED")
+        @Disabled("#4819: enable when the record that this test reads is written, or delete it with the record kind")
         void i1_everyCreateFollowsACommittedNodeIdentityIntent() {
             var world = killedAt(KillPoint.NONE);
             Map<?, ?> committed = world.store.snapshot();

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
@@ -69,6 +70,7 @@ public final class MountClaim {
     private final FileChannel channel;
     private final FileLock lock;
     private final CountDownLatch released = new CountDownLatch(1);
+    private final Promise<Unit> givenUp = Promise.promise();
     private volatile Option<WriterGate> gate = Option.none();
 
     private MountClaim(Path file, Holder holder, FileChannel channel, FileLock lock) {
@@ -146,10 +148,17 @@ public final class MountClaim {
                 HELD_IN_JVM.remove(file);
                 close();
                 released.countDown();
+                // Off this thread: it holds the monitor, and may be a writer's.
+                givenUp.async(promise -> promise.succeed(unit()));
             }
         }
 
         return unit();
+    }
+
+    /// Resolves when the mount has been given up. It has no bound of its own; the caller sets one.
+    public Promise<Unit> released() {
+        return givenUp;
     }
 
     /// The wait is outside the monitor, which the release it waits for needs. After it the mount is looked up again: another claimant

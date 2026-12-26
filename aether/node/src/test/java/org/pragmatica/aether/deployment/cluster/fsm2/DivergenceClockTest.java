@@ -46,7 +46,7 @@ class DivergenceClockTest {
         var h = active();
 
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, 1, TARGET_OWNER));
         h.drain();
 
         return h;
@@ -59,9 +59,13 @@ class DivergenceClockTest {
         var h = active();
         var inputs = new ClusterInput[5];
 
+        // The targets are written without a notification, so their owner is made known before them.
+        h.registerTargetOwner();
+        h.drain();
+
         for (var i = 0; i < 5; i++) {
             var key = new SliceTargetKey(artifact("org.example:s" + i + ":1.0.0").base());
-            var value = SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1);
+            var value = SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER);
 
             // The row is in the store, as the delivered KvPut says: the goal transaction it derives witnesses it (#3836).
             h.seedQuietly(key, value);
@@ -104,7 +108,7 @@ class DivergenceClockTest {
 
             h.activate();
             h.seed(new SliceTargetKey(ORDERS.base()),
-                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
             h.drain();
             for (var n = 1; n <= 5; n++) {
                 node.writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, false);
