@@ -1413,8 +1413,10 @@ public final class SwimProtocol implements SwimMessageHandler {
     private void probeTarget(SwimMember target, OwnerLifetime lt) {
         requireConfined("probeTarget");
         var seq = sequenceCounter.incrementAndGet();
-        var piggyback = piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes);
-        var ping = Ping.ping(selfId, seq, piggyback);
+        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes);
+        var ping = Ping.ping(selfId,
+                             seq,
+                             tellingSuspicion(target.nodeId(), gossip, 0, Option.none()));
 
         lastProbedAt.put(target.nodeId(), probeOrdinal.incrementAndGet());
         pendingProbes.put(seq,
@@ -2146,7 +2148,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     private void handlePing(InetSocketAddress sender, Ping ping) {
         recordInboundReachability();
         processPiggyback(ping.piggyback(), ping.from(), Option.none());
-        var ack = Ack.ack(selfId, ping.sequence(), ackPiggybackWith(pingDeathNotice(ping)));
+        var ack = Ack.ack(selfId, ping.sequence(), ackPiggybackWith(ping.from(), pingDeathNotice(ping)));
 
         transport.send(sender, ack);
     }
@@ -2403,14 +2405,34 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// [#ackPiggyback] with a death notice appended after trimming (#3028 design §3.3): one entry beyond
     /// `maxPiggyback`, and trailing gossip trimmed again while the byte budget is exceeded, never the leading
-    /// identity. So the notice never evicts the identity and survives `maxPiggyback = 1`.
-    private List<MembershipUpdate> ackPiggybackWith(Option<MembershipUpdate> notice) {
+    /// identity. So the notice never evicts the identity and survives `maxPiggyback = 1`. A suspicion of the
+    /// `receiver` itself is told as well ([#tellingSuspicion]).
+    private List<MembershipUpdate> ackPiggybackWith(NodeId receiver, Option<MembershipUpdate> notice) {
         var piggyback = ackPiggyback();
 
-        return notice.map(entry -> appendBeyondCap(piggyback,
-                                                   leadingIdentityCount(piggyback),
-                                                   entry))
-                     .or(piggyback);
+        return tellingSuspicion(receiver, piggyback, leadingIdentityCount(piggyback), notice);
+    }
+
+    /// `entries` plus `extra`, plus the suspicion this node holds of the `receiver`, if any (#4797): only the receiver
+    /// can refute it, and a holder that learned it by gossip does not have it in its buffer. It goes beyond
+    /// `maxPiggyback` ([#appendBeyondCap]). Its bytes are reserved before `extra` is added, so gossip gives way first,
+    /// then `extra`, never the suspicion. The guarantee is per message sent: a holder that sends the suspect nothing
+    /// inside the suspicion window still expires it.
+    private List<MembershipUpdate> tellingSuspicion(NodeId receiver,
+                                                    List<MembershipUpdate> entries,
+                                                    int floor,
+                                                    Option<MembershipUpdate> extra) {
+        var suspicion = suspicionOf(receiver);
+        int reservedBytes = suspicion.map(PiggybackBuffer::estimatedBytes).or(0);
+        var withExtra = extra.map(entry -> appendBeyondCap(entries, floor, reservedBytes, entry)).or(entries);
+
+        return suspicion.map(entry -> appendBeyondCap(withExtra, floor, 0, entry))
+                        .or(withExtra);
+    }
+
+    private Option<MembershipUpdate> suspicionOf(NodeId nodeId) {
+        return option(members.get(nodeId)).filter(member -> member.state() == MemberState.SUSPECT)
+                     .map(this::snapshotUpdate);
     }
 
     private int leadingIdentityCount(List<MembershipUpdate> piggyback) {
@@ -2422,10 +2444,13 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     /// Append `extra` past the `maxPiggyback` count: entries after the first `floor` are trimmed from the tail while
-    /// the list with `extra` exceeds the datagram byte budget; `extra` itself is always sent.
-    private List<MembershipUpdate> appendBeyondCap(List<MembershipUpdate> entries, int floor, MembershipUpdate extra) {
+    /// the list with `extra` and `reservedBytes` exceeds the datagram byte budget; `extra` itself is always sent.
+    private List<MembershipUpdate> appendBeyondCap(List<MembershipUpdate> entries,
+                                                   int floor,
+                                                   int reservedBytes,
+                                                   MembershipUpdate extra) {
         var ordered = new ArrayList<>(entries);
-        var extraBytes = PiggybackBuffer.estimatedBytes(extra);
+        var extraBytes = PiggybackBuffer.estimatedBytes(extra) + reservedBytes;
 
         while (ordered.size() > floor && estimatedBytesOf(ordered) + extraBytes > piggybackBudgetBytes) {
             ordered.removeLast();
@@ -2437,7 +2462,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     /// The death notice a Ping earns (#3028 design §3.2): the pinger's own self-`Alive` is the claim compared with the
-    /// record, and so is the entry for the requester a relayer names in `onBehalfOf` (D3, [#withRequesterIdentity]).
+    /// record, and so is the entry for the requester a relayer names in `onBehalfOf` (D3, [#requesterIdentity]).
     /// Every other third-party `Alive` in the piggyback is gossip, already refused by the death-record gate, and earns
     /// no notice.
     private Option<MembershipUpdate> pingDeathNotice(Ping ping) {
@@ -3240,20 +3265,18 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         pendingRelays.put(relaySeq,
                           new RelayInfo(pingReq.sequence(), requesterAddress, target.nodeId(), nowMs()));
-        var piggyback = withRequesterIdentity(piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes),
-                                              pingReq.from());
+        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes);
+        var piggyback = tellingSuspicion(target.nodeId(), gossip, 0, requesterIdentity(pingReq.from()));
         var ping = Ping.relayedPing(selfId, relaySeq, piggyback, pingReq.from());
 
         transport.send(target.address(), ping);
     }
 
     /// The relayed Ping carries the requester's identity entry as this node holds it (#3028 design §3.2, D3), so the
-    /// target's death-record gate applies to it. Appended beyond `maxPiggyback` ([#appendBeyondCap]). The entry is
+    /// target's death-record gate applies to it. Appended beyond `maxPiggyback` ([#tellingSuspicion]). The entry is
     /// third-party to the target (this node is the pinger); the Ping's `onBehalfOf` marks it so it earns a death notice ([#pingDeathNotice]).
-    private List<MembershipUpdate> withRequesterIdentity(List<MembershipUpdate> gossip, NodeId requester) {
-        return option(members.get(requester)).map(this::snapshotUpdate)
-                     .map(entry -> appendBeyondCap(gossip, 0, entry))
-                     .or(gossip);
+    private Option<MembershipUpdate> requesterIdentity(NodeId requester) {
+        return option(members.get(requester)).map(this::snapshotUpdate);
     }
 
     /// Promote to ALIVE at the member's OBSERVED incarnation (Wave-6 C4 fix).
