@@ -192,6 +192,16 @@ class EventAdderTest {
     }
 
     @Test
+    void addEvent_keepsTheBlankLinesAtTheTopOfAnExistingAetherToml() throws Exception {
+        var projectDir = setupProject();
+
+        Files.writeString(projectDir.resolve("aether.toml"), "\n\n[app]\n");
+        EventAdder.eventAdder(projectDir, "order-created").flatMap(EventAdder::addEvent);
+
+        assertThat(Files.readString(projectDir.resolve("aether.toml"))).startsWith("\n\n[app]\n").contains("[messaging.order-created]");
+    }
+
+    @Test
     void addEvent_skipsConfigIfSectionAlreadyExists() throws Exception {
         var projectDir = setupProject();
         var originalToml = """
