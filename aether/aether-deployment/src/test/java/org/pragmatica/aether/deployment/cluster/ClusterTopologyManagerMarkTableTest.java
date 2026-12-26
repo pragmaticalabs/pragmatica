@@ -432,7 +432,7 @@ class ClusterTopologyManagerMarkTableTest {
             case S -> ctm.markStored(LOST, carried);
             case F -> ctm.confirmingWriteFailed(LOST, carried);
             case D -> ctm.forgotten(epoch(), LOST, carried, delete);
-            case L -> ctm.reapListed(epoch(), ticket(), carried, SourceName.DEFAULT, shown.get(), false);
+            case L -> ctm.reapListed(epoch(), ticket(), carried, SourceName.DEFAULT, shown.get(), false, Option::none);
             case X -> ctm.afterConfirmedListing(LOST, epoch(), ticket(), carried, 1, shown.get());
             case C -> ctm.reapConfirmed(LOST, carried);
             case W -> ctm.operatorWarned(epoch(), LOST, Option.none(), ticket(), carried);

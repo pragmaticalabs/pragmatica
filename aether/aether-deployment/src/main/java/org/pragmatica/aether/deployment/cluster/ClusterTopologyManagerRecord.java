@@ -2906,18 +2906,22 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                              ? MarkRecord.NONE.attempt()
                              : asked(node, e),
                              source,
-                             seenBefore);
+                             seenBefore,
+                             Option::none);
     }
 
     /// [#reapRetired] on the tenure `e` its decision captured: a chain that already checked a tenure ([#reapOf], [#recheckMarked]) carries it
     /// here instead of reading again. `e == 0` is the manager not being active. `ticket` carries the incarnation of the same decision (I-T, #4284):
     /// no step below mints a newer one, and the terminate is issued only while the ticket still holds.
     /// `carried` is the attempt the chain read before it asked: it decides whether an answer is applied, as the ticket decides whether the terminate is issued.
+    /// `stopped` is asked once the listing is answered, right before the terminate: a reason it gives fails the reap and terminates nothing. Only the
+    /// re-check has one ([#recheckStopped]).
     private Promise<Unit> reapRetiredIn(long e,
                                         ReapTicket ticket,
                                         Attempt carried,
                                         SourceName source,
-                                        boolean seenBefore) {
+                                        boolean seenBefore,
+                                        Supplier<Option<String>> stopped) {
         var node = ticket.node();
 
         if (!tenure.holds(e)) {
@@ -2955,7 +2959,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                 carried,
                                                                                 source,
                                                                                 listed,
-                                                                                seenBefore)))
+                                                                                seenBefore,
+                                                                                stopped)))
                                .flatMap(_ -> whileCurrent(e,
                                                           REAP_CHAIN,
                                                           node,
@@ -2983,7 +2988,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                              Attempt carried,
                              SourceName source,
                              List<InstanceInfo> listed,
-                             boolean seenBefore) {
+                             boolean seenBefore,
+                             Supplier<Option<String>> stopped) {
         var node = ticket.node();
 
         return marks.answered(node,
@@ -2995,7 +3001,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                    source,
                                                    listed,
                                                    seenBefore || before.seen(),
-                                                   before.attested()));
+                                                   before.attested(),
+                                                   stopped));
     }
 
     private Promise<Unit> listingApplied(long e,
@@ -3003,10 +3010,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                          SourceName source,
                                          List<InstanceInfo> listed,
                                          boolean seen,
-                                         boolean attested) {
+                                         boolean attested,
+                                         Supplier<Option<String>> stopped) {
         return allTerminated(listed)
                ? confirmedAbsent(ticket.node(), listed, seen, attested)
-               : terminateThenConfirm(e, ticket, source);
+               : stopped.get()
+                        .fold(() -> terminateThenConfirm(e, ticket, source),
+                              reason -> Causes.cause("reap of " + ticket.node()
+                                                                        .id()
+                                                    + " stopped after its listing: " + reason).promise());
     }
 
     /// The attempt of the listing was ended while it was in flight. A node confirmed gone meanwhile is gone, unless the listing shows an instance the
@@ -3965,7 +3977,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void reapOf(NodeId nodeId, long epoch, ReapTicket ticket, Attempt carried, int retriesLeft) {
         var source = lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT);
 
-        reapRetiredIn(epoch, ticket, carried, source, false)
+        reapRetiredIn(epoch, ticket, carried, source, false, Option::none)
                      // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
                      // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
                      // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
@@ -4986,7 +4998,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// While active, every marked node whose instance the provider has listed is re-checked at a low bounded rate (one confirmed-reap attempt per node per
-    /// interval, five provisioning windows, five minutes at the default): a confirmation raises the recovery. A node that shows life is left alone, and a
+    /// interval, five provisioning windows, five minutes at the default): a confirmation raises the recovery. A protected node (live, tracked or in flight), a
+    /// refused one and one held by disabled auto-heal are left alone, each asked anew at every tick (C-4284-RECHECK), and a
     /// mark whose instance was never listed is not re-checked at all ([#raiseUnconfirmedEvent]); an EXTERNAL node is re-checked by membership, not listing.
     private void startUnconfirmedRecheck(long epoch) {
         unconfirmedRecheck.set(SharedScheduler.scheduleAtFixedRate(() -> recheckUnconfirmed(epoch),
@@ -5022,9 +5035,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                NodeId nodeId,
                                Option<AetherValue.UnconfirmedTerminationValue> persisted,
                                Option<Attempt> attemptAtTheCopy) {
-        if (liveness.demonstrablyLive(nodeId)) {
-            log.debug("CTM: unconfirmed mark of {} not re-checked — it shows life; a live node is never terminated",
-                      nodeId);
+        // C-4284-RECHECK: the protection of the refused-reap chain ([#refusedReapDue]), no less; asked again before the terminate ([#recheckStopped]).
+        if (liveness.replayProtected(nodeId)) {
+            log.debug("CTM: unconfirmed mark of {} not re-checked — it is protected ({}); a live, tracked or booting node is never terminated",
+                      nodeId,
+                      protection(nodeId));
 
             return;
         }
@@ -5056,9 +5071,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         if (!seen && absent) {
             return;
         }
-        // #1038: the re-check terminates the instance again. It is held like any automatic deletion unless the reap it repeats was directed
-        // (the origin is carried in memory, so a re-check under a new leader holds it); the mark's own warning stays open meanwhile.
-        if (!directedReaps.contains(nodeId) && !reapMayProceed(nodeId, carried, "re-check of an unconfirmed termination")) {
+
+        if (!recheckMayProceed(nodeId, carried)) {
             return;
         }
 
@@ -5068,7 +5082,40 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                       ticket,
                       carried,
                       lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT),
-                      seen).onFailure(_ -> operatorOnlyOnceAbsent(epoch, nodeId, persisted, ticket, carried));
+                      seen,
+                      () -> recheckStopped(nodeId, carried)).onFailure(_ -> operatorOnlyOnceAbsent(epoch,
+                                                                                                   nodeId,
+                                                                                                   persisted,
+                                                                                                   ticket,
+                                                                                                   carried));
+    }
+
+    /// Why the re-check of `nodeId` may not terminate the instance its listing showed, or none. Decided from the facts at that moment, not from those the
+    /// re-check began with: while the listing was in flight the node can become tracked, in flight or live with no join learned (the ticket catches only a
+    /// join), be refused, or auto-heal be disabled. A stopped re-check changes no mark; the next tick decides anew. Limit: the capacity lookups between this
+    /// answer and the provider call are guarded by the ticket alone (tenure and join), as in every reap.
+    private Option<String> recheckStopped(NodeId nodeId, Attempt carried) {
+        if (liveness.replayProtected(nodeId)) {
+            return Option.some("it is protected (" + protection(nodeId) + ")");
+        }
+
+        return retirementRefusal.get()
+                                .apply(nodeId)
+                                .orElse(() -> recheckHeld(nodeId, carried));
+    }
+
+    private Option<String> recheckHeld(NodeId nodeId, Attempt carried) {
+        return recheckMayProceed(nodeId, carried)
+               ? Option.none()
+               : Option.some("auto-heal is disabled");
+    }
+
+    /// #1038: the re-check terminates the instance again. It is held like any automatic deletion unless the reap it repeats was directed
+    /// (the origin is carried in memory, so a re-check under a new leader holds it); the mark's own warning stays open meanwhile.
+    private boolean recheckMayProceed(NodeId nodeId, Attempt carried) {
+        return directedReaps.contains(nodeId) || reapMayProceed(nodeId,
+                                                                carried,
+                                                                "re-check of an unconfirmed termination");
     }
 
     /// A mark that met only failed listings is re-checked; the first re-check whose listing SUCCEEDS and shows no instance turns it into the operator
@@ -5197,7 +5244,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// C-4186-R3.am1: the committed delete of a mark key removes the node a tenure ADOPTED from that mark, so a clear whose delete committed after this tenure
     /// read its marks is not re-created by the re-check. Before the delete is delivered here, the re-check skips an ADOPTED entry whose mark its read finds gone
     /// (C-4186-F1, [#recheckUnconfirmed]). A delete delivered here during a re-check tick, after its copy of the marked records and before its filter, or after
-    /// the filter and before the per-node act, ends the attempt the tick copied, and [#recheckMarked] skips such a node after its liveness check (R4-1). One
+    /// the filter and before the per-node act, ends the attempt the tick copied, and [#recheckMarked] skips such a node after its protection check (R4-1). One
     /// delivered later ends the attempt of the reap chain that tick started: its answers are refused, and the chain goes on by a new ask, which terminates only
     /// an instance a new listing shows ([#reapAfterClear]). A terminate the chain had already begun is not stopped. Only an ADOPTED entry drops, not every STORED
     /// one, although the re-check
@@ -5663,11 +5710,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private void logRefusedStop(NodeId nodeId) {
-        log.warn("CTM: refused reap of {} stopped — it is protected ({}, tracked={}, inFlight={}); a live, tracked or booting node is never terminated; re-armed by the next SWIM FAULTY for it",
+        log.warn("CTM: refused reap of {} stopped — it is protected ({}); a live, tracked or booting node is never terminated; re-armed by the next SWIM FAULTY for it",
                  nodeId,
-                 liveness.evidence(nodeId),
-                 liveness.trackedMembers().get().contains(nodeId),
-                 liveness.inFlightProvisioning().get().contains(nodeId));
+                 protection(nodeId));
+    }
+
+    /// The evidence behind [MembershipLiveness#replayProtected], for the text that records it.
+    private String protection(NodeId nodeId) {
+        return liveness.evidence(nodeId)
+             + ", tracked=" + liveness.trackedMembers()
+                                      .get()
+                                      .contains(nodeId)
+             + ", inFlight=" + liveness.inFlightProvisioning()
+                                       .get()
+                                       .contains(nodeId);
     }
 
     /// Core orphan sweep. Activation and then the periodic lifecycle poll ([#runLifecycleSweepIfDue], at most once per
