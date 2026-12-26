@@ -52,6 +52,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -214,7 +215,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                                             _ -> {},
                                                             autoHealRef::get,
                                                             liveness);
-        built.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(this::addWarning));
+        built.setOperatorWarningSink(OperatorWarningSink.handingOffTo(this::addWarning));
         built.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(
             () -> Option.some(new org.pragmatica.cluster.state.kvstore.LeaderValue(SELF, 1)),
             key -> Option.option(placements.get(key)), commands -> {
@@ -1161,7 +1162,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
     void reconcile_storedConfigStopsParsing_topologyAndPlacementTogetherWarnOncePerText() {
         var placementStore = placementStore();
         var placement = placementReconciler(placementStore);
-        placement.operatorWarnings(this::addWarning);
+        placement.operatorWarnings(OperatorWarningSink.handingOffTo(this::addWarning));
         ctm.installCommunityPlacement(placement);
         commitText(placementStore, 1L, communityToml(1));
         ctm.activate();

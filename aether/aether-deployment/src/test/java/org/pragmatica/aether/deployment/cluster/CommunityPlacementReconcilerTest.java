@@ -4,10 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -25,11 +27,13 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 
 class CommunityPlacementReconcilerTest {
@@ -217,31 +221,36 @@ class CommunityPlacementReconcilerTest {
     /// #4398: a stored text that does not parse is not "no communities": the pass tells the operator once and begins no operation.
     @Test
     void reconcile_storedConfigDoesNotParse_warnsOnce_andBeginsNoOperation() {
-        var warned = new ArrayList<String>();
+        var warned = new CopyOnWriteArrayList<String>();
         initialize();
         seedConfigText("[cluster");
         var reconciler = controller(9, 60_000);
-        reconciler.operatorWarnings(warning -> warned.add(warning.code().code()));
+        reconciler.operatorWarnings(OperatorWarningSink.handingOffTo(warning -> warned.add(warning.code().code())));
 
         reconciler.reconcile().await().unwrap();
         reconciler.reconcile().await().unwrap();
 
-        assertThat(warned).containsExactly("stored-cluster-config-unreadable");
+        assertWarnedStays(warned, "stored-cluster-config-unreadable");
         assertThat(store.get(new AetherKey.CommunityPlacementOperationKey("stable")).isPresent()).isFalse();
         assertThat(effects).isEmpty();
+    }
+
+    /// The sink hands off to its own thread: the codes must arrive, and no further one may follow.
+    private static void assertWarnedStays(List<String> warned, String... expected) {
+        await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5)).until(() -> warned.equals(List.of(expected)));
     }
 
     /// The positive control of the test above: the same cluster with the readable text begins the operation and warns nobody.
     @Test
     void reconcile_storedConfigParses_beginsTheOperation_andWarnsNobody() {
-        var warned = new ArrayList<String>();
+        var warned = new CopyOnWriteArrayList<String>();
         initialize();
         var reconciler = controller(9, 60_000);
-        reconciler.operatorWarnings(warning -> warned.add(warning.code().code()));
+        reconciler.operatorWarnings(OperatorWarningSink.handingOffTo(warning -> warned.add(warning.code().code())));
 
         reconciler.reconcile().await().unwrap();
 
-        assertThat(warned).isEmpty();
+        assertWarnedStays(warned);
         assertThat(store.get(new AetherKey.CommunityPlacementOperationKey("stable")).isPresent()).isTrue();
     }
 
