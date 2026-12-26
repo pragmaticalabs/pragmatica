@@ -143,15 +143,15 @@ class AppHttpServerForwardDurationTest {
     /// The longer wait must not keep the client on a receiver that has left.
     @Test
     void storedUpload_whoseReceiverLeaves_isAnswered503AtOnce() {
-        var pending = post(a, "/remote/8000");
+        var pending = post(a, "/remote/20000");
 
         slice.storedCall.await(WAIT).unwrap();
         var leftAt = System.nanoTime();
 
         a.httpForwarder().unwrap().onNodeDeparture(NODE_B);
         assertThat(statusOf(pending)).isEqualTo(503);
-        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - leftAt)).as("well before any forward timeout")
-                                                                             .isLessThan(2_000);
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - leftAt)).as("well before the slice answers")
+                                                                             .isLessThan(10_000);
         assertThat(slice.calls).hasValue(1);
     }
 

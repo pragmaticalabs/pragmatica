@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.HttpRouteRegistry.RouteInfo;
@@ -32,6 +33,7 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.PendingTimeouts;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -70,6 +72,7 @@ class HttpForwarderRetrySafetyTest {
     private static final TimeSpan LONG_HOP = timeSpan(20).seconds();
     /// HttpForwarder's MAX_PENDING_FORWARDS.
     private static final int PENDING_LIMIT = 10_000;
+    private static final int TIMED_FORWARDS = 50;
     private static final String PREFIX = "/api/uploads";
     private static final String PATH = "/api/uploads/1";
     private static final HttpResponseData OK = HttpResponseData.httpResponseData(200, "stored");
@@ -243,9 +246,44 @@ class HttpForwarderRetrySafetyTest {
         assertThat(network.linkReturns()).isEmpty();
     }
 
-    /// The link is dead and the wait ends before the unsent window does: the frame ends with its forward.
+    /// The frame is held and the wait ends before the unsent window does: the timeout itself takes the frame back.
     @Test
-    void forward_putWhoseLinkIsDead_whenTheBudgetEnds_nothingGoesOutAfterTheNodeReturns() {
+    void forward_putStillHeld_whenTheBudgetEnds_nothingGoesOutAfterTheNodeReturns() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "PUT", LONG_HOP, Set.of(A));
+
+        network.onSend = network::hold;
+        var result = Deadline.runWith(Deadline.startingNow(timeSpan(300).millis()),
+                                      () -> forwarder.forward(context("PUT", PATH), "PUT", PREFIX, "put-held"))
+                             .await(timeSpan(10).seconds());
+
+        assertThat(result.isFailure()).isTrue();
+        assertThat(network.requests()).as("the frame was handed to the transport").hasSize(1);
+        assertThat(network.linkReturns()).as("no late write").isEmpty();
+    }
+
+    /// An armed timer holds the encoded request, so an answered forward must not leave one behind.
+    @Test
+    void forward_onceAnswered_leavesNoArmedTimer() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "GET", LONG_HOP, Set.of(A));
+        var armedBefore = PendingTimeouts.count();
+        var forwards = IntStream.range(0, TIMED_FORWARDS)
+                                .mapToObj(i -> forwarder.forward(context("GET", PATH), "GET", PREFIX, "timer-" + i))
+                                .toList();
+
+        assertThat(PendingTimeouts.count()).as("every waiting forward has its timers")
+                                           .isGreaterThanOrEqualTo(TIMED_FORWARDS);
+        network.requests().forEach(sent -> forwarder.onHttpForwardResponse(replyTo(sent)));
+        forwards.forEach(forward -> assertThat(forward.await(timeSpan(10).seconds()).isSuccess()).isTrue());
+
+        assertThat(PendingTimeouts.fallsTo(armedBefore, timeSpan(3).seconds())).as("sooner than the 5 s timer ends by itself")
+                                                                              .isTrue();
+    }
+
+    /// The link is reported dead at the write: the hop ends at once, and the frame with it.
+    @Test
+    void forward_putWhoseLinkIsReportedDead_nothingGoesOutAfterTheNodeReturns() {
         var network = linkEndsOnFirstSend(Set.of(A));
         var forwarder = appForwarder(network, "PUT", LONG_HOP, Set.of(A));
         var result = Deadline.runWith(Deadline.startingNow(timeSpan(300).millis()),
@@ -293,6 +331,7 @@ class HttpForwarderRetrySafetyTest {
                                                           Promise<HttpResponseData> forward) {
         assertThat(network.requests()).as("the frame is held").hasSize(1);
         forward.cancel();
+        assertThat(network.withdrawn.await(timeSpan(10).seconds()).isSuccess()).as("the frame is taken back").isTrue();
         Promise.<Unit> promise().timeout(timeSpan(500).millis()).await();
         assertThat(network.linkReturns()).as("the frame ended with its caller").isEmpty();
         assertThat(network.requests()).as("nobody waits for another attempt").hasSize(1);
@@ -854,6 +893,8 @@ class HttpForwarderRetrySafetyTest {
         private volatile int hiddenPeerQuery;
         /// Frames the transport still holds unsent, as its offline buffer does for an ended link.
         private final List<HttpForwardRequest> unsent = new CopyOnWriteArrayList<>();
+        /// Resolved by the first frame taken back.
+        private final Promise<Unit> withdrawn = Promise.promise();
 
         void hold(HttpForwardRequest request) {
             unsent.add(request);
@@ -870,7 +911,13 @@ class HttpForwarderRetrySafetyTest {
 
         @Override
         public <M extends ProtocolMessage> boolean withdraw(NodeId nodeId, M message) {
-            return unsent.remove(message);
+            var held = unsent.remove(message);
+
+            if (held) {
+                withdrawn.succeed(unit());
+            }
+
+            return held;
         }
 
         ScriptedClusterNetwork(Set<NodeId> connected, Fn1<Fn1<WriteOutcome, NodeId>, NodeId> outcomes) {
