@@ -28,11 +28,16 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.server.ResponseWriter;
+import org.pragmatica.http.Headers;
+import org.pragmatica.http.HttpMethod;
+import org.pragmatica.http.QueryParams;
+import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
+import io.netty.handler.codec.http.HttpHeaders;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.lang.Option.none;
@@ -166,7 +171,8 @@ class BlueprintAbortRouteTest {
 
     private Promise<?> answerTo(Promise<AbortResult> result, Option<String> attempt) {
         return abortRoute(node(result)).handler()
-                         .handle(context(attempt));
+                         .handle(new AbortRequestContext(List.of(SHOP.asString()),
+                                                         attempt));
     }
 
     private static Route<?> abortRoute(ManageableNode node) {
@@ -202,18 +208,6 @@ class BlueprintAbortRouteTest {
         };
     }
 
-    private static RequestContext context(Option<String> attempt) {
-        return proxy(RequestContext.class, (_, method, _) -> contextCall(method.getName(), attempt));
-    }
-
-    private static Object contextCall(String methodName, Option<String> attempt) {
-        return switch (methodName) {
-            case "pathParams" -> List.of(SHOP.asString());
-            case "fromJson" -> success(SliceRoutes.BlueprintAbortRequest.blueprintAbortRequest(attempt));
-            default -> unsupported(methodName);
-        };
-    }
-
     private static <T> T proxy(Class<T> type, InvocationHandler handler) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class[]{type}, handler));
     }
@@ -239,6 +233,54 @@ class BlueprintAbortRouteTest {
 
         String body() {
             return new String(body.get(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private record AbortRequestContext(List<String> pathParams, Option<String> attempt) implements RequestContext {
+        @SuppressWarnings("unchecked")
+        @Override
+        public <T> Result<T> fromJson(TypeToken<T> literal) {
+            return success((T) SliceRoutes.BlueprintAbortRequest.blueprintAbortRequest(attempt));
+        }
+
+        @Override
+        public Route<?> route() {
+            return fail("route is not stubbed");
+        }
+
+        @Override
+        public HttpHeaders responseHeaders() {
+            return fail("responseHeaders is not stubbed");
+        }
+
+        @Override
+        public String requestId() {
+            return fail("requestId is not stubbed");
+        }
+
+        @Override
+        public HttpMethod method() {
+            return fail("method is not stubbed");
+        }
+
+        @Override
+        public String path() {
+            return fail("path is not stubbed");
+        }
+
+        @Override
+        public Headers headers() {
+            return fail("headers is not stubbed");
+        }
+
+        @Override
+        public QueryParams queryParams() {
+            return fail("queryParams is not stubbed");
+        }
+
+        @Override
+        public byte[] body() {
+            return fail("body is not stubbed");
         }
     }
 }
