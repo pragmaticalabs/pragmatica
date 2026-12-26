@@ -151,8 +151,10 @@ class MessageFormatManifestTest {
         var both = "public sealed interface Both<K, V> { record Pair<K, V>(java.util.List<%s> first, java.util.List<%s> second) implements Both<K, V> {} }";
         var format = format(manifest(order, both.formatted("K", "V")), "publish.topic.0.");
 
-        assertThat(format.lines()).contains("VARIANTS sample.Both<java.lang.String,java.lang.Integer> sample.Both.Pair<java.lang.String,java.lang.Integer>",
-                                            "SHAPE sample.Both.Pair<java.lang.String,java.lang.Integer> (first:java.util.List<java.lang.String>,second:java.util.List<java.lang.Integer>)");
+        assertThat(format.lines()).contains("ROOT sample.Order",
+                                            "SHAPE sample.Order (body:sample.Both<java.lang.String,java.lang.Integer>)",
+                                            "VARIANTS sample.Both<?,?> sample.Both.Pair=sample.Both<Pair#0,Pair#1>",
+                                            "SHAPE sample.Both.Pair<?,?> (first:java.util.List<Pair#0>,second:java.util.List<Pair#1>)");
         assertThat(format.fingerprint()).isNotEqualTo(fingerprint(order, both.formatted("V", "K")));
     }
 
@@ -173,79 +175,194 @@ class MessageFormatManifestTest {
         var body = "public sealed interface Body<T> { record Part<K>(java.util.List<K> items) implements Body<java.util.List<K>> {} }";
 
         assertThat(warnings(order, body)).isEmpty();
-        assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("SHAPE sample.Body.Part<java.lang.String> (items:java.util.List<java.lang.String>)");
+        assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("VARIANTS sample.Body<?> sample.Body.Part=sample.Body<java.util.List<Part#0>>",
+                                                                                             "SHAPE sample.Body.Part<?> (items:java.util.List<Part#0>)");
     }
 
-    /// Each use of `Chain` in its variant has a longer argument than the one before, so naming every variant as used has
-    /// no end. The type compiles and has a codec, so the format must not refuse it.
+    /// Each use of `Chain` in its variant has a longer argument than the one before, so its instantiations have no end. Its
+    /// declarations do.
     @Test
-    void build_warnsAboutSealedTypeThatExpandsInItsVariant() throws IOException {
+    void build_endsOnSealedTypeThatExpandsInItsVariant() throws IOException {
         var order = "public record Order(Chain<String> chain, Leaf leaf) {}";
         var chain = "public sealed interface Chain<T> { record Link<K>(java.util.List<Chain<java.util.List<K>>> next) implements Chain<K> {} }";
         var compilation = compile(order, chain, LEAF);
 
-        CompilationSubject.assertThat(compilation).succeeded();
-        assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: the type expands without end or is too large to follow.");
-        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Chain<java.lang.String> sample.Chain.Link<?>",
-                                                                                       "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<?>>>)",
+        assertThat(warnings(compilation)).isEmpty();
+        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Chain<?> sample.Chain.Link=sample.Chain<Link#0>",
+                                                                                       "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<Link#0>>>)",
                                                                                        "SHAPE sample.Leaf (amount:int)");
     }
 
     /// The argument grows only in its enclosing type here: `Outer<Outer<K>.Inner>.Inner` has no type argument of its own.
     @Test
-    void build_warnsAboutSealedTypeThatExpandsInAnEnclosingType() {
+    void build_endsOnSealedTypeThatExpandsInAnEnclosingType() throws IOException {
         var order = "public record Order(Chain<String> chain) {}";
         var chain = "public sealed interface Chain<K> { record Link<K>(Chain<Outer<K>.Inner> next) implements Chain<K> {} record End<K>() implements Chain<K> {} }";
         var outer = "public final class Outer<T> { public class Inner {} }";
-        var compilation = compile(order, chain, outer);
 
-        CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
+        assertThat(format(manifest(order, chain, outer), "publish.topic.0.").lines()).contains("SHAPE sample.Chain.Link<?> (next:sample.Chain<sample.Outer<Link#0>.Inner>)");
     }
 
-    /// Each step repeats the argument eight times, so the spelling multiplies long before it nests deeply.
+    /// Each step repeats the argument eight times, so an instantiation multiplies long before it nests deeply.
     @Test
-    void build_warnsAboutSealedTypeThatRepeatsItsArgument() {
+    void build_endsOnSealedTypeThatRepeatsItsArgument() {
         var order = "public record Order(Chain<String> chain) {}";
         var chain = "public sealed interface Chain<K> { record Link<K>(Chain<Many<K, K, K, K, K, K, K, K>> next) implements Chain<K> {} record End<K>() implements Chain<K> {} }";
         var many = "public record Many<A, B, C, D, E, F, G, H>(String id) {}";
-        var compilation = compile(order, chain, many);
 
-        CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
+        assertBuildsInSilence(order, chain, many);
     }
 
-    /// Every variant reorders the six arguments, so no spelling is longer than the last, but there are 720 of them. The
-    /// sealed type after it is an ordinary one and is still followed with its arguments.
+    /// Every variant reorders the six arguments: 720 instantiations of one declaration.
     @Test
-    void build_warnsAboutSealedTypeThatPermutesItsArguments() throws IOException {
-        var order = "public record Order(Chain<String, Integer, Long, Boolean, Character, Short> chain, Shape<String> shape) {}";
+    void build_endsOnSealedTypeThatPermutesItsArguments() {
+        var order = "public record Order(Chain<String, Integer, Long, Boolean, Character, Short> chain) {}";
         var chain = "public sealed interface Chain<A, B, C, D, E, F> {"
                     + " record Swap<A, B, C, D, E, F>(Chain<B, A, C, D, E, F> next) implements Chain<A, B, C, D, E, F> {}"
                     + " record Rot<A, B, C, D, E, F>(Chain<B, C, D, E, F, A> next) implements Chain<A, B, C, D, E, F> {}"
                     + " record End<A, B, C, D, E, F>() implements Chain<A, B, C, D, E, F> {} }";
-        var shape = "public sealed interface Shape<T> { record Boxed<T>(java.util.List<T> items) implements Shape<T> {} }";
-        var compilation = compile(order, chain, shape);
 
-        CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
-        assertThat(warnings(compilation)).noneMatch(warning -> warning.contains("Order.shape"));
-        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Shape<java.lang.String> sample.Shape.Boxed<java.lang.String>");
+        assertBuildsInSilence(order, chain);
     }
 
-    /// The spelling multiplies only in the enclosing type: `Outer<Outer<K, K>.Inner, Outer<K, K>.Inner>.Inner`.
+    /// Records between the steps of a permuting sealed type make the longest chain of instantiations many times longer.
     @Test
-    void build_warnsAboutSealedTypeThatRepeatsItsArgumentInAnEnclosingType() {
-        var order = "public record Order(Chain<String> chain) {}";
-        var chain = "public sealed interface Chain<K> { record Link<K>(Chain<Outer<K, K, K, K, K, K, K, K>.Inner> next) implements Chain<K> {} record End<K>() implements Chain<K> {} }";
-        var outer = "public final class Outer<A, B, C, D, E, F, G, H> { public class Inner {} }";
-        var compilation = compile(order, chain, outer);
+    void build_endsOnPermutingSealedType_withRecordsBetweenItsSteps() {
+        for (var records : List.of(4, 8, 12, 20)) {
+            var types = new ArrayList<String>();
 
-        CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
+            types.add("public record Order(Chain<String, Integer, Long, Boolean, Character> chain) {}");
+            types.add("public sealed interface Chain<A, B, C, D, E> {"
+                      + " record Swap<A, B, C, D, E>(SwapH1<B, A, C, D, E> next) implements Chain<A, B, C, D, E> {}"
+                      + " record Rot<A, B, C, D, E>(RotH1<B, C, D, E, A> next) implements Chain<A, B, C, D, E> {}"
+                      + " record End<A, B, C, D, E>() implements Chain<A, B, C, D, E> {} }");
+            for (var variant : List.of("Swap", "Rot")) {
+                IntStream.rangeClosed(1, records)
+                         .mapToObj(index -> "public record " + variant + "H" + index + "<A, B, C, D, E>("
+                                            + (index == records ? "Chain" : variant + "H" + (index + 1)) + "<A, B, C, D, E> next) {}")
+                         .forEach(types::add);
+            }
+
+            assertBuildsInSilence(types.toArray(String[]::new));
+        }
     }
 
-    /// A type that is deep but finite is followed to its end: the walk limits only what it spends on sealed types.
+    /// Twelve sealed types, each used four times by the one before with another argument: 4^12 instantiations.
+    @Test
+    void build_endsOnSealedTypesThatBranch() {
+        var types = new ArrayList<String>();
+
+        types.add("public record Order(S0<String> first) {}");
+        types.add("public record P<A, B>(String id) {}");
+        IntStream.range(0, 4).mapToObj(index -> "public record T" + index + "(int id) {}").forEach(types::add);
+        IntStream.range(0, 12)
+                 .mapToObj(index -> "public sealed interface S%d<K> { record R%d<K>(%s) implements S%d<K> {} }".formatted(index,
+                                                                                                                        index,
+                                                                                                                        branches(index + 1),
+                                                                                                                        index))
+                 .forEach(types::add);
+        types.add("public sealed interface S12<K> { record R12<K>(String id) implements S12<K> {} }");
+
+        assertBuildsInSilence(types.toArray(String[]::new));
+    }
+
+    private static String branches(int next) {
+        return IntStream.range(0, 4)
+                        .mapToObj(index -> "S" + next + "<P<K, T" + index + ">> c" + index)
+                        .collect(Collectors.joining(", "));
+    }
+
+    @Test
+    void fingerprint_staysTheSame_whenTypeVariableIsRenamed() throws IOException {
+        var order = "public record Order(Both<String, Integer> body) {}";
+        var both = "public sealed interface Both<K, V> { record Pair<K, V>(java.util.List<K> first, java.util.List<V> second) implements Both<K, V> {} }";
+
+        assertThat(fingerprint(order, both)).isEqualTo(fingerprint(order,
+                                                                   both.replace("K", "X").replace("V", "Y")));
+    }
+
+    @Test
+    void fingerprint_changes_whenComponentExchangesTypeVariables() throws IOException {
+        var order = "public record Order(Pair<String, Integer> body) {}";
+        var pair = "public record Pair<K, V>(java.util.Map<%s> values) {}";
+
+        assertThat(fingerprint(order, pair.formatted("K, V"))).isNotEqualTo(fingerprint(order, pair.formatted("V, K")));
+    }
+
+    @Test
+    void fingerprint_changes_whenVariantExchangesTheArgumentsOfItsParent() throws IOException {
+        var order = "public record Order(Both<String, Integer> body) {}";
+        var both = "public sealed interface Both<A, B> { record Pair<A, B>(java.util.List<A> first, java.util.List<B> second) implements Both<%s> {} }";
+
+        assertThat(fingerprint(order, both.formatted("A, B"))).isNotEqualTo(fingerprint(order, both.formatted("B, A")));
+    }
+
+    @Test
+    void fingerprint_changes_whenBoundOfTypeVariableChanges() throws IOException {
+        var order = "public record Order(Box<Integer> box) {}";
+        var box = "public record Box<T extends %s>(java.util.List<T> items) {}";
+
+        assertThat(fingerprint(order, box.formatted("Number"))).isNotEqualTo(fingerprint(order,
+                                                                                         box.formatted("Comparable<T>")));
+    }
+
+    @Test
+    void fingerprint_changes_whenOnlyTheUseOfTheMessageTypeDiffers() throws IOException {
+        assertThat(rootFingerprint("java.util.List<Leaf>")).isNotEqualTo(rootFingerprint("org.pragmatica.lang.Option<Leaf>"));
+    }
+
+    private static String rootFingerprint(String type) throws IOException {
+        var compilation = compileSlice("static Orders orders(@Topic org.pragmatica.aether.slice.Publisher<" + type + "> topic) { return null; }\n",
+                                       LEAF);
+
+        return format(manifest(compilation), "publish.topic.0.").fingerprint();
+    }
+
+    /// `Leaf` is written only as an argument: of a component, of an enclosing type, and of the parent of a variant.
+    @Test
+    void fingerprint_changes_whenTypeWrittenAsArgumentChanges() throws IOException {
+        var other = "public record Leaf(long amount) {}";
+        var component = "public record Order(org.pragmatica.lang.Option<Leaf> leaf) {}";
+        var enclosing = "public record Order(Outer<Leaf>.Items items) {}";
+        var outer = "public final class Outer<T> { public class Items extends java.util.ArrayList<T> {} }";
+        var parent = "public record Order(Body<?> body) {}";
+        var body = "public sealed interface Body<T> { record Part(int id) implements Body<java.util.List<Leaf>> {} }";
+
+        assertThat(fingerprint(component, LEAF)).isNotEqualTo(fingerprint(component, other));
+        assertThat(fingerprint(enclosing, outer, LEAF)).isNotEqualTo(fingerprint(enclosing, outer, other));
+        assertThat(fingerprint(parent, body, LEAF)).isNotEqualTo(fingerprint(parent, body, other));
+    }
+
+    /// The type between `Items` and the registered `List` says what is written.
+    @Test
+    void fingerprint_changes_whenIntermediateSupertypeChanges() throws IOException {
+        var order = "public record Order(Items items) {}";
+        var items = "public final class Items extends Base<Leaf> {}";
+        var base = "public class Base<T> extends java.util.ArrayList<%s> {}";
+
+        assertThat(fingerprint(order, items, LEAF, base.formatted("T"))).isNotEqualTo(fingerprint(order,
+                                                                                                  items,
+                                                                                                  LEAF,
+                                                                                                  base.formatted("java.util.List<T>")));
+    }
+
+    @Test
+    void build_endsOnBoundedRawAndNestedGenericTypes() throws IOException {
+        var order = "public record Order(Node<Self> node, Box raw, java.util.Map<String, java.util.List<Box<Box<Leaf>>>> nested) {}";
+        var node = "public record Node<T extends Node.Of<T>>(java.util.List<T> items) { public interface Of<T extends Of<T>> {} }";
+        var self = "public record Self(java.util.List<Self> next) implements Node.Of<Self> {}";
+        var box = "public record Box<T>(java.util.List<T> items) {}";
+        var compilation = compile(order, node, self, box, LEAF);
+
+        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("SHAPE sample.Node<?+sample.Node.Of<Node#0>> (items:java.util.List<Node#0>)",
+                                                                                       "SHAPE sample.Self (next:java.util.List<sample.Self>)",
+                                                                                       "SHAPE sample.Box<?> (items:java.util.List<Box#0>)",
+                                                                                       "SHAPE sample.Leaf (amount:int)");
+        assertThat(warnings(compilation)).containsExactlyInAnyOrder("Slice Orders: topic 'orders': a change in Order.raw is not detected: it is used without type arguments.",
+                                                                    "Slice Orders: stream 'feed': a change in Order.raw is not detected: it is used without type arguments.");
+    }
+
+    /// A type that is deep but finite is followed to its end: no limit cuts it.
     @Test
     void build_followsFiniteTypeThatNestsDeeply() throws IOException {
         var order = "public record Order(" + "java.util.List<".repeat(26) + "Leaf" + ">".repeat(26) + " deep) {}";
@@ -275,7 +392,7 @@ class MessageFormatManifestTest {
         var body = "public sealed interface Body { record Part<T>(java.util.List<T> items) implements Body {} }";
 
         assertThat(warnings(order, body)).contains("Slice Orders: topic 'orders': a change in Order.body.items is not detected: a value of any class can be there.");
-        assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("SHAPE sample.Body.Part<?> (items:java.util.List<?>)");
+        assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("SHAPE sample.Body.Part<?> (items:java.util.List<Part#0>)");
     }
 
     @Test
@@ -360,13 +477,11 @@ class MessageFormatManifestTest {
         assertThat(format(manifest(compilation), "publish.topic.0.").lines()).containsExactly("ROOT ?");
     }
 
-    private static void assertWarnedOnTopicAndStream(Compilation compilation, String reason) {
-        assertThat(warnings(compilation)).anyMatch(warning -> isWarning(warning, "topic 'orders'", reason))
-                                         .anyMatch(warning -> isWarning(warning, "stream 'feed'", reason));
-    }
+    private static void assertBuildsInSilence(String... types) {
+        var compilation = compile(types);
 
-    private static boolean isWarning(String warning, String binding, String reason) {
-        return warning.startsWith("Slice Orders: " + binding + ": a change in ") && warning.endsWith(reason);
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertThat(warnings(compilation)).isEmpty();
     }
 
     private static MessageFormat format(Properties manifest, String prefix) {
@@ -424,7 +539,7 @@ class MessageFormatManifestTest {
         var sources = new ArrayList<JavaFileObject>();
 
         for (var type : types) {
-            sources.add(source(type.replaceFirst("^public (sealed interface|sealed class|final class|record|enum) (\\w+).*$",
+            sources.add(source(type.replaceFirst("^public (sealed interface|sealed class|final class|class|record|enum) (\\w+).*$",
                                                  "$2"),
                                type));
         }

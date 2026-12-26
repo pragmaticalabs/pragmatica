@@ -377,12 +377,11 @@ subscriber or stream consumer.
 
 A component whose content the build cannot see is a build warning that names the topic or stream, the path and the reason:
 a change in it does not change the fingerprint.
-The warning never fails the build. One of the reasons is that the type expands without end or is too large to follow. A
-sealed type that nests itself in a variant with a longer type argument each time
-(`record Link<K>(Chain<List<K>> next) implements Chain<K>`) is such a type. The build follows sealed types with the type
-arguments of their use until the distinct spellings met in one message type, such as `Chain<String>` and
-`Chain<List<String>>`, hold 1000 types in all. The sealed type that no longer fits has its variants named as declared,
-with `?` for each type variable.
+The warning never fails the build.
+
+The lines name the message type as the binding spells it, and each declaration reachable from it once, as written: a type
+variable by its position (`Pair#0`), a variant of a generic sealed type with the parent it implements. A changed variant
+changes the fingerprint also where the type arguments of this message type rule that variant out.
 
 ## Blueprint Format
 
