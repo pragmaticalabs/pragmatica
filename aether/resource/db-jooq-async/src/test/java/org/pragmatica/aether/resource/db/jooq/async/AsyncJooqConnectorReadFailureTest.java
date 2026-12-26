@@ -8,8 +8,10 @@ import org.pragmatica.lang.Promise;
 
 import io.r2dbc.h2.H2ConnectionFactory;
 import io.r2dbc.spi.Connection;
+import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import org.jooq.Converter;
 import org.jooq.Field;
+import org.jooq.Query;
 import org.jooq.Record1;
 import org.jooq.ResultQuery;
 import org.jooq.SQLDialect;
@@ -24,12 +26,14 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
 import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
-/// A stored value must not appear anywhere in the cause chain of a fetch whose row could not be read.
+/// A stored value must not appear anywhere in the cause chain of a fetch whose row could not be read. The message of a
+/// link made from a throwable is its printed stack trace, so the chain covers the causes of that throwable too.
 @SuppressWarnings("JBCT-EX-01")  // a jOOQ converter can only fail by throwing
 class AsyncJooqConnectorReadFailureTest {
     private static final String STORED = "s3cr3t-value";
@@ -38,6 +42,10 @@ class AsyncJooqConnectorReadFailureTest {
     private static final Field<String> REJECTED = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(rejecting()));
 
     private static final Field<String> MISTYPED = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(mistyped()));
+
+    private static final Field<String> ERRING = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(erring()));
+
+    private static final Field<String> UNREADABLE = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(unreadable()));
 
     private Connection keeper;
     private JooqConnector connector;
@@ -52,6 +60,14 @@ class AsyncJooqConnectorReadFailureTest {
 
     private static String reject(String stored) {
         throw new IllegalStateException("cannot hold " + stored);
+    }
+
+    private static Converter<String, String> erring() {
+        return Converter.of(String.class, String.class, AsyncJooqConnectorReadFailureTest::err, user -> user);
+    }
+
+    private static String err(String stored) {
+        throw new AssertionError("cannot hold " + stored);
     }
 
     private static String mistype(String stored) {
@@ -120,6 +136,38 @@ class AsyncJooqConnectorReadFailureTest {
     }
 
     @Test
+    void fetch_converterError_keepsTheValueOutOfTheChain() {
+        assertReadFailure(connector.fetch(select(ERRING)), "AssertionError");
+        assertReadFailure(connector.fetchOne(select(ERRING)), "AssertionError");
+        assertReadFailure(connector.fetchOptional(select(ERRING)), "AssertionError");
+    }
+
+    @Test
+    void transactionalFetch_converterError_keepsTheValueOutOfTheChain() {
+        assertReadFailure(connector.transactional(tx -> tx.fetch(select(ERRING))),
+                          "AssertionError");
+        assertReadFailure(connector.transactional(tx -> tx.fetchOne(select(ERRING))),
+                          "AssertionError");
+    }
+
+    @Test
+    void execute_bindConverterFailure_keepsTheBoundValueOutOfTheChain() {
+        assertReadFailure(connector.execute(insertBound(DSL.val(STORED,
+                                                                SQLDataType.VARCHAR.asConvertedDataType(unbindable())))),
+                          "IllegalStateException");
+    }
+
+    /// H2 reads a mismatched type as null, so a converter raises the driver's exception for the unreadable column.
+    @Test
+    void fetch_driverColumnReadFailure_keepsItsSqlStateWithoutTheText() {
+        var cause = failure(connector.fetch(select(UNREADABLE)));
+
+        assertThat(cause).isInstanceOfSatisfying(DatabaseConnectorError.QueryFailed.class,
+                                                 failed -> assertThat(failed.sqlState()).isEqualTo(some("22018")));
+        assertThat(chainOf(cause)).contains("R2dbcNonTransientResourceException").doesNotContain(STORED);
+    }
+
+    @Test
     void fetch_syntaxError_reportsTheDriverText() {
         var cause = failure(connector.fetch(connector.dsl().resultQuery("SELEKT name FROM items")));
 
@@ -142,6 +190,29 @@ class AsyncJooqConnectorReadFailureTest {
         assertThat(cause).isInstanceOf(DatabaseConnectorError.ConstraintViolation.class);
     }
 
+    private static Converter<String, String> unreadable() {
+        return Converter.of(String.class,
+                            String.class,
+                            AsyncJooqConnectorReadFailureTest::failAsDriver,
+                            user -> user);
+    }
+
+    private static String failAsDriver(String stored) {
+        throw new R2dbcNonTransientResourceException("cannot convert " + stored, "22018");
+    }
+
+    private static Converter<String, String> unbindable() {
+        return Converter.of(String.class, String.class, stored -> stored, AsyncJooqConnectorReadFailureTest::reject);
+    }
+
+    private static Query insertBound(Field<String> value) {
+        return DSL.using(SQLDialect.H2)
+                  .insertInto(ITEMS,
+                              DSL.field("id", Integer.class),
+                              DSL.field("name", String.class))
+                  .values(DSL.val(3), value);
+    }
+
     private static <T> ResultQuery<Record1<T>> select(Field<T> field) {
         return DSL.using(SQLDialect.H2)
                   .select(field)
@@ -158,6 +229,7 @@ class AsyncJooqConnectorReadFailureTest {
         var chain = new StringBuilder(cause.toString());
 
         cause.iterate(link -> chain.append(" <- ")
+                                   .append(link)
                                    .append(link.message()));
 
         return chain.toString();

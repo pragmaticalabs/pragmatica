@@ -95,18 +95,18 @@ class R2dbcErrorTest {
     }
 
     @Test
-    void fromException_mapsUnknownToDatabaseFailure() {
+    void fromException_mapsUnknownToItsClassOnly() {
         var ex = new IllegalStateException("Unknown error");
         var error = R2dbcError.fromException(ex);
 
-        assertInstanceOf(R2dbcError.DatabaseFailure.class, error);
+        assertEquals(new R2dbcError.QueryFailed("IllegalStateException"), error);
     }
 
     @Test
-    void fromExceptionWithSql_mapsUnknownExceptionToDatabaseFailure() {
+    void fromExceptionWithSql_mapsUnknownExceptionToItsClassOnly() {
         var ex = new RuntimeException("Syntax error");
         var error = R2dbcError.fromException(ex, "SELECT * FROM invalid");
 
-        assertInstanceOf(R2dbcError.DatabaseFailure.class, error);
+        assertEquals(new R2dbcError.QueryFailed("RuntimeException"), error);
     }
 }

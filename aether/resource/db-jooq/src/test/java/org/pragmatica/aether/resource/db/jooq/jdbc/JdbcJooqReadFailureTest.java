@@ -1,31 +1,49 @@
 package org.pragmatica.aether.resource.db.jooq.jdbc;
 
+import javax.sql.DataSource;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.jooq.JooqConnector;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Causes;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.jooq.Converter;
 import org.jooq.Field;
+import org.jooq.Query;
+import org.jooq.Record;
 import org.jooq.Record1;
+import org.jooq.Result;
 import org.jooq.ResultQuery;
 import org.jooq.SQLDialect;
 import org.jooq.Table;
+import org.jooq.exception.DataAccessException;
 import org.jooq.exception.DataTypeException;
+import org.jooq.exception.SQLStateClass;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
-/// A stored value must not appear anywhere in the cause chain of a fetch whose row could not be read.
+/// A stored value must not appear anywhere in the cause chain of a fetch whose row could not be read. The message of a
+/// link made from a throwable is its printed stack trace, so the chain covers the causes of that throwable too.
 @SuppressWarnings("JBCT-EX-01")  // a jOOQ converter can only fail by throwing
 class JdbcJooqReadFailureTest {
     private static final String STORED = "s3cr3t-value";
@@ -35,8 +53,14 @@ class JdbcJooqReadFailureTest {
 
     private static final Field<String> MISTYPED = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(mistyped()));
 
+    private static final Field<String> ERRING = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(erring()));
+
     private static final Field<Integer> AS_NUMBER = DSL.field("name", Integer.class);
 
+    private static final String DIVISION_BY_ZERO = "22012";
+
+    private JdbcDataSource dataSource;
+    private DatabaseConnectorConfig config;
     private JooqConnector connector;
 
     private static Converter<String, String> rejecting() {
@@ -51,16 +75,24 @@ class JdbcJooqReadFailureTest {
         throw new IllegalStateException("cannot hold " + stored);
     }
 
+    private static Converter<String, String> erring() {
+        return Converter.of(String.class, String.class, JdbcJooqReadFailureTest::err, user -> user);
+    }
+
+    private static String err(String stored) {
+        throw new AssertionError("cannot hold " + stored);
+    }
+
     private static String mistype(String stored) {
         throw new DataTypeException("cannot convert " + stored);
     }
 
     @BeforeEach
     void freshTable() {
-        var dataSource = new JdbcDataSource();
+        dataSource = new JdbcDataSource();
 
         dataSource.setURL("jdbc:h2:mem:read_failures;DB_CLOSE_DELAY=-1");
-        var config = databaseConnectorConfigBuilder().withName("read-failures")
+        config = databaseConnectorConfigBuilder().withName("read-failures")
                                                    .withHost("localhost")
                                                    .withDatabase("read_failures")
                                                    .withType(DatabaseType.H2)
@@ -123,6 +155,71 @@ class JdbcJooqReadFailureTest {
     }
 
     @Test
+    void fetch_converterError_keepsTheValueOutOfTheChain() {
+        assertReadFailure(connector.fetch(select(ERRING)), "AssertionError");
+        assertReadFailure(connector.fetchOne(select(ERRING)), "AssertionError");
+        assertReadFailure(connector.fetchOptional(select(ERRING)), "AssertionError");
+    }
+
+    @Test
+    void transactionalFetch_converterError_keepsTheValueOutOfTheChain() {
+        assertReadFailure(connector.transactional(tx -> tx.fetch(select(ERRING))),
+                          "AssertionError");
+        assertReadFailure(connector.transactional(tx -> tx.fetchOne(select(ERRING))),
+                          "AssertionError");
+    }
+
+    @Test
+    void execute_bindConverterFailure_keepsTheBoundValueOutOfTheChain() {
+        assertReadFailure(connector.execute(insertBound(DSL.val(STORED,
+                                                                SQLDataType.VARCHAR.asConvertedDataType(unbindable())))),
+                          "IllegalStateException");
+    }
+
+    @Test
+    void transactionalDsl_converterError_keepsTheValueOutOfTheReturnedFailure() {
+        assertReadFailure(connector.transactional(tx -> Promise.success(tx.dsl().fetch(select(ERRING)).size())),
+                          "AssertionError");
+    }
+
+    @Test
+    void transactionalDsl_converterFailure_reachesTheCallbackAsADataAccessExceptionWithoutTheValue() {
+        var seen = seenByCallback(tx -> tx.dsl().fetch(select(REJECTED)));
+
+        assertThat(seen).hasNoCause();
+        assertThat(seen.sqlState()).isEqualTo("00000");
+        assertThat(seen.sqlStateClass()).isEqualTo(SQLStateClass.NONE);
+        assertThat(Causes.fromThrowable(seen).message()).contains("Row read failed").doesNotContain(STORED);
+    }
+
+    @Test
+    void transactionalDsl_failureOfALaterRow_keepsItsSqlStateForTheCallback() {
+        var seen = seenByCallback(JdbcJooqReadFailureTest::divideByZeroOnTheSecondRow);
+
+        assertThat(seen).hasNoCause();
+        assertThat(seen.sqlState()).isEqualTo(DIVISION_BY_ZERO);
+        assertThat(seen.sqlStateClass()).isEqualTo(SQLStateClass.C22_DATA_EXCEPTION);
+    }
+
+    @Test
+    void transactionalDsl_failureOfALaterRow_isClassifiedByItsSqlStateWithoutTheText() {
+        var cause = failure(connector.transactional(tx -> Promise.success(divideByZeroOnTheSecondRow(tx).size())));
+
+        assertThat(cause).isInstanceOfSatisfying(DatabaseConnectorError.QueryFailed.class,
+                                                 failed -> assertThat(failed.sqlState()).isEqualTo(some(DIVISION_BY_ZERO)));
+        assertThat(chainOf(cause)).doesNotContain("Division by zero");
+    }
+
+    @Test
+    void transactional_callbackThrowsAnError_rollsBackBeforeTheConnectionIsClosed() {
+        var calls = new CopyOnWriteArrayList<String>();
+        var recorded = JdbcJooqConnector.jdbcJooqConnector(config, recording(calls), SQLDialect.H2);
+
+        assertReadFailure(recorded.transactional(_ -> Promise.success(err(STORED))), "AssertionError");
+        assertThat(calls).containsSubsequence("rollback", "close");
+    }
+
+    @Test
     void fetch_syntaxError_reportsTheDriverText() {
         var cause = failure(connector.fetch(connector.dsl().resultQuery("SELEKT name FROM items")));
 
@@ -146,6 +243,65 @@ class JdbcJooqReadFailureTest {
         assertThat(cause).isInstanceOf(DatabaseConnectorError.ConstraintViolation.class);
     }
 
+    /// Rows are computed one at a time, so the statement runs and the second row fails while it is read.
+    private static Result<? extends Record> divideByZeroOnTheSecondRow(JooqConnector tx) {
+        tx.dsl().execute("SET LAZY_QUERY_EXECUTION 1");
+
+        tx.dsl().execute("INSERT INTO items VALUES (2, 'other')");
+
+        return tx.dsl().fetch("SELECT 10 / (id - 2) FROM items");
+    }
+
+    private DataAccessException seenByCallback(Consumer<JooqConnector> read) {
+        var seen = new AtomicReference<DataAccessException>();
+
+        success(connector.transactional(tx -> Promise.success(record(tx, read, seen))));
+
+        return seen.get();
+    }
+
+    private static boolean record(JooqConnector tx,
+                                  Consumer<JooqConnector> read,
+                                  AtomicReference<DataAccessException> seen) {
+        try {
+            read.accept(tx);
+        } catch (DataAccessException e) {
+            seen.set(e);
+        }
+
+        return true;
+    }
+
+    private DataSource recording(List<String> calls) {
+        return proxy(DataSource.class,
+                     (_, method, args) -> proxy(Connection.class,
+                                                recordingCalls((Connection) method.invoke(dataSource, args), calls)));
+    }
+
+    private static InvocationHandler recordingCalls(Connection connection, List<String> calls) {
+        return (_, method, args) -> {
+            calls.add(method.getName());
+
+            return method.invoke(connection, args);
+        };
+    }
+
+    private static <T> T proxy(Class<T> type, InvocationHandler handler) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
+    }
+
+    private static Converter<String, String> unbindable() {
+        return Converter.of(String.class, String.class, stored -> stored, JdbcJooqReadFailureTest::reject);
+    }
+
+    private static Query insertBound(Field<String> value) {
+        return DSL.using(SQLDialect.H2)
+                  .insertInto(ITEMS,
+                              DSL.field("id", Integer.class),
+                              DSL.field("name", String.class))
+                  .values(DSL.val(3), value);
+    }
+
     private static <T> ResultQuery<Record1<T>> select(Field<T> field) {
         return DSL.using(SQLDialect.H2)
                   .select(field)
@@ -162,6 +318,7 @@ class JdbcJooqReadFailureTest {
         var chain = new StringBuilder(cause.toString());
 
         cause.iterate(link -> chain.append(" <- ")
+                                   .append(link)
                                    .append(link.message()));
 
         return chain.toString();

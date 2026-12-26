@@ -1,5 +1,6 @@
 package org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc;
 
+import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import org.jooq.exception.DataTypeException;
 import org.jooq.exception.MappingException;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,14 @@ class R2dbcRowConversionTextTest {
     @Test
     void fromException_mappingFailure_doesNotQuoteTheValue() {
         assertClassOnly(new MappingException("Cannot map " + STORED), "MappingException");
+    }
+
+    @Test
+    void fromException_conversionFailureCausedByADriverException_doesNotQuoteTheValue() {
+        var driver = new R2dbcNonTransientResourceException("Bad value " + STORED, "22018");
+
+        assertClassOnly(new DataTypeException("Cannot convert " + STORED, driver), "R2dbcNonTransientResourceException");
+        assertClassOnly(new MappingException("Cannot map " + STORED, driver), "R2dbcNonTransientResourceException");
     }
 
     private static void assertClassOnly(Throwable error, String errorClass) {

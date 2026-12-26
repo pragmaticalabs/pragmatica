@@ -1,9 +1,14 @@
 package org.pragmatica.aether.resource.db.jooq.jdbc;
 
+import java.sql.SQLException;
+
+import org.pragmatica.aether.resource.db.DatabaseConnectorError;
+
 import org.jooq.exception.DataTypeException;
 import org.jooq.exception.MappingException;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -20,6 +25,22 @@ class JdbcJooqRowConversionTextTest {
     @Test
     void mapException_mappingFailure_doesNotQuoteTheValue() {
         assertClassOnly(new MappingException("Cannot map " + STORED), "MappingException");
+    }
+
+    @Test
+    void mapException_conversionFailureCausedByASqlException_keepsItsSqlStateWithoutTheText() {
+        var driver = new SQLException("Bad value " + STORED, "22018");
+
+        assertClassOnly(new DataTypeException("Cannot convert " + STORED, driver), "SQLException");
+        assertClassOnly(new MappingException("Cannot map " + STORED, driver), "SQLException");
+        assertThat(JdbcJooqConnector.mapException(new DataTypeException(STORED, driver), SQL)).isInstanceOfSatisfying(DatabaseConnectorError.QueryFailed.class,
+                                                                                                                      failed -> assertThat(failed.sqlState()).isEqualTo(some("22018")));
+    }
+
+    @Test
+    void mapException_driverFailureWithoutASqlState_keepsTheDriverText() {
+        assertThat(JdbcJooqConnector.mapException(new SQLException("pool is closed"), SQL)
+                                    .message()).contains("pool is closed");
     }
 
     private static void assertClassOnly(Throwable error, String errorClass) {
