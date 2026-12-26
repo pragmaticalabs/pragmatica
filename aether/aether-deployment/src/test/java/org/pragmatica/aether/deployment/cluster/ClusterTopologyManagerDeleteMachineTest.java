@@ -382,7 +382,7 @@ class ClusterTopologyManagerDeleteMachineTest {
     }
 
     private static EnvironmentError notFound() {
-        return EnvironmentError.instanceNotFound(InstanceId.instanceId(ATTESTED).unwrap());
+        return EnvironmentError.instanceNotFound(InstanceId.instanceId(MACHINE).unwrap());
     }
 
     private static MessageRouter.MutableRouter quietRouter() {
