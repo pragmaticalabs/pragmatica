@@ -248,7 +248,7 @@ class ContentGuardTest {
                                              .isEqualTo(POS4_FORMATTED);
     }
 
-    @Disabled("Needs a printer gap: the formatter keeps POS4 since #3698 and `isFormatted` is not reachable through the run's formatter seam. Enable when the tripwire row goes red.")
+    @Disabled("design: a refusal cannot be reached through the formatter's seam; the tripwire above goes red when one can")
     @Test
     void isFormatted_ofARefusedFile_isAFailureNotFalse() {
         var result = flowFormatter().isFormatted(file(POS4_SOURCE));

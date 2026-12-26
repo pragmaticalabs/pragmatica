@@ -12,7 +12,7 @@ import java.nio.file.Path;
 
 class FlowIdempotencyDebugTest {
 
-    @Disabled("Slow — full codebase scan. Run manually when regenerating parser.")
+    @Disabled("manual: slow scan of the whole codebase, run when the parser is regenerated")
     @Test
     @SuppressWarnings("JBCT-PAT-01")
     void debugIdempotency() throws IOException {

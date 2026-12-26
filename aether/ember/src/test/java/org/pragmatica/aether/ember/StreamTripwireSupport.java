@@ -349,7 +349,7 @@ final class StreamTripwireSupport {
         return owner.map(node -> view.apply(node).filter(record::equals).isPresent()).or(true);
     }
 
-    private static Option<StreamPartitionOwnershipValue> ownerView(AetherNode node, String engineKey) {
+    static Option<StreamPartitionOwnershipValue> ownerView(AetherNode node, String engineKey) {
         return node.kvStore().getTyped(AetherKey.StreamPartitionOwnershipKey.streamPartitionOwnershipKey(engineKey, PARTITION),
                                        StreamPartitionOwnershipValue.class);
     }

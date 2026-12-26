@@ -77,11 +77,7 @@ import static org.awaitility.Awaitility.await;
 /// every Ember node's role so we can tell whether the workers (a) were never assigned WORKER /
 /// were promoted to core under churn, (b) were assigned but no governor announcement landed, or
 /// (c) were announced but the FSM never flipped the state.
-@Disabled("#336: invalid as an in-JVM gate — 8 nodes on 8 cores starves SWIM probe-acks, so nodes "
-         + "genuinely reach FAULTY (LHM sawtooth = late acks, not absent), not a product bug. The "
-         + "reachability-evidence fix is validated on real infra (02-chaos kill suite). See "
-         + "aether/docs/internal/progress/336-reachability-evidence-fix-2026-06-30.md. Re-enable only "
-         + "with relaxed in-JVM SWIM timeouts for single-JVM density.")
+@Disabled("manual: eight nodes in one process need a larger machine or real servers")
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CommunityFormationProbeTest {

@@ -963,7 +963,8 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
                                                                 .equalsIgnoreCase(httpMethod) && route.pathPrefix()
                                                                                                       .equals(pathPrefix))
                                           .map(route -> HttpRouteRegistry.RouteInfo.shapeKeyOf(route.pathArity(),
-                                                                                               route.spacers()))
+                                                                                               route.spacers(),
+                                                                                               route.spacerSlots()))
                                           .collect(java.util.stream.Collectors.toUnmodifiableSet()));
     }
 
