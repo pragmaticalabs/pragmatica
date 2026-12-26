@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -57,6 +58,18 @@ public interface CapacityView {
     /// A reservation is committed for `node` and has not been freed.
     default boolean isLive(NodeId node) {
         return holds(node) && !isFreed(node);
+    }
+
+    /// Whether `node` may be given work or a vote, as its committed reservation says. A node without a reservation may.
+    default boolean takesWork(NodeId node) {
+        return true;
+    }
+
+    /// Those of `nodes` that may be given work or a vote ([#takesWork]).
+    default Set<NodeId> takingWork(Set<NodeId> nodes) {
+        return nodes.stream()
+                    .filter(this::takesWork)
+                    .collect(Collectors.toUnmodifiableSet());
     }
 
     /// The view over the live store: every call reads it afresh.

@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.pragmatica.aether.deployment.cluster.CapacityView;
+import org.pragmatica.aether.deployment.cluster.CoreVoterReconciler;
+import org.pragmatica.aether.metrics.NodeReportedState;
+import org.pragmatica.aether.metrics.NodeReportedStateHolder;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.CapacityReservationKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.ClusterConfig;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #4778: a node that reports ready is a candidate for work and for a vote once the leader's ADMITTED is committed.
+class NodeAdmissionTest {
+    private static final NodeId A = new NodeId("a");
+    private static final NodeId B = new NodeId("b");
+    private static final NodeId C = new NodeId("c");
+    private static final NodeId JOINER = new NodeId("joiner");
+
+    private static final VoterConfiguration THREE = new VoterConfiguration(0, new ClusterConfig(List.of(A, B, C)));
+
+    private final Map<AetherKey, AetherValue> committed = new ConcurrentHashMap<>();
+    private final Set<NodeId> reporting = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean leading = new AtomicBoolean(true);
+    private final List<NodeId> asked = new CopyOnWriteArrayList<>();
+    private final List<Set<NodeId>> rosters = new CopyOnWriteArrayList<>();
+
+    private final NodeAdmission admission = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                                                        CapacityView.overSnapshot(committed),
+                                                                        leading::get,
+                                                                        this::commitAdmitted);
+
+    @Test
+    void aNotAdmittedNode_isNotReadyForWork() {
+        report(A, B, C, JOINER);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        assertThat(admission.ready()).containsExactlyInAnyOrder(A, B, C);
+        assertThat(admission.candidates(Set.of(A, JOINER))).containsExactly(A);
+    }
+
+    @Test
+    void aDeletingNode_isNotReadyForWork() {
+        report(A, JOINER);
+        reserve(JOINER, AdmissionState.DELETING);
+        assertThat(admission.ready()).containsExactly(A);
+    }
+
+    /// A node without a reservation, or whose reservation records no admission, is ready as before.
+    @ParameterizedTest
+    @EnumSource(value = AdmissionState.class, names = {"UNKNOWN", "ADMITTED"})
+    void aNodeWithoutAReservationOrWithoutARecordedRefusal_isReady(AdmissionState recorded) {
+        report(A, JOINER);
+        reserve(JOINER, recorded);
+        assertThat(admission.ready()).containsExactlyInAnyOrder(A, JOINER);
+    }
+
+    @Test
+    void theLeaderAdmitsAReadyNode_andOnlyThenItIsReadyForWork() {
+        report(A, JOINER);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        assertThat(admission.ready()).doesNotContain(JOINER);
+        admission.admitReady().await().unwrap();
+        assertThat(asked).containsExactly(JOINER);
+        assertThat(admission.ready()).containsExactlyInAnyOrder(A, JOINER);
+    }
+
+    @Test
+    void aNodeThatDoesNotReportReady_isNotAdmitted() {
+        report(A);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        admission.admitReady().await().unwrap();
+        assertThat(asked).isEmpty();
+    }
+
+    @Test
+    void aNodeThatDoesNotLead_admitsNobody() {
+        leading.set(false);
+        report(JOINER);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        admission.admitReady().await().unwrap();
+        assertThat(asked).isEmpty();
+        assertThat(admission.ready()).isEmpty();
+    }
+
+    @Test
+    void aRefusedAdmission_leavesTheNodeOut_andDoesNotFailThePass() {
+        report(A, JOINER);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        var refusing = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                                   CapacityView.overSnapshot(committed),
+                                                   leading::get,
+                                                   _ -> Causes.cause("refused").promise());
+
+        refusing.admitReady().await().unwrap();
+        assertThat(refusing.ready()).containsExactly(A);
+    }
+
+    @Test
+    void theVoterStep_asksForTheNodeOnlyAfterItIsAdmitted() {
+        report(A, B, C, JOINER);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        voterStep(admission).await().unwrap();
+        assertThat(rosters).as("no vote before ADMITTED").isEmpty();
+        admission.admitReady().await().unwrap();
+        voterStep(admission).await().unwrap();
+        assertThat(rosters).containsExactly(Set.of(A, B, C, JOINER));
+    }
+
+    /// The leader changes after ADMITTED and before the voter add: the next leader reads the committed admission and adds the voter without
+    /// admitting again.
+    @Test
+    void aLeaderChangeAfterAdmitted_theNextLeaderAddsTheVoter() {
+        report(A, B, C, JOINER);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        admission.admitReady().await().unwrap();
+        leading.set(false);
+        asked.clear();
+        var next = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                               CapacityView.overSnapshot(committed),
+                                               () -> true,
+                                               this::commitAdmitted);
+
+        next.admitReady().await().unwrap();
+        voterStep(next).await().unwrap();
+        assertThat(asked).isEmpty();
+        assertThat(rosters).containsExactly(Set.of(A, B, C, JOINER));
+    }
+
+    /// Slice placement reads its own view of readiness; the same admission applies to it.
+    @Test
+    void theReadinessThatSlicePlacementReads_leavesTheNodeOutUntilItIsAdmitted() {
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        assertThat(placementReady()).isEqualTo(Option.some(Set.of(B)));
+        reserve(JOINER, AdmissionState.ADMITTED);
+        assertThat(placementReady()).isEqualTo(Option.some(Set.of(B, JOINER)));
+    }
+
+    /// The node's assembly cannot be built by a unit test, so its source is read: every reader of readiness that picks nodes goes through the admission.
+    @Test
+    void theAssembly_readsReadinessThroughTheAdmission() {
+        var code = AssemblySource.stripped();
+
+        assertThat(code).containsOnlyOnce("stableCdmReadyNodesSupplier=nodeAdmission::ready;");
+        assertThat(code).containsOnlyOnce("config.self()).map(nodeAdmission::candidates)");
+        assertThat(code).containsOnlyOnce("SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitReady,");
+    }
+
+    private Option<Set<NodeId>> placementReady() {
+        return AetherNode.readyView(Map.of(B, NodeReportedState.READY, JOINER, NodeReportedState.READY),
+                                    NodeReportedStateHolder.nodeReportedStateHolder(() -> true),
+                                    A)
+                         .map(admission::candidates);
+    }
+
+    private Promise<Unit> voterStep(NodeAdmission view) {
+        return CoreVoterReconciler.coreVoterReconciler(A,
+                                                       () -> true,
+                                                       () -> true,
+                                                       () -> Option.some(THREE),
+                                                       () -> Option.some(THREE),
+                                                       () -> 5,
+                                                       view::ready,
+                                                       Map::of,
+                                                       Set::of,
+                                                       Set::of,
+                                                       Set::of,
+                                                       () -> 3,
+                                                       roster -> {
+                                                           rosters.add(Set.copyOf(roster.members()));
+
+                                                           return Promise.unitPromise();
+                                                       })
+                                  .reconcile();
+    }
+
+    private Promise<Unit> commitAdmitted(NodeId node) {
+        asked.add(node);
+        reserve(node, AdmissionState.ADMITTED);
+
+        return Promise.unitPromise();
+    }
+
+    private void report(NodeId... nodes) {
+        reporting.addAll(List.of(nodes));
+    }
+
+    private void reserve(NodeId node, AdmissionState state) {
+        committed.put(new CapacityReservationKey(node),
+                      new CapacityReservationValue("east", "binding", "core", CapacityReservationPhase.OBSERVED).withAdmission(state));
+    }
+}

@@ -1696,6 +1696,136 @@ class CapacityControlledLifecycleTest {
         assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.UNKNOWN);
     }
 
+    @Test
+    void admit_recordsThatTheNodeIsLetIn() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+    }
+
+    /// Without a reservation, or with one that does not record an admission, there is nothing to commit and the node is let in as before.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"UNKNOWN", "ADMITTED", "DRAINED", "KEPT"})
+    void admit_leavesEveryOtherAdmissionAsItIs(AetherValue.AdmissionState admission) {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.OBSERVED, admission);
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+        lifecycle.admit(new NodeId("without-reservation")).await().unwrap();
+        assertThat(admissionOf("first")).isEqualTo(admission);
+    }
+
+    @Test
+    void admit_isRefusedForADeletingReservation() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.DELETING);
+        assertThat(lifecycle.admit(new NodeId("first")).await().isFailure()).isTrue();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.DELETING);
+    }
+
+    /// Both steps are built from the same NOT_ADMITTED reservation and DELETING reaches the store first.
+    @Test
+    void admittedAndDeletingFromOneRead_deletingFirst_onlyDeletingIsCommitted() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+        var overtaken = committingAfter(() -> proposeAdmission("first",
+                                                               read,
+                                                               AetherValue.AdmissionState.DELETING,
+                                                               LEADER));
+
+        assertThat(overtaken.admit(new NodeId("first")).await().isFailure()).isTrue();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.DELETING);
+    }
+
+    /// The same two steps, ADMITTED first.
+    @Test
+    void admittedAndDeletingFromOneRead_admittedFirst_onlyAdmittedIsCommitted() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+
+        lifecycle.admit(new NodeId("first")).await().unwrap();
+        proposeAdmission("first", read, AetherValue.AdmissionState.DELETING, LEADER);
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+    }
+
+    /// The leader changes while ADMITTED is on its way, and the next leader commits DELETING.
+    @Test
+    void admittedOfThePreviousLeader_afterDeletingOfTheNext_isRefused() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+        var next = new LeaderValue(SUCCESSOR, 2);
+        var overtaken = committingAfter(() -> {
+            seed(new KVCommand.Put<>(LeaderKey.INSTANCE, next));
+            proposeAdmission("first", read, AetherValue.AdmissionState.DELETING, next);
+        });
+
+        assertThat(overtaken.admit(new NodeId("first")).await().isFailure()).isTrue();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.DELETING);
+    }
+
+    /// A step another pass of the leader committed first is the wanted one: not a refusal.
+    @Test
+    void admit_overtakenByTheSameStep_succeeds() {
+        initialize(1);
+        seedReservationInState("first",
+                               AetherValue.CapacityReservationPhase.OBSERVED,
+                               AetherValue.AdmissionState.NOT_ADMITTED);
+        var read = reservationOf("first");
+
+        committingAfter(() -> proposeAdmission("first", read, AetherValue.AdmissionState.ADMITTED, LEADER)).admit(new NodeId("first"))
+                       .await()
+                       .unwrap();
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+    }
+
+    /// A lifecycle whose commits reach the store after `before` ran.
+    private CapacityControlledLifecycle committingAfter(Runnable before) {
+        return CapacityControlledLifecycle.capacityControlledLifecycle(provider,
+                                                                       CORE,
+                                                                       store,
+                                                                       commands -> {
+                                                                           before.run();
+
+                                                                           return Promise.success(store.process(store.createBatch(commands)));
+                                                                       },
+                                                                       () -> true,
+                                                                       () -> 1);
+    }
+
+    private void proposeAdmission(String node,
+                                  AetherValue.CapacityReservationValue read,
+                                  AetherValue.AdmissionState next,
+                                  LeaderValue leader) {
+        var key = new AetherKey.CapacityReservationKey(new NodeId(node));
+
+        seed(new KVCommand.LeaderTransaction<>(key,
+                                               UUID.randomUUID().toString(),
+                                               leader,
+                                               List.of(),
+                                               List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
+                                                                                                      Option.some(read),
+                                                                                                      Option.some(read.withAdmission(next))))));
+    }
+
+    private AetherValue.CapacityReservationValue reservationOf(String node) {
+        return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)),
+                              AetherValue.CapacityReservationValue.class)
+                    .unwrap();
+    }
+
     private AetherValue.AdmissionState admissionOf(String node) {
         return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)), AetherValue.CapacityReservationValue.class)
                     .unwrap()

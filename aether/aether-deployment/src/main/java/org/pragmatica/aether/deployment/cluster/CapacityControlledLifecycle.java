@@ -1411,6 +1411,12 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return source(node).orElse(() -> delegate.committedSourceOf(node));
     }
 
+    /// Records that `node` is let in: its reservation goes from NOT_ADMITTED to ADMITTED. Succeeds when the node may be given work: the step is
+    /// committed, was committed before, or the node has no reservation that says otherwise.
+    public Promise<Unit> admit(NodeId node) {
+        return Promise.unitPromise();
+    }
+
     private static final int READMISSION_ATTEMPTS = 3;
 
     @Override
