@@ -725,7 +725,6 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `schema-migration-stalled` (WARNING — a schema record has been PENDING or MIGRATING with no live migration lock and no write or leader dispatch for longer than the orchestrator's longest retry backoff (45 s) plus two reconcile ticks (105 s with the default 30 s tick), so nothing re-dispatches it in this term (a failed migration-lock write abandons the attempt without a retry). The message names the status, the slices the record holds and the lever: `aether schema retry <datasource>` for PENDING; for MIGRATING the retry route refuses, and the message names the current leader and tells the operator to stop or restart that node's process at the host or container level (no CLI command: `aether nodes drain` and `aether nodes shutdown` both deliver a DRAIN on the leader's broadcast, which skips the leader): the next leader's rebuild resets the record to PENDING and re-runs it. That re-run is unfenced for a datasource reported `schema-migration-unfenced`, where a migration still running can run twice. Raised by the cluster FSM's leader, once per episode; subject is the datasource. A write that dispatches nothing and takes no lock (`POST /schema/migrate` on MIGRATING) does not close an open report)
 - `schema-migration-progressed` (INFO — the recovery, same subject: the record has a live lock, was dispatched or reset by the leader, left PENDING or MIGRATING, or was removed. The open set is committed (`FsmWarningKey`), so a successor leader inherits the warning, does not raise it again and closes it when the condition ends; its own rebuild dispatches or resets the record, which closes an inherited report, and a record that is still stuck 105 s later is reported again as a new episode)
 - `rollback-record-reconciled` (INFO — the recovery, same subject: the rollback record names its SliceTarget version again)
-- `rollback-ownerless-target` (INFO — a rollback set the SliceTarget of a slice that no blueprint owns back to the restored version; `subject` is the artifact base, the message names both versions)
 - `rollback-slice-taken` (INFO — a rollback left a slice of the restored version as it is, because another blueprint holds it now; `subject` is the artifact base, the message names that blueprint)
 - `kv-dispatch-lagging` (WARNING — the node's KV store delivers its notifications more slowly than it commits them: the subject series, `kv.dispatch.lag.batches` or `kv.dispatch.queue.bytes`, rose over a whole 30 s sampling window without falling once. A sustained slope, not a threshold: a high but steady lag raises nothing. The undelivered queue is retained heap; the `aether.kv.dispatch.*` gauges show it)
 - `kv-dispatch-caught-up` (INFO — its recovery, same subject: the series is back to zero, the queue drained)
@@ -3450,11 +3449,6 @@ Membership diagnostics — the responding node's authoritative `MembershipFsm` l
 > **Why core-absence is on a LOCAL endpoint and not the leader's.** A node approaching its core-absence
 > fence is, by definition, one the core is losing contact with — so a leader-forwarded answer is the one
 > answer nobody can obtain during the incident it describes. Query the suspect node's own management
-> port. The leader has no complementary cut-off: it counts a community member until that member departs,
-> and `timeouts.cluster.community_absence` alone does not remove one
-> ([Known Limitations](known-limitations.md), #4451). `core_absence >= community_absence` is refused at
-> config load; the ordering is a timing margin, not a guarantee that a community has stopped serving
-> before its work moves.
 > port. The leader's complementary view (which members the core reads as absent, on the longer
 > `timeouts.cluster.community_absence` window) does not time the re-placement of a Dead worker's slices.
 > That window times a silent governor's replacement, and is one term of the longer wait after which the
