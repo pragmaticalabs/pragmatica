@@ -86,6 +86,17 @@ class HttpRouteRegistryTest {
                 });
     }
 
+    /// #3941: `/a/b/` sorts between `/a/` and `/a/c/`, so the nearest lower key is a sibling that does not match; the broader
+    /// `/a/` still does.
+    @Test
+    void findRoute_returns_the_broader_prefix_when_a_sibling_sorts_between() {
+        registerNodeRoute("GET", "/a/", NODE_1);
+        registerNodeRoute("GET", "/a/b/", NODE_2);
+
+        assertThat(registry.findRoute("GET", "/a/c/").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/a/"));
+        assertThat(registry.findRoute("GET", "/a/b/x").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/a/b/"));
+    }
+
     @Test
     void findRoute_returns_empty_when_no_prefix_match() {
         registerNodeRoute("GET", "/users/", NODE_1);

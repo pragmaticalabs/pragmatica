@@ -23,7 +23,7 @@ import static org.pragmatica.lang.Unit.unit;
 
 /// A route publisher that hosts nothing: its presence makes the server's route-ready barrier real (a server with no publisher is always
 /// ready), and every request for a route takes the remote branch.
-final class HostsNothingRoutePublisher implements HttpRoutePublisher {
+class HostsNothingRoutePublisher implements HttpRoutePublisher {
     @Override
     public Set<HttpNodeRouteKey> allLocalRoutes() {
         return Set.of();

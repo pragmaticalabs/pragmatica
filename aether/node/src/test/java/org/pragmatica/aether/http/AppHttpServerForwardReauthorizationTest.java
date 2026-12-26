@@ -34,6 +34,11 @@ import org.pragmatica.aether.slice.ObservabilityCellRegistrar;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey.HttpNodeRouteKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
@@ -88,10 +93,17 @@ class AppHttpServerForwardReauthorizationTest {
     }
 
     private AppHttpServer hostServing(AppHttpConfig config, StubRoutePublisher publisher, HttpRequestContext forwarded) {
+        return hostServing(config, publisher, forwarded, HttpRouteRegistry.httpRouteRegistry());
+    }
+
+    private AppHttpServer hostServing(AppHttpConfig config,
+                                      StubRoutePublisher publisher,
+                                      HttpRequestContext forwarded,
+                                      HttpRouteRegistry registry) {
         return AppHttpServer.appHttpServer(config,
                                            ForwardingTimeouts.forwardingTimeouts(),
                                            SELF_NODE,
-                                           HttpRouteRegistry.httpRouteRegistry(),
+                                           registry,
                                            Option.some(publisher),
                                            Option.some(network),
                                            Option.some(serializer),
@@ -101,6 +113,35 @@ class AppHttpServerForwardReauthorizationTest {
                                            Option.none(),
                                            Option.none(),
                                            Option.<org.pragmatica.aether.update.DeploymentManager>none());
+    }
+
+    /// #1674, #3941: the host picks the route by the same cluster-wide index as the ingress. A request whose route is
+    /// `/api/admin/`, served elsewhere, is given back as not applied, never served by this host's broader `/api/`.
+    @Test
+    void forwardedRequest_whoseRouteIsServedElsewhere_isGivenBack_andNeverDispatched() {
+        var registry = HttpRouteRegistry.httpRouteRegistry();
+        var elsewhere = NodeRoutesValue.nodeRoutesValue(List.of(RouteEntry.activeRoute("GET", "/api/admin/", "create")));
+
+        registry.onNodeRoutesPut(new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(NodeId.nodeId("elsewhere").unwrap(),
+                                                                                                TEST_ARTIFACT),
+                                                                    elsewhere),
+                                                Option.none()));
+
+        var forwarded = withApiKey("/api/admin/x");
+        var host = hostServing(AppHttpConfig.appHttpConfig(TEST_PORT, Set.of(VALID_API_KEY)),
+                               new StubRoutePublisher("GET",
+                                                      "/api/",
+                                                      SELF_NODE,
+                                                      router,
+                                                      SecurityPolicy.publicRoute(),
+                                                      SecurityPolicy.publicRoute()),
+                               forwarded,
+                               registry);
+
+        host.onHttpForwardRequest(forwardRequest("corr-elsewhere"));
+
+        assertThat(router.handleCount()).as("the broader local slice must not answer").isZero();
+        assertThat(network.sentMessages()).singleElement().isInstanceOf(HttpForwardNotApplied.class);
     }
 
     @Test
