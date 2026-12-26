@@ -52,6 +52,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
@@ -342,7 +343,7 @@ class ReplicaFilterTripwireTest {
 
         private ReplicaFeedClient<AetherKey, AetherValue> client() {
             var limits = ReplicaClientLimits.DEFAULT;
-            var applier = ReplicaApplier.replicaApplier(worker, limits.bufferBytes());
+            var applier = ReplicaApplier.replicaApplier(worker, limits.bufferBytes(), SubmissionIds.submissionIds());
             var readiness = ReplicaReadiness.replicaReadiness(System::nanoTime, applier::position, () -> true, () -> true, _ -> {}, limits);
             var serial = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("replica-filter-test").factory());
 

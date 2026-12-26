@@ -37,6 +37,15 @@ public interface StreamRegistry {
             }
         }
 
+        /// Another registration of the same address, `entry`, was committed while this one was submitted (#4334). Nothing of this one is written.
+        record RegisteredMeanwhile(StreamRegistryEntry entry) implements StreamRegistryError {
+            @Override
+            public String message() {
+                return "Stream " + entry.address()
+                                        .asString() + " was registered by another node meanwhile";
+            }
+        }
+
         @SuppressWarnings("unused")
         record unused() implements StreamRegistryError {
             @Override
@@ -49,7 +58,8 @@ public interface StreamRegistry {
     /// Register a new entry. Returns [General.ALREADY_REGISTERED] if an entry already exists at
     /// the same address. Registration is idempotent only if the caller explicitly checks for
     /// existence first; the default contract treats duplicate registration as an error so callers
-    /// notice unexpected collisions.
+    /// notice unexpected collisions. [StreamRegistryError.RegisteredMeanwhile] is the same refusal when the other registration was committed
+    /// while this one was submitted; it carries the entry that is registered.
     Result<StreamRegistryEntry> register(StreamRegistryEntry entry);
     /// Fetch the entry for an exact address. [Option.none] if not found.
     Option<StreamRegistryEntry> lookup(ResourceAddress address);

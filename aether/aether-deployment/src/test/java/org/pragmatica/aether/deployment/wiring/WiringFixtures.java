@@ -33,6 +33,7 @@ import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -204,6 +205,11 @@ final class WiringFixtures {
             var raw = (KVStore) store;
 
             return (List<Object>) raw.processCommitted(raw.createBatch(List.copyOf(commands)), slot.incrementAndGet());
+        }
+
+        /// [#commit] under the submission id the caller names, with the typed outcome: a stale one is refused.
+        synchronized Result<List<Object>> commitAs(CorrelationId id, List<KVCommand<AetherKey>> commands) {
+            return store.applyCommitted(store.createBatch(id, commands), slot.incrementAndGet());
         }
 
         @SuppressWarnings({"unchecked", "rawtypes"})

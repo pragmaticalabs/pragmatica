@@ -5,6 +5,7 @@
 package org.pragmatica.aether.worker.governor;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Option;
@@ -21,10 +22,14 @@ public sealed interface GovernorAuthorityMessage extends ProtocolMessage {
 
     /// `refresh` asks for the liveness re-commit of an announcement that is otherwise unchanged; only the governor's
     /// re-announce timer sets it, a membership edge never does.
+    ///
+    /// `incarnation` is the incarnation tag of the content `expectedTerm` was read from (#4334): terms repeat in a restored cluster, so an
+    /// equal term alone does not show that the sender decided under the core's cluster.
     record Request(NodeId sender,
                    String communityId,
                    long requestId,
                    long expectedTerm,
+                   IncarnationTag incarnation,
                    String tcpAddress,
                    boolean refresh) implements GovernorAuthorityMessage {}
 

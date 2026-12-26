@@ -121,7 +121,7 @@ class ZeroOwnerEpochRewindSkipTest {
                                           () -> Result.success(GROUP),
                                           () -> Option.some(1),
                                           mock(PartitionBounds.class),
-                                          this::apply,
+                                          commands -> apply(commands).map(_ -> List.of()),
                                           _ -> Promise.success(committed.get()),
                                           assignments,
                                           () -> 1L,

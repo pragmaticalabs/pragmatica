@@ -11,11 +11,14 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
@@ -46,10 +49,13 @@ class DhtAssemblyForwardedApplyTest {
     private final ClusterNetwork network = mock(ClusterNetwork.class);
     @SuppressWarnings("unchecked")
     private final RabiaNode<KVCommand<AetherKey>> core = mock(RabiaNode.class);
+    @SuppressWarnings("unchecked")
+    private final KVStore<AetherKey, AetherValue> kvStore = mock(KVStore.class);
 
     @BeforeEach
     void wireCore() {
         when(core.self()).thenReturn(CORE);
+        when(kvStore.incarnationTag()).thenReturn(IncarnationTag.NONE);
         when(core.network()).thenReturn(network);
         when(core.<Object> apply(anyList())).thenReturn(Promise.success(List.of("under another id")));
     }
@@ -77,7 +83,7 @@ class DhtAssemblyForwardedApplyTest {
     private Result<?> answerOfTheCore() {
         var response = ArgumentCaptor.forClass(ForwardApplyResponse.class);
 
-        DhtAssembly.handleForwardApplyRequest(ForwardApplyRequest.forwardApplyRequest(WORKER, ANSWER_KEY, submission, COMMANDS), core);
+        DhtAssembly.handleForwardApplyRequest(ForwardApplyRequest.forwardApplyRequest(WORKER, ANSWER_KEY, submission, IncarnationTag.NONE, COMMANDS), core, kvStore);
         verify(network, timeout(10_000)).send(eq(WORKER), response.capture());
         assertThat(response.getValue().correlationId()).isEqualTo(ANSWER_KEY);
 

@@ -99,7 +99,9 @@ class NodeFsmWriteTest {
                         .filter(schedule -> schedule.timer().kind() == TimerId.TimerKind.FAILED_RETRY))
                 .hasSize(timings.failedCycles() - 1)
                 .allMatch(schedule -> schedule.delayMs() == timings.failedRetryMs());
-            assertThat(h.effectsOf(NodeFsmEffect.Log.class).stream().filter(log -> log.level() == NodeFsmEffect.Level.CRITICAL)).hasSize(1);
+            assertThat(h.effectsOf(NodeFsmEffect.Log.class).stream().filter(log -> log.level() == NodeFsmEffect.Level.CRITICAL))
+                .singleElement()
+                .satisfies(log -> assertThat(log.message()).as("names the state the row is left in").endsWith(": LOADING"));
             assertThat(h.timers).as("nothing is left armed").isEmpty();
         }
 

@@ -15,6 +15,7 @@
  */
 package org.pragmatica.consensus.rabia;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.serialization.Codec;
@@ -24,6 +25,8 @@ import org.pragmatica.utility.ULID;
 /// Correlation identifier for tracking command batches through consensus.
 @Codec
 public record CorrelationId(String id) {
+    private static final String STAMP_PREFIX = "xref-";
+
     public static Result<CorrelationId> correlationId(String id) {
         return Verify.ensure(id, Verify.Is::notBlank).map(CorrelationId::new);
     }
@@ -31,7 +34,19 @@ public record CorrelationId(String id) {
     /// A new id. Ids minted by one process sort in the order they were minted, also within one millisecond: the
     /// batch id starts with this id, and pending batches are proposed in batch-id order.
     public static CorrelationId randomCorrelationId() {
-        return new CorrelationId("xref-" + ULID.monotonicUlid().encoded());
+        return stamped(ULID.monotonicUlid());
+    }
+
+    /// The id of the submission stamped `stamp` (#4334). A node mints its stamps in [SubmissionIds].
+    static CorrelationId stamped(ULID stamp) {
+        return new CorrelationId(STAMP_PREFIX + stamp.encoded());
+    }
+
+    /// The stamp in this id; none for an id that was not minted as a submission's.
+    public Option<ULID> stamp() {
+        return id.startsWith(STAMP_PREFIX)
+               ? ULID.parse(id.substring(STAMP_PREFIX.length())).option()
+               : Option.none();
     }
 
     public static CorrelationId emptyCorrelationId() {

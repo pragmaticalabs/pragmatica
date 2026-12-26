@@ -51,7 +51,7 @@ class ReplicaFeedClientGuardsTest {
     }
 
     private static ReplicaSnapshotChunk withTag(ReplicaSnapshotChunk c, IncarnationTag tag, long total, String hash) {
-        return new ReplicaSnapshotChunk(c.sender(), c.requestId(), tag, c.revision(), c.anchor(), hash, total, c.offset(), c.bytes());
+        return new ReplicaSnapshotChunk(c.sender(), c.requestId(), tag, c.revision(), c.anchor(), c.highestStamp(), hash, total, c.offset(), c.bytes());
     }
 
     /// Mutation: drop the `open.id == requestId` check in `handle` (a stale grant or chunk of the previous request would enter the new session).
@@ -242,6 +242,18 @@ class ReplicaFeedClientGuardsTest {
         var chunk = net.heldChunks.removeFirst();
 
         net.client.onSnapshotChunk(withTag(chunk, IncarnationTag.NONE, chunk.total(), chunk.hash()));
+        net.pump();
+
+        assertThat(net.installs.get()).isZero();
+    }
+
+    /// #4334: a snapshot whose highest stamp cannot be read would leave the replica minting below it. Mutation: read an unreadable stamp as `NIL`.
+    @Test
+    void aSnapshotWithAnUnreadableHighestStamp_isNeverInstalled() {
+        var net = heldSnapshot();
+        var c = net.heldChunks.removeFirst();
+
+        net.client.onSnapshotChunk(new ReplicaSnapshotChunk(c.sender(), c.requestId(), c.tag(), c.revision(), c.anchor(), "", c.hash(), c.total(), c.offset(), c.bytes()));
         net.pump();
 
         assertThat(net.installs.get()).isZero();

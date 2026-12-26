@@ -16,6 +16,7 @@
 package org.pragmatica.consensus.rabia;
 
 import java.nio.file.Path;
+import java.util.function.LongSupplier;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -47,6 +48,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// @param identityLedgerFile  #2429 — where this node keeps its identity ledger, when the deployment states it
 ///                             (the in-JVM harness does, so the file survives a stop/start of the same node id).
 ///                             `Option.none()` means the node derives the location from its storage configuration.
+/// @param submissionClock     #4334 — the clock of the node's submission ids ([SubmissionIds]), in milliseconds since the
+///                             epoch: the system clock, unless an in-JVM harness gives its nodes different ones.
 public record ProtocolConfig(TimeSpan cleanupInterval,
                              TimeSpan syncRetryInterval,
                              long removeOlderThanPhases,
@@ -54,7 +57,10 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
                              TimeSpan applyTimeout,
                              TimeSpan decisionGapTimeout,
                              Option<ParticipationMarker> participationMarker,
-                             Option<Path> identityLedgerFile) {
+                             Option<Path> identityLedgerFile,
+                             LongSupplier submissionClock) {
+    private static final LongSupplier SYSTEM_CLOCK = System::currentTimeMillis;
+
     /// The shape before the identity ledger had a location: the node derives its own (`identityLedgerFile` absent).
     public ProtocolConfig(TimeSpan cleanupInterval,
                           TimeSpan syncRetryInterval,
@@ -70,7 +76,8 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
              applyTimeout,
              decisionGapTimeout,
              participationMarker,
-             Option.none());
+             Option.none(),
+             SYSTEM_CLOCK);
     }
 
     /// Returns this configuration with another decision-gap timeout.
@@ -82,7 +89,21 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
                                   applyTimeout,
                                   timeout,
                                   participationMarker,
-                                  identityLedgerFile);
+                                  identityLedgerFile,
+                                  submissionClock);
+    }
+
+    /// Returns this configuration with another clock for the node's submission ids.
+    public ProtocolConfig withSubmissionClock(LongSupplier clock) {
+        return new ProtocolConfig(cleanupInterval,
+                                  syncRetryInterval,
+                                  removeOlderThanPhases,
+                                  maxPendingBatches,
+                                  applyTimeout,
+                                  decisionGapTimeout,
+                                  participationMarker,
+                                  identityLedgerFile,
+                                  clock);
     }
 
     /// Validates and creates a ProtocolConfig.
@@ -114,7 +135,8 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
                                                                                                                                                apply,
                                                                                                                                                DEFAULT_DECISION_GAP_TIMEOUT,
                                                                                                                                                Option.none(),
-                                                                                                                                               Option.none()));
+                                                                                                                                               Option.none(),
+                                                                                                                                               SYSTEM_CLOCK));
     }
 
     private static Result<TimeSpan> validatePositive(TimeSpan value, String name) {
@@ -165,7 +187,8 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
                                   DEFAULT_APPLY_TIMEOUT,
                                   DEFAULT_DECISION_GAP_TIMEOUT,
                                   Option.none(),
-                                  Option.none());
+                                  Option.none(),
+                                  SYSTEM_CLOCK);
     }
 
     /// Creates a configuration from explicit values, with defaults for unspecified parameters.
@@ -185,7 +208,8 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
                                   DEFAULT_APPLY_TIMEOUT,
                                   DEFAULT_DECISION_GAP_TIMEOUT,
                                   participationMarker,
-                                  Option.none());
+                                  Option.none(),
+                                  SYSTEM_CLOCK);
     }
 
     /// Creates a test configuration with faster intervals.
@@ -211,7 +235,8 @@ public record ProtocolConfig(TimeSpan cleanupInterval,
                                   DEFAULT_APPLY_TIMEOUT,
                                   DEFAULT_DECISION_GAP_TIMEOUT,
                                   participationMarker,
-                                  identityLedgerFile);
+                                  identityLedgerFile,
+                                  SYSTEM_CLOCK);
     }
 
     /// Configuration validation errors.

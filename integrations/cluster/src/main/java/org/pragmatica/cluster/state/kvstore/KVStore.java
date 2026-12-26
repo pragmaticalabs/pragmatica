@@ -16,6 +16,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.consensus.StateMachine;
 import org.pragmatica.consensus.StateMachine.Batch;
@@ -42,6 +43,7 @@ import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.ULID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +55,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private static final Logger log = LoggerFactory.getLogger(KVStore.class);
 
     private static final Cause NOT_A_PLAIN_EFFECT = Causes.cause("a replica entry may carry only Put and Remove effects");
+
+    private static final Cause NOT_A_STORE_IMAGE = Causes.cause("The snapshot is neither a core image nor a plain map of the store");
 
     /// How often a burst of repeated refusals is summarised in the log.
     private static final long REFUSAL_SUMMARY_INTERVAL_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
@@ -98,6 +102,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// Monitor: per tracked key class, the keys of `storage` that are instances of it (D1 §3.1). Built from `storage` by [#trackKeyClass] and kept at
     /// every `storage` writer, all of which run under the monitor; read only by [#typedEntriesWhen].
     private final Map<Class<?>, Set<K>> keyClassIndex = new HashMap<>();
+    /// Monitor: what refuses a late submission (#4334). Moved by the admitted writes of [#processCommands], replaced with `storage` by an
+    /// install and a reset. A replica's plain effects leave it alone: the cores have decided them.
+    private SubmissionStamps<K> stamps = SubmissionStamps.submissionStamps();
+    /// Monitor: the stamp of the submission being applied; read only by the writes [#processCommands] makes.
+    private ULID currentStamp = ULID.NIL;
+    /// Monitor: the highest stamp this store has applied, received from a replica feed or installed (#4334); a replica snapshot carries it. Never
+    /// goes down, a reset included: a value too high costs nothing, one too low lets a replica mint below a stamp the cores hold.
+    private ULID highestStamp = ULID.NIL;
     private final Serializer serializer;
     private final Deserializer deserializer;
     private final MessageRouter router;
@@ -231,22 +243,33 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     @Override
     public <R> List<R> processCommitted(Batch<KVCommand<K>> batch, long nextSlot) {
-        return mutate(() -> {
-            var before = readTag();
-            var effects = new ArrayList<KVCommand<?>>();
+        return mutate(() -> this.<R> commit(batch, nextSlot)
+                                .fold(refusal -> refusedResults(batch, refusal),
+                                      results -> results));
+    }
 
-            batchEffects = effects;
-            List<R> results = processCommands(batch);
-            // Advance-only, like the phase hook: a batch below the published revision never moves it back (never regress, I-W4).
-            committedRevision = Math.max(committedRevision, nextSlot);
-            recordBatch(before,
-                        batch.id().id(),
-                        nextSlot - 1,
-                        nextSlot,
-                        effects);
+    /// [#processCommitted] with the typed outcome (#4334): the results of the applied batch, or the [StaleSubmission] that refused all of it.
+    /// The slot is consumed either way, so the revision and the ring advance alike on every replica.
+    @Override
+    public <R> Result<List<R>> applyCommitted(Batch<KVCommand<K>> batch, long nextSlot) {
+        return mutate(() -> commit(batch, nextSlot));
+    }
 
-            return results;
-        });
+    private <R> Result<List<R>> commit(Batch<KVCommand<K>> batch, long nextSlot) {
+        var before = readTag();
+        var effects = new ArrayList<KVCommand<?>>();
+
+        batchEffects = effects;
+        Result<List<R>> outcome = processCommands(batch, nextSlot);
+        // Advance-only, like the phase hook: a batch below the published revision never moves it back (never regress, I-W4).
+        committedRevision = Math.max(committedRevision, nextSlot);
+        recordBatch(before,
+                    batch.id().id(),
+                    nextSlot - 1,
+                    nextSlot,
+                    effects);
+
+        return outcome;
     }
 
     /// The engine's phase frontier moved: every slot below `nextSlot` is complete, including a V0 or empty slot that never reached
@@ -312,6 +335,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     /// The single enforcer of "never regress" (I-W4): every caller of `applyEffects`, the replica applier included, relies on this skip.
     private Result<Unit> applyUnlessApplied(ReplicaEntry entry) {
+        entry.stamp().onPresent(this::noteStamp);
+
         return entry.slot() < committedRevision
                ? Result.unitResult()
                : applyPlainEffects(entry);
@@ -374,7 +399,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                      .map(bytes -> new ReplicaSnapshot(bytes,
                                                        readTag(),
                                                        committedRevision,
-                                                       ring.anchor()));
+                                                       ring.anchor(),
+                                                       highestStamp));
+    }
+
+    /// The incarnation tag of the content this store holds now (#4334), [IncarnationTag#NONE] when it holds none. Read from the content, not from
+    /// a replica's feed position: discarding the position keeps the content, and what is decided from it is still decided under its tag.
+    public synchronized IncarnationTag incarnationTag() {
+        return readTag();
     }
 
     /// The tag as storage holds it now: the store's own key lookup, so it is read under the store monitor by the writer, before the ring lock.
@@ -437,9 +469,26 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     @Override
     public Result<Unit> restoreCommittedSnapshot(byte[] snapshot, long nextSlot) {
-        return mutate(() -> restoreSilently(snapshot).onSuccess(_ -> labelInstalledContent(nextSlot))
-                                           .onSuccess(_ -> ring.invalidate(readTag(),
-                                                                           nextSlot)));
+        return mutate(() -> installCommitted(snapshot, nextSlot));
+    }
+
+    /// [#restoreCommittedSnapshot] of a replica snapshot (#4334): its image carries no stamps, so the highest one its source knew comes beside it.
+    public Result<Unit> restoreReplicaSnapshot(byte[] snapshot, long nextSlot, ULID highestStamp) {
+        return mutate(() -> installCommitted(snapshot, nextSlot).onSuccess(_ -> noteStamp(highestStamp)));
+    }
+
+    private Result<Unit> installCommitted(byte[] snapshot, long nextSlot) {
+        return restoreSilently(snapshot).onSuccess(_ -> labelInstalledContent(nextSlot))
+                              .onSuccess(_ -> ring.invalidate(readTag(),
+                                                              nextSlot));
+    }
+
+    private Unit noteStamp(ULID stamp) {
+        if (stamp.compareTo(highestStamp) > 0) {
+            highestStamp = stamp;
+        }
+
+        return Unit.unit();
     }
 
     /// Under the install's monitor hold: the content just installed is the state at `nextSlot`, so the label is exact (#3274).
@@ -502,20 +551,175 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     public <R> List<R> process(Batch<KVCommand<K>> batch) {
         return mutate(() -> {
             batchEffects = null;
-            List<R> results = processCommands(batch);
+            Result<List<R>> outcome = processCommands(batch, committedRevision);
 
             ring.invalidate(readTag(), committedRevision);
 
-            return results;
+            return outcome.fold(refusal -> refusedResults(batch, refusal), results -> results);
         });
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private <R> List<R> processCommands(Batch<KVCommand<K>> batch) {
+    /// The one judging place of the submission stamp (#4334), for committed and uncommitted batches alike. The submission is judged as a
+    /// whole, before its first mutation: one late command that would write refuses all of it. A late command its own fence refuses does not
+    /// ([#isJudged]): it returns its ordinary refusal and the rest of the batch applies. A batch without commands writes nothing and needs no stamp.
+    /// `revision` is what a refusal carries: the one after the batch's own slot, because `committedRevision` is still one batch behind here.
+    private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch, long revision) {
+        return batch.commands()
+                    .isEmpty()
+               ? Result.success(List.of())
+               : SubmissionStamps.stampOf(batch.id().id())
+                                 .flatMap(own -> admitted(batch, own, revision))
+                                 .map(own -> applyStamped(batch, own));
+    }
+
+    private Result<ULID> admitted(Batch<KVCommand<K>> batch, ULID own, long revision) {
+        return staleSubmission(batch, own, revision).fold(() -> Result.success(own), StaleSubmission::result);
+    }
+
+    private Option<StaleSubmission> staleSubmission(Batch<KVCommand<K>> batch, ULID own, long revision) {
+        var commands = batch.commands();
+
+        return Option.from(IntStream.range(0,
+                                           commands.size())
+                                    .boxed()
+                                    .flatMap(index -> staleCommand(commands, index, own, revision).stream())
+                                    .reduce(StaleSubmission::joined));
+    }
+
+    /// The stamps are compared first, so the fences of a command that is not late are asked once, by its handler.
+    private Option<StaleSubmission> staleCommand(List<KVCommand<K>> commands, int index, ULID own, long revision) {
+        return Option.from(judgedKeys(commands.get(index)).flatMap(key -> staleKey(key, own, revision).stream())
+                                     .reduce(StaleSubmission::joined)).filter(_ -> isJudged(commands, index));
+    }
+
+    /// Whether the stamp judges the command at `index`: it would write, or its answer can change before its turn, because an earlier command of
+    /// the batch names a key it depends on. The fences are read before the first mutation, so only such a command can write although they
+    /// refuse it here.
+    private boolean isJudged(List<KVCommand<K>> commands, int index) {
+        var command = commands.get(index);
+
+        return wouldWrite(command) || dependsOnAny(command,
+                                                   commands.subList(0, index).stream().flatMap(KVStore::writtenKeys));
+    }
+
+    /// Whether the fences of `command` admit it on the storage as it is now. Asks the checks and never the handlers, which count and report a
+    /// refusal. A `Remove` is always judged; a `Get` and a `Noop` name no judged key.
+    @SuppressWarnings("unchecked")
+    private boolean wouldWrite(KVCommand<K> command) {
+        return switch (command) {
+            case Put<K, ?> put -> !(put.key() instanceof FencedWriteOnly) && putRefusal(put.key(), put.value()).isEmpty();
+            case KVCommand.FencedWrite<K, ?> write -> fencedRefusal((KVCommand.FencedWrite<K, V>) write).isEmpty();
+            case KVCommand.LeaderTransaction<K, ?> transaction -> refusalOf((KVCommand.LeaderTransaction<K, V>) transaction).isEmpty();
+            default -> true;
+        };
+    }
+
+    private static <K extends StructuredKey> boolean dependsOnAny(KVCommand<K> command, Stream<K> written) {
+        var read = Stream.concat(writtenKeys(command).flatMap(KVStore::keyAndItsGuards),
+                                 transactionReads(command))
+                         .collect(Collectors.toSet());
+
+        return written.anyMatch(read::contains);
+    }
+
+    /// A key and the other keys its fences read: the guard key of an [AssignmentGuarded] key, the holder key of a [HolderGuarded] one.
+    private static Stream<Object> keyAndItsGuards(StructuredKey key) {
+        var guard = key instanceof AssignmentGuarded guarded
+                    ? Stream.of(guarded.guardKey())
+                    : Stream.empty();
+        var holder = key instanceof HolderGuarded guarded
+                     ? guarded.holderKey().stream()
+                     : Stream.empty();
+
+        return Stream.concat(Stream.of(key), Stream.concat(guard, holder));
+    }
+
+    /// What a leader transaction reads besides its mutations: the committed leader and its witnesses.
+    private static Stream<Object> transactionReads(KVCommand<?> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? Stream.concat(Stream.of(LeaderKey.INSTANCE),
+                               transaction.guards().stream().map(KVCommand.ReadWitness::key))
+               : Stream.empty();
+    }
+
+    private static <K extends StructuredKey> Stream<K> writtenKeys(KVCommand<K> command) {
+        return switch (command) {
+            case Put<K, ?> put -> Stream.of(put.key());
+            case KVCommand.FencedWrite<K, ?> write -> write.puts().stream().map(Put::key);
+            case KVCommand.LeaderTransaction<K, ?> transaction -> transaction.mutations().stream().map(KVCommand.Mutation::key);
+            case Remove<K> remove -> Stream.of(remove.key());
+            case Get<K> ignored -> Stream.empty();
+            case Noop<K> ignored -> Stream.empty();
+        };
+    }
+
+    private Option<StaleSubmission> staleKey(K key, ULID own, long revision) {
+        return stamps.refusing(key,
+                               storage.containsKey(key),
+                               own)
+                     .map(stamp -> StaleSubmission.staleSubmission(key, stamp, revision));
+    }
+
+    /// The keys whose stamp judges `command`: every key it writes, except a `Put` that merges into the present value ([#mergesInto]) or repeats
+    /// a write-once one ([#repeatsWriteOnce]). A leader transaction stores its replacement as written, so it has no exception.
+    private Stream<K> judgedKeys(KVCommand<K> command) {
+        return switch (command) {
+            case Put<K, ?> put -> judgedPutKeys(Stream.of(put));
+            case KVCommand.FencedWrite<K, ?> write -> judgedPutKeys(write.puts().stream());
+            default -> writtenKeys(command);
+        };
+    }
+
+    private Stream<K> judgedPutKeys(Stream<? extends Put<K, ?>> puts) {
+        return puts.filter(put -> !mergesInto(option(storage.get(put.key())),
+                                              put.value()))
+                   .filter(put -> !repeatsWriteOnce(put))
+                   .map(Put::key);
+    }
+
+    /// A `Put` of the committed value of a [WriteOnceKey]: it changes no value, and the recorded stamp never goes down.
+    private boolean repeatsWriteOnce(Put<K, ?> put) {
+        return put.key() instanceof WriteOnceKey && put.value()
+                                                       .equals(storage.get(put.key()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private <R> List<R> applyStamped(Batch<KVCommand<K>> batch, ULID own) {
+        currentStamp = own;
+        noteStamp(own);
+
         return batch.commands()
                     .stream()
                     .map(command -> (R) processCommand(command))
                     .toList();
+    }
+
+    /// What a refused batch returns through the untyped [StateMachine] signature: per command, what a write refused by an arm returns, never
+    /// an accepted transaction. [#applyCommitted] carries the cause itself.
+    @SuppressWarnings("unchecked")
+    private <R> List<R> refusedResults(Batch<KVCommand<K>> batch, Cause refusal) {
+        var key = refusal instanceof StaleSubmission stale
+                  ? Option.<Object> some(stale.key())
+                  : Option.<Object> none();
+
+        return batch.commands()
+                    .stream()
+                    .map(command -> (R) refusedResult(command,
+                                                      KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, key)))
+                    .toList();
+    }
+
+    private Object refusedResult(KVCommand<K> command, KVCommand.Refusal refusal) {
+        return switch (command) {
+            case KVCommand.FencedWrite<K, ?> write -> KVCommand.TransactionResult.transactionResult(write.transactionId(),
+                                                                                                    Option.some(refusal));
+            case KVCommand.LeaderTransaction<K, ?> transaction -> KVCommand.TransactionResult.transactionResult(transaction.transactionId(),
+                                                                                                                Option.some(refusal));
+            case Noop<K> ignored -> Option.none();
+            case Get<K> get -> Option.option(storage.get(get.key()));
+            case Put<K, ?> put -> Option.option(storage.get(put.key()));
+            case Remove<K> remove -> Option.option(storage.get(remove.key()));
+        };
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -827,6 +1031,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         indexPut(key);
         dispatcher.recordWrite(key, currentSeq);
         recordPut(key, value);
+        stamps.written(key, currentStamp);
 
         return old;
     }
@@ -837,6 +1042,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         indexRemove(key);
         dispatcher.recordRemoval(key, currentSeq);
         recordRemove(key);
+        stamps.removed(key, currentStamp);
 
         return old;
     }
@@ -889,9 +1095,16 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private V merged(K key, V incoming) {
         var committed = storage.get(key);
 
-        return incoming instanceof GrowOnlyMergeable mergeable && committed != null && committed.getClass() == incoming.getClass()
-               ? (V) mergeable.mergeInto((GrowOnlyMergeable) committed)
+        return mergesInto(option(committed), incoming)
+               ? (V)((GrowOnlyMergeable) incoming).mergeInto((GrowOnlyMergeable) committed)
                : incoming;
+    }
+
+    /// Whether a `Put` of `incoming` merges into `committed` instead of replacing it. The stamp rule exempts these puts (#4334), beside the
+    /// ones of [#repeatsWriteOnce]: a late merge loses nothing, and a present value of the same class is what makes it a merge.
+    private static boolean mergesInto(Option<?> committed, Object incoming) {
+        return incoming instanceof GrowOnlyMergeable<?> && committed.filter(present -> present.getClass() == incoming.getClass())
+                                                                    .isPresent();
     }
 
     /// The committed-state fence, shared by [#handlePut] and [#handleRemove] (#345 piece 1a, #379):
@@ -1351,11 +1564,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                       .or(false);
     }
 
+    /// The core-to-core image: the storage and the state of the stamp rule (#4334), so a core that joins by it decides like its source. A
+    /// list, where the images that carry no stamps ([#captureReplicaSnapshot], the worker projection) are a plain map ([#imageOf]).
     @Override
     public synchronized Result<byte[]> makeSnapshot() {
         return Result.lift(Causes::fromThrowable,
                            () -> serializer.canonical()
-                                           .encode(new HashMap<>(storage)));
+                                           .encode(List.of(new HashMap<>(storage),
+                                                           stamps.image())));
     }
 
     /// The serializer used for snapshot serialization. [StateMachine#createBatch] reuses it to
@@ -1378,10 +1594,41 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     @SuppressWarnings("unchecked")
     private Result<Unit> restoreSilently(byte[] snapshot) {
         return Result.lift(Causes::fromThrowable,
-                           () -> deserializer.decode(snapshot))
-                     .map(map -> (Map<K, V>) map)
-                     .onSuccess(this::installSilently)
+                           () -> deserializer.<Object> decode(snapshot))
+                     .flatMap(this::imageOf)
+                     .onSuccess(this::installImage)
                      .mapToUnit();
+    }
+
+    /// What an install replaces: the storage and the state of the stamp rule, always together.
+    private record Image<K extends StructuredKey, V>(Map<K, V> storage, SubmissionStamps<K> stamps) {
+        static <K extends StructuredKey, V> Image<K, V> image(Map<K, V> storage, SubmissionStamps<K> stamps) {
+            return new Image<>(storage, stamps);
+        }
+    }
+
+    /// The two images an install accepts: the list [#makeSnapshot] writes, and the plain map of a worker, which carries no stamps and so
+    /// leaves none. Anything else fails the install before it changes the store.
+    @SuppressWarnings("unchecked")
+    private Result<Image<K, V>> imageOf(Object decoded) {
+        return switch (decoded) {
+            case Map<?, ?> plain -> Result.success(Image.image((Map<K, V>) plain, SubmissionStamps.submissionStamps()));
+            case List<?> parts -> coreImage(parts);
+            case null, default -> NOT_A_STORE_IMAGE.result();
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private Result<Image<K, V>> coreImage(List<?> parts) {
+        return parts.size() == 2 && parts.getFirst() instanceof Map<?, ?> stored && parts.getLast() instanceof List<?> stampImage
+               ? SubmissionStamps.<K> fromImage(stampImage).map(restored -> Image.image((Map<K, V>) stored, restored))
+               : NOT_A_STORE_IMAGE.result();
+    }
+
+    private void installImage(Image<K, V> image) {
+        stamps = image.stamps();
+        noteStamp(stamps.highest());
+        installSilently(image.storage());
     }
 
     /// Silent install: replace storage with the restored map, NO notifications. The
@@ -1663,6 +1910,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         notifyRemoveAll();
         storage.keySet().forEach(key -> dispatcher.recordRemoval(key, currentSeq));
         storage.clear();
+        stamps = SubmissionStamps.submissionStamps();
         clearIndexed();
         ring.invalidate(IncarnationTag.NONE, 0);
 

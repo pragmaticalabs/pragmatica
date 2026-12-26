@@ -686,6 +686,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return switch (cause) {
             case MigrationError.MigrationFencedInDatabase _ -> rescheduleWhileHeld(datasourceName, own, cause);
             case SchemaError.SchemaRecordMoved _ -> continueFromStored(datasourceName, cause);
+            case SchemaError.SchemaRecordNotWritten _ -> rescheduleUnrecorded(datasourceName, own, cause);
             default -> handleCountedFailure(datasourceName, own, cause);
         };
     }
@@ -698,6 +699,18 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         scheduleDispatch(datasourceName, calculateBackoff(1));
 
         return cause;
+    }
+
+    /// #4334: a status write was refused on every submission, or no leader was committed, while the record stayed this attempt's own. That
+    /// says nothing about the migration: the record goes back to PENDING with its attempt count unchanged, never to FAILED, and the
+    /// migration is dispatched again; scripts already applied are in the database history and are not run twice.
+    private Cause rescheduleUnrecorded(String datasourceName, List<SchemaVersionValue> own, Cause cause) {
+        var value = own.getFirst();
+
+        replaceRecord(own, withStatus(value, SchemaStatus.PENDING, value.attemptCount())).onFailure(c -> logNotRecorded(datasourceName,
+                                                                                                                        c));
+
+        return continueFromStored(datasourceName, cause);
     }
 
     private static Unit logNotRecorded(String datasourceName, Cause cause) {
@@ -894,10 +907,6 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         }
 
         if (cause instanceof SchemaError.LockAcquisitionFailed) {
-            return FailureClassification.TRANSIENT;
-        }
-        // #1736: no committed leader, or leaders changing under every submission: the record was not written, a later attempt can.
-        if (cause instanceof SchemaError.SchemaRecordNotWritten) {
             return FailureClassification.TRANSIENT;
         }
         // #1927: resolution no longer falls through to the next source when a configured repository merely could not answer; it

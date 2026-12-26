@@ -6,14 +6,19 @@ package org.pragmatica.aether.http;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.IncarnationMismatch;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.ULID;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -40,8 +45,14 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
         /// Answered with an outcome this node cannot name; nothing says that it was applied.
         OUTCOME_UNKNOWN,
         /// Answered `AlreadyCommitted` with an outcome other than applied.
-        COMMITTED_NOT_APPLIED
+        COMMITTED_NOT_APPLIED,
+        /// The state machine refused the submission: nothing of it is applied (#4334).
+        REFUSED,
+        /// The core refused the submission because it was decided under another cluster incarnation (#4334): nothing of it was submitted.
+        DECIDED_ELSEWHERE
     }
+
+    private static final IncarnationTag CORE_INCARNATION = IncarnationTag.incarnationTag(1L, "core-id", "core-lineage");
 
     record Attempt(int core, CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
         boolean sameSubmission(Attempt other) {
@@ -49,6 +60,9 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
         }
     }
 
+    private static final ULID REFUSING_STAMP = ULID.ulid();
+
+    private final SubmissionIds submissionIds = SubmissionIds.submissionIds();
     private final NodeId self;
     private final IntUnaryOperator coreOfAttempt;
     private final Deque<Fate> script = new ArrayDeque<>();
@@ -99,6 +113,11 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     }
 
     @Override
+    public SubmissionIds submissionIds() {
+        return submissionIds;
+    }
+
+    @Override
     public TopologyManager topologyManager() {
         return Assertions.fail("topologyManager() is not exercised by a retry loop");
     }
@@ -138,7 +157,13 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
             }
             case OUTCOME_UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(self, "batch").promise();
             case COMMITTED_NOT_APPLIED -> alreadyCommitted(CommittedOutcome.UNKNOWN);
+            case REFUSED -> refusal(commands.getFirst().key()).promise();
+            case DECIDED_ELSEWHERE -> IncarnationMismatch.incarnationMismatch(IncarnationTag.NONE, CORE_INCARNATION, 1L).promise();
         };
+    }
+
+    static StaleSubmission refusal(AetherKey key) {
+        return StaleSubmission.staleSubmission(key, REFUSING_STAMP, 1);
     }
 
     private <R> Promise<List<R>> alreadyCommitted(CommittedOutcome outcome) {

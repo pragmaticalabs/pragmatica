@@ -4252,6 +4252,11 @@ on a copy that is behind does not replace a newer record. When it is refused and
 `ACTIVE`, the answer reports that record's `status` and `gracePeriodMs`, and no audit entry is written. When the record
 still reads `ACTIVE`, the answer is `409 Conflict`: the key was not revoked.
 
+A revocation that reaches the store after a newer write of the key is refused whole and decided again from the committed
+record, at most 3 submissions in all. A record that is no longer `ACTIVE` and ends no later than asked is then the
+answer, with nothing written and no event. When every submission is refused this way, the answer is the same
+`409 Conflict`.
+
 **RBAC:** ADMIN
 
 **Only `source: "cluster"` keys can be revoked here.** Revocation commits a `REVOKED` record
@@ -5377,9 +5382,19 @@ All three fields are required. The `(section, artifact, method)` triple identifi
   "artifact": "com.example:my-slice:1.0.0",
   "method": "cleanup",
   "previousExecutionMs": 1710345600000,
-  "currentExecutionMs": 1710345605123
+  "currentExecutionMs": 1710345605123,
+  "outcome": "ran, outcome recorded"
 }
 ```
+
+`outcome` says whether the run was recorded in the task's state. It has two values, and both come with a successful response, because the task has run:
+
+| `outcome` | Meaning |
+|-----------|---------|
+| `ran, outcome recorded` | The task ran and its state entry holds the run. |
+| `ran, outcome not recorded` | The task ran and writing its state entry failed. No state entry holds this run; `currentExecutionMs` is when the run started. The node logs the cause at WARN. Calling `/inject` again runs the task again. |
+
+The statements below about what the state endpoints show after the call apply to `ran, outcome recorded`.
 
 `previousExecutionMs` is `0` when no prior state entry exists; otherwise it equals the `lastExecutionAt` value visible via `/api/v1/scheduled-tasks/state/{section}/{artifact}/{methodName}` immediately before the injection. `currentExecutionMs > previousExecutionMs` is guaranteed on success — tests may assert strict monotonic advancement without polling.
 

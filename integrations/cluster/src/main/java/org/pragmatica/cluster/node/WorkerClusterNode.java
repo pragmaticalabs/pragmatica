@@ -12,6 +12,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
@@ -25,6 +26,7 @@ import org.pragmatica.consensus.net.quic.QuicTlsProvider;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -77,11 +79,15 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
     static <C extends Command> WorkerClusterNode<C> workerClusterNode(TopologyManager topologyManager,
                                                                       ClusterNetwork network,
                                                                       LeaderManager leaderManager,
-                                                                      Set<NodeId> corePeers) {
+                                                                      Set<NodeId> corePeers,
+                                                                      Supplier<IncarnationTag> contentTag) {
         var transport = TransportNode.<C> transportNode(topologyManager, network);
         var node = new WorkerClusterNode<C>(network,
                                             leaderManager,
-                                            ForwardingClusterNode.forwardingClusterNode(transport, network, corePeers));
+                                            ForwardingClusterNode.forwardingClusterNode(transport,
+                                                                                        network,
+                                                                                        corePeers,
+                                                                                        contentTag));
 
         node.onVoterConfiguration(leaderManager::installVoterConfiguration);
         network.setProposalRelayMembership(node::isVoter);
@@ -97,7 +103,7 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
     }
 
     /// Builds the node over the production QUIC transport. Refused with [WorkerNodeError#NO_CORE_NODES] when the configuration names no core
-    /// but this node: such a worker could forward nothing. The leader suppliers are those of
+    /// but this node: such a worker could forward nothing. `contentTag` is that of [ForwardingClusterNode#forwardingClusterNode]. The leader suppliers are those of
     /// [LeaderManager#leaderManager(NodeId, org.pragmatica.messaging.MessageRouter, LeaderManager.LeaderProposalHandler, List, Supplier, Supplier, Supplier, Predicate)].
     public static <C extends Command> Result<Assembled<C>> assemble(TopologyConfig topology,
                                                                     DelegateRouter delegateRouter,
@@ -108,7 +114,8 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
                                                                     Predicate<NodeId> isDecommissioned,
                                                                     Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
                                                                     Predicate<NodeId> leaderPingFreshFn,
-                                                                    GenerationSnapshotSource snapshotSource) {
+                                                                    GenerationSnapshotSource snapshotSource,
+                                                                    Supplier<IncarnationTag> contentTag) {
         var cores = bootstrapCores(topology);
 
         return cores.isEmpty()
@@ -124,7 +131,8 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
                                                                       rabiaTermSupplier,
                                                                       currentLeaderFromKvSupplier,
                                                                       leaderPingFreshFn,
-                                                                      cores));
+                                                                      cores,
+                                                                      contentTag));
     }
 
     /// The configured nodes labelled core, without this node. A node without a role label counts as core.
@@ -204,7 +212,8 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
                                                               Supplier<Long> rabiaTermSupplier,
                                                               Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
                                                               Predicate<NodeId> leaderPingFreshFn,
-                                                              Set<NodeId> cores) {
+                                                              Set<NodeId> cores,
+                                                              Supplier<IncarnationTag> contentTag) {
         var observer = transport.observer();
         var network = transport.network();
         // The expected cluster is empty and consensus never ready: a worker follows the committed leader and elects none.
@@ -219,7 +228,7 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
 
         leaderManager.enableLeaderPreVote();
         leaderManager.installTransportView(network::sequencedView);
-        var node = WorkerClusterNode.<C> workerClusterNode(observer, network, leaderManager, cores);
+        var node = WorkerClusterNode.<C> workerClusterNode(observer, network, leaderManager, cores, contentTag);
 
         return Assembled.assembled(node, node.routes(observer));
     }
@@ -273,6 +282,11 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
         leaderManager.stop();
 
         return forwarding.stop();
+    }
+
+    @Override
+    public SubmissionIds submissionIds() {
+        return forwarding.submissionIds();
     }
 
     @Override
@@ -395,10 +409,12 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
     }
 
     /// What the forwarder sits on: the transport's lifecycle. Its `apply` is never reached, because the forwarder sends every command to a core.
-    private record TransportNode<C extends Command>(TopologyManager topologyManager, ClusterNetwork network) implements ClusterNode<C> {
+    private record TransportNode<C extends Command>(TopologyManager topologyManager,
+                                                    ClusterNetwork network,
+                                                    SubmissionIds submissionIds) implements ClusterNode<C> {
         static <C extends Command> TransportNode<C> transportNode(TopologyManager topologyManager,
                                                                   ClusterNetwork network) {
-            return new TransportNode<>(topologyManager, network);
+            return new TransportNode<>(topologyManager, network, SubmissionIds.submissionIds());
         }
 
         @Override

@@ -54,6 +54,7 @@ class ReplicaFeedClientTest {
                                                            real.tag(),
                                                            real.revision(),
                                                            real.anchor(),
+                                                           real.highestStamp(),
                                                            "0".repeat(64),
                                                            real.total(),
                                                            real.offset(),
@@ -132,7 +133,7 @@ class ReplicaFeedClientTest {
 
         var image = ahead.core(0).store.captureReplicaSnapshot(ReplicaKeyFilter.includeAll()).unwrap();
 
-        net.applier.install(image.bytes(), image.tag(), image.revision(), image.anchor()).unwrap();
+        net.applier.install(image.bytes(), image.tag(), image.revision(), image.anchor(), image.highestStamp()).unwrap();
 
         return net;
     }

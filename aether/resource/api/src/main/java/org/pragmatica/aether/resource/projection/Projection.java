@@ -348,6 +348,11 @@ public record Projection<S, T>(String name,
                            _ -> rebuildGuarded());
     }
 
+    /// Do not move the cursor write ([ReplayCursor#rewind]) ahead of the reset. A consumer restarts when it sees
+    /// the rewound cursor, so it could replay while the old generation is current: an event whose claim is still
+    /// DONE is then acknowledged without being applied, the cursor moves past it, and the reset clears the model
+    /// that held it. Nothing delivers it again and nothing fails. Swapping the two calls is not enough either: the
+    /// rewind token is minted from the generation the reset returns.
     private Promise<Unit> rebuildGuarded() {
         return replayCursor.capture()
                            .flatMap(range -> probeMint().map(_ -> range))

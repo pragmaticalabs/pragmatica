@@ -75,12 +75,14 @@ public sealed interface ReplicaFeedMessage extends ProtocolMessage {
     }
 
     /// One chunk of the encoded filtered snapshot taken at `(tag, revision)`; `total` is the whole length and `hash` the hex SHA-256 of the
-    /// whole snapshot. `anchor` is the capturing source's last pairs (empty: unanchored).
+    /// whole snapshot. `anchor` is the capturing source's last pairs (empty: unanchored). `highestStamp` is the encoded
+    /// [org.pragmatica.cluster.state.kvstore.ReplicaSnapshot#highestStamp].
     record ReplicaSnapshotChunk(NodeId sender,
                                 long requestId,
                                 IncarnationTag tag,
                                 long revision,
                                 List<AnchorPair> anchor,
+                                String highestStamp,
                                 String hash,
                                 long total,
                                 long offset,

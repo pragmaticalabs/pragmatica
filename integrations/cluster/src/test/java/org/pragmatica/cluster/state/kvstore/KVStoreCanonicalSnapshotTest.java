@@ -3,6 +3,8 @@
 package org.pragmatica.cluster.state.kvstore;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.consensus.StateMachine.Batch;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.SliceCodec;
 import java.util.ArrayList;
@@ -23,6 +25,7 @@ class KVStoreCanonicalSnapshotTest {
         return SliceCodec.sliceCodec(frameworkCodecs(), codecs);
     }
 
+    /// Both stores apply ONE submission (#4334): the snapshot carries its stamp, so two submissions would differ by more than the order.
     @Test
     void snapshotsIgnoreInsertionOrderEvenWhenKeysCollide() {
         var codec = codec();
@@ -30,8 +33,9 @@ class KVStoreCanonicalSnapshotTest {
         var second = new KVStore<Key, String>(MessageRouter.mutable(), codec, codec);
         var a = new KVCommand.Put<>(new Key("a"), "one");
         var b = new KVCommand.Put<>(new Key("b"), "two");
-        first.process(first.createBatch(List.of(a, b)));
-        second.process(second.createBatch(List.of(b, a)));
+        var submission = CorrelationId.randomCorrelationId();
+        first.process(Batch.create(codec, submission, List.of(a, b)));
+        second.process(Batch.create(codec, submission, List.of(b, a)));
         assertThat(first.makeSnapshot().unwrap()).isEqualTo(second.makeSnapshot().unwrap());
     }
 

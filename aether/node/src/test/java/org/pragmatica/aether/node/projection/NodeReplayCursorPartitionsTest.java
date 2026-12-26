@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.projection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -21,8 +22,11 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.StreamCursorCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointValue;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
@@ -31,8 +35,10 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.ULID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 
 /// #3883: the multi-partition behaviour of [NodeReplayCursor] that the single-partition rebuild fixture cannot reach, over a fake applier
@@ -54,6 +60,7 @@ class NodeReplayCursorPartitionsTest {
 
     private final Map<StreamCursorCheckpointKey, StreamCursorCheckpointValue> committed = new ConcurrentHashMap<>();
     private final CommitWitness witness = CommitWitness.commitWitness();
+    private final AtomicInteger rewindSubmissions = new AtomicInteger();
 
     // ---- the mint (m1) ------------------------------------------------------------------------
 
@@ -155,6 +162,103 @@ class NodeReplayCursorPartitionsTest {
         }
     }
 
+    // ---- a rewind refused as older (#4334) ----------------------------------------------------
+
+    /// A newer write that left the rewind's epoch ahead does not decide the rewind: the same records are submitted again.
+    @Test
+    void rewind_refusedAsOlderThanACheckpointBelowItsEpoch_isSubmittedAgainAndCommits() {
+        var outcome = cursorWriting(2, refusingAsOlder(1, () -> seed(1, RewindEpoch.NONE))).rewind(TWO_PARTITIONS, FIRST_REWIND)
+                                                                                           .await();
+
+        assertThat(outcome.isSuccess()).as("the second submission commits: %s", outcome).isTrue();
+        assertThat(rewindSubmissions).hasValue(2);
+        assertThat(committed.values()).allMatch(StreamCursorCheckpointValue::rewind)
+                                      .allMatch(value -> value.rewindEpoch().equals(NodeReplayCursor.epochOf(FIRST_REWIND)))
+                                      .hasSize(2);
+    }
+
+    /// Another rebuild's rewind on ONE partition decides this one: a repeat would be refused there and move the other partition alone.
+    /// Mutation: decide "write again" and partition 0 is rewound under a rebuild that failed.
+    @Test
+    void rewind_refusedAsOlder_whenOnePartitionHoldsANewerRewind_givesUpAndMovesNoPartition() {
+        var newer = RewindEpoch.rewindEpoch(INCARNATION, 1L, 2L);
+        var outcome = cursorWriting(2, refusingAsOlder(1, () -> seed(1, newer))).rewind(TWO_PARTITIONS, FIRST_REWIND)
+                                                                                .await();
+
+        assertGaveUpOnPartitionOne(outcome);
+        assertThat(rewindSubmissions).as("nothing is submitted after the decision").hasValue(1);
+        assertThat(committed).as("only the other rebuild's record is there").containsOnlyKeys(key(1));
+    }
+
+    /// The same at the SAME epoch: the applier admits a rewind only when it is strictly newer.
+    @Test
+    void rewind_refusedAsOlder_whenOnePartitionHoldsAnotherRecordAtItsEpoch_givesUp() {
+        var outcome = cursorWriting(2, refusingAsOlder(1, () -> seed(1, NodeReplayCursor.epochOf(FIRST_REWIND)))).rewind(TWO_PARTITIONS,
+                                                                                                                          FIRST_REWIND)
+                                                                                                                  .await();
+
+        assertGaveUpOnPartitionOne(outcome);
+        assertThat(rewindSubmissions).hasValue(1);
+    }
+
+    /// The give-up leaves nothing behind that refuses the next rebuild: its mint is past the record that decided this one.
+    @Test
+    void rewind_afterAGiveUp_theNextMintPassesTheNewerRewindAndCommitsOnEveryPartition() {
+        var cursor = cursorWriting(2, refusingAsOlder(1, () -> seed(1, RewindEpoch.rewindEpoch(INCARNATION, 1L, 2L))));
+
+        assertThat(cursor.rewind(TWO_PARTITIONS, FIRST_REWIND).await().isFailure()).isTrue();
+
+        var next = cursor.mintRewindToken(1L).await().unwrap();
+        var outcome = cursor.rewind(TWO_PARTITIONS, next).await();
+
+        assertThat(outcome.isSuccess()).as("the next rewind commits: %s", outcome).isTrue();
+        assertThat(committed.values()).extracting(StreamCursorCheckpointValue::rewindEpoch)
+                                      .containsOnly(RewindEpoch.rewindEpoch(INCARNATION, 1L, 3L))
+                                      .hasSize(2);
+    }
+
+    @Test
+    void rewind_refusedAsOlderEveryTime_stopsAtTheBoundWithItsOwnCause() {
+        var outcome = cursorWriting(2, refusingAsOlder(Integer.MAX_VALUE, () -> {})).rewind(TWO_PARTITIONS, FIRST_REWIND)
+                                                                                    .await();
+
+        outcome.onSuccess(_ -> fail("no submission was applied"))
+               .onFailure(NodeReplayCursorPartitionsTest::assertNotSettled);
+        assertThat(rewindSubmissions).hasValue(DecidedWrite.MAX_SUBMISSIONS);
+        assertThat(committed).isEmpty();
+    }
+
+    private static void assertNotSettled(Cause cause) {
+        assertThat(cause).isInstanceOf(NodeReplayCursor.RewindError.RewindNotSettled.class);
+        assertThat(cause.source().unwrap()).isInstanceOf(EnsureWrite.NotSettled.class);
+        assertThat(cause.message()).contains(GROUP)
+                                   .contains(STREAM)
+                                   .contains("already cleared")
+                                   .contains("run the rebuild again");
+    }
+
+    private static void assertGaveUpOnPartitionOne(Result<Unit> outcome) {
+        outcome.onSuccess(_ -> fail("another rebuild's rewind won"))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(NodeReplayCursor.RewindError.RewindNotCommitted.class));
+        assertThat(outcome.fold(Cause::message, _ -> "")).contains("[1]")
+                                                         .contains("already cleared")
+                                                         .contains("run the rebuild again");
+    }
+
+    /// Refuses the first `times` submissions that write, as the applier refuses a submission older than a write it already holds;
+    /// `newerWrite` is that write. Reads and later submissions are answered from the committed state.
+    private Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> refusingAsOlder(int times, Runnable newerWrite) {
+        return commands -> commands.getFirst() instanceof KVCommand.Put<AetherKey, ?> && rewindSubmissions.incrementAndGet() <= times
+                           ? refusedAfter(newerWrite)
+                           : apply(commands);
+    }
+
+    private static Promise<List<Object>> refusedAfter(Runnable newerWrite) {
+        newerWrite.run();
+
+        return StaleSubmission.staleSubmission(key(0), ULID.ulid(), 1L).promise();
+    }
+
     // ---- fixture ------------------------------------------------------------------------------
 
     private Result<RewindToken> mintOver(int partitions) {
@@ -165,7 +269,7 @@ class NodeReplayCursorPartitionsTest {
         return cursorWriting(partitions, this::apply);
     }
 
-    private NodeReplayCursor cursorWriting(int partitions, Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> writer) {
+    private NodeReplayCursor cursorWriting(int partitions, Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> writer) {
         return new NodeReplayCursor(STREAM,
                                     () -> Result.success(GROUP),
                                     () -> Option.some(partitions),
@@ -186,10 +290,17 @@ class NodeReplayCursorPartitionsTest {
     }
 
     /// The applier's rule for a cursor put: accepted only when strictly newer than the committed epoch; a refusal is silent.
-    private Promise<Unit> apply(List<KVCommand<AetherKey>> commands) {
+    private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
         commands.forEach(this::applyCursorPut);
 
-        return Promise.success(Unit.unit());
+        return Promise.success(commands.stream().map(this::answer).toList());
+    }
+
+    /// As the applier answers: a `Get` with the committed value, a `Put` with the stored one.
+    private Object answer(KVCommand<AetherKey> command) {
+        return command.key() instanceof StreamCursorCheckpointKey key
+               ? Option.option(committed.get(key))
+               : Option.none();
     }
 
     private void applyCursorPut(KVCommand<AetherKey> command) {

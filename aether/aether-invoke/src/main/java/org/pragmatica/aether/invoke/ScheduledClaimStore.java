@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.invoke;
 
+import java.util.HexFormat;
 import java.util.List;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -69,10 +70,18 @@ public interface ScheduledClaimStore {
 
     /// A batch of one command, built without `createBatch`, which hashes the encoded command into the id: the codec
     /// of an in-memory applier has no encoding for the claim types (it is never asked to encode anything else either).
+    /// The id still carries the submission stamp of the correlation id the batch lists, because the applier refuses a batch
+    /// without one (#4334). Stamps minted by one process ascend, and `apply` mints them under the applier's lock, so a later
+    /// write through a store is never the older submission of its key.
     private static Batch<KVCommand<AetherKey>> batchOf(KVCommand<AetherKey> command) {
-        return new Batch<>(Batch.Id.randomId(),
-                           List.of(CorrelationId.randomCorrelationId()),
-                           System.nanoTime(),
-                           List.of(command));
+        var submissionId = CorrelationId.randomCorrelationId();
+
+        return new Batch<>(stampedId(submissionId, command), List.of(submissionId), System.nanoTime(), List.of(command));
+    }
+
+    /// The id form of [Batch#create], with the command's hash code in the place of the hash of its encoding: every batch here is a
+    /// submission of its own, so the submission id alone tells two batches apart. The text is never blank, so the fallback is unreachable.
+    private static Batch.Id stampedId(CorrelationId submissionId, KVCommand<AetherKey> command) {
+        return Batch.Id.id("batch-" + submissionId.id() + "-" + HexFormat.of().toHexDigits((long) command.hashCode())).or(Batch.Id.randomId());
     }
 }

@@ -294,7 +294,7 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var batch = submittedBatch(cluster, commands);
 
-        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
+        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), SubmissionOutcome.applied()));
         cluster.settle();
 
         assertThat(engine.pendingBatchCountForTesting()).isZero();
@@ -321,7 +321,7 @@ class RabiaReorderedDeliveryTest {
         var batch = submittedBatch(cluster, commands);
         var unknown = new ConsensusError.CommittedOutcomeUnknown(cluster.members.getFirst(), batch.id().id());
 
-        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), CommittedOutcome.UNKNOWN));
+        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), SubmissionOutcome.unknown()));
         cluster.settle();
         var waiting = answer.await(timeSpan(3).seconds());
         var retry = engine.apply(submission, commands).await(timeSpan(3).seconds());
@@ -365,7 +365,7 @@ class RabiaReorderedDeliveryTest {
     private static void evictEverything(ScheduledCluster cluster, RabiaEngine<TestCommand> engine) {
         for (int index = 0; index < CommittedBatchLedger.DEFAULT_CAPACITY; index++) {
             var id = CorrelationId.randomCorrelationId();
-            engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), new Batch.Id("filler-" + index), List.of(id), CommittedOutcome.APPLIED));
+            engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), new Batch.Id("filler-" + index), List.of(id), SubmissionOutcome.applied()));
             if (index % 1_000 == 0) {
                 cluster.settle();
             }
@@ -384,7 +384,7 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var batch = submittedBatch(cluster, commands);
 
-        engine.handleBatchCommitted(new BatchCommitted(nodeId("stranger").unwrap(), batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
+        engine.handleBatchCommitted(new BatchCommitted(nodeId("stranger").unwrap(), batch.id(), batch.correlationIds(), SubmissionOutcome.applied()));
         cluster.settle();
 
         assertThat(engine.pendingBatchCountForTesting()).isEqualTo(1);

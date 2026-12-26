@@ -13,6 +13,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.rabia.RabiaCodecs;
 import org.pragmatica.consensus.rabia.RabiaEngine;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Contract;
@@ -23,6 +24,7 @@ import org.pragmatica.net.tcp.TcpCodecs;
 import org.pragmatica.serialization.Codec;
 import org.pragmatica.serialization.SliceCodec;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,7 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
 import static org.pragmatica.consensus.NodeId.randomNodeId;
@@ -77,6 +81,11 @@ public class TestCluster {
     }
 
     public TestCluster(int size) {
+        this(size, _ -> SubmissionIds.submissionIds());
+    }
+
+    /// Node `i` (0-based, the order of [#ids]) mints its submission ids from `submissionIds.apply(i)`.
+    public TestCluster(int size, IntFunction<SubmissionIds> submissionIds) {
         this.size = size;
         var topologyManager = new TestTopologyManager(size, NodeInfo.nodeInfo(randomNodeId(), nodeAddress("localhost", 8090).unwrap()));
         network = new LocalNetwork(topologyManager, routers, new FaultInjector());
@@ -85,7 +94,7 @@ public class TestCluster {
         for (int i = 1; i <= size; i++) {
             var id = NodeId.nodeId("node-" + i).unwrap();
             ids.add(id);
-            addNewNode(id);
+            addNewNode(id, submissionIds.apply(i - 1));
         }
         network.start();
     }
@@ -145,10 +154,15 @@ public class TestCluster {
     }
 
     public void addNewNode(NodeId id) {
+        addNewNode(id, SubmissionIds.submissionIds());
+    }
+
+    /// A node that mints its submission ids from `submissionIds`, for a node whose clock differs from the others'.
+    public void addNewNode(NodeId id, SubmissionIds submissionIds) {
         var router = MessageRouter.mutable();
         var store = new KVStore<StringKey, String>(router, codec, codec);
         var topologyManager = new TestTopologyManager(size, NodeInfo.nodeInfo(id, nodeAddress("localhost", 8090).unwrap()));
-        var engine = new RabiaEngine<>(topologyManager, network, store, ProtocolConfig.testConfig());
+        var engine = new RabiaEngine<>(topologyManager, network, store, ProtocolConfig.testConfig(), submissionIds);
 
         router.addRoute(KVStoreLocalIO.Request.Find.class, store::find);
         router.addRoute(ClusterStateNotification.class, engine::clusterState);
@@ -172,7 +186,9 @@ public class TestCluster {
     }
 
     private void countPut(NodeId id, KVStoreNotification.ValuePut<?, ?> put) {
-        putCounts.get(id).computeIfAbsent((StringKey) put.cause().key(), _ -> new AtomicInteger()).incrementAndGet();
+        if (put.cause().key() instanceof StringKey key) {
+            putCounts.get(id).computeIfAbsent(key, _ -> new AtomicInteger()).incrementAndGet();
+        }
     }
 
     private Consumer<RabiaProtocolMessage> recording(NodeId id, Consumer<RabiaProtocolMessage> next) {
@@ -233,6 +249,17 @@ public class TestCluster {
                .apply(List.of(command))
                .await(timeSpan(10).seconds())
                .onFailure(cause -> fail("Failed to apply command: (a, 1): " + cause));
+    }
+
+    /// Waits until every connected node applied the write of `key`. A node sends its decision before it applies it, so after this wait no
+    /// decision of that write is on its way to a node added later.
+    public void awaitAppliedEverywhere(StructuredKey key) {
+        await("every node applied " + key).atMost(Duration.ofSeconds(10))
+                                          .until(() -> network.connectedNodes().stream().allMatch(id -> holds(id, key)));
+    }
+
+    private boolean holds(NodeId id, StructuredKey key) {
+        return ((Map<?, ?>) stores.get(id).snapshot()).containsKey(key);
     }
 
     /// True when every node CURRENTLY CONNECTED to the network holds `v1` under `k1`; a disconnected node is not
