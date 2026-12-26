@@ -148,7 +148,7 @@ class StatementSplitterOracleDiffTest {
     /// `/`-line — folding a following plain statement into the type body. This test DOCUMENTS the
     /// edge (it is disabled, not asserting correctness) so the gap stays visible in the suite.
     @Test
-    @Disabled("known limitation: CREATE TYPE ... AS OBJECT over-captured as a PL/SQL block — #337 tail")
+    @Disabled("#4820: enable when CREATE TYPE ... AS OBJECT no longer takes in the statements after it")
     void split_overCapturesCreateTypeAsObject_knownLimitation() {
         var script = """
             CREATE TYPE addr_typ AS OBJECT (street VARCHAR2(40), city VARCHAR2(40));

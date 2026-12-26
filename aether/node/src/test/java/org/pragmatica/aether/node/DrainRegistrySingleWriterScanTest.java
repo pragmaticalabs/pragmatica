@@ -38,8 +38,13 @@ class DrainRegistrySingleWriterScanTest {
     private static final Pattern MUTATES_REGISTRY = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
                                                                    + "(?:requestDrain|clearDrain|release|clearEndedLife|clearPriorLives|project|projectExactly)\\b");
 
+    /// #4761: the time of a command is read, assumed and removed in one place, the rule that holds a deletion.
+    private static final Pattern USES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
+                                                                        + "(?:commandedWithin|commandedUnseen|forgetOrder)\\b");
+
     private static final String REGISTRY_FILE = "DrainCommandRegistry.java";
     private static final String WRITER_FILE = "DrainLedgerWriter.java";
+    private static final String DELETION_RULE_FILE = "TopologyAssembly.java";
 
     private static Path repoRoot() {
         var dir = Path.of("").toAbsolutePath();
@@ -63,30 +68,36 @@ class DrainRegistrySingleWriterScanTest {
         }
     }
 
-    private static List<String> callers(Path root) throws IOException {
+    private static List<String> callers(Path root, Pattern use) throws IOException {
         return SourceWalk.files(root)
                          .stream()
                          .filter(DrainRegistrySingleWriterScanTest::isMainSource)
                          .filter(path -> !path.getFileName().toString().equals(REGISTRY_FILE))
-                         .filter(path -> MUTATES_REGISTRY.matcher(code(path)).find())
+                         .filter(path -> use.matcher(code(path)).find())
                          .map(path -> path.getFileName().toString())
                          .sorted()
                          .toList();
     }
 
-    private static List<String> callersInTheRepository() throws IOException {
+    private static List<String> callersInTheRepository(Pattern use) throws IOException {
         var root = repoRoot();
 
         assertThat(root).as("repository root found above the module directory").isNotNull();
-        return Stream.concat(callers(root.resolve("aether")).stream(), callers(root.resolve("integrations")).stream())
+        return Stream.concat(callers(root.resolve("aether"), use).stream(), callers(root.resolve("integrations"), use).stream())
                    .sorted()
                    .toList();
     }
 
     @Test
     void onlyTheLedgerWriter_callsTheRegistryMutators() throws IOException {
-        assertThat(callersInTheRepository()).as("main sources under aether/ and integrations/ that mutate the DrainCommandRegistry")
+        assertThat(callersInTheRepository(MUTATES_REGISTRY)).as("main sources under aether/ and integrations/ that mutate the DrainCommandRegistry")
                   .containsExactly(WRITER_FILE);
+    }
+
+    @Test
+    void onlyTheDeletionRule_readsAssumesOrForgetsTheCommandTime() throws IOException {
+        assertThat(callersInTheRepository(USES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that use the command time")
+                  .containsExactly(DELETION_RULE_FILE);
     }
 
     /// INV-P' (#3980 D1): the type itself offers one pin writer. A public method added to the registry fails here, so the next mutator is a
@@ -107,7 +118,11 @@ class DrainRegistrySingleWriterScanTest {
                                                     "pinOf",
                                                     "isDrainRequested",
                                                     "pins",
-                                                    "drainTargets");
+                                                    "drainTargets",
+                                                    // #4761: the time of the command, no pin
+                                                    "commandedWithin",
+                                                    "commandedUnseen",
+                                                    "forgetOrder");
     }
 
     @Test
@@ -131,7 +146,12 @@ class DrainRegistrySingleWriterScanTest {
                           "class CommentOnly {\n    /// wired to `registry::requestDrain`\n    int x;\n}");
         Files.writeString(main.resolve("OtherRegistry.java"),
                           "class OtherRegistry { void f() { ClaimRegistry.release(b, o); } }");
-        assertThat(callers(scratch)).containsExactly("PlantedClear.java",
+        Files.writeString(main.resolve("PlantedForget.java"), "class PlantedForget { void f() { registry.forgetOrder(n); } }");
+        Files.writeString(main.resolve("PlantedTimeReader.java"),
+                          "class PlantedTimeReader { boolean f() { return drainCommandRegistry.commandedWithin(n, b); } }");
+        Files.writeString(main.resolve("PlantedUnseen.java"), "class PlantedUnseen { void f() { registry.commandedUnseen(n); } }");
+        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java", "PlantedUnseen.java");
+        assertThat(callers(scratch, MUTATES_REGISTRY)).containsExactly("PlantedClear.java",
                                                      "PlantedEnded.java",
                                                      "PlantedPrior.java",
                                                      "PlantedProject.java",

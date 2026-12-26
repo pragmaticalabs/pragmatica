@@ -97,8 +97,7 @@ class PeerStateDeliveryOrderTripwireTest {
             .containsExactly(Phase.EVICTED, Phase.CONNECTED);
     }
 
-    @Disabled("M-04: enable when per-peer transition delivery is ordered (sequence number or ordered executor). "
-              + "Today red: delivered [EVICTED, CONNECTED] for mutations [CONNECTED, EVICTED].")
+    @Disabled("#4774: enable when the transitions of a peer are delivered in the order they happened")
     @Test
     void flushTransitions_deliversInMutationOrder_whenTwoThreadsFlush() throws InterruptedException {
         assertThat(deliveredPhasesForAttachThenEvict()).containsExactly(Phase.CONNECTED, Phase.EVICTED);
