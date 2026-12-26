@@ -412,6 +412,26 @@ class DepartureHoldTest {
         assertThat(w.present(new ActivationDirectiveKey(dead))).as("and nothing directs the worker again").isFalse();
     }
 
+    // C-4678-J3: the leader keeps a join of unknown token during the hold, but the cleanup at the end of the hold takes it along with the record and the
+    // directive. A new process comes back by the admission probe (DepartedWorkerRejoinTest), not by this join.
+    // Red when: the join is admitted during the hold, or outlives the cleanup and directs the worker again.
+    @Test
+    void pendingJoinOfAnUnknownToken_isConsumedWhenTheHoldEnds() {
+        var w = seeded(1, dead, survivor).record(dead, DepartureState.DEPARTED, 1L, 0L, DepartureCause.WORKER_LEAVE);
+
+        w.h.admissions.remove(dead);
+        w.activate().announce(COMMUNITY, survivor, survivor);
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        w.h.advance(JUST_BEFORE_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted 16 s after the commit")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("precondition: the join is pending").isTrue();
+        w.h.advance(A_PASS_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("the record goes when the hold ends").isFalse();
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("with the directive").isFalse();
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("and the pending join").isFalse();
+    }
+
     // The control of the test above: the same listing, of a worker known to be the process that left, is evaluated at once.
     // Red when: the hold also keeps out the listed process that left (#4678).
     @Test
@@ -484,6 +504,32 @@ class DepartureHoldTest {
                                dead,
                                ORDERS)).as("the removal that took it over")
                   .isTrue();
+    }
+
+    // C-4678-J3 am1: row J0 (a join while the departure record is not committed yet) follows the hold like J3.
+    // Red when: the hold is asked only after J0, so that a worker whose departure is still being written is admitted by a join that does not show
+    // which process it is.
+    @Test
+    void joinOfAnUnknownToken_beforeTheDepartureCommits_isNotAdmittedDuringTheHold() {
+        var w = world();
+
+        w.h.loseKinds = Set.of(SubmitKind.DEPARTURE);
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        assertThat(w.h.model().departing.containsKey(dead)).as("precondition: the departure is not committed").isTrue();
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("no admission is written while the departure is not committed").isFalse();
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("the join waits").isTrue();
+        w.h.loseKinds = Set.of();
+        for (var second = 0; second < 90 && w.recordOf(dead).isEmpty(); second++) {
+            pass(w, 1_000L);
+        }
+
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("the departure commits, not an admission")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        pass(w, 15_000L);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("still not admitted 15 s after the commit")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
     }
 
     private static Ctx later(MbWorld w, long ms) {
