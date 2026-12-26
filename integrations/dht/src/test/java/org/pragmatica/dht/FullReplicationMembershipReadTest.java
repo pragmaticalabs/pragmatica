@@ -16,6 +16,7 @@
 package org.pragmatica.dht;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +36,7 @@ import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DistributedDHTClient.distributedDHTClient;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// FULL replication: an acknowledged write is read through the client while the holders of the value answer late.
 /// The guarantee covers an unchanged membership and any single join or leave. Two or more changes without repair are
@@ -43,6 +45,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 class FullReplicationMembershipReadTest {
     private static final byte[] KEY = "key".getBytes(StandardCharsets.UTF_8);
     private static final byte[] VALUE = "value".getBytes(StandardCharsets.UTF_8);
+
+    private static final Duration EARLY_ANSWER_WINDOW = Duration.ofMillis(500);
 
     private record Member(DHTNode node, DistributedDHTClient client) {}
 
@@ -118,20 +122,13 @@ class FullReplicationMembershipReadTest {
         IntStream.of(holders).forEach(holder -> slow.add(id(holder)));
         var read = members.get(id(reader)).client().get(KEY);
 
-        pause();
+        // the holders' answers stay held while the other replicas vote; a too small quorum resolves the read here
+        pollUntil(read::isResolved, resolved -> resolved, EARLY_ANSWER_WINDOW);
         release();
 
         return read.await(timeSpan(10).seconds())
                    .fold(cause -> "failed: " + cause.message(),
                          found -> found.map(bytes -> new String(bytes, StandardCharsets.UTF_8)).or("ABSENT"));
-    }
-
-    private static void pause() {
-        try {
-            Thread.sleep(500);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private void release() {
