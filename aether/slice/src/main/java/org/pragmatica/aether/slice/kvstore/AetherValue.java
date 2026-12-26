@@ -4566,9 +4566,10 @@ public sealed interface AetherValue {
                 case NOT_ADMITTED, UNKNOWN -> false;
             };
         }
-        /// Whether a node whose reservation is in this state may be given work or a vote.
+        /// Whether a node whose reservation is in this state may be given work or a vote. A completed drain is final: the machine takes work again only
+        /// under a new node id.
         public boolean takesWork() {
-            return this != NOT_ADMITTED && this != DELETING;
+            return this == ADMITTED || this == UNKNOWN;
         }
         /// An operator may delete in any state; the leader on its own only a machine that never worked or finished its drain.
         public boolean isDeletableBy(DeletionRequester requester) {
