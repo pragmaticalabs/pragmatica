@@ -3929,7 +3929,7 @@ public class RabiaEngine<C extends Command> {
 
     /// Re-broadcasts every proposal this node holds for the stalled phase, each under its
     /// original contributing node's id. Idempotent at the receiver; bounded by the periodic
-    /// stall-check cadence and by the `!hasQuorumProposals` guard at the call site.
+    /// stall-check cadence, its only caller.
     private void rebroadcastProposalSet(Phase phase, PhaseData<C> phaseData) {
         phaseData.proposals()
                  .forEach((proposer, batch) -> broadcastVoters(new Propose<>(proposer,
@@ -4726,7 +4726,8 @@ public class RabiaEngine<C extends Command> {
         var outcome = phaseData.processRound2Completion(self, voterFPlusOne(), quorumSize);
 
         switch (outcome) {
-            case Round2Outcome.AwaitingProposal<C> ignored -> rebroadcastProposalSet(phaseData.phase(), phaseData);
+            // Only the stall timer resends held proposals (#4847): a resend per message lets waiting voters flood each other.
+            case Round2Outcome.AwaitingProposal<C> ignored -> {}
             case Round2Outcome.Decided<C> decided -> {
                 broadcastCoreObservers(decided.decision());
                 processDecision(decided.decision());
