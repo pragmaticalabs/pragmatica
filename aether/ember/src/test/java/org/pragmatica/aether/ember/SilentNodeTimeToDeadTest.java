@@ -25,7 +25,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -72,6 +71,9 @@ class SilentNodeTimeToDeadTest {
     private static final int LEADER_ATTEMPTS = 5;
     private static final int CUT_CORES = 5;
     private static final long CUT_WATCHED_MS = 90_000L;
+    /// A link is evicted after 8 pings (8 s) of silence at the next 5 s sweep, the next 1 s SWIM tick then counts the peer as
+    /// unreachable: 14 s at most, and 3 s for a slow host. The 3 s suspicion floor runs meanwhile, from the first missed probes.
+    /// Measured 8.7 s; 43 to 45 s without the rule.
     private static final long CUT_PASSIVE_MAX_MS = 17_000L;
 
     private final Map<String, AetherNode> built = new ConcurrentHashMap<>();
@@ -152,12 +154,11 @@ class SilentNodeTimeToDeadTest {
                   .allMatch(ms -> ms >= NEVER_HEALTHY_DEAD_MIN_MS && ms <= NEVER_HEALTHY_DEAD_MAX_MS);
     }
 
-    /// #4798: five nodes, one is cut off as by a pulled cable (`sever`): no packet passes, so no lost link comes back. Asserts
-    /// that, and as a tripwire that the node still stops its engine later than the bound wanted in
-    /// [#cutOffNode_goesPassiveWithin17s].
+    /// #4798: five nodes, one is cut off as by a pulled cable (`sever`): no packet passes, so no lost link comes back, and the node
+    /// stops its engine on its own evidence, without a second accuser.
     @Test
     @Timeout(600)
-    void cutOffNode_keepsItsLinksLost_andGoesPassiveLate() {
+    void cutOffNode_keepsItsLinksLost_andGoesPassiveWithin17s() {
         var view = cutOneOfFive();
 
         assertThat(view.linksOfVictim().firstEntry().getValue()).as("links of the victim at the cut").isEqualTo(CUT_CORES - 1);
@@ -165,17 +166,7 @@ class SilentNodeTimeToDeadTest {
                   .isSortedAccordingTo(Comparator.reverseOrder());
         assertThat(view.linksOfVictim().lastEntry().getValue()).as("links the victim has left").isZero();
         assertThat(view.deadAt()).as("every other node declares the victim gone").hasSize(CUT_CORES - 1);
-        assertThat(view.passiveAt()).as("ms until the cut-off node goes PASSIVE; when this is at most %d, enable cutOffNode_goesPassiveWithin17s and drop this assertion",
-                                        CUT_PASSIVE_MAX_MS)
-                  .isGreaterThan(CUT_PASSIVE_MAX_MS);
-    }
-
-    @Disabled("#4798")
-    @Test
-    @Timeout(600)
-    void cutOffNode_goesPassiveWithin17s() {
-        assertThat(cutOneOfFive().passiveAt()).as("ms until the cut-off node goes PASSIVE (-1: never)")
-                  .isBetween(0L, CUT_PASSIVE_MAX_MS);
+        assertThat(view.passiveAt()).as("ms until the cut-off node goes PASSIVE (-1: never)").isBetween(0L, CUT_PASSIVE_MAX_MS);
     }
 
     /// Re-applies the cut every few milliseconds until it has outlived the start of the victim's SWIM transport, and answers when the
