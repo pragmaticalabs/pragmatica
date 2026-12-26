@@ -26,7 +26,7 @@ import static org.pragmatica.lang.Option.option;
 /// - refused options and arguments are reported by the first refused element that begins with `-`, cut at `=`, with
 ///   picocli's suggestions for it; only that one, because a later element can be the value given with it;
 /// - a refused or missing value is reported by what was expected, when the line can hold a key: it has `--api-key`, or an
-///   element beginning with `-` that names no option (a misspelled one).
+///   element beginning with `-` that names no option.
 ///
 /// A message is picked by the kind of error and by what the line holds, never by searching its text for a value.
 sealed interface UsageErrors {
@@ -51,8 +51,7 @@ sealed interface UsageErrors {
                : withoutRefusedValue(error, args);
     }
 
-    /// `--api-key=` with nothing after it leaves the key, if one follows, standing alone. A mistyped command has no
-    /// element beginning with `-` and keeps picocli's message.
+    /// A line with no element beginning with `-` among the refused ones keeps picocli's message.
     private static ParameterException withoutRefusedElements(UnmatchedArgumentException error, String[] args) {
         return Arrays.asList(args).contains(BLANK_KEY)
                ? new ParameterException(error.getCommandLine(), KEY_REFUSED)

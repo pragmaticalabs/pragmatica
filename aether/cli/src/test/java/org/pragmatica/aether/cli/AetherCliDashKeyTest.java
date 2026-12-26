@@ -142,7 +142,7 @@ class AetherCliDashKeyTest {
     }
 
     @Test
-    void conversionError_withMisspelledOptionOnLine_doesNotRepeatTheValue() throws IOException {
+    void conversionError_besideAnUnknownOption_doesNotRepeatTheValue() throws IOException {
         var outcome = run(Option.empty(), "", "--api-ky", "word", "--request-timeout", "soon", "status");
 
         assertThat(outcome.output()).contains("'--request-timeout'").doesNotContain("soon");
@@ -156,7 +156,7 @@ class AetherCliDashKeyTest {
     }
 
     @Test
-    void misspelledOption_messageNamesTheOption_notTheValue() throws IOException {
+    void unknownOption_messageNamesTheOption_notTheValue() throws IOException {
         for (var value : List.of(DASH_KEY, "kfixed-plain-key")) {
             for (var args : List.of(List.of("--api-ky", value, "status"),
                                     List.of("--api-ky=" + value, "status"),
@@ -196,39 +196,23 @@ class AetherCliDashKeyTest {
     }
 
     @Test
-    void misspelledAssignment_doesNotRepeatTheValue() throws IOException {
+    void refusedLine_namesTheOption_notTheValue() throws IOException {
         assertNamedWithoutValue("--api-kye", "--api-kye=kfixed-plain-key", "status");
-    }
-
-    @Test
-    void misspelledSeparate_doesNotRepeatTheValue() throws IOException {
         assertNamedWithoutValue("--api-kye", "--api-kye", "kfixed-plain-key", "status");
-    }
-
-    @Test
-    void singleDashAssignment_doesNotRepeatTheValue() throws IOException {
         assertNamedWithoutValue("-api-key", "-api-key=kfixed-plain-key", "status");
-    }
-
-    @Test
-    void blankAssignment_doesNotRepeatTheFollowingValue() throws IOException {
         assertNamedWithoutValue("--api-key", "--api-key=", "kfixed-plain-key", "status");
-    }
-
-    @Test
-    void nameRunningOn_isReportedAsTheKeyOption() throws IOException {
         assertNamedWithoutValue("--api-key", "--api-keykfixed-plain-key", "status");
     }
 
     @Test
-    void replLine_misspelledAssignment_doesNotRepeatTheValue() throws IOException {
+    void replLine_refusedElement_isNamedWithoutTheValue() throws IOException {
         var outcome = run(Option.empty(), "--api-kye=kfixed-plain-key status\nexit\n", "--connect", endpoint());
 
         assertThat(outcome.output()).contains("'--api-kye'").doesNotContain("kfixed");
     }
 
     @Test
-    void shortNumberOption_afterSubcommand_doesNotRepeatTheValue() throws IOException {
+    void refusedNumber_afterACommand_doesNotRepeatTheValue() throws IOException {
         assertRefusedWithoutValue("", "scale", "g:a:1.0.0", "--api-key", "-nkfixed-dash-key");
     }
 
