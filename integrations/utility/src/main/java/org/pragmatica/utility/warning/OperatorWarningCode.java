@@ -1421,12 +1421,14 @@ public enum OperatorWarningCode {
                                  "stream-catalog",
                                  WarningLevel.INFO,
                                  STREAM_CATALOG_WRITE_STALLED),
-    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
-    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
-    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// The start of a rolling update dropped the version of an earlier publish that had not taken the slice yet (#4395), because the rolling
+    /// update decides which version the slice runs. A past event with no recovery, raised once by the leader, which also logs the message at WARN.
+    /// Not raised when that publish was of the version being rolled out. Subject is the slice; the message names the dropped version, its
+    /// instances, the application and version that published it, both versions of the rolling update, and what to do.
+    ROLLOUT_DROPPED_TARGET("rollout-dropped-target", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

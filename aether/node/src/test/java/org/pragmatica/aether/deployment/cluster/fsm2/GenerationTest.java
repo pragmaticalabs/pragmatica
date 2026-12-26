@@ -47,7 +47,7 @@ class GenerationTest {
 
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         var first = generationOf(h, CORE_1);
         var n1 = node(h, CORE_1, 11);
@@ -69,7 +69,7 @@ class GenerationTest {
         h.drain();
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         assertThat(generationOf(h, CORE_1)).as("after GC and a leader change").isGreaterThan(first);
         assertThat(generationOf(h, CORE_1).viewSequence()).isEqualTo(2L);
@@ -85,7 +85,7 @@ class GenerationTest {
         h.seedQuietly(new SliceObservedKey(CORE_3, BILLING), row(SliceObservedState.ACTIVE, 1L, gen(50), process(13)));
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         assertThat(generationOf(h, CORE_1)).isGreaterThan(gen(50));
     }
@@ -97,7 +97,7 @@ class GenerationTest {
         var h = leader();
 
         h.seedQuietly(new SliceTargetKey(ORDERS.base()),
-                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.seedQuietly(new SliceObservedKey(CORE_2, ORDERS), row(SliceObservedState.ACTIVE, 1L, gen(33), process(12)));
         h.activate();
         assertThat(h.model().desired(pair(CORE_2, ORDERS)).map(d -> d.generation())).isEqualTo(Option.some(gen(33)));

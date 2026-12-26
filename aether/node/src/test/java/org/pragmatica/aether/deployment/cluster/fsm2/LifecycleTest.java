@@ -26,7 +26,7 @@ class LifecycleTest {
     @Test
     void rebuild_replaysHeldInputs_inOrder_beforeAnyHandlerRuns() {
         var h = leader();
-        var target = SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 1);
+        var target = SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 1, TARGET_OWNER);
 
         h.step(new ClusterInput.Activate());
         assertThat(h.state).isInstanceOf(ClusterState.Rebuilding.class);

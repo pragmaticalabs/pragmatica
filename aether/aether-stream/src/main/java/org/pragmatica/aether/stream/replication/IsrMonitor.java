@@ -104,9 +104,10 @@ public final class IsrMonitor {
         var proposals = committedLeader.get().map(leader -> proposals(leader, now)).or(List.of());
 
         if (!proposals.isEmpty()) {
-            applier.apply(proposals)
-                   .onFailure(cause -> log.debug("ISR change proposal failed, retried next tick: {}",
-                                                 cause.message()));
+            OwnershipChangeLog.logged(applier.apply(proposals),
+                                      OwnershipChangeLog.ownerComputed(proposals))
+                              .onFailure(cause -> log.debug("ISR change proposal failed, retried next tick: {}",
+                                                            cause.message()));
         }
 
         return proposals;
