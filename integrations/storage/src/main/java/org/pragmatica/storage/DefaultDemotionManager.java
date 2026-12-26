@@ -32,6 +32,8 @@ final class DefaultDemotionManager implements DemotionManager {
     private final DemotionConfig config;
 
     private static final Cause BLOCK_MISSING = Causes.cause("Block not present in source tier");
+    /// In place of the bytes moved: the source tier is closed to writers, the pass has nothing left to do (#4748).
+    private static final long SOURCE_CLOSED = -1L;
 
     private final AtomicReference<DemotionStats> stats = new AtomicReference<>(DemotionStats.empty());
     private volatile boolean active = false;
@@ -190,6 +192,10 @@ final class DefaultDemotionManager implements DemotionManager {
 
             var moved = demoteBlock(candidate, sourceTier, targetTier);
 
+            if (moved == SOURCE_CLOSED) {
+                break;
+            }
+
             if (moved > 0) {
                 demotedCount++;
                 demotedBytes += moved;
@@ -278,7 +284,13 @@ final class DefaultDemotionManager implements DemotionManager {
 
     /// Synchronous deletion. Uses .await() on a dedicated background thread.
     private long evictCopy(BlockId blockId, int contentLength, StorageTier sourceTier) {
-        sourceTier.delete(blockId).await();
+        return sourceTier.delete(blockId)
+                         .await()
+                         .fold(cause -> logDeleteFailure(blockId, sourceTier, cause),
+                               _ -> forgetEvictedCopy(blockId, contentLength, sourceTier));
+    }
+
+    private long forgetEvictedCopy(BlockId blockId, int contentLength, StorageTier sourceTier) {
         metadataStore.computeLifecycle(blockId,
                                        lc -> lc.withTierRemoved(sourceTier.level()));
 
@@ -304,10 +316,34 @@ final class DefaultDemotionManager implements DemotionManager {
                                        int contentLength,
                                        StorageTier sourceTier,
                                        StorageTier targetTier) {
-        sourceTier.delete(blockId).await();
+        return sourceTier.delete(blockId)
+                         .await()
+                         .fold(cause -> keepBothCopies(blockId, sourceTier, targetTier, cause),
+                               _ -> recordMove(blockId, contentLength, sourceTier, targetTier));
+    }
+
+    private long recordMove(BlockId blockId, int contentLength, StorageTier sourceTier, StorageTier targetTier) {
         updateMetadataAfterDemotion(blockId, sourceTier.level(), targetTier.level());
 
         return contentLength;
+    }
+
+    /// #4748: the copy in the target tier is written and the one at the source is still there, so the record names both.
+    private long keepBothCopies(BlockId blockId, StorageTier sourceTier, StorageTier targetTier, Cause cause) {
+        metadataStore.computeLifecycle(blockId,
+                                       lc -> lc.withTierAdded(targetTier.level()));
+
+        return logDeleteFailure(blockId, sourceTier, cause);
+    }
+
+    /// FER (degrade forward): a failed delete at the source is absorbed, because the record still names the source tier and
+    /// a later pass selects the block again. A source closed to writers refuses every later delete too: that ends the pass.
+    private long logDeleteFailure(BlockId blockId, StorageTier sourceTier, Cause cause) {
+        log.debug("Demotion could not delete {} from {}: {}", blockId, sourceTier.level(), cause.message());
+
+        return cause instanceof WriterGate.Closed
+               ? SOURCE_CLOSED
+               : 0L;
     }
 
     private void updateMetadataAfterDemotion(BlockId blockId, TierLevel sourceLevel, TierLevel targetLevel) {
