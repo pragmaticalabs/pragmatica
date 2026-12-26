@@ -1339,7 +1339,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         return healSource(failedPeer, intendedRole).onSuccess(_ -> resumeSourceResolution())
-                         .fold(cause -> deferUnresolvedSource(failedPeer, cause),
+                         .fold(cause -> deferUnknownSource(failedPeer, cause),
                                source -> provisionReplacement(newNodeId,
                                                               failedPeer,
                                                               clusterMembers,
@@ -1850,6 +1850,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private static final String SOURCE_SUBJECT = "core-replacement";
+
+    /// A source that cannot be told because the stored text cannot be read (#4398) is the refusal of that text, which [StoredConfigReader] has
+    /// told the operator once; every other refusal of [#healSource] is an unresolved source with its own warning.
+    private Promise<ProvisionDisposition> deferUnknownSource(Option<NodeId> failedPeer, Cause unresolved) {
+        return configToProvisionFrom().fold(this::deferUnreadableConfig,
+                                            _ -> deferUnresolvedSource(failedPeer, unresolved));
+    }
 
     /// The refusal of [#healSource]: nothing was provisioned, and no source was guessed. The failure is absorbed into a deferral by design
     /// (FER: the reconciler removes its placeholder and re-derives the deficit on its next pass, which asks again), and it is never silent:

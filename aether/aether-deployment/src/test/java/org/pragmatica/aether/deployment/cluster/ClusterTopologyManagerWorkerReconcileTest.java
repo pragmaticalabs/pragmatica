@@ -1223,6 +1223,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
 
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        // No pass looked at the workers while the text was unreadable, so their joining clock starts at the first readable pass.
+        passAfter(1_000);
         passAfter(PAST_THE_LIMIT_MS);
         assertThat(lifecycleManager.terminatedNodeIds()).as("control: with no stored text the same workers have expired").isNotEmpty();
     }
@@ -1241,6 +1243,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         assertThat(ctm.circuitBreakerState().consecutiveFailures()).isZero();
         assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+        awaitWarnings(1);
+        assertWarningsStay("stored-cluster-config-unreadable");
     }
 
     /// #4398: an unreadable text does not say that the community is gone, so its open hold stays. The control is the readable changed size.
