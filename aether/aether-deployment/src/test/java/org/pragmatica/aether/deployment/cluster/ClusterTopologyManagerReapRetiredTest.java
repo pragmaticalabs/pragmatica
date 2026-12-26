@@ -24,6 +24,7 @@ import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionRequest;
+import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -93,6 +94,14 @@ class ClusterTopologyManagerReapRetiredTest {
         listing.set(Promise.success(List.of(instances)));
     }
 
+    /// The manager over a lifecycle whose reservation records the given instance, as the capacity boundary answers it.
+    private void reservationRecords(String instanceId) {
+        ctm.deactivate();
+        ctm = ctmOver(new RecordingLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())), instanceId));
+        ctm.setRetirementRefusal(_ -> Option.none());
+        ctm.activate();
+    }
+
     private static InstanceInfo oldInstance(String instanceId, InstanceStatus status) {
         return new InstanceInfo(InstanceId.instanceId(instanceId).unwrap(),
                                 status,
@@ -160,6 +169,30 @@ class ClusterTopologyManagerReapRetiredTest {
 
         assertThat(reap(false).isSuccess()).as("listed now, terminated, then an empty listing after the accepted terminate").isTrue();
         assertThat(terminates.get()).isEqualTo(1);
+    }
+
+    /// C-2146-ID after the reap's own terminate: the second listing is empty, but the reservation still records the instance.
+    /// Red when: the empty listing after an accepted terminate confirms the node gone alone.
+    @Test
+    void aTerminatedInstance_thatIsNoLongerListed_butStillRecorded_isNotConfirmed_andIsNamed() {
+        providerLists(oldInstance("i-1", InstanceStatus.RUNNING));
+        reservationRecords("i-1");
+
+        var result = reap(false);
+
+        assertThat(result.isFailure()).as("the recorded instance was not shown to be gone").isTrue();
+        result.onFailure(cause -> assertThat(cause.message()).contains(OLD.id()).contains("i-1").contains("not confirmed gone"));
+        assertThat(terminates.get()).isEqualTo(1);
+    }
+
+    /// Control: a listing that shows the instance TERMINATED is the provider's own word, whatever the reservation still records.
+    @Test
+    void anInstanceListedAsTerminated_isGone_evenWhileItIsStillRecorded() {
+        providerLists(oldInstance("i-1", InstanceStatus.TERMINATED));
+        reservationRecords("i-1");
+
+        assertThat(reap(false).isSuccess()).isTrue();
+        assertThat(terminates.get()).isZero();
     }
 
     @Test
@@ -283,6 +316,38 @@ class ClusterTopologyManagerReapRetiredTest {
 
         assertThat(reap().isFailure()).isTrue();
         assertThat(terminates.get()).isZero();
+    }
+
+    private record RecordingLifecycle(NodeLifecycleManager delegate, String instanceId) implements NodeLifecycleManager {
+        @Override
+        public Option<RecordedInstance> recordedInstance(NodeId nodeId) {
+            return Option.some(RecordedInstance.recordedInstance(instanceId, "binding"));
+        }
+
+        @Override
+        public Promise<ActionResult> executeAction(NodeAction action) {
+            return delegate.executeAction(action);
+        }
+
+        @Override
+        public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
+            return delegate.provisionNode(spec);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(NodeId nodeId) {
+            return delegate.terminateNode(nodeId);
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
+            return delegate.instancesForNode(nodeId);
+        }
+
+        @Override
+        public boolean isCloudManaged() {
+            return delegate.isCloudManaged();
+        }
     }
 
     private final class FakeProvider implements ComputeProvider {

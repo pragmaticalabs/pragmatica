@@ -29,6 +29,7 @@ class ClusterConfigApplyPermissionTest {
     private static final String OPERATOR_KEY = "operator-key-value-1";
     private static final String ADMIN_KEY = "admin-key-value-1";
     private static final String APPLY_PATH = ManagementRoute.CLUSTER_CONFIG_APPLY.assemble(List.of()).unwrap();
+    private static final String PREVIEW_PATH = ManagementRoute.CLUSTER_CONFIG_PREVIEW.assemble(List.of()).unwrap();
     private static final String SCALE_PATH = ManagementRoute.CLUSTER_SCALE.assemble(List.of()).unwrap();
 
     private static final SecurityValidator VALIDATOR =
@@ -45,6 +46,18 @@ class ClusterConfigApplyPermissionTest {
     @Test
     void apply_isAdmitted_withAdminKey() {
         post(ADMIN_KEY, APPLY_PATH)
+            .onFailure(cause -> fail("ADMIN key was refused: " + cause.message()))
+            .onSuccess(sc -> assertThat(sc.authorizationRole()).isEqualTo(AuthorizationRole.ADMIN));
+    }
+
+    /// #4480: a preview answers what an apply would do, so it takes the role the apply takes.
+    @Test
+    void preview_isRefused_withOperatorKey_andAdmitted_withAdminKey() {
+        post(OPERATOR_KEY, PREVIEW_PATH)
+            .onSuccess(sc -> fail("cluster config preview was admitted as " + sc.authorizationRole()))
+            .onFailure(cause -> assertThat(cause).isInstanceOf(RoleEnforcer.AuthorizationError.AccessDenied.class));
+
+        post(ADMIN_KEY, PREVIEW_PATH)
             .onFailure(cause -> fail("ADMIN key was refused: " + cause.message()))
             .onSuccess(sc -> assertThat(sc.authorizationRole()).isEqualTo(AuthorizationRole.ADMIN));
     }

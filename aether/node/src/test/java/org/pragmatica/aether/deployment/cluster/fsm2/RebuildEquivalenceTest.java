@@ -58,6 +58,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityPlacementOperation
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
@@ -69,9 +70,11 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodePlacementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaReach;
@@ -407,6 +410,29 @@ class RebuildEquivalenceTest {
                                                                                                                 action)));
     }
 
+    /// #3374, the difference `endTheHold` leaves out of the comparison: a worker that is back while the successor still holds its slots is
+    /// admitted again over its DEPARTED record, and no C17b takes its directive.
+    @ParameterizedTest
+    @EnumSource(Order.class)
+    void aWorkerBackDuringTheSuccessorsHold_isReadmitted_andKeepsItsDirective(Order order) {
+        var rebuilt = changeLeader(State.CLEANUP_LOST.lived(), order);
+        var record = new NodeDepartureKey(WORKER);
+        var directive = new ActivationDirectiveKey(WORKER);
+
+        assertThat(stateOf(rebuilt, record)).as("control: the successor finds the worker departed")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        workerJoins(rebuilt);
+        play(rebuilt, LONG_ENOUGH);
+        assertThat(stateOf(rebuilt, record)).as("admitted again").isEqualTo(Option.some(DepartureState.ADMITTED));
+        assertThat(rebuilt.store.get(directive).isPresent()).as("its directive stands").isTrue();
+    }
+
+    private static Option<DepartureState> stateOf(FsmHarness h, NodeDepartureKey record) {
+        return h.store.get(record)
+                      .map(NodeDepartureValue.class::cast)
+                      .map(NodeDepartureValue::state);
+    }
+
     /// A stale entry would hide a field that a later change makes decide something.
     @Test
     void everyHarmlessField_exists() {
@@ -592,6 +618,8 @@ class RebuildEquivalenceTest {
             }
 
             settleInFlight(lived);
+            endTheHold(state, lived);
+            endTheHold(state, rebuilt);
             lived.clearLog();
             rebuilt.clearLog();
             action.run.accept(lived);
@@ -609,6 +637,14 @@ class RebuildEquivalenceTest {
         }
 
         return found;
+    }
+
+    /// The successor of a leader whose C17b was lost holds the slots for the full bound again (#3374), and only then retires the worker as the
+    /// old leader did. An action before that finds the worker still recorded: [#aWorkerBackDuringTheSuccessorsHold_isReadmitted_andKeepsItsDirective].
+    private static void endTheHold(State state, FsmHarness h) {
+        if (state == State.CLEANUP_LOST) {
+            tick(h);
+        }
     }
 
     private static boolean comparesCommands(State state) {
@@ -1057,7 +1093,13 @@ class RebuildEquivalenceTest {
     /// The worker's DEPARTED record stands, because the cleanup that retires it did not commit.
     private static void cleanupLost(FsmHarness h) {
         workers(h);
-        holding(h, SubmitKind.CLEANUP, RebuildEquivalenceTest::workerLeaves);
+        holding(h, SubmitKind.CLEANUP, RebuildEquivalenceTest::workerLeavesAndItsHoldEnds);
+    }
+
+    /// C17b is submitted once the hold of the departed worker is over (#3374), which one reconcile period covers.
+    private static void workerLeavesAndItsHoldEnds(FsmHarness h) {
+        workerLeaves(h);
+        tick(h);
     }
 
     private static void holding(FsmHarness h, SubmitKind kind, Consumer<FsmHarness> step) {

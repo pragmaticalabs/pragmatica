@@ -51,6 +51,13 @@ public sealed interface SqlError extends Cause {
         default String message() {
             return response().level() + ": SQLSTATE=" + response().code() + ", MESSAGE=" + response().message();
         }
+
+        /// The server's MESSAGE quotes what it refused: hosts, users, database and object names, values. It stays in
+        /// [#message()] for the log; a client reads the severity and the SQLSTATE.
+        @Override
+        default String clientMessage() {
+            return response().level() + ": SQLSTATE=" + response().code();
+        }
     }
 
     record ServerWarning(ServerResponse response, String readableCode) implements ServerError {}

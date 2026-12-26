@@ -23,6 +23,7 @@ import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.storage.StorageEngine;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Time;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -62,7 +63,7 @@ class DepartureExitRereadTest {
         node.putLocal(kept, value("payload")).await();
         node.putLocal(removed, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var direct = direct(node, network, WINDOW_MS, 100, Set::of);
 
         assertThat(network.sends()).as("absent at its read, never sent").noneMatch(sent -> carriesKey(sent, removed));
@@ -85,7 +86,7 @@ class DepartureExitRereadTest {
         node.putLocal(kept, value("payload")).await();
         node.putLocal(removed, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, sent) -> carriesKey(sent, removed) ? Reply.ACK.later() : Reply.ACK);
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var direct = direct(node, network, WINDOW_MS, 100, Set::of);
 
         assertThat(network.sends()).as("paged after the re-read").filteredOn(sent -> carriesKey(sent, removed)).hasSize(1);
@@ -95,7 +96,7 @@ class DepartureExitRereadTest {
     }
 
     private static long elapsedMs(long startedNanos) {
-        return (System.nanoTime() - startedNanos) / 1_000_000;
+        return (Time.nanos() - startedNanos) / 1_000_000;
     }
 
     /// `memory`, except for its stamps: the first enumeration removes `key` right after the read (absent at its page's read); with

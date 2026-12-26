@@ -336,7 +336,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         assertThat(handle.files().getFirst().object().size()).isEqualTo(body.length);
         assertThat(handle.files().getFirst().object().digest()).isEqualTo(sha256(body));
         assertThat(read(sliceStore(), refOf(handle, 0))).as("the stored bytes are the sent ones").isEqualTo(body);
-        assertThat(uploadAdmissionOf().reservedBytes()).as("the permit was returned").isZero();
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 0, "the permit was returned");
         assertExpiresAfterTheUnclaimedTtl(refOf(handle, 0));
     }
 
