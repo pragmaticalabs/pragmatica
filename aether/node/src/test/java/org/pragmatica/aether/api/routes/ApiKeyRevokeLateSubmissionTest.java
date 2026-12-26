@@ -18,6 +18,7 @@ import org.pragmatica.cluster.state.kvstore.DecidedWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.Message;
 
