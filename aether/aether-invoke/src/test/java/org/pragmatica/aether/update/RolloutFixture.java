@@ -26,7 +26,6 @@ import org.pragmatica.messaging.MessageRouter;
 import org.junit.jupiter.api.Assertions;
 
 
-
 /// An active production `DeploymentManager` over a store in which `running` is the committed target, owned by the version of the blueprint
 /// that carries the version of `running`, and `blueprintId` names `next`, ready to start a rollout from one to the other. Neither blueprint
 /// uses a durable resource. Only consensus is faked: the committing node applies each command batch straight into the store.
@@ -44,7 +43,9 @@ public final class RolloutFixture {
                                                List.of(publish(runningId, running),
                                                        publish(nextId, next),
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(running.base()),
-                                                                                                 SliceTargetValue.sliceTargetValue(running.version(), 1, runningId))));
+                                                                                                 SliceTargetValue.sliceTargetValue(running.version(),
+                                                                                                                                   1,
+                                                                                                                                   runningId))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
         var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
 
@@ -57,7 +58,8 @@ public final class RolloutFixture {
     static AppBlueprintValue recordUsingNothingDurable(ExpandedBlueprint blueprint, long publishedAt) {
         var unused = blueprint.loadOrder()
                               .stream()
-                              .collect(Collectors.toMap(ResolvedSlice::artifact, _ -> List.<DurableResource>of()));
+                              .collect(Collectors.toMap(ResolvedSlice::artifact,
+                                                        _ -> List.<DurableResource> of()));
 
         return AppBlueprintValue.appBlueprintValue(blueprint,
                                                    false,
@@ -68,8 +70,10 @@ public final class RolloutFixture {
     }
 
     private static KVCommand<AetherKey> publish(BlueprintId id, Artifact slice) {
-        var blueprint = ExpandedBlueprint.expandedBlueprint(id, List.of(ResolvedSlice.resolvedSlice(slice, 1, false).unwrap()));
+        var blueprint = ExpandedBlueprint.expandedBlueprint(id,
+                                                            List.of(ResolvedSlice.resolvedSlice(slice, 1, false).unwrap()));
 
-        return new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(id), recordUsingNothingDurable(blueprint, 1L));
+        return new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(id),
+                                                         recordUsingNothingDurable(blueprint, 1L));
     }
 }

@@ -17,10 +17,6 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RepositoryType;
 import org.pragmatica.aether.node.AetherNode;
@@ -39,9 +35,15 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
 import static org.pragmatica.aether.ember.StreamTripwireSupport.awaitUntil;
 import static org.pragmatica.aether.ember.StreamTripwireSupport.sleepQuietly;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4328: the version a rollout replaces stays loaded and answers every request until the rollout completes, on a real three-node cluster
 /// (real consensus, real leader engine, real slice loading), also when the leader is lost right after the start.
@@ -57,12 +59,14 @@ class EmberRolloutKeepsReplacedVersionTest {
     private static final int SLOTS = 2 * CORES;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_OFFSET = 80;
+
     private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
                                                                                EmberTestPorts.POOL_LAST,
                                                                                EmberTestPorts.POOL_STEP,
                                                                                SLOTS,
                                                                                MGMT_OFFSET,
                                                                                APP_OFFSET);
+
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan CALL_BOUND = TimeSpan.timeSpan(10).seconds();
@@ -74,7 +78,9 @@ class EmberRolloutKeepsReplacedVersionTest {
     private static final BlueprintId OLD_APP = BlueprintId.blueprintId("org.example:rollout-app:1.0.0").unwrap();
     private static final BlueprintId NEW_APP = BlueprintId.blueprintId("org.example:rollout-app:2.0.0").unwrap();
     private static final MethodName SERVED_BY = MethodName.methodName("servedBy").unwrap();
+
     private static final TypeToken<String> TEXT = new TypeToken<>() {};
+
     private static final Pattern DEPLOYMENT_ID = Pattern.compile("\"deploymentId\"\\s*:\\s*\"([^\"]+)\"");
 
     @TempDir
@@ -90,7 +96,10 @@ class EmberRolloutKeepsReplacedVersionTest {
     }
 
     static Promise<Slice> answering(String version) {
-        return SliceMethod.sliceMethod(SERVED_BY, (String _) -> Promise.success(version), TEXT, TEXT)
+        return SliceMethod.sliceMethod(SERVED_BY,
+                                       (String _) -> Promise.success(version),
+                                       TEXT,
+                                       TEXT)
                           .map(EmberRolloutKeepsReplacedVersionTest::sliceOf)
                           .async();
     }
@@ -103,23 +112,26 @@ class EmberRolloutKeepsReplacedVersionTest {
     @Timeout(600)
     void replacedVersion_answersEveryRequest_untilTheRolloutCompletes() throws IOException {
         startWithOldVersion();
-
         try (var requests = Requests.started(() -> cluster.allNodes(), EmberRolloutKeepsReplacedVersionTest::callOld)) {
             var deploymentId = startRollout();
 
-            awaitUntil(() -> activeOn(NEW) == CORES, STATE_BOUND_MS, "version 2.0.0 is ACTIVE on every node; " + placement());
+            awaitUntil(() -> activeOn(NEW) == CORES,
+                       STATE_BOUND_MS,
+                       "version 2.0.0 is ACTIVE on every node; " + placement());
             sleepQuietly(SETTLED_MS);
             post("/api/v1/deploy/promote/" + deploymentId, "{}");
             sleepQuietly(SETTLED_MS);
-
             requests.assertAllAnswered("1.0.0");
-            assertThat(activeOn(OLD)).as("version 1.0.0 is ACTIVE on every node before the rollout completes; %s", placement()).isEqualTo(CORES);
+            assertThat(activeOn(OLD)).as("version 1.0.0 is ACTIVE on every node before the rollout completes; %s",
+                                         placement())
+                      .isEqualTo(CORES);
             requests.close();
-
             post("/api/v1/deploy/complete/" + deploymentId, "{}");
         }
 
-        awaitUntil(() -> loadedOn(OLD) == 0, STATE_BOUND_MS, "control: the completed rollout unloads version 1.0.0; " + placement());
+        awaitUntil(() -> loadedOn(OLD) == 0,
+                   STATE_BOUND_MS,
+                   "control: the completed rollout unloads version 1.0.0; " + placement());
         assertThat(activeOn(NEW)).as("version 2.0.0 stays ACTIVE; %s", placement()).isEqualTo(CORES);
     }
 
@@ -130,15 +142,25 @@ class EmberRolloutKeepsReplacedVersionTest {
     void leaderLostRightAfterTheStart_nextLeaderKeepsTheReplacedVersion() throws IOException {
         startWithOldVersion();
         var lost = cluster.currentLeader().unwrap();
-        var survivors = cluster.allNodes().stream().filter(node -> !node.self().id().equals(lost)).toList();
+        var survivors = cluster.allNodes().stream().filter(node -> !node.self()
+                                                                        .id()
+                                                                        .equals(lost)).toList();
 
         try (var requests = Requests.started(() -> survivors, EmberRolloutKeepsReplacedVersionTest::callOwnOld)) {
             startRollout();
-            cluster.killNode(lost, false).await(STOP_BOUND).onFailure(cause -> failed("the leader must stop: " + cause.message()));
-            awaitUntil(() -> cluster.currentLeader().filter(id -> !id.equals(lost)).isPresent(), STATE_BOUND_MS, "a next leader");
-            awaitUntil(() -> survivors.stream().allMatch(node -> loaded(node, NEW)), STATE_BOUND_MS, "the next leader finishes the start: 2.0.0 on both survivors");
+            cluster.killNode(lost, false)
+                   .await(STOP_BOUND)
+                   .onFailure(cause -> failed("the leader must stop: " + cause.message()));
+            awaitUntil(() -> cluster.currentLeader()
+                                    .filter(id -> !id.equals(lost))
+                                    .isPresent(),
+                       STATE_BOUND_MS,
+                       "a next leader");
+            awaitUntil(() -> survivors.stream()
+                                      .allMatch(node -> loaded(node, NEW)),
+                       STATE_BOUND_MS,
+                       "the next leader finishes the start: 2.0.0 on both survivors");
             sleepQuietly(SETTLED_MS);
-
             requests.assertAllAnswered("1.0.0");
         }
 
@@ -146,11 +168,19 @@ class EmberRolloutKeepsReplacedVersionTest {
     }
 
     private static void assertRolloutCommitted(AetherNode node) {
-        var target = node.kvStore().getTyped(AetherKey.SliceTargetKey.sliceTargetKey(OLD.base()), AetherValue.SliceTargetValue.class);
-        var routing = node.kvStore().getTyped(AetherKey.VersionRoutingKey.versionRoutingKey(OLD.base()), AetherValue.VersionRoutingValue.class);
+        var target = node.kvStore()
+                         .getTyped(AetherKey.SliceTargetKey.sliceTargetKey(OLD.base()),
+                                   AetherValue.SliceTargetValue.class);
+        var routing = node.kvStore()
+                          .getTyped(AetherKey.VersionRoutingKey.versionRoutingKey(OLD.base()),
+                                    AetherValue.VersionRoutingValue.class);
 
-        assertThat(target.map(AetherValue.SliceTargetValue::currentVersion)).as("target on %s", node.self()).isEqualTo(Option.some(NEW.version()));
-        assertThat(routing.isPresent()).as("the version routing is committed with the target on %s", node.self()).isTrue();
+        assertThat(target.map(AetherValue.SliceTargetValue::currentVersion)).as("target on %s",
+                                                                                node.self())
+                  .isEqualTo(Option.some(NEW.version()));
+        assertThat(routing.isPresent()).as("the version routing is committed with the target on %s",
+                                           node.self())
+                  .isTrue();
         assertThat(loaded(node, OLD)).as("1.0.0 is loaded on %s", node.self()).isTrue();
     }
 
@@ -158,9 +188,14 @@ class EmberRolloutKeepsReplacedVersionTest {
         WorkerConsumerSlice.stageJarUsingNothingDurable(repository, OLD, RolloutOldFactory.class.getName());
         WorkerConsumerSlice.stageJarUsingNothingDurable(repository, NEW, RolloutNewFactory.class.getName());
         cluster = EmberTestPorts.startedCluster(PORTS, this::stagedCluster, START_BOUND);
-        awaitUntil(() -> cluster.currentLeader().isPresent(), STATE_BOUND_MS, "a leader");
-
-        var applied = StreamTripwireSupport.post(leaderPort(), "/api/v1/blueprints", "application/toml", """
+        awaitUntil(() -> cluster.currentLeader()
+                                .isPresent(),
+                   STATE_BOUND_MS,
+                   "a leader");
+        var applied = StreamTripwireSupport.post(leaderPort(),
+                                                 "/api/v1/blueprints",
+                                                 "application/toml",
+                                                 """
             id = "%s"
             [[slices]]
             artifact = "%s"
@@ -169,14 +204,20 @@ class EmberRolloutKeepsReplacedVersionTest {
 
         assertThat(applied.acked()).as("the blueprint of 1.0.0 is applied: %s", applied).isTrue();
         awaitUntil(() -> activeOn(OLD) == CORES, STATE_BOUND_MS, "version 1.0.0 is ACTIVE on every node; " + placement());
-        awaitUntil(() -> cluster.allNodes().stream().allMatch(node -> "1.0.0".equals(callOld(node))), STATE_BOUND_MS, "every node reaches 1.0.0");
+        awaitUntil(() -> cluster.allNodes()
+                                .stream()
+                                .allMatch(node -> "1.0.0".equals(callOld(node))),
+                   STATE_BOUND_MS,
+                   "every node reaches 1.0.0");
     }
 
     private EmberCluster stagedCluster(int basePort) {
         var created = EmberCluster.emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_OFFSET, "t4328");
 
         created.withReconciliationIntervalForNewNodes(TimeSpan.timeSpan(5).seconds());
-        assertThat(created.withSliceRepositories(List.of(RepositoryType.Staged.staged(repository, Set.of(OLD, NEW)))).isSuccess()).isTrue();
+        assertThat(created.withSliceRepositories(List.of(RepositoryType.Staged.staged(repository,
+                                                                                      Set.of(OLD, NEW))))
+                          .isSuccess()).isTrue();
 
         return created;
     }
@@ -188,10 +229,13 @@ class EmberRolloutKeepsReplacedVersionTest {
         List<KVCommand<AetherKey>> registration = List.of(new KVCommand.Put<AetherKey, AetherValue>(AetherKey.AppBlueprintKey.appBlueprintKey(NEW_APP),
                                                                                                     registeredUsingNothingDurable(expanded)));
 
-        leader().<Object> apply(registration).await(CALL_BOUND).onFailure(cause -> failed("the blueprint of 2.0.0 must commit: " + cause.message()));
-
+        leader().<Object> apply(registration)
+              .await(CALL_BOUND)
+              .onFailure(cause -> failed("the blueprint of 2.0.0 must commit: " + cause.message()));
         var body = post("/api/v1/deploy",
-                        "{\"blueprint\":\"" + NEW_APP.asString() + "\",\"strategy\":\"BLUE_GREEN\",\"instances\":" + CORES + "}");
+                        "{\"blueprint\":\"" + NEW_APP.asString()
+                       + "\",\"strategy\":\"BLUE_GREEN\",\"instances\":" + CORES
+                       + "}");
         var id = DEPLOYMENT_ID.matcher(body);
 
         assertThat(id.find()).as("the start answers the deployment id: %s", body).isTrue();
@@ -217,35 +261,59 @@ class EmberRolloutKeepsReplacedVersionTest {
     }
 
     private int leaderPort() {
-        return cluster.getLeaderManagementPort().unwrap();
+        return cluster.getLeaderManagementPort()
+                      .unwrap();
     }
 
     private AetherNode leader() {
-        return cluster.currentLeader().flatMap(cluster::getNode).unwrap();
+        return cluster.currentLeader()
+                      .flatMap(cluster::getNode)
+                      .unwrap();
     }
 
     private long activeOn(Artifact version) {
-        return leader().deploymentMap().byArtifact(version).values().stream().filter(state -> state == SliceState.ACTIVE).count();
+        return leader().deploymentMap()
+                     .byArtifact(version)
+                     .values()
+                     .stream()
+                     .filter(state -> state == SliceState.ACTIVE)
+                     .count();
     }
 
     private long loadedOn(Artifact version) {
-        return cluster.allNodes().stream().filter(node -> loaded(node, version)).count();
+        return cluster.allNodes()
+                      .stream()
+                      .filter(node -> loaded(node, version))
+                      .count();
     }
 
     private static boolean loaded(AetherNode node, Artifact version) {
-        return node.invocationHandler().localSlice(version).isPresent();
+        return node.invocationHandler()
+                   .localSlice(version)
+                   .isPresent();
     }
 
     private String placement() {
-        return "1.0.0=" + leader().deploymentMap().byArtifact(OLD) + ", 2.0.0=" + leader().deploymentMap().byArtifact(NEW);
+        return "1.0.0=" + leader().deploymentMap()
+                                .byArtifact(OLD)
+             + ", 2.0.0=" + leader().deploymentMap()
+                                  .byArtifact(NEW);
     }
 
     private static String callOld(AetherNode node) {
-        return node.sliceInvoker().invoke(OLD, SERVED_BY, "who", TEXT).await(CALL_BOUND).fold(cause -> "failed: " + cause.message(), answer -> answer);
+        return node.sliceInvoker()
+                   .invoke(OLD, SERVED_BY, "who", TEXT)
+                   .await(CALL_BOUND)
+                   .fold(cause -> "failed: " + cause.message(),
+                         answer -> answer);
     }
 
     private static String callOwnOld(AetherNode node) {
-        return node.sliceInvoker().invokeLocal(OLD, SERVED_BY, "who", TEXT).await(CALL_BOUND).fold(cause -> "failed: " + cause.message(), answer -> answer);
+        return node.sliceInvoker()
+                   .invokeLocal(OLD, SERVED_BY, "who", TEXT)
+                   .await(CALL_BOUND)
+                   .fold(cause -> "failed: " + cause.message(),
+                         answer -> answer);
     }
 
     private static void failed(String message) {
@@ -279,9 +347,10 @@ class EmberRolloutKeepsReplacedVersionTest {
 
         void assertAllAnswered(String version) {
             assertThat(sent.get()).as("control: requests ran during the rollout").isGreaterThan(ENOUGH);
-            assertThat(answers.stream().filter(answer -> !version.equals(answer)).distinct().limit(5).toList())
-                .as("answers other than %s among %d requests", version, sent.get())
-                .isEmpty();
+            assertThat(answers.stream().filter(answer -> !version.equals(answer)).distinct().limit(5).toList()).as("answers other than %s among %d requests",
+                                                                                                                   version,
+                                                                                                                   sent.get())
+                      .isEmpty();
         }
 
         @Override

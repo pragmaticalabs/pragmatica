@@ -9,11 +9,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -41,7 +36,11 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.MessageRouter.Entry;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.BASE;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.OWNER;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.PLACEMENT;
@@ -53,6 +52,8 @@ import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.s
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.stubDeserializer;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.stubSerializer;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #2662: the deployment writers' read-modify-writes of a slice target are correct whatever order consensus commits them in.
 ///
@@ -93,13 +94,11 @@ class SliceTargetWriterOrderingTest {
             var started = async(this::start);
 
             node.commitAllAsTheyArrive();
-
             var deployment = started.join().unwrap();
 
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
-            assertThat(store.get(DeploymentKey.deploymentKey(deployment.deploymentId())))
-                .as("the deployment record commits in the same transaction as the target")
-                .isNotEqualTo(Option.none());
+            assertThat(store.get(DeploymentKey.deploymentKey(deployment.deploymentId()))).as("the deployment record commits in the same transaction as the target")
+                      .isNotEqualTo(Option.none());
         }
 
         @Test
@@ -109,7 +108,6 @@ class SliceTargetWriterOrderingTest {
             node.awaitHeld();
             deleteBlueprintAndTarget();
             node.commitAllAsTheyArrive();
-
             assertThat(committedTarget()).as("no target is re-created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
         }
@@ -121,10 +119,9 @@ class SliceTargetWriterOrderingTest {
             node.awaitHeld();
             republish();
             node.commitAllAsTheyArrive();
-
             assertThat(started.join().isSuccess()).isTrue();
             assertThat(committedTarget().map(SliceTargetValue::effectivePlacement)).as("the stale read does not win")
-                                                                                    .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
+                      .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
         }
 
@@ -133,7 +130,6 @@ class SliceTargetWriterOrderingTest {
         void start_targetMovesUnderEverySubmission_refusedAsContended_writesNothing() {
             var submissions = SliceTargetFence.MAX_REBUILDS + 1;
             var started = async(this::start);
-
             var committed = node.commitUntilDone(started,
                                                  SliceTargetWriterOrderingTest.this::moveTargetPlacement,
                                                  submissions + 3);
@@ -169,7 +165,6 @@ class SliceTargetWriterOrderingTest {
             seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
-
             var started = async(() -> manager.start(OWNER.asString(),
                                                     V2,
                                                     DeploymentStrategy.BLUE_GREEN,
@@ -188,7 +183,6 @@ class SliceTargetWriterOrderingTest {
             var rolled = async(() -> manager.rollback(deploymentId));
 
             node.commitAllAsTheyArrive();
-
             assertThat(rolled.join().isSuccess()).isTrue();
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V1));
         }
@@ -200,7 +194,6 @@ class SliceTargetWriterOrderingTest {
             node.awaitHeld();
             deleteBlueprintAndTarget();
             node.commitAllAsTheyArrive();
-
             assertThat(committedTarget()).as("no target is re-created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
         }
@@ -212,10 +205,9 @@ class SliceTargetWriterOrderingTest {
             node.awaitHeld();
             republish();
             node.commitAllAsTheyArrive();
-
             assertThat(rolled.join().isSuccess()).isTrue();
             assertThat(committedTarget().map(SliceTargetValue::effectivePlacement)).as("the stale read does not win")
-                                                                                    .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
+                      .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
         }
     }
 
@@ -227,6 +219,7 @@ class SliceTargetWriterOrderingTest {
     @Nested
     class DeploymentAbsentTarget {
         private static final ArtifactBase SECOND = Artifact.artifact("org.test:second-slice:1.0.0").unwrap().base();
+
         private static final SliceTargetKey SECOND_KEY = SliceTargetKey.sliceTargetKey(SECOND);
 
         private DeploymentManager manager;
@@ -238,8 +231,9 @@ class SliceTargetWriterOrderingTest {
 
             commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                              RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OWNER,
-                                                                                                                                     List.of(first,
-                                                                                                                                             second)), 1L)));
+                                                                                                                                          List.of(first,
+                                                                                                                                                  second)),
+                                                                                                      1L)));
             commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3, OWNER)));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
@@ -251,7 +245,6 @@ class SliceTargetWriterOrderingTest {
             var started = async(this::start);
 
             node.commitAllAsTheyArrive();
-
             assertThat(started.join().isSuccess()).isTrue();
             assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
             assertThat(target(SECOND_KEY).map(SliceTargetValue::targetInstances)).isEqualTo(Option.some(3));
@@ -265,7 +258,6 @@ class SliceTargetWriterOrderingTest {
             commit(new KVCommand.Remove<>(TARGET_KEY));
             commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
             node.commitAllAsTheyArrive();
-
             assertThat(committedTarget()).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
@@ -279,9 +271,9 @@ class SliceTargetWriterOrderingTest {
             node.awaitHeld();
             commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
             node.commitAllAsTheyArrive();
-
             assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the orphan is not moved").isEqualTo(Option.some(V1));
+            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the orphan is not moved")
+                      .isEqualTo(Option.some(V1));
             assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.OrphanTarget.class);
         }
 
@@ -292,11 +284,9 @@ class SliceTargetWriterOrderingTest {
             var deploymentId = startedDeployment();
 
             commit(new KVCommand.Remove<>(SECOND_KEY));
-
             var rolled = async(() -> manager.rollback(deploymentId));
 
             node.commitAllAsTheyArrive();
-
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
             assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
         }
@@ -307,13 +297,11 @@ class SliceTargetWriterOrderingTest {
 
             commit(new KVCommand.Remove<>(TARGET_KEY));
             commit(new KVCommand.Remove<>(SECOND_KEY));
-
             var rolled = async(() -> manager.rollback(deploymentId));
 
             node.awaitHeld();
             commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
             node.commitAllAsTheyArrive();
-
             assertThat(committedTarget()).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
@@ -324,7 +312,9 @@ class SliceTargetWriterOrderingTest {
 
             node.commitAllAsTheyArrive();
 
-            return started.join().unwrap().deploymentId();
+            return started.join()
+                          .unwrap()
+                          .deploymentId();
         }
 
         private Result<Deployment> start() {
@@ -339,7 +329,6 @@ class SliceTargetWriterOrderingTest {
     }
 
     // ---- races ----
-
     private void deleteBlueprintAndTarget() {
         commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
         commit(new KVCommand.Remove<>(TARGET_KEY));
@@ -352,10 +341,10 @@ class SliceTargetWriterOrderingTest {
 
         commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                          RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OWNER,
-                                                                                                                                 List.of(slice)), 1L)));
+                                                                                                                                      List.of(slice)),
+                                                                                                  1L)));
         commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY,
-                                                         committedTarget().unwrap()
-                                                                          .withPlacement(REPUBLISHED_PLACEMENT)));
+                                                         committedTarget().unwrap().withPlacement(REPUBLISHED_PLACEMENT)));
     }
 
     private void moveTargetPlacement() {
@@ -368,13 +357,14 @@ class SliceTargetWriterOrderingTest {
     }
 
     // ---- helpers ----
-
     private Option<SliceTargetValue> committedTarget() {
         return target(TARGET_KEY);
     }
 
     private Option<SliceTargetValue> target(SliceTargetKey key) {
-        return store.get(key).filter(SliceTargetValue.class::isInstance).map(SliceTargetValue.class::cast);
+        return store.get(key)
+                    .filter(SliceTargetValue.class::isInstance)
+                    .map(SliceTargetValue.class::cast);
     }
 
     private void commit(KVCommand<AetherKey> command) {
@@ -399,7 +389,7 @@ class SliceTargetWriterOrderingTest {
 
     static {
         // The fixture's placement differs from the republished one, so a stale value is observable.
-        assert !PLACEMENT.equals(REPUBLISHED_PLACEMENT);
+        assert ! PLACEMENT.equals(REPUBLISHED_PLACEMENT);
     }
 
     /// Holds every submitted batch until the test commits it into the real store; the promise then resolves with the applier's results.
@@ -420,7 +410,7 @@ class SliceTargetWriterOrderingTest {
 
             held.add(new Held(List.copyOf(batch), promise));
 
-            return (Promise<List<R>>) (Promise<?>) promise;
+            return (Promise<List<R>>)(Promise<?>) promise;
         }
 
         private synchronized int heldCount() {
@@ -476,26 +466,55 @@ class SliceTargetWriterOrderingTest {
             }
         }
 
-        @Override public NodeId self() {return SELF;}
+        @Override
+        public NodeId self() {
+            return SELF;
+        }
 
-        @Override public TopologyManager topologyManager() {return null;}
+        @Override
+        public TopologyManager topologyManager() {
+            return null;
+        }
 
-        @Override public Promise<Unit> start() {return Promise.unitPromise();}
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
 
-        @Override public Promise<Unit> stop() {return Promise.unitPromise();}
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
 
-        @Override public ClusterNetwork network() {return null;}
+        @Override
+        public ClusterNetwork network() {
+            return null;
+        }
 
-        @Override public LeaderManager leaderManager() {return null;}
+        @Override
+        public LeaderManager leaderManager() {
+            return null;
+        }
 
-        @Override public boolean isActive() {return true;}
+        @Override
+        public boolean isActive() {
+            return true;
+        }
 
-        @Override public void authorizeActivation() {}
+        @Override
+        public void authorizeActivation() {}
 
-        @Override public void authorizeObservation() {}
+        @Override
+        public void authorizeObservation() {}
 
-        @Override public boolean isObserving() {return false;}
+        @Override
+        public boolean isObserving() {
+            return false;
+        }
 
-        @Override public List<Entry<?>> routeEntries() {return List.of();}
+        @Override
+        public List<Entry<?>> routeEntries() {
+            return List.of();
+        }
     }
 }

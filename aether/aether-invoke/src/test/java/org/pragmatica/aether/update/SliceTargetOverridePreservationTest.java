@@ -2,15 +2,12 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.update;
 
-import io.netty.buffer.ByteBuf;
+import java.util.List;
+import java.util.stream.Stream;
+import java.util.concurrent.CopyOnWriteArrayList;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
@@ -43,11 +40,14 @@ import org.pragmatica.messaging.MessageRouter.Entry;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import java.util.List;
-import java.util.stream.Stream;
-import java.util.concurrent.CopyOnWriteArrayList;
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #424 regression: the deployment-update writer (`DeploymentManagerImpl.addSliceTargetCommand`) must re-read the current
 /// `SliceTargetValue` and carry the operator's per-slice autoscaler overrides onto the rewritten version instead of resetting them to
@@ -78,16 +78,13 @@ class SliceTargetOverridePreservationTest {
         @BeforeEach
         void setUp() {
             rabiaNode = new CapturingRabiaNode(SELF);
-
-            kvStore = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(),
-                                                              stubSerializer(),
-                                                              stubDeserializer());
-
+            kvStore = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
             seedLeaderAndOwner(kvStore);
             seed(kvStore, SliceTargetKey.sliceTargetKey(BASE), targetWithOverrides(V2));
             seed(kvStore, DeploymentKey.deploymentKey(DEPLOYMENT_ID), deployedDeploymentValue());
-            seed(kvStore, VersionRoutingKey.versionRoutingKey(BASE), AetherValue.VersionRoutingValue.versionRoutingValue(V1, V2));
-
+            seed(kvStore,
+                 VersionRoutingKey.versionRoutingKey(BASE),
+                 AetherValue.VersionRoutingValue.versionRoutingValue(V1, V2));
             manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
@@ -95,11 +92,10 @@ class SliceTargetOverridePreservationTest {
         @Test
         void rollback_preserves_autoscaler_overrides_on_slice_target() {
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
-
             var rewritten = capturedSliceTargets(rabiaNode.appliedCommands).stream()
-                                                                           .filter(target -> target.currentVersion()
-                                                                                                   .equals(V1))
-                                                                           .toList();
+                                                .filter(target -> target.currentVersion()
+                                                                        .equals(V1))
+                                                .toList();
 
             assertThat(rewritten).isNotEmpty();
             assertThat(rewritten).allSatisfy(target -> {
@@ -107,7 +103,7 @@ class SliceTargetOverridePreservationTest {
                 assertThat(target.scaleUpThreshold()).isEqualTo(Option.some(0.8));
                 assertThat(target.scaleDownThreshold()).isEqualTo(Option.some(0.2));
                 assertThat(target.owningBlueprint()).as("#698: the deployment-update writer must not erase the slice's owner")
-                                                    .isEqualTo(OWNER);
+                          .isEqualTo(OWNER);
             });
         }
 
@@ -121,16 +117,25 @@ class SliceTargetOverridePreservationTest {
             var routingKey = VersionRoutingKey.versionRoutingKey(BASE);
 
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
-
             var mutations = rabiaNode.appliedCommands.stream()
                                                      .filter(KVCommand.LeaderTransaction.class::isInstance)
-                                                     .flatMap(command -> ((KVCommand.LeaderTransaction<AetherKey, ?>) command).mutations().stream())
+                                                     .flatMap(command -> ((KVCommand.LeaderTransaction<AetherKey, ?>) command).mutations()
+                                                                                                                              .stream())
                                                      .toList();
-            var targetIndex = indexOf(mutations, m -> m.key().equals(SliceTargetKey.sliceTargetKey(BASE)) && m.replacement().isPresent());
-            var routingRemoveIndex = indexOf(mutations, m -> m.key().equals(routingKey) && m.replacement().isEmpty());
+            var targetIndex = indexOf(mutations,
+                                      m -> m.key()
+                                            .equals(SliceTargetKey.sliceTargetKey(BASE)) && m.replacement()
+                                                                                             .isPresent());
+            var routingRemoveIndex = indexOf(mutations,
+                                             m -> m.key()
+                                                   .equals(routingKey) && m.replacement()
+                                                                           .isEmpty());
 
             assertThat(routingRemoveIndex).as("the rollback transaction removes the routing entry").isNotNegative();
-            assertThat(mutations).as("and never rewrites it").noneMatch(m -> m.key().equals(routingKey) && m.replacement().isPresent());
+            assertThat(mutations).as("and never rewrites it")
+                      .noneMatch(m -> m.key()
+                                       .equals(routingKey) && m.replacement()
+                                                               .isPresent());
             assertThat(targetIndex).as("the old target is restored in the same transaction").isNotNegative();
             assertThat(routingRemoveIndex).as("target restore precedes the routing removal").isGreaterThan(targetIndex);
         }
@@ -185,7 +190,8 @@ class SliceTargetOverridePreservationTest {
     /// and, for a target [#OWNER] owns, the owner's committed blueprint.
     @SuppressWarnings({"unchecked", "rawtypes"})
     static void seedLeaderAndOwner(KVStore<AetherKey, AetherValue> kvStore) {
-        kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(SELF, 1)))));
+        kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE,
+                                                                               new LeaderValue(SELF, 1)))));
         seed(kvStore, AppBlueprintKey.appBlueprintKey(OWNER), ownerBlueprint());
     }
 
@@ -196,12 +202,13 @@ class SliceTargetOverridePreservationTest {
     static AppBlueprintValue ownerBlueprint(Version sliceVersion) {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(sliceVersion), 3, false).unwrap();
 
-        return RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)), 1L);
+        return RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)),
+                                                        1L);
     }
 
     static void seed(KVStore<AetherKey, AetherValue> kvStore, AetherKey key, AetherValue value) {
-        kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Put<AetherKey, AetherValue>(key,
-                                                                                                                    value))));
+        kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>> of(new KVCommand.Put<AetherKey, AetherValue>(key,
+                                                                                                                     value))));
     }
 
     /// The `SliceTargetValue`s written, whatever form the write took: a plain put, or the replacements of a transaction's mutations.
@@ -216,16 +223,17 @@ class SliceTargetOverridePreservationTest {
     static Stream<?> writtenValues(KVCommand<AetherKey> command) {
         return switch (command) {
             case KVCommand.Put<AetherKey, ?> put -> Stream.of(put.value());
-            case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
-                                                                                       .stream()
-                                                                                       .flatMap(mutation -> mutation.replacement().stream());
+            case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations().stream().flatMap(mutation -> mutation.replacement()
+                                                                                                                                       .stream());
             default -> Stream.empty();
         };
     }
 
     /// The results of an apply in which every transaction was accepted, as the applier answers one nothing raced.
     static List<Object> acceptedResults(List<KVCommand<AetherKey>> commands) {
-        return commands.stream().map(SliceTargetOverridePreservationTest::acceptedResult).toList();
+        return commands.stream()
+                       .map(SliceTargetOverridePreservationTest::acceptedResult)
+                       .toList();
     }
 
     private static Object acceptedResult(KVCommand<AetherKey> command) {

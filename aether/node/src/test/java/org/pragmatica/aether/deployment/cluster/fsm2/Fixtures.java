@@ -79,7 +79,9 @@ final class Fixtures {
                                     SwimConfig.MAX_CLUSTER_SIZE_WINDOW_MULTIPLIER,
                                     GovernorAnnouncer.DEFAULT_REANNOUNCE_INTERVAL,
                                     ClusterTimeouts.clusterTimeouts().communityAbsence(),
-                                    Fsm2TestSupport.suspicionLag(swim, FIXTURE_MAX_CORES, MembershipConfig.membershipConfig().splitTimeout()))
+                                    Fsm2TestSupport.suspicionLag(swim,
+                                                                 FIXTURE_MAX_CORES,
+                                                                 MembershipConfig.membershipConfig().splitTimeout()))
                             .unwrap();
     }
 
@@ -94,14 +96,16 @@ final class Fixtures {
     static long worstCaseListedNanos(int cores) {
         var swim = SwimConfig.DEFAULT;
         var period = swim.period().nanos();
-        var window = Math.min(Math.max(1d, Math.log(LARGE_CLUSTER + 1)), 3d);
+        var window = Math.min(Math.max(1d, Math.log(LARGE_CLUSTER + 1)),
+                              3d);
 
-        return (cores - 1) * period
-               + 2 * swim.probeTimeout().nanos()
-               + (long)(swim.suspectTimeout().nanos() * swim.lhmMaxScore() * window)
-               + period
-               + MembershipConfig.membershipConfig().splitTimeout().nanos()
-               + TimeSpan.timeSpan(SeamPoller.INTERVAL_MS).millis().nanos();
+        return (cores - 1) * period + 2 * swim.probeTimeout()
+                                              .nanos() + (long)(swim.suspectTimeout()
+                                                                    .nanos() * swim.lhmMaxScore() * window) + period + MembershipConfig.membershipConfig()
+                                                                                                                                       .splitTimeout()
+                                                                                                                                       .nanos() + TimeSpan.timeSpan(SeamPoller.INTERVAL_MS)
+                                                                                                                                                          .millis()
+                                                                                                                                                          .nanos();
     }
 
     static long ms(long nanos) {
@@ -120,7 +124,10 @@ final class Fixtures {
     /// #3203: [#otherNodesRow] at a given per-key revision. A later committed write of a key carries a higher revision than the row it
     /// replaced (the writer raises it by one, and the CAS on the whole row admits one writer per revision), so a fixture that commits a
     /// second row of a key gives it the next one: the mirror takes a row only above the revision it holds (Warnings.indexRow).
-    static FsmWarningValue otherNodesRow(java.util.Map<String, String> members, boolean open, String message, long revision) {
+    static FsmWarningValue otherNodesRow(java.util.Map<String, String> members,
+                                         boolean open,
+                                         String message,
+                                         long revision) {
         return FsmWarningValue.fsmWarningValue(members, open, message, revision, CORE_2, process(1L), 1L);
     }
 
@@ -182,7 +189,9 @@ final class Fixtures {
         var expanded = ExpandedBlueprint.expandedBlueprint(blueprintId(id), List.of(slices));
         var unused = List.of(slices)
                          .stream()
-                         .collect(Collectors.toMap(ResolvedSlice::artifact, _ -> List.<DurableResource>of(), (first, _) -> first));
+                         .collect(Collectors.toMap(ResolvedSlice::artifact,
+                                                   _ -> List.<DurableResource> of(),
+                                                   (first, _) -> first));
 
         return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt, Map.of(), unused, 1L);
     }

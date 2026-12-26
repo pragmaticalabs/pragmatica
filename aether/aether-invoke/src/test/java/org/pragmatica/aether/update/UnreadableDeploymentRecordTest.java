@@ -297,7 +297,8 @@ class UnreadableDeploymentRecordTest {
     private static AppBlueprintValue otherBlueprint() {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V3), 3, false).unwrap();
 
-        return RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OTHER_APP, List.of(slice)), 1L);
+        return RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OTHER_APP, List.of(slice)),
+                                                        1L);
     }
 
     private static Result<Deployment> startOther(DeploymentManager manager) {

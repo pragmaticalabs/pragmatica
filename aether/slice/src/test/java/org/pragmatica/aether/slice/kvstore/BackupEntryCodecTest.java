@@ -73,9 +73,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.slice.kvstore.BackupFixtures.AWKWARD;
 import static org.pragmatica.aether.slice.kvstore.BackupFixtures.FIXTURES;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// The backup document round-trips every backed-up key type exactly, filters runtime state out,
 /// accepts only its own canonical rendering, and reports every malformed line precisely instead of
@@ -85,12 +86,16 @@ class BackupEntryCodecTest {
     static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
     private static final BackupEntryCodec CODEC = BackupEntryCodec.backupEntryCodec(BackupFixtures.codec());
     private static final long REVISION = 42L;
+
     private static final DirectiveReceiptKey RECEIPT = DirectiveReceiptKey.directiveReceiptKey(NodeId.nodeId("worker-9").unwrap());
+
     private static final DirectiveReceiptValue RECEIPT_VALUE = DirectiveReceiptValue.directiveReceiptValue("worker");
+
     private static final ArtifactBase ARTIFACT_BASE = ArtifactBase.artifactBase("org.example:orders-slice").unwrap();
-    private static final NodeId NODE = NodeId.nodeId("node-1")
-                                             .unwrap();
+
+    private static final NodeId NODE = NodeId.nodeId("node-1").unwrap();
     private static final int FIRST_ENTRY_LINE = 8;
+
     /// Cluster-state key types whose every entry is outside the backup (#420, RR-4): exempt from the round-trip
     /// fixture coverage, and pinned out by T11 instead.
     private static final Set<Class<?>> NEVER_BACKED_UP = Set.of(AetherKey.ArtifactVersionsKey.class,
@@ -102,10 +107,8 @@ class BackupEntryCodecTest {
         /// by name — which is what keeps the codec's binding table and this coverage exhaustive.
         @Test
         void fixtures_coverEveryBackedUpKeyType() {
-            var covered = FIXTURES.stream()
-                                  .map(fixture -> fixture.key()
-                                                         .getClass())
-                                  .collect(Collectors.toSet());
+            var covered = FIXTURES.stream().map(fixture -> fixture.key()
+                                                                  .getClass()).collect(Collectors.toSet());
             var missing = Arrays.stream(ClusterStateKey.class.getPermittedSubclasses())
                                 .filter(type -> !NEVER_BACKED_UP.contains(type))
                                 .filter(type -> !covered.contains(type))
@@ -113,8 +116,7 @@ class BackupEntryCodecTest {
                                 .sorted()
                                 .toList();
 
-            assertThat(missing).as("backed-up key types without a round-trip fixture")
-                               .isEmpty();
+            assertThat(missing).as("backed-up key types without a round-trip fixture").isEmpty();
         }
 
         @Test
@@ -125,7 +127,8 @@ class BackupEntryCodecTest {
                  .flatMap(CODEC::decode)
                  .onFailure(cause -> Assertions.fail(cause.message()))
                  .onSuccess(document -> assertThat(document.entries()).containsExactlyInAnyOrderEntriesOf(entries))
-                 .onSuccess(document -> assertThat(document.header()).isEqualTo(BackupEntryCodec.headerFor(REVISION, entries)));
+                 .onSuccess(document -> assertThat(document.header()).isEqualTo(BackupEntryCodec.headerFor(REVISION,
+                                                                                                           entries)));
         }
 
         /// Each type on its own, so a failure names the type rather than drowning in one big map.
@@ -137,8 +140,7 @@ class BackupEntryCodecTest {
                                                           .asString())
                                    .toList();
 
-            assertThat(failures).as("fixtures that did not round-trip alone")
-                                .isEmpty();
+            assertThat(failures).as("fixtures that did not round-trip alone").isEmpty();
         }
 
         /// #1573: the rollback record — count, last rollback and the failed versions — survives a
@@ -166,7 +168,8 @@ class BackupEntryCodecTest {
         }
 
         private void assertRoundTrips(AetherKey key, AetherValue value) {
-            CODEC.encode(REVISION, Map.of(key, value))
+            CODEC.encode(REVISION,
+                         Map.of(key, value))
                  .flatMap(CODEC::decode)
                  .onFailure(cause -> Assertions.fail(cause.message()))
                  .onSuccess(document -> assertThat(document.entries()).containsExactlyEntriesOf(Map.of(key, value)));
@@ -175,10 +178,10 @@ class BackupEntryCodecTest {
         /// Byte-exact: the restored state renders to the identical document.
         @Test
         void encode_ofDecodedDocument_isByteIdentical() {
-            var first = CODEC.encode(REVISION, fixtureMap())
-                             .unwrap();
+            var first = CODEC.encode(REVISION, fixtureMap()).unwrap();
             var second = CODEC.decode(first)
-                              .flatMap(document -> CODEC.encode(document.header().revision(), document.entries()))
+                              .flatMap(document -> CODEC.encode(document.header().revision(),
+                                                                document.entries()))
                               .unwrap();
 
             assertThat(second).isEqualTo(first);
@@ -190,17 +193,15 @@ class BackupEntryCodecTest {
         @Test
         void encodedValue_isEmbeddedVerbatimInTheCanonicalPutAndSnapshotBytes() {
             var fixture = fixtureOf(AppBlueprintKey.class);
-            var backupBytes = valueBytes(CODEC.encode(REVISION, Map.of(fixture.key(), fixture.value()))
-                                              .unwrap());
-            var persisted = BackupFixtures.codec()
-                                          .canonical();
+            var backupBytes = valueBytes(CODEC.encode(REVISION,
+                                                      Map.of(fixture.key(), fixture.value())).unwrap());
+            var persisted = BackupFixtures.codec().canonical();
             var putBytes = persisted.encode(new KVCommand.Put<>(fixture.key(), fixture.value()));
             var snapshotBytes = persisted.encode(new HashMap<>(Map.of(fixture.key(), fixture.value())));
 
-            assertThat(indexOf(putBytes, backupBytes)).as("backup value bytes inside the persisted Put")
-                                                      .isNotNegative();
+            assertThat(indexOf(putBytes, backupBytes)).as("backup value bytes inside the persisted Put").isNotNegative();
             assertThat(indexOf(snapshotBytes, backupBytes)).as("backup value bytes inside the KV snapshot")
-                                                           .isNotNegative();
+                      .isNotNegative();
         }
 
         /// Handed a plain codec, the factory must still write canonical bytes. The value holds a set whose
@@ -210,25 +211,21 @@ class BackupEntryCodecTest {
         void backupEntryCodec_writesCanonicalBytes_whenGivenAPlainCodec() {
             var plain = BackupFixtures.codec();
             var value = unorderedBlueprintValue(plain);
-            var key = AppBlueprintKey.appBlueprintKey(value.blueprint()
-                                                           .id());
+            var key = AppBlueprintKey.appBlueprintKey(value.blueprint().id());
 
             assertThat(plain.encode(value)).as("precondition: plain and canonical bytes differ for this value")
-                                           .isNotEqualTo(plain.canonical()
-                                                              .encode(value));
-
+                      .isNotEqualTo(plain.canonical().encode(value));
             var written = valueBytes(BackupEntryCodec.backupEntryCodec(plain)
-                                                     .encode(REVISION, Map.of(key, value))
+                                                     .encode(REVISION,
+                                                             Map.of(key, value))
                                                      .unwrap());
 
-            assertThat(written).isEqualTo(plain.canonical()
-                                               .encode(value));
+            assertThat(written).isEqualTo(plain.canonical().encode(value));
         }
 
         @Test
         void encode_escapesNewlinesAndBackslashes_soEveryEntryStaysOnOneLine() {
-            var document = CODEC.encode(REVISION, fixtureMap())
-                                .unwrap();
+            var document = CODEC.encode(REVISION, fixtureMap()).unwrap();
 
             assertThat(entryLines(document)).hasSize(FIXTURES.size());
             assertThat(document).contains("\\nand a newline\\\\");
@@ -239,7 +236,8 @@ class BackupEntryCodecTest {
         void header_roundTrips_forAnEmptyStore() {
             var header = BackupHeader.backupHeader("", 0L, "", 0L);
 
-            CODEC.encode(0L, Map.of())
+            CODEC.encode(0L,
+                         Map.of())
                  .flatMap(CODEC::decode)
                  .onFailure(cause -> Assertions.fail(cause.message()))
                  .onSuccess(document -> assertThat(document.header()).isEqualTo(header))
@@ -264,36 +262,40 @@ class BackupEntryCodecTest {
         /// header with no entry behind it is refused.
         @Test
         void decode_headerLineageWithoutAnIncarnationEntry_isRefused() {
-            var document = seal(List.of("aether-kv-backup/1", "lineage=l", "incarnation=1", "revision=1", "incarnation-id=", "entries=0"));
+            var document = seal(List.of("aether-kv-backup/1",
+                                        "lineage=l",
+                                        "incarnation=1",
+                                        "revision=1",
+                                        "incarnation-id=",
+                                        "entries=0"));
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.HeaderEntryMismatch.class);
+                      .isInstanceOf(BackupError.HeaderEntryMismatch.class);
         }
 
         /// A document whose header and incarnation entry disagree has two incarnation sources: refused,
         /// not ordered by the wrong one.
         @Test
         void decode_headerDisagreeingWithTheIncarnationEntry_isRefused() {
-            var original = CODEC.encode(REVISION, fixtureMap())
-                                .unwrap();
-            var tampered = resealedFrom(original, line -> line.startsWith("incarnation=")
-                                                          ? "incarnation=9"
-                                                          : line);
+            var original = CODEC.encode(REVISION, fixtureMap()).unwrap();
+            var tampered = resealedFrom(original,
+                                        line -> line.startsWith("incarnation=")
+                                                ? "incarnation=9"
+                                                : line);
 
             assertThat(failures(CODEC.decode(tampered))).singleElement()
-                                                        .isInstanceOf(BackupError.HeaderEntryMismatch.class);
+                      .isInstanceOf(BackupError.HeaderEntryMismatch.class);
         }
 
         @Test
         void encode_derivesTheHeaderFromTheIncarnationEntry() {
-            var document = CODEC.decode(CODEC.encode(REVISION, fixtureMap())
-                                             .unwrap())
-                                .unwrap();
+            var document = CODEC.decode(CODEC.encode(REVISION, fixtureMap()).unwrap()).unwrap();
             var incarnation = (AetherValue.ClusterIncarnationValue) fixtureMap().get(AetherKey.ClusterIncarnationKey.clusterIncarnationKey());
 
             assertThat(document.header()).isEqualTo(BackupHeader.backupHeader(incarnation.lineageId(),
-                                                                                incarnation.incarnation(), incarnation.incarnationId(),
-                                                                                REVISION));
+                                                                              incarnation.incarnation(),
+                                                                              incarnation.incarnationId(),
+                                                                              REVISION));
         }
     }
 
@@ -306,7 +308,6 @@ class BackupEntryCodecTest {
             var entries = new HashMap<AetherKey, AetherValue>(fixtureMap());
 
             entries.putAll(runtimeEntries());
-
             CODEC.encode(REVISION, entries)
                  .flatMap(CODEC::decode)
                  .onFailure(cause -> Assertions.fail(cause.message()))
@@ -325,10 +326,8 @@ class BackupEntryCodecTest {
             var entries = artifactEntries();
             var encoded = CODEC.encode(REVISION, entries);
 
-            assertThat(encoded.isSuccess()).as("PRECONDITION encode succeeds: " + encoded)
-                                           .isTrue();
-            assertThat(entryLines(encoded.unwrap())).as("T11a the encoded document has no artifact line")
-                                                    .isEmpty();
+            assertThat(encoded.isSuccess()).as("PRECONDITION encode succeeds: " + encoded).isTrue();
+            assertThat(entryLines(encoded.unwrap())).as("T11a the encoded document has no artifact line").isEmpty();
         }
 
         /// #420 T11: an old document with an artifact line is refused `KeyNotBackedUp`.
@@ -336,12 +335,11 @@ class BackupEntryCodecTest {
         void T11b_decode_refusesAnArtifactLine() {
             var content = artifactContentFixture();
             var document = sealedDocument(line(content.value(),
-                                               content.key()
-                                                      .asString()));
+                                               content.key().asString()));
 
             assertThat(failures(CODEC.decode(document))).as("T11b decode of a document with an artifact line is refused KeyNotBackedUp")
-                                                        .singleElement()
-                                                        .isInstanceOf(BackupError.KeyNotBackedUp.class);
+                      .singleElement()
+                      .isInstanceOf(BackupError.KeyNotBackedUp.class);
         }
 
         /// #3860 round 3, writer kind K5 of `facts-f3860d` (the backup restore): `BackupRestoreCoordinator` puts every entry of the decoded document, whatever its
@@ -350,21 +348,18 @@ class BackupEntryCodecTest {
         void receiptKey_encode_hasNoReceiptLine() {
             var encoded = CODEC.encode(REVISION, Map.of(RECEIPT, RECEIPT_VALUE));
 
-            assertThat(encoded.isSuccess()).as("PRECONDITION encode succeeds: " + encoded)
-                                           .isTrue();
-            assertThat(entryLines(encoded.unwrap())).as("the encoded document has no receipt line")
-                                                    .isEmpty();
+            assertThat(encoded.isSuccess()).as("PRECONDITION encode succeeds: " + encoded).isTrue();
+            assertThat(entryLines(encoded.unwrap())).as("the encoded document has no receipt line").isEmpty();
         }
 
         /// #3860 round 3, K5: a document that names a receipt is refused `UnrecognisedKey` (the parser knows only `ClusterStateKey` types), so a restore never reaches the put.
         @Test
         void receiptKey_decode_refusesAReceiptLine() {
-            var document = sealedDocument(line(RECEIPT_VALUE,
-                                               RECEIPT.asString()));
+            var document = sealedDocument(line(RECEIPT_VALUE, RECEIPT.asString()));
 
             assertThat(failures(CODEC.decode(document))).as("decode of a document with a receipt line is refused UnrecognisedKey")
-                                                        .singleElement()
-                                                        .isInstanceOf(BackupError.UnrecognisedKey.class);
+                      .singleElement()
+                      .isInstanceOf(BackupError.UnrecognisedKey.class);
         }
 
         /// #420 T11b, versions half: the same refusal for an `ArtifactVersionsKey` line, read directly.
@@ -372,12 +367,11 @@ class BackupEntryCodecTest {
         void T11b_decode_refusesAnArtifactVersionsLine() {
             var versions = artifactVersionsFixture();
             var document = sealedDocument(line(versions.value(),
-                                               versions.key()
-                                                       .asString()));
+                                               versions.key().asString()));
 
             assertThat(failures(CODEC.decode(document))).as("T11b decode of a document with an artifact-versions line is refused KeyNotBackedUp")
-                                                        .singleElement()
-                                                        .isInstanceOf(BackupError.KeyNotBackedUp.class);
+                      .singleElement()
+                      .isInstanceOf(BackupError.KeyNotBackedUp.class);
         }
 
         /// A hand-edited document cannot smuggle node-scoped state into a restore.
@@ -387,8 +381,8 @@ class BackupEntryCodecTest {
             var document = sealedDocument(line(ConfigValue.configValue("orders.banner", "x"), key.asString()));
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOfSatisfying(BackupError.KeyNotBackedUp.class,
-                                                                                error -> assertThat(error.lineNumber()).isEqualTo(FIRST_ENTRY_LINE));
+                      .isInstanceOfSatisfying(BackupError.KeyNotBackedUp.class,
+                                              error -> assertThat(error.lineNumber()).isEqualTo(FIRST_ENTRY_LINE));
         }
 
         @Test
@@ -396,8 +390,7 @@ class BackupEntryCodecTest {
             var key = topicSubscriptionKey();
             var document = sealedDocument(line(TopicSubscriptionValue.topicSubscriptionValue(NODE), key.asString()));
 
-            assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.UnrecognisedKey.class);
+            assertThat(failures(CODEC.decode(document))).singleElement().isInstanceOf(BackupError.UnrecognisedKey.class);
         }
     }
 
@@ -407,12 +400,11 @@ class BackupEntryCodecTest {
         void encode_refusesAValueOfTheWrongTypeForItsKey() {
             var entries = Map.<AetherKey, AetherValue> of(ApiKeyKey.apiKeyKey("key-1"),
                                                           LogLevelValue.logLevelValue("root", "INFO"),
-                                                          SliceTargetKey.sliceTargetKey(ArtifactBase.artifactBase("org.example:orders-slice")
-                                                                                                    .unwrap()),
+                                                          SliceTargetKey.sliceTargetKey(ArtifactBase.artifactBase("org.example:orders-slice").unwrap()),
                                                           ConfigValue.configValue("k", "v"));
 
             assertThat(failures(CODEC.encode(REVISION, entries))).hasSize(2)
-                                                               .allMatch(BackupError.ValueTypeRefused.class::isInstance);
+                      .allMatch(BackupError.ValueTypeRefused.class::isInstance);
         }
 
         /// #1573 N3: a malformed rollback record — its codec bytes cut short inside the new fields — is a typed
@@ -425,36 +417,41 @@ class BackupEntryCodecTest {
             var v2 = Version.version("2.0.0").unwrap();
             var bytes = BackupFixtures.codec()
                                       .canonical()
-                                      .encode(new PreviousVersionValue(base, v2, v1, 1000L, 2, 900L, List.of(v2)));
+                                      .encode(new PreviousVersionValue(base,
+                                                                       v2,
+                                                                       v1,
+                                                                       1000L,
+                                                                       2,
+                                                                       900L,
+                                                                       List.of(v2)));
             var truncated = Arrays.copyOf(bytes, bytes.length - 4);
-            var entry = Base64.getEncoder().encodeToString(truncated) + " "
-                        + BackupEntryCodec.escape(PreviousVersionKey.previousVersionKey(base).asString());
+            var entry = Base64.getEncoder().encodeToString(truncated)
+                      + " " + BackupEntryCodec.escape(PreviousVersionKey.previousVersionKey(base).asString());
 
             assertThat(failures(CODEC.decode(sealedDocument(entry)))).singleElement()
-                                                                    .isInstanceOf(BackupError.ValueDecodingFailed.class);
+                      .isInstanceOf(BackupError.ValueDecodingFailed.class);
         }
 
         @Test
         void decode_refusesAValueOfTheWrongTypeForItsKey() {
             var document = sealedDocument(line(LogLevelValue.logLevelValue("root", "INFO"), "api-key/key-1"),
-                                          line(ConfigValue.configValue("k", "v"), "slice-target/org.example:orders-slice"));
+                                          line(ConfigValue.configValue("k", "v"),
+                                               "slice-target/org.example:orders-slice"));
 
             assertThat(failures(CODEC.decode(document))).hasSize(2)
-                                                        .allMatch(BackupError.ValueTypeMismatch.class::isInstance)
-                                                        .extracting(cause -> ((BackupError.ValueTypeMismatch) cause).lineNumber())
-                                                        .containsExactlyInAnyOrder(FIRST_ENTRY_LINE, FIRST_ENTRY_LINE + 1);
+                      .allMatch(BackupError.ValueTypeMismatch.class::isInstance)
+                      .extracting(cause -> ((BackupError.ValueTypeMismatch) cause).lineNumber())
+                      .containsExactlyInAnyOrder(FIRST_ENTRY_LINE, FIRST_ENTRY_LINE + 1);
         }
 
         @Test
         void encode_acceptsTheBoundValueType() {
-            var key = SliceTargetKey.sliceTargetKey(ArtifactBase.artifactBase("org.example:orders-slice")
-                                                                .unwrap());
-            var value = SliceTargetValue.sliceTargetValue(Version.version("1.0.0")
-                                                                 .unwrap(),
-                                                          1, TARGET_OWNER);
+            var key = SliceTargetKey.sliceTargetKey(ArtifactBase.artifactBase("org.example:orders-slice").unwrap());
+            var value = SliceTargetValue.sliceTargetValue(Version.version("1.0.0").unwrap(),
+                                                          1,
+                                                          TARGET_OWNER);
 
-            assertThat(CODEC.encode(REVISION, Map.of(key, value))
-                            .isSuccess()).isTrue();
+            assertThat(CODEC.encode(REVISION, Map.of(key, value)).isSuccess()).isTrue();
         }
     }
 
@@ -464,11 +461,15 @@ class BackupEntryCodecTest {
     class ArcBindings {
         private final EntitySeedOfferKey offerKey = EntitySeedOfferKey.entitySeedOfferKey("orders/by-customer", 5);
         private final EntityArcWaiverKey waiverKey = EntityArcWaiverKey.entityArcWaiverKey("orders/by-customer", 6);
+
         private final EntitySeedOfferValue offerValue = EntitySeedOfferValue.entitySeedOfferValue(3L,
                                                                                                   4L,
                                                                                                   9L,
                                                                                                   "00ff10ab",
-                                                                                                  List.of(OfferEntry.offerEntry(6, 120L, 2L)));
+                                                                                                  List.of(OfferEntry.offerEntry(6,
+                                                                                                                                120L,
+                                                                                                                                2L)));
+
         private final EntityArcWaiverValue waiverValue = EntityArcWaiverValue.entityArcWaiverValue(4L,
                                                                                                    WaiverCase.CANNOT_REPRODUCE,
                                                                                                    List.of("00ff10ab"));
@@ -477,7 +478,8 @@ class BackupEntryCodecTest {
         void encode_thenDecode_roundTripsACheckpointAndBothArcKeysTogether() {
             var checkpointKey = EntityCheckpointKey.entityCheckpointKey("orders/by-customer", 5);
             var entries = Map.<AetherKey, AetherValue> of(checkpointKey,
-                                                          EntityFoldCheckpointValue.entityFoldCheckpointValue(4_242L, "00ff10ab"),
+                                                          EntityFoldCheckpointValue.entityFoldCheckpointValue(4_242L,
+                                                                                                              "00ff10ab"),
                                                           offerKey,
                                                           offerValue,
                                                           waiverKey,
@@ -507,13 +509,14 @@ class BackupEntryCodecTest {
             var document = sealedDocument(line(waiverValue, offerKey.asString()));
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.ValueTypeMismatch.class);
+                      .isInstanceOf(BackupError.ValueTypeMismatch.class);
         }
 
         @Test
         void encode_refusesAWaiverKeyCarryingAnOfferValue() {
-            assertThat(failures(CODEC.encode(REVISION, Map.<AetherKey, AetherValue> of(waiverKey, offerValue)))).singleElement()
-                                                                                                                 .isInstanceOf(BackupError.ValueTypeRefused.class);
+            assertThat(failures(CODEC.encode(REVISION,
+                                             Map.<AetherKey, AetherValue> of(waiverKey, offerValue)))).singleElement()
+                      .isInstanceOf(BackupError.ValueTypeRefused.class);
         }
     }
 
@@ -521,14 +524,10 @@ class BackupEntryCodecTest {
     class CanonicalForm {
         @Test
         void decode_refusesSwappedEntryOrder() {
-            var unsealed = new ArrayList<>(CODEC.encode(REVISION, fixtureMap())
-                                                .unwrap()
-                                                .lines()
-                                                .toList());
+            var unsealed = new ArrayList<>(CODEC.encode(REVISION, fixtureMap()).unwrap().lines().toList());
 
             unsealed.remove(6);
             Collections.swap(unsealed, 6, 7);
-
             assertNonCanonical(seal(unsealed));
         }
 
@@ -556,14 +555,13 @@ class BackupEntryCodecTest {
         @Test
         void decode_refusesUnpaddedBase64() {
             var padded = FIXTURES.stream()
-                                 .map(fixture -> line(fixture.value(), fixture.key()
-                                                                              .asString()))
+                                 .map(fixture -> line(fixture.value(),
+                                                      fixture.key().asString()))
                                  .filter(entry -> entry.contains("= "))
                                  .findFirst()
                                  .orElseThrow();
 
-            assertNonCanonical(sealedDocument(padded.replace("= ", " ")
-                                                    .replace("= ", " ")));
+            assertNonCanonical(sealedDocument(padded.replace("= ", " ").replace("= ", " ")));
         }
 
         /// Property: whatever a mutation of a valid document does, decode either refuses it or the
@@ -571,10 +569,8 @@ class BackupEntryCodecTest {
         /// refuses — this exercises the canonical-form rule alone.
         @Test
         void decode_acceptsOnlyDocumentsThatReEncodeToThemselves() {
-            var original = CODEC.encode(REVISION, fixtureMap())
-                                .unwrap();
-            var lines = original.lines()
-                                .toList();
+            var original = CODEC.encode(REVISION, fixtureMap()).unwrap();
+            var lines = original.lines().toList();
             var mutations = List.<UnaryOperator<String>> of(line -> "+" + line,
                                                             line -> "0" + line,
                                                             line -> line + " ",
@@ -587,15 +583,17 @@ class BackupEntryCodecTest {
                                                             line -> line + "\r");
             var accepted = new ArrayList<String>();
 
-            IntStream.range(0, lines.size())
+            IntStream.range(0,
+                            lines.size())
                      .filter(index -> index != 6)
-                     .forEach(index -> mutations.forEach(mutation -> collectAccepted(resealedAt(lines, index, mutation), accepted)));
-
+                     .forEach(index -> mutations.forEach(mutation -> collectAccepted(resealedAt(lines, index, mutation),
+                                                                                     accepted)));
             assertThat(accepted).as("mutated documents that decoded yet did not re-encode to themselves")
-                                .allMatch(document -> CODEC.decode(document)
-                                                           .flatMap(decoded -> CODEC.encode(decoded.header().revision(), decoded.entries()))
-                                                           .map(document::equals)
-                                                           .or(false));
+                      .allMatch(document -> CODEC.decode(document)
+                                                 .flatMap(decoded -> CODEC.encode(decoded.header().revision(),
+                                                                                  decoded.entries()))
+                                                 .map(document::equals)
+                                                 .or(false));
         }
     }
 
@@ -606,25 +604,26 @@ class BackupEntryCodecTest {
         @Test
         void decode_refusesAValueCorruptedIntoAnotherValidValue() {
             var key = ConfigKey.forKey("orders.banner");
-            var original = CODEC.encode(REVISION, Map.of(key, ConfigValue.configValue("orders.banner", "genuine")))
+            var original = CODEC.encode(REVISION,
+                                        Map.of(key,
+                                               ConfigValue.configValue("orders.banner", "genuine")))
                                 .unwrap();
-            var forged = original.replace(valueColumn(original), valueColumn(line(ConfigValue.configValue("orders.banner", "forged"), "")));
+            var forged = original.replace(valueColumn(original),
+                                          valueColumn(line(ConfigValue.configValue("orders.banner", "forged"), "")));
 
-            assertThat(failures(CODEC.decode(forged))).singleElement()
-                                                      .isInstanceOf(BackupError.ChecksumMismatch.class);
-            assertThat(CODEC.decode(reseal(forged))
-                            .isSuccess()).as("control: the same edit with a recomputed checksum decodes")
-                                         .isTrue();
+            assertThat(failures(CODEC.decode(forged))).singleElement().isInstanceOf(BackupError.ChecksumMismatch.class);
+            assertThat(CODEC.decode(reseal(forged)).isSuccess()).as("control: the same edit with a recomputed checksum decodes")
+                      .isTrue();
         }
 
         @Test
         void decode_truncatedDocument_isRefusedByTheChecksum() {
-            var document = CODEC.encode(REVISION, fixtureMap())
-                                .unwrap();
-            var truncated = document.substring(0, document.lastIndexOf('\n', document.length() - 2) + 1);
+            var document = CODEC.encode(REVISION, fixtureMap()).unwrap();
+            var truncated = document.substring(0,
+                                               document.lastIndexOf('\n', document.length() - 2) + 1);
 
             assertThat(failures(CODEC.decode(truncated))).singleElement()
-                                                         .isInstanceOf(BackupError.ChecksumMismatch.class);
+                      .isInstanceOf(BackupError.ChecksumMismatch.class);
         }
     }
 
@@ -638,32 +637,38 @@ class BackupEntryCodecTest {
         @Test
         void decode_reportsEveryBadEntry_withItsLineNumber() {
             var good = FIXTURES.getFirst();
-            var document = sealedDocument(line(good.value(), good.key()
-                                                                 .asString()),
+            var document = sealedDocument(line(good.value(),
+                                               good.key().asString()),
                                           "!!!notbase64 config/orders.banner",
                                           line(good.value(), "no-such-section/x"),
                                           "missing-separator");
             var failures = failures(CODEC.decode(document));
 
             assertThat(failures).extracting(Cause::getClass)
-                                .containsExactlyInAnyOrder(BackupError.ValueDecodingFailed.class,
-                                                           BackupError.UnrecognisedKey.class,
-                                                           BackupError.MalformedEntry.class);
+                      .containsExactlyInAnyOrder(BackupError.ValueDecodingFailed.class,
+                                                 BackupError.UnrecognisedKey.class,
+                                                 BackupError.MalformedEntry.class);
             assertThat(failures).extracting(Cause::message)
-                                .anyMatch(message -> message.startsWith("Line 9:"))
-                                .anyMatch(message -> message.startsWith("Line 10:"))
-                                .anyMatch(message -> message.startsWith("Line 11:"));
+                      .anyMatch(message -> message.startsWith("Line 9:"))
+                      .anyMatch(message -> message.startsWith("Line 10:"))
+                      .anyMatch(message -> message.startsWith("Line 11:"));
         }
 
         @Test
         void decode_entryCountMismatch_isRefused() {
             var fixture = FIXTURES.getFirst();
-            var entry = line(fixture.value(), fixture.key()
-                                                     .asString());
-            var document = seal(List.of("aether-kv-backup/1", "lineage=", "incarnation=0", "revision=1", "incarnation-id=", "entries=2", entry));
+            var entry = line(fixture.value(),
+                             fixture.key().asString());
+            var document = seal(List.of("aether-kv-backup/1",
+                                        "lineage=",
+                                        "incarnation=0",
+                                        "revision=1",
+                                        "incarnation-id=",
+                                        "entries=2",
+                                        entry));
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.EntryCountMismatch.class);
+                      .isInstanceOf(BackupError.EntryCountMismatch.class);
         }
 
         @Test
@@ -673,21 +678,25 @@ class BackupEntryCodecTest {
                                             : line);
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.UnsupportedFormatVersion.class);
+                      .isInstanceOf(BackupError.UnsupportedFormatVersion.class);
         }
 
         @Test
         void decode_missingHeader_namesEveryMissingField() {
-            assertThat(failures(CODEC.decode(""))).hasSize(7)
-                                                  .allMatch(BackupError.MissingHeaderLine.class::isInstance);
+            assertThat(failures(CODEC.decode(""))).hasSize(7).allMatch(BackupError.MissingHeaderLine.class::isInstance);
         }
 
         @Test
         void decode_malformedHeaderValues_areReported() {
-            var document = seal(List.of("aether-kv-backup/1", "lineage=bad\\q", "incarnation=x", "revision=abc", "incarnation-id=bad\\q", "entries=-1"));
+            var document = seal(List.of("aether-kv-backup/1",
+                                        "lineage=bad\\q",
+                                        "incarnation=x",
+                                        "revision=abc",
+                                        "incarnation-id=bad\\q",
+                                        "entries=-1"));
 
             assertThat(failures(CODEC.decode(document))).hasSize(5)
-                                                        .allMatch(BackupError.MalformedHeaderValue.class::isInstance);
+                      .allMatch(BackupError.MalformedHeaderValue.class::isInstance);
         }
 
         /// A key that parses but would re-render differently is not the key that was backed up.
@@ -696,46 +705,39 @@ class BackupEntryCodecTest {
             var fixture = fixtureOf(ClusterConfigKey.class);
             var document = sealedDocument(line(fixture.value(), "cluster-config/000"));
 
-            assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.NonCanonicalKey.class);
+            assertThat(failures(CODEC.decode(document))).singleElement().isInstanceOf(BackupError.NonCanonicalKey.class);
         }
 
         /// Bytes past the end of a value would be ignored by the binary reader; re-encoding catches them.
         @Test
         void decode_valueWithTrailingBytes_isRefused() {
             var fixture = FIXTURES.getFirst();
-            var bytes = BackupFixtures.codec()
-                                      .canonical()
-                                      .encode(fixture.value());
+            var bytes = BackupFixtures.codec().canonical().encode(fixture.value());
             var padded = Arrays.copyOf(bytes, bytes.length + 1);
-            var document = sealedDocument(Base64.getEncoder()
-                                                .encodeToString(padded) + " " + fixture.key()
-                                                                                       .asString());
+            var document = sealedDocument(Base64.getEncoder().encodeToString(padded) + " " + fixture.key().asString());
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.ValueNotCanonical.class);
+                      .isInstanceOf(BackupError.ValueNotCanonical.class);
         }
 
         @Test
         void decode_valueThatIsNotAKvValue_isRefused() {
-            var bytes = BackupFixtures.codec()
-                                      .encode("just a string");
-            var document = sealedDocument(Base64.getEncoder()
-                                                .encodeToString(bytes) + " config/orders.banner");
+            var bytes = BackupFixtures.codec().encode("just a string");
+            var document = sealedDocument(Base64.getEncoder().encodeToString(bytes) + " config/orders.banner");
 
             assertThat(failures(CODEC.decode(document))).singleElement()
-                                                        .isInstanceOf(BackupError.ValueDecodingFailed.class);
+                      .isInstanceOf(BackupError.ValueDecodingFailed.class);
         }
 
         @Test
         void decode_duplicateKey_isRefused_atTheRepeatingLine() {
             var fixture = FIXTURES.getFirst();
-            var entry = line(fixture.value(), fixture.key()
-                                                     .asString());
+            var entry = line(fixture.value(),
+                             fixture.key().asString());
 
             assertThat(failures(CODEC.decode(sealedDocument(entry, entry)))).singleElement()
-                                                                              .isInstanceOfSatisfying(BackupError.DuplicateKey.class,
-                                                                                                      error -> assertThat(error.lineNumber()).isEqualTo(FIRST_ENTRY_LINE + 1));
+                      .isInstanceOfSatisfying(BackupError.DuplicateKey.class,
+                                              error -> assertThat(error.lineNumber()).isEqualTo(FIRST_ENTRY_LINE + 1));
         }
 
         @Test
@@ -744,7 +746,7 @@ class BackupEntryCodecTest {
             var unescapedLine = line(fixture.value(), "") + "config/bad\\escape";
 
             assertThat(failures(CODEC.decode(sealedDocument(unescapedLine)))).singleElement()
-                                                                               .isInstanceOf(BackupError.MalformedEntry.class);
+                      .isInstanceOf(BackupError.MalformedEntry.class);
         }
 
         @Test
@@ -755,9 +757,9 @@ class BackupEntryCodecTest {
                                                                 line(good, "config/" + key))));
 
             assertThat(failures).hasSize(2)
-                                .extracting(Cause::message)
-                                .allMatch(message -> message.contains("app-http.api-keys.<redacted>"))
-                                .noneMatch(message -> message.contains("planted-segment"));
+                      .extracting(Cause::message)
+                      .allMatch(message -> message.contains("app-http.api-keys.<redacted>"))
+                      .noneMatch(message -> message.contains("planted-segment"));
         }
 
         /// A damaged line may hold a piece of any entry, so no refusal prints a part of it: not the line, not a text that is no key.
@@ -772,8 +774,8 @@ class BackupEntryCodecTest {
 
             assertNoMarker(failures);
             assertThat(failures).extracting(Cause::message)
-                                .allMatch(message -> message.matches("(?s)Line (8|9|10|11|12): .*"))
-                                .noneMatch(message -> message.contains("Illegal base64"));
+                      .allMatch(message -> message.matches("(?s)Line (8|9|10|11|12): .*"))
+                      .noneMatch(message -> message.contains("Illegal base64"));
         }
 
         @Test
@@ -789,7 +791,7 @@ class BackupEntryCodecTest {
             assertThat(failures(CODEC.decode(damaged))).hasSize(6);
             assertNoMarker(failures(CODEC.decode(damaged)));
             assertThat(failures(CODEC.decode(wrongChecksum))).singleElement()
-                                                             .isInstanceOf(BackupError.ChecksumMismatch.class);
+                      .isInstanceOf(BackupError.ChecksumMismatch.class);
             assertNoMarker(failures(CODEC.decode(wrongChecksum)));
         }
 
@@ -797,17 +799,37 @@ class BackupEntryCodecTest {
 
         private static void assertNoMarker(List<? extends Cause> failures) {
             assertThat(failures).isNotEmpty()
-                                .noneMatch(cause -> cause.message().contains(MARKER))
-                                .noneMatch(cause -> cause.toString().contains(MARKER));
+                      .noneMatch(cause -> cause.message()
+                                               .contains(MARKER))
+                      .noneMatch(cause -> cause.toString()
+                                               .contains(MARKER));
         }
 
         /// Hostile input surfaces as a failure value, never as an exception out of `decode`.
         @Test
         void decode_hostileInput_neverThrows() {
             var inputs = List.of("\u0000\u0001",
-                                 seal(List.of("aether-kv-backup/1", "lineage=", "incarnation=0", "revision=1", "incarnation-id=", "entries=1", " ")),
-                                 seal(List.of("aether-kv-backup/1", "lineage=", "incarnation=0", "revision=1", "incarnation-id=", "entries=1", "AAAA slices/")),
-                                 seal(List.of("aether-kv-backup/1", "lineage=", "incarnation=0", "revision=1", "incarnation-id=", "entries=1", "//// topic-sub/a/b/c/d/e")),
+                                 seal(List.of("aether-kv-backup/1",
+                                              "lineage=",
+                                              "incarnation=0",
+                                              "revision=1",
+                                              "incarnation-id=",
+                                              "entries=1",
+                                              " ")),
+                                 seal(List.of("aether-kv-backup/1",
+                                              "lineage=",
+                                              "incarnation=0",
+                                              "revision=1",
+                                              "incarnation-id=",
+                                              "entries=1",
+                                              "AAAA slices/")),
+                                 seal(List.of("aether-kv-backup/1",
+                                              "lineage=",
+                                              "incarnation=0",
+                                              "revision=1",
+                                              "incarnation-id=",
+                                              "entries=1",
+                                              "//// topic-sub/a/b/c/d/e")),
                                  "aether-kv-backup/99999999999\n");
 
             assertThat(inputs).allMatch(input -> Result.lift(() -> CODEC.decode(input))
@@ -820,8 +842,7 @@ class BackupEntryCodecTest {
             var bare = BackupEntryCodec.backupEntryCodec(FrameworkCodecs.frameworkCodecs());
             var failures = failures(bare.encode(REVISION, fixtureMap()));
 
-            assertThat(failures).hasSize(FIXTURES.size())
-                                .allMatch(BackupError.ValueEncodingFailed.class::isInstance);
+            assertThat(failures).hasSize(FIXTURES.size()).allMatch(BackupError.ValueEncodingFailed.class::isInstance);
         }
 
         /// The generic guard: a key whose canonical string does not parse back to it is refused at
@@ -830,8 +851,10 @@ class BackupEntryCodecTest {
         void encode_keyThatDoesNotParseBackToItself_isRefused() {
             var key = ConfigKey.forKey("");
 
-            assertThat(failures(CODEC.encode(REVISION, Map.of(key, ConfigValue.configValue("", "v"))))).singleElement()
-                                                                                                   .isInstanceOf(BackupError.KeyNotRoundTrippable.class);
+            assertThat(failures(CODEC.encode(REVISION,
+                                             Map.of(key,
+                                                    ConfigValue.configValue("", "v"))))).singleElement()
+                      .isInstanceOf(BackupError.KeyNotRoundTrippable.class);
         }
 
         /// Cluster-wide and node-scoped config keys use disjoint prefixes, so a cluster-wide key named
@@ -843,28 +866,31 @@ class BackupEntryCodecTest {
                                .collect(Collectors.toMap(ConfigKey::forKey,
                                                          name -> (AetherValue) ConfigValue.configValue(name, "v")));
 
-            CODEC.encode(REVISION, Map.copyOf(entries))
+            CODEC.encode(REVISION,
+                         Map.copyOf(entries))
                  .flatMap(CODEC::decode)
                  .onFailure(cause -> Assertions.fail(cause.message()))
                  .onSuccess(document -> assertThat(document.entries()).containsExactlyInAnyOrderEntriesOf(entries));
-            assertThat(names).allMatch(name -> ConfigKey.configKey(ConfigKey.forKey(name)
-                                                                            .asString())
+            assertThat(names).allMatch(name -> ConfigKey.configKey(ConfigKey.forKey(name).asString())
                                                         .map(ConfigKey.forKey(name)::equals)
                                                         .or(false));
         }
     }
 
     // --- helpers ---
-
     private static Map<AetherKey, AetherValue> fixtureMap() {
-        return FIXTURES.stream()
-                       .collect(Collectors.toMap(Fixture::key, Fixture::value, (first, _) -> first, LinkedHashMap::new));
+        return FIXTURES.stream().collect(Collectors.toMap(Fixture::key,
+                                                          Fixture::value,
+                                                          (first, _) -> first,
+                                                          LinkedHashMap::new));
     }
 
     /// The two artifact fixtures (#420 T11), keyed for `encode`. They are not in `FIXTURES`: those hold backed-up types.
     private static Map<AetherKey, AetherValue> artifactEntries() {
-        return Stream.of(artifactContentFixture(), artifactVersionsFixture())
-                     .collect(Collectors.toMap(Fixture::key, Fixture::value, (first, _) -> first, LinkedHashMap::new));
+        return Stream.of(artifactContentFixture(), artifactVersionsFixture()).collect(Collectors.toMap(Fixture::key,
+                                                                                                       Fixture::value,
+                                                                                                       (first, _) -> first,
+                                                                                                       LinkedHashMap::new));
     }
 
     private static Fixture artifactContentFixture() {
@@ -878,8 +904,10 @@ class BackupEntryCodecTest {
 
     private static Fixture artifactVersionsFixture() {
         return new Fixture(AetherKey.ArtifactVersionsKey.artifactVersionsKey(ARTIFACT_BASE),
-                           new AetherValue.ArtifactVersionsValue(List.of(new AetherValue.ArtifactVersionEntry("1.0.0", true),
-                                                                         new AetherValue.ArtifactVersionEntry("1.1.0", false)),
+                           new AetherValue.ArtifactVersionsValue(List.of(new AetherValue.ArtifactVersionEntry("1.0.0",
+                                                                                                              true),
+                                                                         new AetherValue.ArtifactVersionEntry("1.1.0",
+                                                                                                              false)),
                                                                  AetherValue.ArtifactVersionsValue.DEFAULT_MAX_LIVE));
     }
 
@@ -897,25 +925,25 @@ class BackupEntryCodecTest {
                       ConfigValue.configValue("orders.banner", "node override"),
                       GossipKeyRotationKey.gossipKeyRotationKey(),
                       GossipKeyRotationValue.gossipKeyRotationValue(2, "k2", 1, "k1"),
-                      AetherKey.Streams.StreamHolderKey.streamHolderKey(StreamUid.streamUid(1L, 2L), NODE, Artifact.artifact("org.example:orders-slice:1.2.3").unwrap(), 1L).unwrap(),
+                      AetherKey.Streams.StreamHolderKey.streamHolderKey(StreamUid.streamUid(1L, 2L),
+                                                                        NODE,
+                                                                        Artifact.artifact("org.example:orders-slice:1.2.3").unwrap(),
+                                                                        1L)
+                                                       .unwrap(),
                       AetherValue.Streams.StreamHolderValue.streamHolderValue(5L, 1L, Option.some("7")));
     }
 
     private static TopicSubscriptionKey topicSubscriptionKey() {
-        return TopicSubscriptionKey.topicSubscriptionKey(ResourceAddress.resourceAddress("io.acme.inventory:stock-updates:2.0.0")
-                                                                        .unwrap(),
-                                                         Artifact.artifact("org.example:orders-slice:1.2.3")
-                                                                 .unwrap(),
-                                                         MethodName.methodName("onStock")
-                                                                   .unwrap(),
+        return TopicSubscriptionKey.topicSubscriptionKey(ResourceAddress.resourceAddress("io.acme.inventory:stock-updates:2.0.0").unwrap(),
+                                                         Artifact.artifact("org.example:orders-slice:1.2.3").unwrap(),
+                                                         MethodName.methodName("onStock").unwrap(),
                                                          NODE);
     }
 
     /// A blueprint whose dependency set iterates in a non-canonical order under `codec`.
     private static AppBlueprintValue unorderedBlueprintValue(SliceCodec codec) {
         var dependencies = IntStream.range(0, 12)
-                                    .mapToObj(index -> Artifact.artifact("org.example:dep-" + index + ":1.0.0")
-                                                               .unwrap())
+                                    .mapToObj(index -> Artifact.artifact("org.example:dep-" + index + ":1.0.0").unwrap())
                                     .toList();
         var reversed = new ArrayList<>(dependencies);
 
@@ -923,63 +951,66 @@ class BackupEntryCodecTest {
 
         return Stream.of(dependencies, reversed)
                      .map(order -> blueprintValueWith(new LinkedHashSet<>(order)))
-                     .filter(value -> !Arrays.equals(codec.encode(value), codec.canonical()
-                                                                               .encode(value)))
+                     .filter(value -> !Arrays.equals(codec.encode(value),
+                                                     codec.canonical().encode(value)))
                      .findFirst()
                      .orElseThrow();
     }
 
     private static AppBlueprintValue blueprintValueWith(LinkedHashSet<Artifact> dependencies) {
-        var slice = ResolvedSlice.resolvedSlice(Artifact.artifact("org.example:orders-slice:1.2.3")
-                                                        .unwrap(),
+        var slice = ResolvedSlice.resolvedSlice(Artifact.artifact("org.example:orders-slice:1.2.3").unwrap(),
                                                 1,
                                                 1,
                                                 false,
                                                 dependencies)
                                  .unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId("org.example:orders-app:1.2.3")
-                                                                                                  .unwrap(),
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId("org.example:orders-app:1.2.3").unwrap(),
                                                                                        List.of(slice)),
                                                    false,
                                                    AppBlueprintValue.NO_ATTEMPT,
                                                    Map.of(),
                                                    Map.of(slice.artifact(),
-                                                          List.of(DurableResource.durableResource(DurableResource.ENTITY, "entities.order", "entities.order"))),
+                                                          List.of(DurableResource.durableResource(DurableResource.ENTITY,
+                                                                                                  "entities.order",
+                                                                                                  "entities.order"))),
                                                    1L);
     }
 
     private static boolean roundTripsAlone(Fixture fixture) {
-        return CODEC.encode(REVISION, Map.of(fixture.key(), fixture.value()))
+        return CODEC.encode(REVISION,
+                            Map.of(fixture.key(),
+                                   fixture.value()))
                     .flatMap(CODEC::decode)
                     .map(BackupDocument::entries)
-                    .map(entries -> entries.equals(Map.of(fixture.key(), fixture.value())))
+                    .map(entries -> entries.equals(Map.of(fixture.key(),
+                                                          fixture.value())))
                     .or(false);
     }
 
     private static String line(AetherValue value, String key) {
-        return Base64.getEncoder()
-                     .encodeToString(BackupFixtures.codec()
-                                                   .canonical()
-                                                   .encode(value)) + " " + BackupEntryCodec.escape(key);
+        return Base64.getEncoder().encodeToString(BackupFixtures.codec().canonical().encode(value))
+             + " " + BackupEntryCodec.escape(key);
     }
 
     private static String valueColumn(String documentOrLine) {
-        var last = documentOrLine.lines()
-                                 .toList()
-                                 .getLast();
+        var last = documentOrLine.lines().toList().getLast();
 
         return last.substring(0, last.indexOf(' '));
     }
 
     private static byte[] valueBytes(String document) {
-        return Base64.getDecoder()
-                     .decode(valueColumn(document));
+        return Base64.getDecoder().decode(valueColumn(document));
     }
 
     /// Header fields for `entries`, with a correct checksum, so a test exercises exactly the rule it names.
     private static String sealedDocument(String... entries) {
-        return seal(Stream.concat(Stream.of("aether-kv-backup/1", "lineage=", "incarnation=0", "revision=1", "incarnation-id=", "entries=" + entries.length),
+        return seal(Stream.concat(Stream.of("aether-kv-backup/1",
+                                            "lineage=",
+                                            "incarnation=0",
+                                            "revision=1",
+                                            "incarnation-id=",
+                                            "entries=" + entries.length),
                                   Arrays.stream(entries))
                           .toList());
     }
@@ -988,16 +1019,15 @@ class BackupEntryCodecTest {
     private static String seal(List<String> unsealed) {
         var lines = new ArrayList<>(unsealed);
 
-        lines.add(Math.min(6, lines.size()), "sha256=" + BackupEntryCodec.checksum(unsealed)
-                                                                         .unwrap());
+        lines.add(Math.min(6, lines.size()),
+                  "sha256=" + BackupEntryCodec.checksum(unsealed).unwrap());
 
         return lines.stream()
                     .collect(Collectors.joining("\n", "", "\n"));
     }
 
     private static String reseal(String document) {
-        var lines = new ArrayList<>(document.lines()
-                                            .toList());
+        var lines = new ArrayList<>(document.lines().toList());
 
         lines.remove(6);
 
@@ -1006,47 +1036,39 @@ class BackupEntryCodecTest {
 
     /// `document` with `edit` applied to every line, then resealed.
     private static String resealedFrom(String document, UnaryOperator<String> edit) {
-        var lines = new ArrayList<>(document.lines()
-                                            .toList());
+        var lines = new ArrayList<>(document.lines().toList());
 
         lines.remove(6);
 
-        return seal(lines.stream()
-                         .map(edit)
-                         .toList());
+        return seal(lines.stream().map(edit).toList());
     }
 
     /// The fixture document with `edit` applied to every line, then resealed.
     private static String resealed(UnaryOperator<String> edit) {
-        var lines = new ArrayList<>(CODEC.encode(REVISION, fixtureMap())
-                                         .unwrap()
-                                         .lines()
-                                         .toList());
+        var lines = new ArrayList<>(CODEC.encode(REVISION, fixtureMap()).unwrap().lines().toList());
 
         lines.remove(6);
 
-        return seal(lines.stream()
-                         .map(edit)
-                         .toList());
+        return seal(lines.stream().map(edit).toList());
     }
 
     private static String resealedAt(List<String> lines, int index, UnaryOperator<String> mutation) {
         var mutated = new ArrayList<>(lines);
 
-        mutated.set(index, mutation.apply(mutated.get(index)));
+        mutated.set(index,
+                    mutation.apply(mutated.get(index)));
         mutated.remove(6);
 
         return seal(mutated);
     }
 
     private static void collectAccepted(String document, List<String> accepted) {
-        CODEC.decode(document)
-             .onSuccess(_ -> accepted.add(document));
+        CODEC.decode(document).onSuccess(_ -> accepted.add(document));
     }
 
     private static void assertNonCanonical(String document) {
         assertThat(failures(CODEC.decode(document))).singleElement()
-                                                    .isInstanceOf(BackupError.NonCanonicalDocument.class);
+                  .isInstanceOf(BackupError.NonCanonicalDocument.class);
     }
 
     private static List<String> entryLines(String document) {
@@ -1070,53 +1092,53 @@ class BackupEntryCodecTest {
     void keyPrefixes_noPrefixIsAPrefixOfAnotherKeyTypes() {
         var byType = prefixesByType();
 
-        assertThat(byType.keySet()
-                         .stream()
-                         .map(Class::getSimpleName)
-                         .toList()).as("every cluster-state key type declares a prefix")
-                                   .hasSameSizeAs(ClusterStateKey.class.getPermittedSubclasses());
-        assertThat(overlappingPairs(byType)).as("key-type prefix pairs where one is a prefix of the other")
-                                            .isEmpty();
+        assertThat(byType.keySet().stream().map(Class::getSimpleName).toList()).as("every cluster-state key type declares a prefix")
+                  .hasSameSizeAs(ClusterStateKey.class.getPermittedSubclasses());
+        assertThat(overlappingPairs(byType)).as("key-type prefix pairs where one is a prefix of the other").isEmpty();
     }
 
     /// Instrument check for the pin above: the detector does flag an overlap and ignores an unrelated pair.
     @Test
     void overlappingPairs_namesTheOverlappingPair_andOnlyThat() {
-        var overlapping = overlappingPairs(Map.of(SliceTargetKey.class, List.of("a/"), AppBlueprintKey.class, List.of("a/b/")));
+        var overlapping = overlappingPairs(Map.of(SliceTargetKey.class,
+                                                  List.of("a/"),
+                                                  AppBlueprintKey.class,
+                                                  List.of("a/b/")));
         var disjoint = overlappingPairs(Map.of(SliceTargetKey.class, List.of("a/"), AppBlueprintKey.class, List.of("b/")));
 
         assertThat(overlapping).hasSize(1);
         assertThat(overlapping.getFirst()).contains("SliceTargetKey")
-                                          .contains("AppBlueprintKey")
-                                          .contains("\"a/\"")
-                                          .contains("\"a/b/\"");
+                  .contains("AppBlueprintKey")
+                  .contains("\"a/\"")
+                  .contains("\"a/b/\"");
         assertThat(disjoint).isEmpty();
     }
 
     private static Map<Class<?>, List<String>> prefixesByType() {
-        return Arrays.stream(ClusterStateKey.class.getPermittedSubclasses())
-                     .collect(Collectors.toMap(type -> type, BackupEntryCodecTest::prefixConstants));
+        return Arrays.stream(ClusterStateKey.class.getPermittedSubclasses()).collect(Collectors.toMap(type -> type,
+                                                                                                      BackupEntryCodecTest::prefixConstants));
     }
 
     private static List<String> prefixConstants(Class<?> type) {
         var declared = Arrays.stream(type.getDeclaredFields())
                              .filter(field -> Modifier.isStatic(field.getModifiers()) && field.getType() == String.class)
-                             .filter(field -> field.getName().endsWith("PREFIX"))
+                             .filter(field -> field.getName()
+                                                   .endsWith("PREFIX"))
                              .toList();
-        var plain = declared.stream()
-                            .filter(field -> field.getName().equals("PREFIX"))
-                            .toList();
+        var plain = declared.stream().filter(field -> field.getName()
+                                                           .equals("PREFIX")).toList();
 
-        return (plain.isEmpty() ? declared : plain).stream()
-                                                   .map(BackupEntryCodecTest::constantValue)
-                                                   .toList();
+        return (plain.isEmpty()
+                ? declared
+                : plain).stream()
+                        .map(BackupEntryCodecTest::constantValue)
+                        .toList();
     }
 
     private static String constantValue(Field field) {
         field.setAccessible(true);
 
-        return Result.lift(() -> (String) field.get(null))
-                     .fold(_ -> "", value -> value);
+        return Result.lift(() -> (String) field.get(null)).fold(_ -> "", value -> value);
     }
 
     private static List<String> overlappingPairs(Map<Class<?>, List<String>> byType) {
@@ -1129,15 +1151,18 @@ class BackupEntryCodecTest {
                      .toList();
     }
 
-    private static Stream<String> overlapsOf(Map.Entry<Class<?>, List<String>> left, Map.Entry<Class<?>, List<String>> right) {
+    private static Stream<String> overlapsOf(Map.Entry<Class<?>, List<String>> left,
+                                             Map.Entry<Class<?>, List<String>> right) {
         return left.getValue()
                    .stream()
                    .flatMap(a -> right.getValue()
                                       .stream()
                                       .filter(b -> a.startsWith(b))
-                                      .map(b -> "%s \"%s\" starts with %s \"%s\"".formatted(left.getKey().getSimpleName(),
+                                      .map(b -> "%s \"%s\" starts with %s \"%s\"".formatted(left.getKey()
+                                                                                                .getSimpleName(),
                                                                                             a,
-                                                                                            right.getKey().getSimpleName(),
+                                                                                            right.getKey()
+                                                                                                 .getSimpleName(),
                                                                                             b)));
     }
 
@@ -1147,8 +1172,7 @@ class BackupEntryCodecTest {
 
     /// The individual causes inside any nesting of composites.
     private static List<Cause> leaves(Cause cause) {
-        var parts = cause.stream()
-                         .toList();
+        var parts = cause.stream().toList();
 
         return parts.equals(List.of(cause))
                ? parts

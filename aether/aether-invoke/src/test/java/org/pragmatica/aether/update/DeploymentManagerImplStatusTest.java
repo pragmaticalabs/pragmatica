@@ -2,15 +2,11 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.update;
 
-import io.netty.buffer.ByteBuf;
+import java.lang.reflect.Proxy;
+import java.util.List;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
@@ -34,11 +30,15 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import java.lang.reflect.Proxy;
-import java.util.List;
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// `GET /deploy/{id}` answered 404 for a `ROLLED_BACK` (or `COMPLETED`) deployment after any STRATEGIES
 /// reassignment: the terminal `DeploymentKey` stays committed in the KV, but `activate()` skips terminal
@@ -60,13 +60,11 @@ class DeploymentManagerImplStatusTest {
 
     @BeforeEach
     void setUp() {
-        kvStore = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(),
-                                                          stubSerializer(),
-                                                          stubDeserializer());
-
+        kvStore = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
-        commit(kvStore, List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(DEPLOYMENT_ID),
-                                                                          deployedDeploymentValue())));
+        commit(kvStore,
+               List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(DEPLOYMENT_ID),
+                                                                 deployedDeploymentValue())));
         manager = DeploymentManager.deploymentManager(committingNode(kvStore), kvStore);
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
     }
@@ -76,9 +74,7 @@ class DeploymentManagerImplStatusTest {
         @Test
         void status_isPresentWithRolledBack_afterRollbackAndLeaderBlip() {
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
-
             blip();
-
             assertThat(manager.status(DEPLOYMENT_ID).isSuccess()).as("a rolled-back deployment must stay addressable after activate()")
                       .isTrue();
             assertThat(manager.status(DEPLOYMENT_ID).unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
@@ -87,9 +83,7 @@ class DeploymentManagerImplStatusTest {
         @Test
         void status_isPresentWithCompleted_afterCompleteAndLeaderBlip() {
             manager.complete(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
-
             blip();
-
             assertThat(manager.status(DEPLOYMENT_ID).isSuccess()).as("a completed deployment must stay addressable after activate()")
                       .isTrue();
             assertThat(manager.status(DEPLOYMENT_ID).unwrap().state()).isEqualTo(DeploymentState.COMPLETED);
@@ -99,7 +93,6 @@ class DeploymentManagerImplStatusTest {
         void status_isPresent_onPassiveManager_whenRecordIsCommitted() {
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
             manager.deactivate().await().onFailure(cause -> Assertions.fail(cause.message()));
-
             assertThat(manager.status(DEPLOYMENT_ID).unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
         }
     }
@@ -110,16 +103,13 @@ class DeploymentManagerImplStatusTest {
         @Test
         void list_excludesTheTerminalDeployment_afterLeaderBlip() {
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
-
             blip();
-
             assertThat(manager.list()).as("list() must keep filtering terminal deployments").isEmpty();
         }
 
         @Test
         void status_isAbsent_forAnIdNeverCommitted() {
             blip();
-
             manager.status("no-such-deployment")
                    .onSuccess(deployment -> Assertions.fail("fabricated " + deployment))
                    .onFailure(cause -> assertThat(cause).isEqualTo(DeploymentError.DeploymentNotFound.deploymentNotFound("no-such-deployment")));
@@ -130,11 +120,10 @@ class DeploymentManagerImplStatusTest {
         @Test
         void status_reportsTheRecordUnreadableAndDoesNotThrow_forACorruptStoredState() {
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
-            commit(kvStore, List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey("corrupt-1"),
-                                                                              corruptDeploymentValue())));
-
+            commit(kvStore,
+                   List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey("corrupt-1"),
+                                                                     corruptDeploymentValue())));
             blip();
-
             manager.status("corrupt-1")
                    .onSuccess(deployment -> Assertions.fail("read as " + deployment))
                    .onFailure(cause -> assertThat(cause).isInstanceOf(DeploymentError.DeploymentUnreadable.class));
@@ -144,7 +133,6 @@ class DeploymentManagerImplStatusTest {
         @Test
         void list_keepsTheNonTerminalDeployment_afterLeaderBlip() {
             blip();
-
             assertThat(manager.list()).extracting(Deployment::deploymentId).containsExactly(DEPLOYMENT_ID);
             assertThat(manager.status(DEPLOYMENT_ID).unwrap().state()).isEqualTo(DeploymentState.DEPLOYED);
         }
@@ -164,16 +152,22 @@ class DeploymentManagerImplStatusTest {
 
         @BeforeEach
         void setUpRealStart() {
-            var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+            var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(),
+                                                            stubSerializer(),
+                                                            stubDeserializer());
             var blueprint = ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId(BLUEPRINT).unwrap(),
-                                                                List.of(ResolvedSlice.resolvedSlice(QUALIFIED_SLICE, 3, false)
-                                                                                     .unwrap()));
+                                                                List.of(ResolvedSlice.resolvedSlice(QUALIFIED_SLICE,
+                                                                                                    3,
+                                                                                                    false).unwrap()));
 
             commit(store,
                    List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                     RolloutFixture.recordUsingNothingDurable(blueprint, 1L)),
+                                                                     RolloutFixture.recordUsingNothingDurable(blueprint,
+                                                                                                              1L)),
                            new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(QUALIFIED_SLICE.base()),
-                                                                     SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3, blueprint.id()))));
+                                                                     SliceTargetValue.sliceTargetValue(OLD_QUALIFIED,
+                                                                                                       3,
+                                                                                                       blueprint.id()))));
             SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
             realManager = DeploymentManager.deploymentManager(committingNode(store), store);
             realManager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
@@ -188,13 +182,14 @@ class DeploymentManagerImplStatusTest {
                                             HealthThresholds.DEFAULT,
                                             CleanupPolicy.GRACE_PERIOD,
                                             3)
-                                     .fold(cause -> Assertions.<Deployment>fail(cause.message()), deployment -> deployment);
+                                     .fold(cause -> Assertions.<Deployment> fail(cause.message()),
+                                           deployment -> deployment);
             var rolled = realManager.rollback(started.deploymentId())
-                                    .fold(cause -> Assertions.<Deployment>fail(cause.message()), deployment -> deployment);
+                                    .fold(cause -> Assertions.<Deployment> fail(cause.message()),
+                                          deployment -> deployment);
 
             realManager.deactivate().await().onFailure(cause -> Assertions.fail(cause.message()));
             realManager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
-
             var actual = realManager.status(started.deploymentId()).unwrap();
 
             assertThat(actual.deploymentId()).isEqualTo(rolled.deploymentId());
@@ -270,11 +265,11 @@ class DeploymentManagerImplStatusTest {
     @SuppressWarnings("unchecked")
     static RabiaNode<KVCommand<AetherKey>> committingNode(KVStore<AetherKey, AetherValue> kvStore, NodeId self) {
         return (RabiaNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(RabiaNode.class.getClassLoader(),
-                                                                         new Class[]{RabiaNode.class},
-                                                                         (_, method, args) -> applyCommitting(kvStore,
-                                                                                                              self,
-                                                                                                              method.getName(),
-                                                                                                              args));
+                                                                        new Class[]{RabiaNode.class},
+                                                                        (_, method, args) -> applyCommitting(kvStore,
+                                                                                                             self,
+                                                                                                             method.getName(),
+                                                                                                             args));
     }
 
     @SuppressWarnings("unchecked")

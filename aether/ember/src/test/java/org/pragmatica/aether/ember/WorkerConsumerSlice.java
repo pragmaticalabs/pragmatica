@@ -33,6 +33,7 @@ import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// A worker fixture that deploys a real, loadable slice with one declared stream-consumer method (#3811, #3726 G1).
 ///
 /// **The invariant.** A test fixture builds only states that production reaches, in the order production reaches them (rework rule 4). Two
@@ -72,7 +73,8 @@ final class WorkerConsumerSlice {
     static WorkerConsumerSlice stagedAt(Path root, Artifact artifact) throws IOException {
         stageJar(root, artifact, SLICE_CLASS);
 
-        return new WorkerConsumerSlice(artifact, RepositoryType.Staged.staged(root, Set.of(artifact)));
+        return new WorkerConsumerSlice(artifact,
+                                       RepositoryType.Staged.staged(root, Set.of(artifact)));
     }
 
     Artifact artifact() {
@@ -82,7 +84,7 @@ final class WorkerConsumerSlice {
     /// Makes every node of `cluster` resolve slices from the staged repository. Before start.
     EmberCluster install(EmberCluster cluster) {
         assertThat(cluster.withSliceRepositories(List.of(repository)).isSuccess()).as("the staged slice repository is accepted before start")
-                                                                                .isTrue();
+                  .isTrue();
 
         return cluster;
     }
@@ -101,11 +103,18 @@ final class WorkerConsumerSlice {
     }
 
     private void deploy(EmberCluster cluster, String blueprint) {
-        var applied = StreamTripwireSupport.post(leaderPort(cluster), "/api/v1/blueprints", "application/toml", blueprint);
+        var applied = StreamTripwireSupport.post(leaderPort(cluster),
+                                                 "/api/v1/blueprints",
+                                                 "application/toml",
+                                                 blueprint);
 
         assertThat(applied.acked()).as("the blueprint declaring %s is applied: %s", artifact, applied).isTrue();
-        StreamTripwireSupport.awaitUntil(() -> targetCommitted(cluster), TARGET_BOUND_MS, "the blueprint apply committed the SliceTarget of " + artifact);
-        StreamTripwireSupport.awaitUntil(() -> workersOnlyAccepted(cluster), TARGET_BOUND_MS, "the scale endpoint accepted WORKERS_ONLY for " + artifact);
+        StreamTripwireSupport.awaitUntil(() -> targetCommitted(cluster),
+                                         TARGET_BOUND_MS,
+                                         "the blueprint apply committed the SliceTarget of " + artifact);
+        StreamTripwireSupport.awaitUntil(() -> workersOnlyAccepted(cluster),
+                                         TARGET_BOUND_MS,
+                                         "the scale endpoint accepted WORKERS_ONLY for " + artifact);
     }
 
     private String blueprint() {
@@ -119,32 +128,43 @@ final class WorkerConsumerSlice {
 
     private boolean targetCommitted(EmberCluster cluster) {
         return leaderNode(cluster).kvStore()
-                                  .getTyped(AetherKey.SliceTargetKey.sliceTargetKey(artifact.base()), AetherValue.SliceTargetValue.class)
-                                  .isPresent();
+                         .getTyped(AetherKey.SliceTargetKey.sliceTargetKey(artifact.base()),
+                                   AetherValue.SliceTargetValue.class)
+                         .isPresent();
     }
 
     /// Idempotent: a refusal by an election or by the target fence is retried by the caller's await, an accepted move is repeated harmlessly.
     private boolean workersOnlyAccepted(EmberCluster cluster) {
-        var body = "{\"artifact\":\"" + artifact.asString() + "\",\"instances\":" + INSTANCES + ",\"placement\":\"WORKERS_ONLY\"}";
+        var body = "{\"artifact\":\"" + artifact.asString()
+                 + "\",\"instances\":" + INSTANCES
+                 + ",\"placement\":\"WORKERS_ONLY\"}";
 
         return StreamTripwireSupport.post(leaderPort(cluster), "/api/v1/scale", body).acked();
     }
 
     private static int leaderPort(EmberCluster cluster) {
-        return cluster.getLeaderManagementPort().unwrap();
+        return cluster.getLeaderManagementPort()
+                      .unwrap();
     }
 
     private static AetherNode leaderNode(EmberCluster cluster) {
-        return cluster.currentLeader().flatMap(cluster::getNode).unwrap();
+        return cluster.currentLeader()
+                      .flatMap(cluster::getNode)
+                      .unwrap();
     }
 
     /// Waits until every host the leader's placement view shows for the slice (in any state) is one of `workers` and the slice is ACTIVE on every one of them
     /// (three instances over the test's three workers). The wait covers the move off the cores the blueprint apply first used, and fixes the candidate set the
     /// stream consumer manager ranks, so the assignee does not move while the test reads it. Waits up to `budgetMs`.
-    void awaitActiveOnEveryWorker(Supplier<AetherNode> leader, List<NodeId> workers, long budgetMs, Supplier<String> state) {
-        StreamTripwireSupport.awaitUntil(() -> hostedByWorkersOnly(leader.get(), workers) && activeOnEvery(leader.get(), workers),
+    void awaitActiveOnEveryWorker(Supplier<AetherNode> leader,
+                                  List<NodeId> workers,
+                                  long budgetMs,
+                                  Supplier<String> state) {
+        StreamTripwireSupport.awaitUntil(() -> hostedByWorkersOnly(leader.get(), workers) && activeOnEvery(leader.get(),
+                                                                                                           workers),
                                          budgetMs,
-                                         "the slice " + artifact + " is ACTIVE on every worker (loaded by each from its artifact) and hosted by workers only" + state.get());
+                                         "the slice " + artifact
+                                        + " is ACTIVE on every worker (loaded by each from its artifact) and hosted by workers only" + state.get());
     }
 
     /// True while every host the leader's placement view shows for the slice, in any state, is one of `workers`.
@@ -159,15 +179,19 @@ final class WorkerConsumerSlice {
         var cores = cluster.allNodes().stream().map(AetherNode::self).filter(id -> !workers.contains(id)).toList();
 
         assertThat(workers).as("the assignee %s is a worker (workers=%s)", assignee, workers).contains(assignee);
-        assertThat(placement.get(assignee)).as("the assignee %s has %s ACTIVE in the leader's deploymentMap (placement=%s)", assignee, artifact, placement)
-                                           .isEqualTo(SliceState.ACTIVE);
+        assertThat(placement.get(assignee)).as("the assignee %s has %s ACTIVE in the leader's deploymentMap (placement=%s)",
+                                               assignee,
+                                               artifact,
+                                               placement)
+                  .isEqualTo(SliceState.ACTIVE);
         assertThat(cores).as("the assignee %s is never a core (cores=%s)", assignee, cores).doesNotContain(assignee);
     }
 
     private boolean activeOnEvery(AetherNode leader, List<NodeId> workers) {
         var placement = leader.deploymentMap().byArtifact(artifact);
 
-        return workers.stream().allMatch(worker -> placement.get(worker) == SliceState.ACTIVE);
+        return workers.stream()
+                      .allMatch(worker -> placement.get(worker) == SliceState.ACTIVE);
     }
 
     /// One accepted leader transaction for `key`.
@@ -178,11 +202,16 @@ final class WorkerConsumerSlice {
                                                                                   id,
                                                                                   authority,
                                                                                   List.of(),
-                                                                                  List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.none(), Option.some(value))));
+                                                                                  List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
+                                                                                                                                         Option.none(),
+                                                                                                                                         Option.some(value))));
         var results = leader.<Object> apply(List.of(transaction)).await(COMMIT_BOUND).unwrap();
 
         assertThat(results).as("the commit of %s is accepted", key)
-                           .anyMatch(result -> result instanceof KVCommand.TransactionResult accepted && accepted.transactionId().equals(id) && accepted.accepted());
+                  .anyMatch(result -> result instanceof KVCommand.TransactionResult accepted
+                                      && accepted.transactionId()
+                                                 .equals(id)
+                                      && accepted.accepted());
     }
 
     /// Writes a slice jar for `artifact` under `root` in Maven layout, whose manifest names `sliceClass` (a factory on the test classpath).

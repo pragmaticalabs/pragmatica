@@ -39,12 +39,12 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.commit;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.committingNode;
@@ -72,22 +72,27 @@ class DeploymentRecordFenceTest {
     private static final Artifact THIRD_SLICE = Artifact.artifact("org.test:third-slice:2.0.0").unwrap();
     private static final String BLUEPRINT = "org.test:my-app:1.0.0";
     private static final String BLUEPRINT_NEXT = "org.test:my-app:1.1.0";
+    private static final String PREVIOUS_BLUEPRINT = "org.test:my-app:0.9.0";
     private static final String OTHER_BLUEPRINT = "org.test:other-app:1.0.0";
     private static final NodeId SUCCESSOR = NodeId.nodeId("node-2").unwrap();
 
     private final List<List<KVCommand<AetherKey>>> commandSets = new ArrayList<>();
 
     private Runnable beforeNextCommit = () -> {};
-    private int answersToLose;
 
+    private int answersToLose;
     private KVStore<AetherKey, AetherValue> kvStore;
     private DeploymentManager manager;
 
     @BeforeEach
     void setUp() {
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+        // The running slices belong to the previous version of the blueprint, which declares them at the versions that run.
+        publish(PREVIOUS_BLUEPRINT,
+                BASE.withVersion(OLD),
+                SECOND_SLICE.base().withVersion(OLD));
         publish(SLICE);
-        commitTarget(BASE, OLD);
+        commitTarget(BASE, OLD, PREVIOUS_BLUEPRINT);
         seedLeaderAndOwner(kvStore);
         manager = DeploymentManager.deploymentManager(racingNode(), kvStore);
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
@@ -161,7 +166,6 @@ class DeploymentRecordFenceTest {
 
             beforeNextCommit(() -> resizeTarget(4));
             succeeded(manager.rollback(id));
-
             assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
         }
 
@@ -246,7 +250,9 @@ class DeploymentRecordFenceTest {
             var record = committedRecord(id);
 
             commandSets.clear();
-            List.of(manager.promote(id), manager.rollback(id), manager.complete(id))
+            List.of(manager.promote(id),
+                    manager.rollback(id),
+                    manager.complete(id))
                 .forEach(refused -> assertRefusedInState(refused, id, state));
             assertThat(commandSets).as("nothing is submitted").isEmpty();
             assertThat(committedRecord(id)).isEqualTo(record);
@@ -360,7 +366,7 @@ class DeploymentRecordFenceTest {
         /// The republish leaves the two starts without a common slice, so neither the routing nor a target makes them exclude each other.
         @Test
         void start_republishWithOtherSlicesAndItsStartCommitFirst_leavesOneActiveDeployment() {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, PREVIOUS_BLUEPRINT);
             beforeNextCommit(() -> {
                 publish(SECOND_SLICE);
                 succeeded(start());
@@ -373,7 +379,7 @@ class DeploymentRecordFenceTest {
 
         @Test
         void start_republishWithOtherSlicesCommitsFirst_refused() {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, PREVIOUS_BLUEPRINT);
             beforeNextCommit(() -> publish(SECOND_SLICE));
             var late = start();
 
@@ -386,7 +392,6 @@ class DeploymentRecordFenceTest {
         @Test
         void start_republishNamingAnotherVersionCommitsFirst_refused() {
             beforeNextCommit(() -> publish(BASE.withVersion(NEXT)));
-
             assertThat(causeOf(start())).isInstanceOf(DeploymentError.StartBasisChanged.class);
             assertThat(activeRecords()).isEmpty();
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
@@ -399,7 +404,6 @@ class DeploymentRecordFenceTest {
                 publish(BASE.withVersion(NEXT));
                 succeeded(manager.complete(succeeded(start(NEXT)).deploymentId()));
             });
-
             assertThat(causeOf(start())).isInstanceOf(DeploymentError.StartBasisChanged.class);
             assertThat(activeRecords()).isEmpty();
             assertThat(committedTarget().currentVersion()).isEqualTo(NEXT);
@@ -412,7 +416,6 @@ class DeploymentRecordFenceTest {
             commitTarget(BASE, NEW);
             publish(SLICE, SECOND_SLICE);
             beforeNextCommit(() -> commitTarget(SECOND_SLICE.base(), NEW));
-
             assertThat(causeOf(start())).isInstanceOf(DeploymentError.SameVersionDeployment.class);
             assertThat(activeRecords()).isEmpty();
         }
@@ -445,11 +448,9 @@ class DeploymentRecordFenceTest {
                 commitTarget(THIRD_SLICE.base(), NEW, OTHER_BLUEPRINT);
                 succeeded(start(OTHER_BLUEPRINT, NEW));
             });
-
             var refusal = causeOf(start());
 
-            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
-                      .containsExactly(OTHER_BLUEPRINT);
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId).containsExactly(OTHER_BLUEPRINT);
             assertThat(refusal).isEqualTo(SliceOwnershipConflict.sliceOwnershipConflict(BlueprintId.blueprintId(BLUEPRINT).unwrap(),
                                                                                         Map.of(THIRD_SLICE.base(),
                                                                                                BlueprintId.blueprintId(OTHER_BLUEPRINT).unwrap())));
@@ -459,15 +460,14 @@ class DeploymentRecordFenceTest {
         @Test
         void start_otherVersionSharingAnUnchangedSliceCommitsFirst_refusedNamingIt() {
             shareAnUnchangedSliceWith(BLUEPRINT_NEXT);
-
-            assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> {});
+            assertLateStartRefusedFor(BLUEPRINT_NEXT,
+                                      () -> {});
         }
 
         @Test
         void start_otherVersionWithOtherSlicesCommitsFirst_rebuildIsRefusedNamingIt() {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, PREVIOUS_BLUEPRINT);
             publish(BLUEPRINT_NEXT, SECOND_SLICE);
-
             assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> resizeTarget(5));
         }
 
@@ -475,11 +475,10 @@ class DeploymentRecordFenceTest {
         /// again. `DisjointRolloutsTest` (aether/node) shows that the two rollouts do each other no harm.
         @Test
         void start_otherVersionWithOtherSlicesCommitsFirst_bothCommit() {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, PREVIOUS_BLUEPRINT);
             publish(BLUEPRINT_NEXT, SECOND_SLICE);
             beforeNextCommit(() -> succeeded(start(BLUEPRINT_NEXT, NEW)));
             start();
-
             assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
                       .as("the exception in unified-deploy-spec.md 11.1 and management-api.md describes both committing; one active deployment here makes it stale")
                       .containsExactlyInAnyOrder(BLUEPRINT, BLUEPRINT_NEXT);
@@ -487,13 +486,12 @@ class DeploymentRecordFenceTest {
 
         @Test
         void start_whileAnotherVersionWithOtherSlicesIsActive_refusedNamingIt() {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, PREVIOUS_BLUEPRINT);
             publish(BLUEPRINT_NEXT, SECOND_SLICE);
             var holder = succeeded(start(BLUEPRINT_NEXT, NEW));
 
             assertRefusedFor(start(), BLUEPRINT_NEXT);
             assertThat(commandSets).as("refused before anything is submitted").hasSize(1);
-
             succeeded(manager.complete(holder.deploymentId()));
             succeeded(start());
         }
@@ -503,12 +501,11 @@ class DeploymentRecordFenceTest {
         @Test
         void start_unpublishedVersionWhileAnotherIsActive_refusedNamingTheActiveOne() {
             succeeded(start());
-
             assertRefusedFor(start(BLUEPRINT_NEXT, NEXT), BLUEPRINT);
         }
 
         private void shareAnUnchangedSliceWith(String otherBlueprint) {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, PREVIOUS_BLUEPRINT);
             commitTarget(THIRD_SLICE.base(), NEW);
             publish(SLICE, THIRD_SLICE);
             publish(otherBlueprint, SECOND_SLICE, THIRD_SLICE);
@@ -519,17 +516,17 @@ class DeploymentRecordFenceTest {
                 succeeded(start(otherBlueprint, NEW));
                 afterTheOtherStart.run();
             });
-
             assertRefusedFor(start(), otherBlueprint);
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
 
         private void assertRefusedFor(Result<Deployment> refused, String holdingBlueprint) {
-            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
-                      .containsExactly(holdingBlueprint);
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId).containsExactly(holdingBlueprint);
             assertThat(causeOf(refused)).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(holdingBlueprint,
-                                                                                                                  activeRecords().getFirst().deploymentId(),
-                                                                                                                  DeploymentState.valueOf(activeRecords().getFirst().state())));
+                                                                                                                   activeRecords().getFirst()
+                                                                                                                                .deploymentId(),
+                                                                                                                   DeploymentState.valueOf(activeRecords().getFirst()
+                                                                                                                                                        .state())));
         }
     }
 
@@ -556,8 +553,8 @@ class DeploymentRecordFenceTest {
             var late = causeOf(manager.rollback(id));
 
             assertThat(late).isEqualTo(DeploymentError.DeploymentChanged.deploymentChanged(id,
-                                                                                          DeploymentState.ROLLED_BACK.name(),
-                                                                                          committedRecord(id).routing()));
+                                                                                           DeploymentState.ROLLED_BACK.name(),
+                                                                                           committedRecord(id).routing()));
             assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
         }
 
@@ -568,12 +565,10 @@ class DeploymentRecordFenceTest {
             publish(SLICE, THIRD_SLICE);
             publish(OTHER_BLUEPRINT, SECOND_SLICE, THIRD_SLICE);
             beforeNextCommit(this::startUnreadablyAsTheOwnerForTheMoment);
-
             var refusal = causeOf(start());
 
             assertThat(refusal).isInstanceOf(DeploymentError.DeploymentUnreadable.class);
-            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
-                      .containsExactly(OTHER_BLUEPRINT);
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId).containsExactly(OTHER_BLUEPRINT);
             assertThat(refusal.message()).contains(activeRecords().getFirst().deploymentId());
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
@@ -638,7 +633,6 @@ class DeploymentRecordFenceTest {
         @Test
         void activeRouting_followsIt() {
             startCommittingLate();
-
             assertThat(manager.activeRouting(BASE).map(DeploymentManager.ActiveRouting::newVersion).or(OLD)).isEqualTo(NEW);
         }
 
@@ -686,7 +680,8 @@ class DeploymentRecordFenceTest {
             var id = startReportedFailed();
 
             commit(kvStore, commandSets.getLast());
-            assertThat(committedRecord(id).state()).as("the start committed after its failure").isEqualTo(DeploymentState.DEPLOYED.name());
+            assertThat(committedRecord(id).state()).as("the start committed after its failure")
+                      .isEqualTo(DeploymentState.DEPLOYED.name());
 
             return id;
         }
@@ -704,7 +699,9 @@ class DeploymentRecordFenceTest {
                               .stream()
                               .filter(KVCommand.LeaderTransaction.class::isInstance)
                               .map(command -> (KVCommand.LeaderTransaction<?, ?>) command)
-                              .flatMap(transaction -> transaction.mutations().stream().map(mutation -> (Object) mutation.key()))
+                              .flatMap(transaction -> transaction.mutations()
+                                                                 .stream()
+                                                                 .map(mutation -> (Object) mutation.key()))
                               .filter(DeploymentKey.class::isInstance)
                               .map(key -> ((DeploymentKey) key).deploymentId())
                               .findFirst()
@@ -759,7 +756,10 @@ class DeploymentRecordFenceTest {
 
     /// A rollout changes only a target that names a version of its blueprint.
     private void commitTarget(ArtifactBase base, Version version, String owner) {
-        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3, BlueprintId.blueprintId(owner).unwrap()));
+        putTarget(base,
+                  SliceTargetValue.sliceTargetValue(version,
+                                                    3,
+                                                    BlueprintId.blueprintId(owner).unwrap()));
     }
 
     private void resizeTarget(int instances) {
@@ -767,7 +767,8 @@ class DeploymentRecordFenceTest {
     }
 
     private void putTarget(ArtifactBase base, SliceTargetValue target) {
-        commit(kvStore, List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(base), target)));
+        commit(kvStore,
+               List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(base), target)));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

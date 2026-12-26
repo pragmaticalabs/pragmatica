@@ -7,8 +7,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -24,8 +22,11 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.SliceCodec;
 
 import io.netty.buffer.Unpooled;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3389 A1: the declared-route key family, its value and the `AppBlueprintValue` field, on the text form and on the wire.
 ///
@@ -80,9 +81,12 @@ class DeclaredRouteWireTest {
 
         @Test
         void factory_refusesAComponentThatWouldNotRoundTrip() {
-            assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "GE/T", "/orders").isFailure()).as("method holding the separator").isTrue();
-            assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "", "/orders").isFailure()).as("blank method").isTrue();
-            assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "GET ", "/orders").isFailure()).as("method with whitespace").isTrue();
+            assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "GE/T", "/orders").isFailure()).as("method holding the separator")
+                      .isTrue();
+            assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "", "/orders").isFailure()).as("blank method")
+                      .isTrue();
+            assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "GET ", "/orders").isFailure()).as("method with whitespace")
+                      .isTrue();
             assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "GET", "").isFailure()).as("empty path").isTrue();
             assertThat(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "GET", "  ").isFailure()).as("blank path").isTrue();
         }
@@ -139,9 +143,15 @@ class DeclaredRouteWireTest {
         /// state it was tested with, so the three states must stay three distinct values across the wire.
         @Test
         void threeStates_staySeparateAcrossTheWire() {
-            var declared = roundTrip(DeclaredRouteValue.declaredRouteValue("org.example:orders-app:1.2.3", "attempt-1", RouteState.Declared.declared()));
-            var published = roundTrip(DeclaredRouteValue.declaredRouteValue("org.example:orders-app:1.2.3", "attempt-1", RouteState.Published.published()));
-            var failed = roundTrip(DeclaredRouteValue.declaredRouteValue("org.example:orders-app:1.2.3", "attempt-1", RouteState.Failed.failed("x")));
+            var declared = roundTrip(DeclaredRouteValue.declaredRouteValue("org.example:orders-app:1.2.3",
+                                                                           "attempt-1",
+                                                                           RouteState.Declared.declared()));
+            var published = roundTrip(DeclaredRouteValue.declaredRouteValue("org.example:orders-app:1.2.3",
+                                                                            "attempt-1",
+                                                                            RouteState.Published.published()));
+            var failed = roundTrip(DeclaredRouteValue.declaredRouteValue("org.example:orders-app:1.2.3",
+                                                                         "attempt-1",
+                                                                         RouteState.Failed.failed("x")));
 
             assertThat(declared.state()).isInstanceOf(RouteState.Declared.class);
             assertThat(published.state()).isInstanceOf(RouteState.Published.class);
@@ -151,7 +161,6 @@ class DeclaredRouteWireTest {
         @Test
         void appBlueprintValue_roundTrips_withoutRoutes() {
             var original = AppBlueprintValue.appBlueprintValue(blueprint(), true, "attempt-7", 1L);
-
             var decoded = roundTrip(original);
 
             assertThat(decoded).isEqualTo(original);
@@ -167,26 +176,31 @@ class DeclaredRouteWireTest {
                                 OTHER,
                                 List.of(DeclaredRoute.declaredRoute("GET", "/stock")));
             var original = AppBlueprintValue.appBlueprintValue(blueprint(), false, "attempt-8", routes, 1L);
-
             var decoded = roundTrip(original);
 
             assertThat(decoded).isEqualTo(original);
             assertThat(decoded.declaredRoutes()).containsExactlyInAnyOrderEntriesOf(routes);
             // The input is deliberately unsorted: a codec that sorted (or reversed) the list would not round-trip it in the written order.
-            assertThat(decoded.declaredRoutes().get(ARTIFACT)).containsExactly(DeclaredRoute.declaredRoute("POST", "/orders"),
-                                                                              DeclaredRoute.declaredRoute("GET", "/orders/{id}"),
-                                                                              DeclaredRoute.declaredRoute("DELETE", "/orders/{id}"));
+            assertThat(decoded.declaredRoutes().get(ARTIFACT)).containsExactly(DeclaredRoute.declaredRoute("POST",
+                                                                                                           "/orders"),
+                                                                               DeclaredRoute.declaredRoute("GET",
+                                                                                                           "/orders/{id}"),
+                                                                               DeclaredRoute.declaredRoute("DELETE",
+                                                                                                           "/orders/{id}"));
         }
 
         @Test
         void appBlueprintValue_roundTrips_withDurableResources() {
             var resources = Map.of(ARTIFACT,
-                                   List.of(DurableResource.durableResource(DurableResource.STREAM, "streams.orders", "orders-address"),
-                                           DurableResource.durableResource(DurableResource.ENTITY, "entities.order", "entities.order")),
+                                   List.of(DurableResource.durableResource(DurableResource.STREAM,
+                                                                           "streams.orders",
+                                                                           "orders-address"),
+                                           DurableResource.durableResource(DurableResource.ENTITY,
+                                                                           "entities.order",
+                                                                           "entities.order")),
                                    OTHER,
-                                   List.<DurableResource>of());
+                                   List.<DurableResource> of());
             var original = AppBlueprintValue.appBlueprintValue(blueprint(), false, "attempt-9", Map.of(), resources, 1L);
-
             var decoded = roundTrip(original);
 
             assertThat(decoded).isEqualTo(original);
@@ -215,8 +229,8 @@ class DeclaredRouteWireTest {
             var value = AppBlueprintValue.appBlueprintValue(blueprint(), false, "a", Map.of(ARTIFACT, source), 1L);
 
             source.add(DeclaredRoute.declaredRoute("DELETE", "/injected"));
-
-            assertThat(value.declaredRoutes().get(ARTIFACT)).containsExactly(DeclaredRoute.declaredRoute("GET", "/orders"));
+            assertThat(value.declaredRoutes().get(ARTIFACT)).containsExactly(DeclaredRoute.declaredRoute("GET",
+                                                                                                         "/orders"));
         }
 
         private DeclaredRouteValue assertValueRoundTrips(RouteState state) {

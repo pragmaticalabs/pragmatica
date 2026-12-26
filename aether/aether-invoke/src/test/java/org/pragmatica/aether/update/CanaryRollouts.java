@@ -7,12 +7,16 @@ package org.pragmatica.aether.update;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
@@ -53,18 +57,27 @@ final class CanaryRollouts {
 
     private static final NodeId NEXT_LEADER = NodeId.nodeId("node-2").unwrap();
 
+    private static final BlueprintId PREVIOUS_OWNER = BlueprintId.blueprintId("org.test:owning-app:0.9.0").unwrap();
+
     private CanaryRollouts() {}
 
-    /// V1 runs, and the blueprint names V2 as the slice's new version.
+    /// V1 runs for the previous version of the blueprint, and [SliceTargetOverridePreservationTest#OWNER] names V2 as the slice's new version.
     static KVStore<AetherKey, AetherValue> clusterStore() {
         var store = emptyStore();
 
         seed(store, AppBlueprintKey.appBlueprintKey(OWNER), ownerBlueprint(V2));
-        seed(store,
-             SliceTargetKey.sliceTargetKey(BASE),
-             SliceTargetValue.sliceTargetValue(V1, 3, OWNER));
+        seed(store, AppBlueprintKey.appBlueprintKey(PREVIOUS_OWNER), previousBlueprint());
+        seed(store, SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V1, 3, PREVIOUS_OWNER));
 
         return store;
+    }
+
+    private static AppBlueprintValue previousBlueprint() {
+        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 3, false).unwrap();
+
+        return RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(PREVIOUS_OWNER,
+                                                                                            List.of(slice)),
+                                                        1L);
     }
 
     /// A cluster that has a leader and nothing deployed: what a restore lands in.

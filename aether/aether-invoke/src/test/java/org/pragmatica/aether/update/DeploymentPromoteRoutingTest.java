@@ -81,9 +81,13 @@ class DeploymentPromoteRoutingTest {
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                  RolloutFixture.recordUsingNothingDurable(blueprint, 1L)),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(FIRST.base()),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3, blueprint.id())),
+                                                                 SliceTargetValue.sliceTargetValue(OLD,
+                                                                                                   3,
+                                                                                                   blueprint.id())),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(SECOND.base()),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3, blueprint.id()))));
+                                                                 SliceTargetValue.sliceTargetValue(OLD,
+                                                                                                   3,
+                                                                                                   blueprint.id()))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
         manager = activeManager();
     }
