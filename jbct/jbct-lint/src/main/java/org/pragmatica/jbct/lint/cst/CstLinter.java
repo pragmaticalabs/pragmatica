@@ -30,13 +30,13 @@ public class CstLinter {
     private final List<CstLintRule> rules;
     private final Java25Parser parser;
 
-    private CstLinter(LintContext context) {
+    private CstLinter(LintContext context, List<CstLintRule> rules) {
         this.context = context;
-        this.rules = fileRules(rulesFor(context.mode()));
+        this.rules = rules;
         this.parser = new Java25Parser();
     }
 
-    private static List<CstLintRule> fileRules(List<LintRule> registry) {
+    static List<CstLintRule> fileRules(List<LintRule> registry) {
         return registry.stream()
                        .filter(CstLintRule.class::isInstance)
                        .map(CstLintRule.class::cast)
@@ -45,12 +45,17 @@ public class CstLinter {
 
     /// Create linter with default rules.
     public static CstLinter cstLinter() {
-        return new CstLinter(LintContext.defaultContext());
+        return cstLinter(LintContext.defaultContext());
     }
 
     /// Create linter with custom context.
     public static CstLinter cstLinter(LintContext context) {
-        return new CstLinter(context);
+        return cstLinter(context, fileRules(rulesFor(context.mode())));
+    }
+
+    /// A linter with an explicit rule list: a rule option that is not registered is measured through the same pipeline.
+    static CstLinter cstLinter(LintContext context, List<CstLintRule> rules) {
+        return new CstLinter(context, List.copyOf(rules));
     }
 
     /// Lint a source file.
@@ -111,12 +116,21 @@ public class CstLinter {
                                                       LintContext ctx,
                                                       List<SuppressionExtractor.Suppression> suppressions) {
         var diagnostics = analyzed(rule, root, source, ctx);
+        var applicable = rule.activeUnderContract()
+                         ? explicitOnly(suppressions)
+                         : suppressions;
 
         return rule.usesScopedSuppression()
-               ? diagnostics.filter(diagnostic -> !SuppressionExtractor.isSuppressed(suppressions,
+               ? diagnostics.filter(diagnostic -> !SuppressionExtractor.isSuppressed(applicable,
                                                                                      diagnostic.ruleId(),
                                                                                      diagnostic.line()))
                : diagnostics;
+    }
+
+    private static List<SuppressionExtractor.Suppression> explicitOnly(List<SuppressionExtractor.Suppression> suppressions) {
+        return suppressions.stream()
+                           .filter(suppression -> !suppression.fromContract())
+                           .toList();
     }
 
     /// The rule's findings, collected here so that a failure inside the lazy stream is still attributed to the rule.

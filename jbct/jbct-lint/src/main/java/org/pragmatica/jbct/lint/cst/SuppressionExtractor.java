@@ -33,7 +33,12 @@ public final class SuppressionExtractor {
         }
 
         public boolean suppressesAll() {
-            return ruleIds.contains("all");
+            return ruleIds.contains("all") || fromContract();
+        }
+
+        /// The scope of a `@Contract` mark, as opposed to an explicit `@SuppressWarnings`.
+        public boolean fromContract() {
+            return CONTRACT_SUPPRESSED_RULES.equals(ruleIds);
         }
 
         public boolean suppressesRule(String ruleId) {
@@ -50,7 +55,8 @@ public final class SuppressionExtractor {
     }
 
     private static final Set<String> CONTRACT_NAMES = Set.of("Contract", "org.pragmatica.lang.Contract");
-    private static final Set<String> CONTRACT_SUPPRESSED_RULES = Set.of("all");
+
+    private static final Set<String> CONTRACT_SUPPRESSED_RULES = Set.of("@Contract");
 
     private static final Set<String> TERMINAL_OP_NAMES = Set.of("TerminalOperation",
                                                                 "org.pragmatica.lang.TerminalOperation");

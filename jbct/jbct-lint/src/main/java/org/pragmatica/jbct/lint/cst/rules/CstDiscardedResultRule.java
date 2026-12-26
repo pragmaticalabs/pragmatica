@@ -1,7 +1,9 @@
 package org.pragmatica.jbct.lint.cst.rules;
 
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.lint.Diagnostic;
@@ -59,9 +61,55 @@ public class CstDiscardedResultRule implements CstLintRule {
     /// v6: Identifier is a token, not a CST rule. Extract method name from member text.
     private static final Pattern METHOD_NAME_PATTERN = Pattern.compile("\\b([a-zA-Z_$][a-zA-Z0-9_$]*)\\s*\\(");
 
+    /// Calls behind which a failure has reached somebody.
+    private static final Set<String> FAILURE_HANDLERS = Set.of("onFailure",
+                                                               "onFailureRun",
+                                                               "onResult",
+                                                               "onResultRun",
+                                                               "withFailure",
+                                                               "withResult",
+                                                               "fold",
+                                                               "recover");
+
+    /// Calls that add no failure of their own, so a handler in front of them still covers the chain.
+    private static final Set<String> NO_NEW_FAILURE = Set.of("onSuccess",
+                                                             "onSuccessRun",
+                                                             "withSuccess",
+                                                             "map",
+                                                             "mapToUnit",
+                                                             "mapError",
+                                                             "trace");
+
+    private final Options options;
+
+    public CstDiscardedResultRule() {
+        this(Options.OFF);
+    }
+
+    public CstDiscardedResultRule(Options options) {
+        this.options = options;
+    }
+
+    /// Two measured extensions (#4548), both off for the registered rule.
+    /// `byBracket` finds a dropped call by its brackets on the syntax tree: a name in `returningNames` (every overload
+    /// returns Result or Promise; the caller knows the code base, one file does not show it), or a chain ending in
+    /// `onSuccess`. `underContract` keeps the rule active in `@Contract` scopes.
+    public record Options(boolean byBracket, Set<String> returningNames, boolean underContract) {
+        public static final Options OFF = options(false, Set.of(), false);
+
+        public static Options options(boolean byBracket, Set<String> returningNames, boolean underContract) {
+            return new Options(byBracket, Set.copyOf(returningNames), underContract);
+        }
+    }
+
     @Override
     public String ruleId() {
         return RULE_ID;
+    }
+
+    @Override
+    public boolean activeUnderContract() {
+        return options.underContract();
     }
 
     @Override
@@ -70,10 +118,57 @@ public class CstDiscardedResultRule implements CstLintRule {
             return Stream.empty();
         }
 
-        return findAllStatements(root).stream()
-                                .filter(this::isExpressionStatement)
-                                .filter(this::isDiscardedResult)
-                                .map(stmt -> createDiagnostic(root, stmt, ctx));
+        var byPattern = findAllStatements(root).stream()
+                                         .filter(this::isExpressionStatement)
+                                         .filter(this::isDiscardedResult)
+                                         .toList();
+
+        return Stream.concat(byPattern.stream(),
+                             byBracket(root, byPattern))
+                     .map(stmt -> createDiagnostic(root, stmt, ctx));
+    }
+
+    private Stream<Cursor> byBracket(Cursor root, List<Cursor> byPattern) {
+        if (!options.byBracket()) {
+            return Stream.empty();
+        }
+
+        var reported = byPattern.stream().map(Cursor::firstTokenIdx).collect(Collectors.toSet());
+
+        return findAll(root, RuleKind.STMT).stream()
+                      .filter(stmt -> hasChildOfRule(stmt, RuleKind.STMT_EXPR))
+                      .filter(stmt -> !reported.contains(stmt.firstTokenIdx()))
+                      .filter(this::dropsFailure);
+    }
+
+    private boolean dropsFailure(Cursor stmt) {
+        var tokens = stmt.cst().tokens();
+        var first = stmt.firstTokenIdx();
+        var last = CallChains.lastCodeToken(tokens, stmt.lastTokenIdx());
+        var calls = CallChains.topLevelCalls(tokens, first, last);
+
+        return ! calls.isEmpty()
+               && CallChains.next(tokens,
+                                  calls.getLast().closeToken()) == last
+               && returnsFailure(calls.getLast().name())
+               && !isHandled(calls)
+               && !CallChains.assigns(tokens, first, last)
+               && !CallChains.hasReason(tokens, first, last);
+    }
+
+    private boolean returnsFailure(String name) {
+        return "onSuccess".equals(name) || options.returningNames()
+                                                  .contains(name);
+    }
+
+    private static boolean isHandled(List<CallChains.Call> calls) {
+        return calls.reversed()
+                    .stream()
+                    .map(CallChains.Call::name)
+                    .dropWhile(NO_NEW_FAILURE::contains)
+                    .findFirst()
+                    .filter(FAILURE_HANDLERS::contains)
+                    .isPresent();
     }
 
     private boolean isExpressionStatement(Cursor stmt) {

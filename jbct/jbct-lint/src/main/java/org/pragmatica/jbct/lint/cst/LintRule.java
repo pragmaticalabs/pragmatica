@@ -32,4 +32,10 @@ public sealed interface LintRule permits CstLintRule, RunRule {
     default boolean usesScopedSuppression() {
         return true;
     }
+
+    /// Whether the rule's diagnostics stay when only a `@Contract` scope covers them. `@Contract` says that a signature
+    /// is given from outside; it says nothing about a failure dropped in the body. `@SuppressWarnings` still applies.
+    default boolean activeUnderContract() {
+        return false;
+    }
 }
