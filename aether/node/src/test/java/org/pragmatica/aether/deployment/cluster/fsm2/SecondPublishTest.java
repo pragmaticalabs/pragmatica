@@ -351,6 +351,72 @@ class SecondPublishTest {
         assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS))).as("mark of orders").isEqualTo(Option.none());
     }
 
+    /// 2.0.0 keeps the orders of 1.0.0 and adds stock, and orders fails for good under it. The leader is lost right after the rollback committed, with
+    /// everything it would write next. Red when: the mark goes in a later write than the rollback, so it stays and orders is never placed again.
+    @ParameterizedTest(name = "the leader is lost after the rollback: {0}")
+    @ValueSource(booleans = {false, true})
+    void failedVersion_whoseFailedSliceGoesBackToTheSameOwner_takesItsMarkAlong(boolean leaderLost) {
+        runs(SHOP, ORDERS);
+        publish(SHOP_V2, ORDERS, STOCK);
+        assertOpen(SHOP_V2);
+        if (leaderLost) {
+            h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        }
+        reportFailure(ORDERS);
+        h.drain();
+        assertThat(statusOf(SHOP_V2)).as("control: 2.0.0 failed").isEqualTo("ROLLED_BACK");
+        if (leaderLost) {
+            h.held.clear();
+            h.holdKinds = Set.of();
+            changeLeader();
+        }
+        assertOrdersRunsUnmarked();
+    }
+
+    /// Stock fails first, and orders fails while the rollback is on its way: its failure is written after the rollback. Red when: that write marks
+    /// the slice the rollback gave back to 1.0.0.
+    @Test
+    void sliceFailingWhileTheRollbackIsInFlight_isGivenBackWithoutAMark() {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        publish(SHOP_V3, ORDERS, BILLING, STOCK);
+        assertOpen(SHOP_V3);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        reportFailure(STOCK);
+        h.drain();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK, ClusterModel.SubmitKind.FAILURE);
+        reportFailure(ORDERS);
+        h.drain();
+        assertThat(heldOf(ClusterModel.SubmitKind.ROLLBACK)).as("control: rollbacks in flight").hasSize(1);
+        assertThat(heldOf(ClusterModel.SubmitKind.FAILURE)).as("control: the failure of orders in flight").isNotEmpty();
+        h.holdKinds = Set.of();
+        heldOf(ClusterModel.SubmitKind.ROLLBACK).forEach(this::settleLate);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        heldOf(ClusterModel.SubmitKind.FAILURE).forEach(this::settleLate);
+        assertOrdersRunsUnmarked();
+    }
+
+    /// Best effort: the mark of orders is on its way when the operator aborts, and commits first. Red when: the rollback commits without the mark.
+    @Test
+    void abort_whileAMarkIsInFlight_givesTheSliceBackWithoutIt() {
+        serve(DeploymentAtomicity.BEST_EFFORT);
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        publish(SHOP_V3, ORDERS, BILLING, STOCK);
+        assertOpen(SHOP_V3);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK, ClusterModel.SubmitKind.FAILURE);
+        reportFailure(ORDERS);
+        h.drain();
+        abort(SHOP_V3);
+        h.advanceBySeconds(10);
+        assertThat(heldOf(ClusterModel.SubmitKind.ROLLBACK)).as("control: rollbacks in flight").hasSize(1);
+        h.holdKinds = Set.of();
+        heldOf(ClusterModel.SubmitKind.FAILURE).forEach(this::settleLate);
+        heldOf(ClusterModel.SubmitKind.ROLLBACK).forEach(this::settleLate);
+        assertOrdersRunsUnmarked();
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 is aborted").isEqualTo("ROLLED_BACK");
+    }
+
     /// The same under a leader that never saw the publish. Red when: a new leader does not have the record of the open deployment.
     @Test
     void failedVersion_withSlicesOfTwoVersions_theNextLeaderGivesEachBackToItsOwner() {
@@ -985,6 +1051,21 @@ class SecondPublishTest {
     // -- helpers ----------------------------------------------------------------------------------------------------------
     private void serve(DeploymentAtomicity atomicity) {
         serve(LcSupport.leader(atomicity, 0.5, CORE_1, CORE_2, CORE_3).activate());
+    }
+
+    private List<ClusterEffect.Submit> heldOf(ClusterModel.SubmitKind kind) {
+        return h.held.values()
+                     .stream()
+                     .filter(submission -> submission.kind() == kind)
+                     .toList();
+    }
+
+    /// Orders 1.0.0 has all its instances again, and no mark, a minute later.
+    private void assertOrdersRunsUnmarked() {
+        h.advanceBySeconds(60);
+        nodesFollowTheirGoals();
+        assertThat(runningOrders()).as("orders after the rollback").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS))).as("mark of orders").isEqualTo(Option.none());
     }
 
     /// What an abort commits: the open apply row of the application with the mark. The FSM reads it at the next drain.

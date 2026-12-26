@@ -108,9 +108,7 @@ public sealed interface Failures {
             return m;
         }
 
-        Outbox.artifact(m,
-                        artifact,
-                        intent -> intent.withOp(new JudgmentOp.Fatal(Outcomes.declaringAttempts(m, artifact))));
+        mark(m, artifact);
         routeFailed(m, ctx, pair, reason);
         Routes.fail(m, artifact, reason);
 
@@ -118,6 +116,16 @@ public sealed interface Failures {
                   .atomicity() == DeploymentAtomicity.ALL_OR_NOTHING
                ? Outcomes.rollbackFor(m, ctx, artifact, reason)
                : Outcomes.recordBestEffortFailure(m, ctx, artifact, reason);
+    }
+
+    /// #4534: no mark while a rollback of the slice's application is queued or in flight. The mark would commit after the rollback gave the slice
+    /// back to its earlier owner, and nothing would remove it. A refused rollback is derived again from what caused it, never from this failure.
+    private static ClusterModel mark(ClusterModel m, Artifact artifact) {
+        return Outcomes.rollingBack(m, artifact)
+               ? m
+               : Outbox.artifact(m,
+                                 artifact,
+                                 intent -> intent.withOp(new JudgmentOp.Fatal(Outcomes.declaringAttempts(m, artifact))));
     }
 
     private static boolean markedThisDrain(ClusterModel m, Artifact artifact) {

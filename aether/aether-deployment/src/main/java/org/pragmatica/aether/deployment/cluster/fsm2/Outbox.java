@@ -32,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
@@ -399,6 +400,12 @@ public sealed interface Outbox {
                                                    write.pair(),
                                                    write.guard()))
                      .toList();
+    }
+
+    /// The judgment of `artifact` with the operations queued in this drain so far.
+    static Option<ArtifactJudgmentValue> queuedJudgment(ClusterModel m, Artifact artifact) {
+        return JudgmentOp.fold(m.judgments.get(artifact),
+                               m.artifactIntents.get(artifact).map(ArtifactIntent::ops).or(List.of()));
     }
 
     /// The artifact's judgment as one mutation, only when the folded operations change it.

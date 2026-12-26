@@ -31,6 +31,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
@@ -145,35 +146,54 @@ public sealed interface Blueprints {
     }
 
     /// The judgments of the slices [#rollbackTargets] gives back, also to an owner whose row the rollback does not write. They go in the same
-    /// transaction: a permanent mark left behind stops the placement of the slice, and no open apply is left that would remove it.
+    /// transaction: a permanent mark left behind stops the placement of the slice, and no open apply is left that would remove it. A mark queued
+    /// in this drain commits in a transaction of its own ahead of this one, so the rollback expects it: it never commits before its mark.
     static List<KVCommand.Mutation<AetherKey, AetherValue>> rollbackJudgments(ClusterModel m,
                                                                               DeploymentApplyValue apply,
                                                                               AppBlueprintValue previous) {
+        return givenBack(m, apply, previous).flatMap(artifact -> Outbox.queuedJudgment(m, artifact)
+                                                                       .map(judgment -> judgmentRemoval(artifact,
+                                                                                                        judgment))
+                                                                       .stream())
+                        .toList();
+    }
+
+    /// The slices the rollback gives back, each in the version its recorded owner ran.
+    private static Stream<Artifact> givenBack(ClusterModel m, DeploymentApplyValue apply, AppBlueprintValue previous) {
         return recordedSlices(apply).filter(recorded -> heldByAnother(m,
                                                                       previous,
                                                                       recorded.getKey()).isEmpty())
-                             .flatMap(recorded -> rollbackJudgment(m, apply, previous, recorded).stream())
-                             .toList();
+                             .flatMap(recorded -> givenBackArtifact(m, apply, previous, recorded).stream());
     }
 
-    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> rollbackJudgment(ClusterModel m,
-                                                                                       DeploymentApplyValue apply,
-                                                                                       AppBlueprintValue previous,
-                                                                                       Map.Entry<ArtifactBase, Option<SliceTargetValue>> recorded) {
+    private static Option<Artifact> givenBackArtifact(ClusterModel m,
+                                                      DeploymentApplyValue apply,
+                                                      AppBlueprintValue previous,
+                                                      Map.Entry<ArtifactBase, Option<SliceTargetValue>> recorded) {
         return Option.all(recorded.getValue(),
                           recordedOwnerRow(m, apply, previous, recorded))
-                     .flatMap((target, _) -> judgmentRemoval(m,
-                                                             recorded.getKey().withVersion(target.currentVersion())));
+                     .map((target, _) -> recorded.getKey()
+                                                 .withVersion(target.currentVersion()));
     }
 
     /// What `rollbackTargets` decided from and does not write, at the values it saw: the holder of a slice it left, the row of an owner the
-    /// rollback does not put back, and the absence of a target. Each of them refuses the rollback when it moves first.
+    /// rollback does not put back, and the absence of a target or of a judgment (a mark in flight). Each of them refuses the rollback when it
+    /// moves first.
     static List<KVCommand.ReadWitness<AetherKey>> rollbackWitnesses(ClusterModel m,
                                                                     DeploymentApplyValue apply,
                                                                     AppBlueprintValue previous) {
-        return recordedSlices(apply).flatMap(recorded -> rollbackWitness(m, apply, previous, recorded).stream())
-                             .distinct()
-                             .toList();
+        return Stream.concat(recordedSlices(apply).flatMap(recorded -> rollbackWitness(m, apply, previous, recorded).stream()),
+                             unjudgedWitnesses(m, apply, previous))
+                     .distinct()
+                     .toList();
+    }
+
+    private static Stream<KVCommand.ReadWitness<AetherKey>> unjudgedWitnesses(ClusterModel m,
+                                                                              DeploymentApplyValue apply,
+                                                                              AppBlueprintValue previous) {
+        return givenBack(m, apply, previous).filter(artifact -> Outbox.queuedJudgment(m, artifact).isEmpty())
+                        .map(artifact -> new KVCommand.ReadWitness<>(new ArtifactJudgmentKey(artifact),
+                                                                     Option.none()));
     }
 
     private static Stream<Map.Entry<ArtifactBase, Option<SliceTargetValue>>> recordedSlices(DeploymentApplyValue apply) {
@@ -641,9 +661,14 @@ public sealed interface Blueprints {
     /// The removal of the artifact's committed judgment, at its exact value.
     static Option<KVCommand.Mutation<AetherKey, AetherValue>> judgmentRemoval(ClusterModel m, Artifact artifact) {
         return m.judgments.get(artifact)
-                          .map(judgment -> new KVCommand.Mutation<AetherKey, AetherValue>(new ArtifactJudgmentKey(artifact),
-                                                                                          Option.some((AetherValue) judgment),
-                                                                                          Option.none()));
+                          .map(judgment -> judgmentRemoval(artifact, judgment));
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> judgmentRemoval(Artifact artifact,
+                                                                              ArtifactJudgmentValue judgment) {
+        return new KVCommand.Mutation<>(new ArtifactJudgmentKey(artifact),
+                                        Option.some((AetherValue) judgment),
+                                        Option.none());
     }
 
     private static KVCommand.Mutation<AetherKey, AetherValue> targetPut(ClusterModel m,
