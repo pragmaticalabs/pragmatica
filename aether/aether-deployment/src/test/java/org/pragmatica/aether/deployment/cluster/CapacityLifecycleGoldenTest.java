@@ -17,6 +17,7 @@ import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityAdmissionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
@@ -233,6 +234,7 @@ class CapacityLifecycleGoldenTest {
         readOnly();
         listings();
         delegations();
+        admissions();
         var ids = new TreeSet<String>();
         for (var row : rows) {
             assertThat(ids.add(row.substring(0, row.indexOf(" | ")))).as("duplicate row id in %s", row).isTrue();
@@ -819,6 +821,27 @@ class CapacityLifecycleGoldenTest {
         });
     }
 
+    /// The admission state is not printed in the transition table; the command digests pin what is committed.
+    private void admissions() {
+        for (var lead : LEADING) {
+            run("admit/ABSENT", lead, r -> {
+                r.start(Start.ABSENT);
+                r.step("admit(node)", () -> r.lc.admit(X));
+            });
+            for (var state : AdmissionState.values()) {
+                run("admit/OBSERVED-" + state, lead, r -> {
+                    r.startObserved(state);
+                    r.step("admit(node)", () -> r.lc.admit(X));
+                });
+            }
+            run("admit/OBSERVED-NOT_ADMITTED+commit-rejected", lead, r -> {
+                r.startObserved(AdmissionState.NOT_ADMITTED);
+                r.rejectFrom = 1;
+                r.step("admit(node)", () -> r.lc.admit(X));
+            });
+        }
+    }
+
     private void run(String id, boolean lead, Consumer<Rig> body) {
         var rig = new Rig(id + (lead ? "@leader" : "@follower"), lead);
 
@@ -1005,6 +1028,11 @@ class CapacityLifecycleGoldenTest {
                 case OBSERVED_OTHER_BINDING -> counted(reservation("east", "other-binding", "worker", CapacityReservationPhase.OBSERVED));
                 case OBSERVED_NOROLE -> counted(reservation("east", "binding", "", CapacityReservationPhase.OBSERVED));
             }
+        }
+
+        void startObserved(AdmissionState state) {
+            startPhase = Start.OBSERVED;
+            counted(observed().withAdmission(state));
         }
 
         private void counted(CapacityReservationValue value) {
