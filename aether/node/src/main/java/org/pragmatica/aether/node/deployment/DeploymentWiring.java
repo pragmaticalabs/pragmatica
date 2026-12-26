@@ -32,6 +32,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
+import org.pragmatica.aether.deployment.membership.committed.OwnRecordRead;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
@@ -41,6 +42,7 @@ import org.pragmatica.aether.deployment.membership.fsm.WorkerLeaveDecision;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossDetector;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
@@ -63,6 +65,7 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.ObserverResumedNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -105,8 +108,12 @@ public final class DeploymentWiring {
     static final String B5_PRE_ATTACH = "B5.ConfigApplied.preAttach";
 
     /// What the wiring reads from the node: its identity, the store's thread-scoped stamp accessors and the admission seam (the one reader
-    /// of tokens and incarnations, delta 7).
-    public record Node(NodeId self, LongSupplier revision, BooleanSupplier replaying, AdmissionSeam admissions) {}
+    /// of tokens and incarnations, delta 7), and the ordered read of its own committed record (#4271).
+    public record Node(NodeId self,
+                       LongSupplier revision,
+                       BooleanSupplier replaying,
+                       AdmissionSeam admissions,
+                       OwnRecordRead ownRecord) {}
 
     /// The links a core's suspicion reports leave by: the cores of the local membership, the peers connected now, the targeted send
     /// of the cluster network, and `local`, this node's own router.
@@ -162,7 +169,7 @@ public final class DeploymentWiring {
         bindings.put("B21.SliceRows", "fsm2:SliceRowSource.observed");
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
         this.nodeSide = nodeSideOf(worker, node.self(), ownDeparted);
-        this.quorumMonitor = nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder));
+        this.quorumMonitor = nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder, node.ownRecord()));
     }
 
     /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
@@ -183,6 +190,9 @@ public final class DeploymentWiring {
     static final long QUORUM_TICK_MS = Timing.DEFAULT.heartbeatInterval();
     /// Design-out: the literal is positive, the factory's only refusal.
     static final QuorumTimeout QUORUM_TIMEOUT = QuorumTimeout.quorumTimeout(15).unwrap();
+    /// How long a closed gate waits for one read of the node's own record before a later tick reads again. Five ticks is a chosen value,
+    /// not derived from another timeout; a commit takes milliseconds, so only a read that will not be answered reaches it.
+    static final TimeSpan OWN_RECORD_READ_TIMEOUT = TimeSpan.timeSpan(5 * QUORUM_TICK_MS).millis();
 
     private static ScheduledFuture<?> quorumTicking(QuorumServingMonitor monitor) {
         return SharedScheduler.scheduleAtFixedRate(() -> monitor.onTick(QUORUM_TIMEOUT),
@@ -197,6 +207,12 @@ public final class DeploymentWiring {
     /// The core's quorum monitor (lane L7h, C-L9-1), over the core's ONE [NodeSideHolder] (OneNodeSidePerNode, v4248a N1):
     /// the record apply and the heartbeat and tick steps update the same side. None on a worker (tests).
     Option<QuorumServingMonitor> quorumServingMonitor() {
+        return quorumMonitor;
+    }
+
+    /// The monitor that drives the node's serving gate (#4271): the core's quorum monitor; none on a worker, which keeps the quorum-loss
+    /// drain as its only fence.
+    public Option<QuorumServingMonitor> servingGateMonitor() {
         return quorumMonitor;
     }
 
@@ -219,7 +235,8 @@ public final class DeploymentWiring {
 
     /// The node's wiring: builds the engine marker guard over the node's own committed mirror (a refused node exits through `exit`), and records
     /// every binding. The guard's window is `engineMismatchWindowMs`. A core whose own committed record says it has departed exits through
-    /// `exit` too ([#ownDeparted]), unless `draining` says the node's drain already runs.
+    /// `exit` too ([#ownDeparted]), unless `draining` says the node's drain already runs. `cluster` is the node's consensus `apply`: a core
+    /// whose serving gate closed reads its own record through it before the gate reopens.
     public static DeploymentWiring deploymentWiring(AetherNodeConfig config,
                                                     boolean worker,
                                                     KVStore<AetherKey, AetherValue> store,
@@ -227,7 +244,8 @@ public final class DeploymentWiring {
                                                     MeterRegistry registry,
                                                     OperatorWarningSink warnings,
                                                     BooleanSupplier draining,
-                                                    Runnable exit) {
+                                                    Runnable exit,
+                                                    Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> cluster) {
         var guard = EngineMarkerGuard.engineMarkerGuard(config.self(),
                                                         engineMismatchWindowMs(config),
                                                         EngineMarkerGuard.readerOver(store),
@@ -248,7 +266,10 @@ public final class DeploymentWiring {
                                                () -> store.notificationRevision()
                                                           .or(0L),
                                                store::isReplaying,
-                                               admissions),
+                                               admissions,
+                                               OwnRecordRead.consensusRead(config.self(),
+                                                                           OWN_RECORD_READ_TIMEOUT,
+                                                                           cluster)),
                                       () -> ownDeparted(config.self(), draining, warnings, exit));
 
         return listeningForInstalls(wiring, store);

@@ -11,6 +11,7 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.D
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 
 
 /// Node-side states and messages for the `NodeRecordApplier` and `QuorumServingRule` tests (lane L4b's own fixture):
@@ -87,6 +88,16 @@ sealed interface NodeSideFixture {
         return ! quorum.serving() || quorum.lastBallotSlot() > 0
                                      && quorum.noProgressTicks() < TIMEOUT.ticks()
                                      && QuorumServingRule.isMajority(quorum.observedBallots(), quorum.observedVoters());
+    }
+
+    /// The monitor of a voter over `side` whose own-record read answers ACTIVE at once, on the stepping thread: a live core's reopening.
+    static QuorumServingMonitor monitorOver(NodeSide side) {
+        var monitor = QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(side),
+                                                                () -> Promise.success(Option.some(NodePhase.ACTIVE)),
+                                                                Runnable::run);
+
+        monitor.votesWhen(() -> true);
+        return monitor;
     }
 
     record unused() implements NodeSideFixture {}

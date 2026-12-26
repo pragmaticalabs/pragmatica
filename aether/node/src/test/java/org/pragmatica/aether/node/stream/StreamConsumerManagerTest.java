@@ -1384,6 +1384,29 @@ class StreamConsumerManagerTest {
                                    .containsExactly(0);
             assertThat(runtime.abandoned).containsExactly(0);
         }
+
+        /// #4271: an armed core's quorum loss does not drain, so the exit no longer hides a re-attach: every fence also reads the
+        /// node's serving gate, and a subscription the mirror still names delivers nothing while the gate is closed.
+        @Test
+        void fence_readsTheServingGate_closedGateAdmitsNothing_reopenedGateAdmitsAgain() {
+            declareStringConsumer();
+            deploySliceEverywhere();
+            commitAssignment(0, SELF, EPOCH_1);
+            var manager = managerFor(SELF, runtime, ownership, false);
+            var open = new AtomicBoolean(true);
+
+            manager.setServingGate(open::get);
+            manager.reconcile();
+            var fence = runtime.fenceOf(0);
+
+            assertThat(fence.map(ConsumerFence::admitted)).isEqualTo(Option.some(true));
+            open.set(false);
+            assertThat(fence.map(ConsumerFence::admitted)).describedAs("the mirror still names this node, the closed gate admits nothing")
+                                                          .isEqualTo(Option.some(false));
+            open.set(true);
+            assertThat(fence.map(ConsumerFence::admitted)).describedAs("the reopened gate admits again, no new attach needed")
+                                                          .isEqualTo(Option.some(true));
+        }
     }
 
 

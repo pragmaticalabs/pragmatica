@@ -31,7 +31,7 @@ class NodeSideHolderTest {
     @Test
     void onRecord_departedAfterServing_monitorOverTheHolderStopsServing() {
         var holder = NodeSideHolder.nodeSideHolder(fresh());
-        var monitor = QuorumServingMonitor.quorumServingMonitor(holder);
+        var monitor = QuorumServingMonitor.quorumServingMonitor(holder, OwnRecordRead.unwired());
 
         holder.onRecord(update(record(NodePhase.ACTIVE, 2, BOOT)));
         monitor.onDelivered(majority(1));

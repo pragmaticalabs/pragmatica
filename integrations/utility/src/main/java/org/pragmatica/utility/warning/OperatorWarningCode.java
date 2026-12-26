@@ -706,6 +706,31 @@ public enum OperatorWarningCode {
     /// says which). INFO, published only after a published lagging event for the node (#752 mechanism); an observer that never lagged
     /// publishes nothing.
     OBSERVER_CONSENSUS_RESUMED("observer-consensus-resumed", "consensus", WarningLevel.INFO, OBSERVER_CONSENSUS_LAGGING),
+    /// A core's serving gate closed (#4271): it saw no majority quorum heartbeat within the quorum timeout, so it refuses new slice
+    /// invocations and stream delivery (entity mutators and timers, config-change notify and operator projection rebuild are
+    /// not gated). Raised on every closing edge of an armed gate; the subject is the node and the message names
+    /// it and the action: none if the node was not removed, since it resumes after the next majority heartbeat, once a consensus read
+    /// shows its own record ACTIVE or DRAINING while it is a voter. A node the majority removed exits (code 78, [#NODE_REMOVED_BY_MAJORITY]) when it applies
+    /// that record, and has to be started under a fresh NodeId. Management, DHT and stream reads keep answering. Closed by [#QUORUM_SERVING_GATE_REOPENED].
+    QUORUM_SERVING_GATE_CLOSED("quorum-serving-gate-closed", "consensus", WarningLevel.WARNING),
+    /// The recovery of [#QUORUM_SERVING_GATE_CLOSED], same subject (#4271): after a majority heartbeat and the read of its
+    /// own record the gate reopened on a voter, which executes slices and delivers streams again.
+    QUORUM_SERVING_GATE_REOPENED("quorum-serving-gate-reopened",
+                                 "consensus",
+                                 WarningLevel.INFO,
+                                 QUORUM_SERVING_GATE_CLOSED),
+    /// A core's closed serving gate stays closed although majority heartbeats arrive (#4271): before it reopens, the node reads its
+    /// own record through consensus and must be a voter then. For a quorum timeout of serving ticks the read was refused or the node was
+    /// no voter, or the read found no record. The usual cause is a node whose consensus engine is an observer: it hears the majority but cannot submit. Raised once per blocked
+    /// reopening; the subject is the node and the message names the reason, the node's place in the installed voter roster, the phase
+    /// of its applied record, since when it refuses, and the action: replace a node that stays out of the voters. Closed by [#QUORUM_SERVING_GATE_REOPEN_UNBLOCKED].
+    QUORUM_SERVING_GATE_REOPEN_BLOCKED("quorum-serving-gate-reopen-blocked", "consensus", WarningLevel.WARNING),
+    /// The recovery of [#QUORUM_SERVING_GATE_REOPEN_BLOCKED], same subject (#4271): the gate reopened, or
+    /// the read or the node's own applied record says the node left the cluster, so its gate has nothing to reopen for.
+    QUORUM_SERVING_GATE_REOPEN_UNBLOCKED("quorum-serving-gate-reopen-unblocked",
+                                         "consensus",
+                                         WarningLevel.INFO,
+                                         QUORUM_SERVING_GATE_REOPEN_BLOCKED),
     /// A core voter stayed in one SYNCING episode for the stuck bound (5 minutes) while the leader led without interruption, its own
     /// consensus was active and the voter's reports kept arriving (#2136). From now on the leader counts it as failed evidence for the
     /// core voter reconciler: at most one such voter, only while no voter of the roster has other failure evidence, and it is replaced

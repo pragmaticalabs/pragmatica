@@ -191,6 +191,13 @@ public interface StreamConsumerManager {
     @Contract
     void setOperatorWarningSink(OperatorWarningSink sink);
 
+    /// #4271: the node's serving gate. While it reads false no reconcile pass attaches a subscription and no attached one
+    /// delivers (every consumer fence reads it). A subscription attached while it was closed would read nothing and then
+    /// idle until the next append, so attaching waits for the gate: whoever opens it runs [#reconcile]. Late-bound; open
+    /// until the node wires its gate.
+    @Contract
+    void setServingGate(BooleanSupplier open);
+
     /// #1271: the node's quorum-loss listener with the consumer abandon composed in FRONT of it — delivery
     /// stops before the drain procedure starts, since the drain ends in a halt that may be seconds away and
     /// every batch delivered meanwhile duplicates work the majority's new assignee will redo.
@@ -246,6 +253,10 @@ public interface StreamConsumerManager {
             @Contract
             @Override
             public void setOperatorWarningSink(OperatorWarningSink sink) {}
+
+            @Contract
+            @Override
+            public void setServingGate(BooleanSupplier open) {}
         }
 
         return new inactive();
@@ -485,6 +496,8 @@ public interface StreamConsumerManager {
         private final AtomicLong attachSkippedNoLocalSlice = new AtomicLong();
         /// #752: late-bound ([#setOperatorWarningSink]); log-only until the node wires its cluster sink.
         private volatile OperatorWarningSink operatorWarnings = OperatorWarningSink.logOnly();
+        /// #4271: late-bound ([#setServingGate]); open until the node wires its serving gate.
+        private volatile BooleanSupplier servingGate = () -> true;
 
         ManagerState(StreamConsumerRegistry registry,
                      StreamConsumerRuntime runtime,
@@ -1240,7 +1253,13 @@ public interface StreamConsumerManager {
         /// #1271: admission — attach only while the committed record names this node, and under the
         /// record's epoch. Re-read here rather than trusted from the desired set, which was computed a moment
         /// earlier in the same pass.
+        ///
+        /// #4271: attaches nothing while the serving gate is closed; the pass that follows the reopening attaches.
         private void attach(SubscriptionKey key, ConsumerDeclaration declaration) {
+            if (!servingGate.getAsBoolean()) {
+                return;
+            }
+
             committedToSelf(key).onPresent(record -> attachAdmitted(key, declaration, record.epoch()));
         }
 
@@ -1321,7 +1340,7 @@ public interface StreamConsumerManager {
 
                 @Override
                 public boolean admitted() {
-                    return stillAdmitted(key, epoch);
+                    return stillAdmitted(key, epoch) && servingGate.getAsBoolean();
                 }
             };
         }
@@ -1508,6 +1527,12 @@ public interface StreamConsumerManager {
         @Override
         public void setOperatorWarningSink(OperatorWarningSink sink) {
             this.operatorWarnings = sink;
+        }
+
+        @Contract
+        @Override
+        public void setServingGate(BooleanSupplier open) {
+            this.servingGate = open;
         }
 
         @Override

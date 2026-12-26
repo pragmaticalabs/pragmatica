@@ -35,8 +35,9 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// one cluster event, and every stream, including those whose replica set holds the dead node, accepts a publish
 /// through a survivor, within [#RECOVERY_BOUND_MS] of the blackhole.
 ///
-/// The bound is the victim's own quorum-loss self-fence (about 78 s after the blackhole on bigboy; the victim cannot
-/// reach quorum, drains and stops, which closes its channels) plus failure-detection and promotion slack. Before the
+/// The bound was set when the victim still drained and stopped on quorum loss (about 78 s after the blackhole on bigboy, which
+/// closed its channels), plus failure-detection and promotion slack. An armed FSM2 core now gates and stays up (#4271), so the
+/// survivors' recovery must not wait for the victim to stop. Before the
 /// fix the leader kept a transport-vetoed FAULTY verdict it never replayed, so its DEAD verdict, and the ISR shrink
 /// that only it commits, arrived 217 s after the blackhole, and the promoted-owner catch-up then waited the source
 /// bound on a peer its own membership view had already dropped.
@@ -58,7 +59,7 @@ class EmberBlackholedReplicaRecoveryTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final long LEADER_BUDGET_MS = 90_000L;
-    /// Rc4 measured 219 s and 225 s on bigboy (two runs); the victim's self-fence puts the floor near 80 s.
+    /// Rc4 measured 219 s and 225 s on bigboy (two runs).
     static final long RECOVERY_BOUND_MS = 150_000L;
     private static final long POLL_EVERY_MS = 5_000L;
     private static final List<String> STREAMS = List.of("scope0", "scope1", "scope2", "scope3");

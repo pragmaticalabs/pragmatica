@@ -6,6 +6,7 @@ package org.pragmatica.aether.deadsurface;
 import java.util.List;
 import java.util.function.Consumer;
 
+import org.pragmatica.aether.node.assembly.ServingGate;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.lang.Result;
 
@@ -61,5 +62,21 @@ class QuorumLossAbandonWiringTest {
                   + "called by production code (AetherNode, bound to quorumLossDetector.setQuorumLossListener). "
                   + "Unreachable here means a node that loses quorum keeps delivering until the drain's halt -- "
                   + "while every aether/node test stays green, because none of them boots a node");
+    }
+
+    /// #4271: an armed FSM2 core's quorum loss closes the serving gate and no longer drains, so the drain's halt no longer bounds
+    /// delivery there. Pinned call site: `StreamAssembly.streamServing` -> `servingGate.fence(streamConsumerManager)`, which makes
+    /// every consumer fence read the gate and abandons the consumers on each closing edge.
+    @Test
+    void servingGateFence_isCalledByProductionCode() {
+        assertCorpusIsComplete();
+        var reachability = BytecodeReachability.scan(PRODUCTION_ROOTS);
+        var fence = Result.lift(() -> ServingGate.class.getDeclaredMethod("fence", StreamConsumerManager.class));
+
+        assertTrue(fence.isSuccess(), "the pinned method no longer exists with this signature: " + fence);
+        assertTrue(fence.map(MethodRef::of).map(reachability::isReachable).or(false),
+                   "#4271: ServingGate.fence(StreamConsumerManager) must be called by production code (StreamAssembly). "
+                  + "Unreachable here means an armed core that loses its quorum heartbeat keeps delivering streams for as "
+                  + "long as the cut lasts, since its quorum loss no longer ends in a halt");
     }
 }

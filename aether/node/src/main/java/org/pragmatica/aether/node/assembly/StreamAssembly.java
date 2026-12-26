@@ -1272,7 +1272,8 @@ public sealed interface StreamAssembly {
                                StreamReadForwardMetrics streamReadForwardMetrics,
                                StreamForwardClient streamForwardClient,
                                ReplicaSetController streamReplicaSetController,
-                               Consumer<Supplier<ScheduledFuture<?>>> defer) {}
+                               Consumer<Supplier<ScheduledFuture<?>>> defer,
+                               ServingGate servingGate) {}
 
     /// What `streamServing` hands back for the rest of the assembly.
     record StreamServingOutputs(KvCommittedStreamOwnerSource committedStreamOwnerSource,
@@ -1520,6 +1521,9 @@ public sealed interface StreamAssembly {
         // with the chain plus the consumer abandon.
         quorumLossDetector.setQuorumLossListener(StreamConsumerManager.abandoningOnQuorumLoss(quorumLossChain,
                                                                                               streamConsumerManager));
+        // #4271: no stream delivery while the serving gate is closed: the consumer fences read the gate and its closing edge
+        // abandons the consumers (ServingGate#fence).
+        in.servingGate().fence(streamConsumerManager);
         // #499: the handle is retained in `periodicTasks`, which stop() cancels wholesale. A declarative
         // consumer that outlived its node would deliver into a torn-down slice.
         defer.accept(() -> SharedScheduler.scheduleAtFixedRate(streamConsumerManager::reconcile,
