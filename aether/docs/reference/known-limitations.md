@@ -166,6 +166,8 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
     when it is declared Dead. If it lost the core before the drain ended, it can still run its slices beside the
     replacements, until its own stop bound at the latest: 17 s at the defaults, counted from the loss of the core.
     If it still reaches a core, it runs until its drain ends, 30 s at the defaults.
+    A commanded drain whose DRAINING report the deciding leader never saw is recorded as an ordinary departure: the cores
+    fall silent and the worker's fence ends the drain within the stop bound (17 s at the defaults).
   - **Single-node scheduled tasks.** A single-node task whose worker is declared dead may start elsewhere while the first
     run still goes on; tasks must be idempotent or fenced. See the [resource reference](../slice-developers/resource-reference.md).
   - **A new governor right after a worker is cut off.** A slot is free as soon as its worker leaves the ready view. After

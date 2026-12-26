@@ -196,6 +196,8 @@ class DepartedWorkerFenceTest {
     }
 
     /// #4715: the leader learns the end of an acknowledged drain only from an answer to its ping.
+    /// The gate lets the ping through; a worker that is no longer a drain target is not pinged by the assembled node, and
+    /// the leader then waits for the drain bound.
     @Test
     void acknowledgedDrain_isPingedUntilItAnsweredSettled() {
         workerState.set(NodeReportedState.DRAINING);
