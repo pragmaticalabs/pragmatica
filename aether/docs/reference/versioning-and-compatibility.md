@@ -197,6 +197,13 @@ an older CLI prints an empty text, a newer CLI gets HTTP 404 from an older clust
 `authorization_role = "ADMIN"`. A `VIEWER` or `OPERATOR` key was enough before; it is now refused with HTTP 403
 [mechanism: `ManagementRoutePermissions`].
 
+### Upgrade note: a removed core stops after a healed network split
+
+When a network split lasts long enough for the majority to remove a core, that core now stops with exit code 78 after the
+network heals. Before, it could keep running outside the cluster for an unlimited time, and writes sent through it timed out.
+If auto-heal is off, start a new node under a new node-id for each core that stopped this way; the old node-id is not
+accepted again [mechanism: `SwimProtocol.refuseDeparted`].
+
 ## Reference material
 
 - [`../contributors/envelope-versioning.md`](../contributors/envelope-versioning.md) — envelope

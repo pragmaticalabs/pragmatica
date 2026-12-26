@@ -1099,8 +1099,9 @@ public class RabiaEngine<C extends Command> {
     }
 
     /// Peers whose committed history this replica relays or repairs: installed voters and admitted
-    /// consensus members. Wider than [#acceptsBallot] on purpose — a lagging or removed voter must still
-    /// be able to learn the slot that changed the roster.
+    /// consensus members. Wider than [#acceptsBallot] on purpose: it ignores the epoch, so a voter that lags
+    /// behind a roster change can still learn the slot that made it. A voter which that change removed is in
+    /// neither set once this replica has applied it, so it learns nothing here (#4757: SWIM tells it).
     private boolean isTrustedPeer(NodeId node) {
         return isVoter(node) || topologyManager.isConsensusMember(node);
     }
@@ -2183,7 +2184,8 @@ public class RabiaEngine<C extends Command> {
 
     /// Repairs a peer that sent a ballot for a slot this replica has completed: it replays the decision,
     /// or a snapshot when the slot's data is gone. Keyed on trust rather than on the current epoch, since
-    /// the peer is typically a replica that has not yet applied the slot that changed the roster.
+    /// the peer is typically a replica that has not yet applied the slot that changed the roster. A peer
+    /// that is not trusted, a removed voter included, gets no answer.
     private void repairPastSlot(NodeId peer, Phase phase) {
         if (isTrustedPeer(peer)) {
             replayCompletedSlot(peer, phase);
