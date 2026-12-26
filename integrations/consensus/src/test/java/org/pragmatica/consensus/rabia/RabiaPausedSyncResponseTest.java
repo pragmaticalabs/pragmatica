@@ -102,8 +102,8 @@ class RabiaPausedSyncResponseTest {
     private void activateEngine() {
         engine.clusterState(ClusterStateNotification.active());
         settle();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle();
     }
 
@@ -182,7 +182,7 @@ class RabiaPausedSyncResponseTest {
     /// EMPTY pendingBatches set — proving only Active/Observing/Paused serve live state.
     @Test
     void stoppedEngine_servesEmptyFallback_onSyncRequest() {
-        // Fresh engine: initial state is Stopped(), in-memory persistence is empty.
+        // Fresh engine: initial state is Stopped(), nothing is saved yet.
         assertThat(engine.isActive()).isFalse();
         assertThat(engine.isPaused()).isFalse();
 
@@ -256,8 +256,8 @@ class RabiaPausedSyncResponseTest {
         engine.authorizeObservation();
         engine.clusterState(ClusterStateNotification.active());
         settle();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle();
 
         var field = RabiaEngine.class.getDeclaredField("observerMode");

@@ -30,7 +30,6 @@ class RabiaVoterReconfigurationTest {
     private static final ClusterConfig REPLACED = new ClusterConfig(List.of(A, B, D));
     private final TestClusterNetwork network = new TestClusterNetwork();
     private final TestStateMachine machine = new TestStateMachine();
-    private RabiaPersistence<TestCommand> persistence = RabiaPersistence.inMemory();
     private RabiaEngine<TestCommand> engine;
 
     @AfterEach void stop() { if (engine != null) { engine.stop().await(); } }
@@ -154,10 +153,9 @@ class RabiaVoterReconfigurationTest {
         assertThat(network.getMessages()).noneMatch(ReconfigurationRequest.class::isInstance);
     }
 
-    /// Cold restart forms a fresh genesis (owner ruling, #1526): a backup's voter configuration is data,
-    /// never authority, so it neither overrides the genesis roster nor travels in a COLD sync answer.
-    @Test void backupConfiguration_neitherOverridesGenesisNorTravelsInAColdSyncAnswer() {
-        assertThat(persistence.save(machine, Phase.phase(12), List.of(), new VoterConfiguration(1, REPLACED)).isSuccess()).isTrue();
+    /// Cold restart forms a fresh genesis (owner ruling, #1526): an engine that has not adopted or paused yet has nothing saved,
+    /// so its COLD answer is empty and does not carry its genesis roster as if it were adopted state.
+    @Test void coldAnswerOfAnEngineThatSavedNothing_carriesNoVoterConfiguration() {
         engine = create(B);
 
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
@@ -166,7 +164,7 @@ class RabiaVoterReconfigurationTest {
         engine.handleSyncRequest(new SyncRequest(A));
         settle();
         assertThat(network.getMessages()).anyMatch(message -> message instanceof SyncResponse<?> response
-                                                              && response.state().lastCommittedPhase().equals(Phase.phase(12))
+                                                              && response.state().lastCommittedPhase().equals(Phase.ZERO)
                                                               && response.state().configuration().isEmpty());
     }
 
@@ -175,8 +173,8 @@ class RabiaVoterReconfigurationTest {
         assertThat(engine.deferGenesis().isSuccess()).isTrue();
         assertThat(engine.voterReconfigurationStatus().stage()).isEqualTo("GENESIS_PENDING");
         engine.clusterState(ClusterStateNotification.active());
-        engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         engine.processPropose(new Propose<>(B, 0, Phase.ZERO, batch("early")));
         settle();
         assertThat(engine.isActive()).isFalse();
@@ -185,28 +183,36 @@ class RabiaVoterReconfigurationTest {
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isFailure())
             .as("genesis resolves once").isTrue();
-        engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         settle();
 
         assertThat(engine.isActive()).isTrue();
         assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(0, GENESIS_ROSTER));
     }
 
+    @Test void startedEngineThatHasNotJoinedARound_refusesAGenesisInstall() {
+        engine = create(A);
+        engine.start();
+
+        assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isFailure())
+            .as("a started engine refuses a genesis install").isTrue();
+    }
+
     @Test void syncResponse_withADifferentRosterAtTheSameEpoch_isRefused() {
         engine = create(A);
         engine.clusterState(ClusterStateNotification.active());
         var otherRoster = Option.some(new VoterConfiguration(0, new ClusterConfig(List.of(A, B, D))));
-        engine.processSyncResponse(new SyncResponse<>(B, new RabiaPersistence.SavedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
+        engine.processSyncResponse(new SyncResponse<>(B, new SyncedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
                                                       ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(D, new RabiaPersistence.SavedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
+        engine.processSyncResponse(new SyncResponse<>(D, new SyncedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
                                                       ResponderState.COLD));
         settle();
         assertThat(engine.isActive()).as("a disagreeing genesis roster must not satisfy adoption").isFalse();
 
         // Positive control: the agreeing roster adopts.
         var ownRoster = Option.some(new VoterConfiguration(0, GENESIS_ROSTER));
-        engine.processSyncResponse(new SyncResponse<>(B, new RabiaPersistence.SavedState<>(new byte[0], Phase.ZERO, List.of(), ownRoster),
+        engine.processSyncResponse(new SyncResponse<>(B, new SyncedState<>(new byte[0], Phase.ZERO, List.of(), ownRoster),
                                                       ResponderState.COLD));
         settle();
         assertThat(engine.isActive()).isTrue();
@@ -280,8 +286,8 @@ class RabiaVoterReconfigurationTest {
     private RabiaEngine<TestCommand> activeVoter(NodeId self) {
         var created = create(self);
         created.clusterState(ClusterStateNotification.active());
-        created.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        created.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        created.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        created.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         created.settleForTesting().await();
         created.settleForTesting().await();
         assertThat(created.isActive()).isTrue();
@@ -292,7 +298,7 @@ class RabiaVoterReconfigurationTest {
     private RabiaEngine<TestCommand> create(NodeId self) {
         var created = new RabiaEngine<>(new TestTopologyManager(self, 5), network, machine,
             ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-            ConsensusMetrics.noop(), false, persistence);
+            ConsensusMetrics.noop(), false);
         assertThat(created.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
         return created;
     }

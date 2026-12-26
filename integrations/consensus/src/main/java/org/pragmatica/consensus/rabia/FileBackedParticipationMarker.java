@@ -38,7 +38,7 @@ import org.slf4j.LoggerFactory;
 
 
 /// #1212 — [ParticipationMarker] held in a single fsynced file. See that interface for WHY this is
-/// not part of `RabiaPersistence` and for the scopes of operator deletion it survives.
+/// not part of the engine's in-memory state and for the scopes of operator deletion it survives.
 ///
 /// State is resolved EAGERLY, in [#create], rather than lazily on first [#resolve]. That is the whole
 /// durability ordering the ticket turns on: the marker is written when the node is CONSTRUCTED, which

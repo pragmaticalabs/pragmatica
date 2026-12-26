@@ -87,8 +87,8 @@ class RabiaEngineCleanupArmingTest {
     private void activateEngine() throws InterruptedException {
         engine.clusterState(ClusterStateNotification.active());
         awaitCondition(engine::isPendingCatchUp, "engine entered Syncing");
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         awaitCondition(engine::isActive, "engine activated");
         engine.settleForTesting().await();
     }

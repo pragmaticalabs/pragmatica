@@ -41,7 +41,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -56,7 +55,6 @@ import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.StateMachine.Batch.Id;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineIO.SubmitCommands;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.*;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.RoundRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.*;
@@ -86,7 +84,6 @@ import org.pragmatica.utility.warning.OperatorWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.pragmatica.consensus.rabia.RabiaPersistence.SavedState.savedState;
 import static org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 
 
@@ -211,17 +208,10 @@ public class RabiaEngine<C extends Command> {
     static final TimeSpan GENESIS_SEAT_CONFIRM_WINDOW = TimeSpan.timeSpan(5).seconds();
 
     private volatile Option<Cause> authorityFailure = Option.none();
-    /// #3213 — whether the persisted state was written by THIS engine instance ([#saveState]). Its configuration was then
-    /// this engine's own installed voter configuration at the persisted phase, not a backup loaded across a restart, so a
-    /// COLD sync answer keeps it ([#coldAnswerState]). False until the first save: a backup stays stripped (#1526).
-    private volatile boolean persistedByThisEngine = false;
-    /// Why this node's OWN persisted history could not be restored (#1468). Set only by
-    /// [#recordOwnRestoreFailure] and never cleared in-process: the own-restore arm runs only after a genesis has
-    /// resolved (adoption needs an installed electorate), and no genesis installs after that, so unlike
-    /// `authorityFailure` there is no clear in [#installGenesis]. It is not set by a responder-snapshot or a
-    /// re-persist failure, so a supervisor that bounds the stop (`OwnRestoreWatchdog`) acts only on the arms
-    /// it was given.
-    private volatile Option<Cause> ownRestoreFailure = Option.none();
+    /// The state this engine last saved: at a pause for quorum loss and after every adoption ([#saveState]). It exists for one
+    /// reader, the COLD sync answer of a `Syncing` engine ([#doHandleSyncRequest]): without it a joiner that hears only COLD
+    /// answers would adopt phase 0 and an empty store. It goes away with the new state sync of the consensus redesign.
+    private volatile Option<SyncedState<C>> savedState = Option.none();
 
     /// #2316: consecutive failed responder restores, in total, that raise the refusal, and failed restores of one snapshot
     /// digest that exclude that digest from candidate selection.
@@ -231,12 +221,6 @@ public class RabiaEngine<C extends Command> {
     /// refused as a whole and never decoded row by row). Cleared by any successful restore. It is not a fence: only candidate
     /// selection ([#adoptableCandidate]) and the status read it.
     private volatile Option<RestoreFailures> restoreFailures = Option.none();
-    /// Why the re-persist of a restored or adopted state failed (#1516): the second permanent fence the watchdog
-    /// bounds. Set only by [#recordRestoredStateSaveFailure], and like `ownRestoreFailure` never cleared in-process:
-    /// that arm too runs only after a genesis has resolved. It is deliberately NOT `authorityFailure` itself, which
-    /// the constructor also sets (an invalid initial electorate) and a later genesis clears, so bounding all of
-    /// `authorityFailure` would halt a node that is only waiting for its cluster to form.
-    private volatile Option<Cause> restoredStateSaveFailure = Option.none();
     /// Set by a restore, cleared by the announce that follows the first transition into a serving state (#1516).
     private final AtomicBoolean restoreAnnouncePending = new AtomicBoolean();
     private final List<Consumer<VoterConfiguration>> voterListeners = new CopyOnWriteArrayList<>();
@@ -335,18 +319,6 @@ public class RabiaEngine<C extends Command> {
     private final Map<NodeId, Phase> repairRequests = new HashMap<>();
     private volatile Option<Cause> stateTransferFailure = Option.none();
 
-    /// The cause of a failed restore of this node's own persisted history, while the node is fenced
-    /// from activating because of it (#1468).
-    public Option<Cause> ownRestoreFailure() {
-        return ownRestoreFailure;
-    }
-
-    /// The cause of a failed re-persist after a restore or adoption, while the node is fenced from
-    /// activating because of it (#1516).
-    public Option<Cause> restoredStateSaveFailure() {
-        return restoredStateSaveFailure;
-    }
-
     public Option<Cause> stateTransferFailure() {
         return stateTransferFailure;
     }
@@ -425,9 +397,8 @@ public class RabiaEngine<C extends Command> {
     }
 
     /// Installs the complete bootstrap electorate, never a discovery seed subset. Allowed before
-    /// participation starts, or once while genesis is pending ([#deferGenesis]). A voter configuration
-    /// persisted with a backup is deliberately NOT consulted: a cold restart forms a fresh genesis and
-    /// restores backup data under it (owner ruling, #1526).
+    /// participation starts, or once while genesis is pending ([#deferGenesis]). No earlier
+    /// configuration is consulted: a cold restart forms a fresh genesis (owner ruling, #1526).
     public synchronized Result<Unit> initializeVoters(VoterConfiguration initial) {
         if (!genesisPending && (participationStarted || stopping.get() || !(engineState.get() instanceof EngineState.Stopped))) {
             return ReconfigurationError.BOOTSTRAP_ALREADY_STARTED.result();
@@ -1134,21 +1105,20 @@ public class RabiaEngine<C extends Command> {
         recipients.stream().filter(node -> !node.equals(self)).forEach(node -> network.send(node, message));
     }
 
-    /// A genesis-pending engine has no voter configuration yet; its state is saved without one rather
-    /// than failing (a pending node must still stop cleanly).
+    /// Keeps the live state for the COLD sync answer ([#savedState]). A failed snapshot leaves the previous one in place: an
+    /// older answer is still a state this engine held.
     private Result<Unit> saveState() {
-        if (passiveClient) {
-            return Result.success(Unit.unit());
-        }
+        return stateMachine.makeSnapshot()
+                           .map(this::liveState)
+                           .onSuccess(state -> savedState = Option.some(state))
+                           .mapToUnit();
+    }
 
-        return voters.fold(() -> persistence.save(stateMachine,
-                                                  currentPhase.get(),
-                                                  pendingBatches.values()),
-                           configuration -> persistence.save(stateMachine,
-                                                             currentPhase.get(),
-                                                             pendingBatches.values(),
-                                                             configuration))
-                     .onSuccessRun(() -> persistedByThisEngine = true);
+    private SyncedState<C> liveState(byte[] snapshot) {
+        return new SyncedState<>(snapshot,
+                                 currentPhase.get(),
+                                 List.copyOf(pendingBatches.values()),
+                                 voters);
     }
 
     private final NodeId self;
@@ -1235,7 +1205,6 @@ public class RabiaEngine<C extends Command> {
     /// response cannot install state on an engine that has not yet passed its pre-sync check. The rounds are local; the protocol
     /// carries no round id, so answers to an earlier request of the SAME open round are still accepted.
     private volatile boolean syncRoundOpen = false;
-    private final RabiaPersistence<C> persistence;
     /// Consecutive sync rounds that failed to reach the response threshold, driving the periodic
     /// stuck-in-`Syncing` WARN (#660). Reset when a sync round starts fresh, when state is adopted, and
     /// when the engine activates, so the reported count is the length of the current stall.
@@ -1318,18 +1287,6 @@ public class RabiaEngine<C extends Command> {
     /// first quorum activation observed against a known TopologyManager.topology()).
     private final AtomicReference<Option<ClusterConfig>> currentConfig = new AtomicReference<>(Option.none());
 
-    /// Wave-1 §6.4 detect-only boot future-history check (cluster-topology-overhaul spec):
-    /// one-shot gate so the persisted-vs-cluster phase comparison runs exactly once per process,
-    /// at the FIRST sync restore (the moment the node first learns the cluster's reported state).
-    private final AtomicBoolean bootFutureHistoryChecked = new AtomicBoolean(false);
-
-    /// Listener invoked (persistedPhaseValue, clusterReportedPhaseValue) when the §6.4
-    /// future-history hazard is detected — this node's persisted Rabia phase EXCEEDS what the
-    /// joined cluster reports (mixed-wipe / `down -v` hazard). Detect-only: the engine logs WARN
-    /// and notifies; recovery design is explicitly deferred (RC2). Default no-op; AetherNode
-    /// wires the per-node transition journal.
-    private volatile BiConsumer<Long, Long> onBootFutureHistory = (persisted, cluster) -> {};
-
     /// Listeners invoked after EVERY successful sync restore, once the restored state has been
     /// applied and the state machine content is queryable (and the engine re-activated).
     /// Late-joiner seam: state distributed via live notifications (e.g. KV `ValuePut`-derived
@@ -1350,14 +1307,7 @@ public class RabiaEngine<C extends Command> {
                        ClusterNetwork network,
                        StateMachine<C> stateMachine,
                        ProtocolConfig config) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             ConsensusMetrics.noop(),
-             false,
-             RabiaPersistence.inMemory(),
-             DEFAULT_PHASE_STALL_CHECK);
+        this(topologyManager, network, stateMachine, config, ConsensusMetrics.noop(), false, DEFAULT_PHASE_STALL_CHECK);
     }
 
     /// Creates a new Rabia consensus engine with metrics but without activation gating.
@@ -1372,17 +1322,10 @@ public class RabiaEngine<C extends Command> {
                        StateMachine<C> stateMachine,
                        ProtocolConfig config,
                        ConsensusMetrics metrics) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             metrics,
-             false,
-             RabiaPersistence.inMemory(),
-             DEFAULT_PHASE_STALL_CHECK);
+        this(topologyManager, network, stateMachine, config, metrics, false, DEFAULT_PHASE_STALL_CHECK);
     }
 
-    /// Creates a new Rabia consensus engine with metrics and activation gating but in-memory persistence.
+    /// Creates a new Rabia consensus engine with metrics and activation gating.
     ///
     /// When `activationGated` is true, the engine will not start consensus on quorum ESTABLISHED
     /// until `authorizeActivation()` is called. This allows the CDM to decide whether a joining
@@ -1400,44 +1343,10 @@ public class RabiaEngine<C extends Command> {
                        ProtocolConfig config,
                        ConsensusMetrics metrics,
                        boolean activationGated) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             metrics,
-             activationGated,
-             RabiaPersistence.inMemory(),
-             DEFAULT_PHASE_STALL_CHECK);
+        this(topologyManager, network, stateMachine, config, metrics, activationGated, DEFAULT_PHASE_STALL_CHECK);
     }
 
-    /// Creates a new Rabia consensus engine with all parameters except phaseStallCheck.
-    /// Uses the default phase stall check interval.
-    ///
-    /// @param topologyManager The topology manager for node communication
-    /// @param network         The network implementation
-    /// @param stateMachine    The state machine to apply commands to
-    /// @param config          Configuration for the consensus engine
-    /// @param metrics         Metrics collector for observability
-    /// @param activationGated Whether consensus activation requires explicit authorization
-    /// @param persistence     The persistence implementation for state backup
-    public RabiaEngine(TopologyManager topologyManager,
-                       ClusterNetwork network,
-                       StateMachine<C> stateMachine,
-                       ProtocolConfig config,
-                       ConsensusMetrics metrics,
-                       boolean activationGated,
-                       RabiaPersistence<C> persistence) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             metrics,
-             activationGated,
-             persistence,
-             DEFAULT_PHASE_STALL_CHECK);
-    }
-
-    /// Creates a new Rabia consensus engine with all parameters including persistence and phase stall check.
+    /// Creates a new Rabia consensus engine with all parameters including the phase stall check.
     /// Equivalent to the full-arity constructor with a no-op `consensusEventListener`.
     public RabiaEngine(TopologyManager topologyManager,
                        ClusterNetwork network,
@@ -1445,7 +1354,6 @@ public class RabiaEngine<C extends Command> {
                        ProtocolConfig config,
                        ConsensusMetrics metrics,
                        boolean activationGated,
-                       RabiaPersistence<C> persistence,
                        TimeSpan phaseStallCheck) {
         this(topologyManager,
              network,
@@ -1453,7 +1361,6 @@ public class RabiaEngine<C extends Command> {
              config,
              metrics,
              activationGated,
-             persistence,
              phaseStallCheck,
              RabiaEngine::ignoreConsensusEvent);
     }
@@ -1464,8 +1371,8 @@ public class RabiaEngine<C extends Command> {
     @Contract
     private static void ignoreConsensusEvent(ConsensusEvent event) {}
 
-    /// Creates a new Rabia consensus engine with all parameters including persistence,
-    /// phase stall check, and a `consensusEventListener` for engine-level state transitions.
+    /// Creates a new Rabia consensus engine with all parameters including the
+    /// phase stall check and a `consensusEventListener` for engine-level state transitions.
     ///
     /// @param topologyManager          The topology manager for node communication
     /// @param network                  The network implementation
@@ -1473,7 +1380,6 @@ public class RabiaEngine<C extends Command> {
     /// @param config                   Configuration for the consensus engine
     /// @param metrics                  Metrics collector for observability
     /// @param activationGated          Whether consensus activation requires explicit authorization
-    /// @param persistence              The persistence implementation for state backup
     /// @param phaseStallCheck          Interval for checking phase stalls
     /// @param consensusEventListener   Sink for `ConsensusActive` / `ConsensusPassive` events;
     ///                                 typically `ConsensusBridge.consensusBridge(router)` in
@@ -1484,7 +1390,6 @@ public class RabiaEngine<C extends Command> {
                        ProtocolConfig config,
                        ConsensusMetrics metrics,
                        boolean activationGated,
-                       RabiaPersistence<C> persistence,
                        TimeSpan phaseStallCheck,
                        Consumer<ConsensusEvent> consensusEventListener) {
         this.self = topologyManager.self().id();
@@ -1500,7 +1405,6 @@ public class RabiaEngine<C extends Command> {
                                                        this::firstChoiceBatchId);
         this.activationGated = activationGated;
         this.activationAuthorized = !activationGated;
-        this.persistence = persistence;
         this.phaseStallCheck = phaseStallCheck;
         this.consensusEventListener = Option.option(consensusEventListener).or(RabiaEngine::ignoreConsensusEvent);
         VoterConfiguration.voterConfiguration(0,
@@ -1764,9 +1668,9 @@ public class RabiaEngine<C extends Command> {
     /// carries `activated = false`, and the resume runs a fresh sync round instead of entering `Idle`
     /// (#3211, #2287): otherwise a restarted node behind the decided slot could vote on that slot again.
     ///
-    /// In-flight stall/sync timers are cancelled. State is also persisted to durable
-    /// storage so that a crash during the pause leaves a recoverable snapshot (not when paused from
-    /// `Syncing`: an unsynchronised node has no authoritative state to save, see [#doPauseForQuorumLoss]).
+    /// In-flight stall/sync timers are cancelled. The state is also saved for a later COLD
+    /// sync answer ([#savedState]), but not when paused from `Syncing`: an unsynchronised node has no authoritative
+    /// state to save, see [#doPauseForQuorumLoss].
     private void pauseForQuorumLoss() {
         safeExecute(this::doPauseForQuorumLoss);
     }
@@ -1790,21 +1694,21 @@ public class RabiaEngine<C extends Command> {
         exitState(oldState);
         notifyConsensusStateTransition();
         if (wasSyncing) {
-            // A node still synchronising has nothing authoritative to persist: its live state is the
-            // empty restart state, and saving it would overwrite a durable phase P with phase 0, after which
-            // the restart self-vouch on resume would answer COLD without P (#3211).
-            log.info("Node {} paused (quorum lost) while synchronising. Nothing persisted. currentPhase={}",
+            // A node still synchronising has nothing authoritative to save: its live state may be the empty
+            // start state, and saving it would replace an earlier saved phase P, after which the COLD answer
+            // would be given without P (#3211).
+            log.info("Node {} paused (quorum lost) while synchronising. Nothing saved. currentPhase={}",
                      self,
                      currentPhase.get());
 
             return;
         }
 
-        saveState().onSuccessRun(() -> log.info("Node {} paused (quorum lost). State retained, snapshot persisted. currentPhase={}, pendingBatches={}",
+        saveState().onSuccessRun(() -> log.info("Node {} paused (quorum lost). State retained, snapshot saved. currentPhase={}, pendingBatches={}",
                                                 self,
                                                 currentPhase.get(),
                                                 pendingBatches.size()))
-                 .onFailure(cause -> log.error("Node {} failed to persist state on pause: {}", self, cause));
+                 .onFailure(cause -> log.error("Node {} failed to save state on pause: {}", self, cause));
     }
 
     /// A node removed from the electorate before or during the pause (#1799) has no vote to resume:
@@ -1968,10 +1872,10 @@ public class RabiaEngine<C extends Command> {
     private Result<Unit> transferableState() {
         return stateMachine.makeSnapshot()
                            .map(snapshot -> new SyncResponse<C>(self,
-                                                                new SavedState<C>(snapshot,
-                                                                                  currentPhase.get(),
-                                                                                  List.of(),
-                                                                                  voters),
+                                                                new SyncedState<C>(snapshot,
+                                                                                   currentPhase.get(),
+                                                                                   List.of(),
+                                                                                   voters),
                                                                 ResponderState.LIVE))
                            .flatMap(network::validateOutboundMessage)
                            .mapError(_ -> ReconfigurationError.STATE_TRANSFER_TOO_LARGE);
@@ -2622,15 +2526,11 @@ public class RabiaEngine<C extends Command> {
         // 151b0edfe. Admission is closed, and every task admitted before `stop()` has already run or
         // been refused through its `onStopped` callback in [#safeExecute], which fails a refused
         // request at the point of refusal; what remains here is a request whose batch was registered
-        // and is still awaiting a decision, which only this sweep can settle. Snapshot contents and
-        // the phase frontier therefore describe the same state.
+        // and is still awaiting a decision, which only this sweep can settle.
         correlationMap.forEach((_, pending) -> pending.fail(new ConsensusError.NodeInactive(self)));
         correlationMap.clear();
         reconfigurationPromises.values().forEach(pending -> pending.fail(new ConsensusError.NodeInactive(self)));
         reconfigurationPromises.clear();
-        var persisted = passiveClient
-                        ? Result.success(Unit.unit())
-                        : saveState();
         var reset = Result.lift(org.pragmatica.lang.utils.Causes::fromThrowable,
                                 () -> {
                                     shutdownAndReset();
@@ -2639,7 +2539,7 @@ public class RabiaEngine<C extends Command> {
                                 });
 
         executor.shutdown();
-        promise.resolve(persisted.flatMap(_ -> reset));
+        promise.resolve(reset);
     }
 
     /// Containment boundary for the single consensus apply worker (7c). Every task submitted to
@@ -3052,10 +2952,10 @@ public class RabiaEngine<C extends Command> {
                  voterCount(),
                  responsesRequiredWithALiveResponder(voterCount()),
                  selfCanVouchForItsOwnHistory()
-                 ? "counts (it holds durable state)"
+                 ? "counts (it has history of its own)"
                  : selfProvablyNeverVoted()
                    ? "counts (marker proves it never participated, #1212)"
-                   : "does NOT count (no durable state, and no marker proving it is new)",
+                   : "does NOT count (no history of its own, and no marker proving it is new)",
                  syncPeerResponsesRequired());
     }
 
@@ -3069,30 +2969,16 @@ public class RabiaEngine<C extends Command> {
     /// state would silently discard it. Self participates as a FLOOR rather than as an adoption
     /// candidate — see [#activateWithoutAdoption] for why the distinction matters.
     ///
-    /// The floor is the more advanced of the persisted and the LIVE phase. `persistence.save` runs only
-    /// at pause, reconfigure, stop and restore — never on commit — so the persisted snapshot lags the
-    /// live state machine by an unbounded amount, and a resync triggered from an ACTIVE engine
-    /// ([#triggerResync], reachable from a far-future Propose or Decision) has live state that the
-    /// persisted snapshot does not describe.
-    private Phase ownStateFloor(Option<SavedState<C>> persisted) {
-        var persistedPhase = persisted.map(SavedState::lastCommittedPhase).or(Phase.ZERO);
-        var livePhase = currentPhase.get();
-
-        return persistedPhase.compareTo(livePhase) > 0
-               ? persistedPhase
-               : livePhase;
+    /// The floor is the LIVE phase: a resync triggered from an ACTIVE engine ([#triggerResync], reachable from a
+    /// far-future Propose or Decision) keeps its state machine, and the saved state ([#savedState]) is never ahead of it.
+    private Phase ownStateFloor() {
+        return currentPhase.get();
     }
 
     /// Adopts the collected state once the response threshold is met. Shared by the retry path
     /// ([#doSynchronize]) and the arrival path ([#handleSyncResponse]), which previously carried
     /// separate copies of the candidate selection.
-    ///
-    /// The candidate is the most advanced state the PEERS report, which is deliberately a different
-    /// quantity from what this node ends up holding: [#detectBootFutureHistory] compares self against
-    /// what the CLUSTER reports, and folding self into the candidate would make its predicate
-    /// unfireable and silently retire the §6.4 mixed-wipe detector.
     private void adoptCollectedState(List<SyncResponse<C>> candidates) {
-        var persisted = persistence.load();
         var responses = candidates.stream()
                                   .sorted(Comparator.comparing(response -> response.state()
                                                                                    .lastCommittedPhase()))
@@ -3101,16 +2987,15 @@ public class RabiaEngine<C extends Command> {
         if (responses.isEmpty()) {
             // Only reachable at clusterSize 1, where the requirement is zero responses: self is the
             // whole majority and there is no peer to adopt from.
-            activateWithoutAdoption(persisted, "no peers to adopt from");
+            activateWithoutAdoption("no peers to adopt from");
 
             return;
         }
 
         var highest = responses.getLast().state();
 
-        detectBootFutureHistory(persisted, highest);
-        if (highest.lastCommittedPhase().compareTo(ownStateFloor(persisted)) < 0) {
-            activateWithoutAdoption(persisted, "every response is behind this node's own state");
+        if (highest.lastCommittedPhase().compareTo(ownStateFloor()) < 0) {
+            activateWithoutAdoption("every response is behind this node's own state");
 
             return;
         }
@@ -3159,8 +3044,8 @@ public class RabiaEngine<C extends Command> {
     /// #2316: every failed responder restore is counted ([RestoreFailures]). The refusal is raised once, as
     /// [OperatorWarningCode#CONSENSUS_RESTORE_REFUSED], when [#RESTORE_REFUSAL_ROUNDS] consecutive rounds have failed in
     /// total, whatever the responder, phase or digest, and is shown by [#voterReconfigurationStatus]. A snapshot is refused
-    /// as a whole, never decoded row by row (owner ruling Q-3). Every attempt still logs [#logRestoreFailure]. This is not
-    /// the own-restore failure ([#recordOwnRestoreFailure]): another responder may hold a readable snapshot.
+    /// as a whole, never decoded row by row (owner ruling Q-3). Every attempt still logs [#logRestoreFailure]. It is
+    /// not a fence: another responder may hold a readable snapshot.
     private void recordResponderRestoreFailure(SyncResponse<C> response, Cause cause) {
         logRestoreFailure(cause);
         var failure = new FailedRestore(response.sender(),
@@ -3238,73 +3123,7 @@ public class RabiaEngine<C extends Command> {
     ///
     /// Mirrors the tail of [#restoreState]'s empty-snapshot branch — activate, then replay, then notify —
     /// so post-restore listeners still fire exactly once, as they did when an empty response was adopted.
-    ///
-    /// #1020 — "already here" is true of the LIVE state machine only when self's history is in it.
-    /// A process restarted from disk holds its history in `persistence.load()` and nothing else:
-    /// `load()` fed the sync-response payload, the adoption floor and the future-history detector,
-    /// and never the state machine. Activating bare here left such a node ACTIVE with an EMPTY store
-    /// at phase 0 — an API key it had committed and acknowledged answered 403 after a full-cluster
-    /// stop with `[backup]` enabled, on exactly the node whose snapshot was the most advanced. So
-    /// when the persisted phase is ahead of the live one, the persisted state IS the own state and is
-    /// installed through [#restoreState] (phase advance-only, pending batches, re-persist, activate,
-    /// replay, notify). A live phase at or past the persisted one means the history is already in
-    /// the process — a resync from ACTIVE — and installing the older snapshot would regress it.
-    ///
-    /// **This arm is the only path by which a node installs its own persisted state.** Cores run
-    /// in-memory Rabia (owner ruling, session 28: #1390's vote WAL and boot recovery are removed), so
-    /// only a `[backup]` node reaches it. A failed [#restoreState] skips activation — the node stays
-    /// fail-closed in `Syncing` and never serves the empty store (#1468) — and [#logRestoreFailure]
-    /// reports it. Pinned by `RabiaOwnRestoreFailureTest`.
-    private void activateWithoutAdoption(Option<SavedState<C>> persisted, String reason) {
-        persisted.filter(state -> state.lastCommittedPhase()
-                                       .compareTo(currentPhase.get()) > 0)
-                 .onPresent(state -> restoreOwnState(state, reason))
-                 .onEmpty(() -> activateOnLiveState(reason));
-    }
-
-    /// TLA+ model action (see the package documentation of `org.pragmatica.consensus.rabia`).
-    ///
-    private void restoreOwnState(SavedState<C> state, String reason) {
-        log.info("Node {} activating on its own persisted state ({}); persisted phase {}, live phase {}",
-                 self,
-                 reason,
-                 state.lastCommittedPhase(),
-                 currentPhase.get());
-        restoreState(withoutConfiguration(state), this::recordOwnRestoreFailure);
-    }
-
-    /// #1468 — a node that cannot restore its OWN persisted history reports it as the authority
-    /// failure (visible through [#voterReconfigurationStatus]), not only in the log, and the
-    /// `authorityFailure` fence keeps it from activating on a later sync round. A responder-snapshot
-    /// restore failure is NOT recorded here: another sync round may adopt a readable snapshot.
-    private void recordOwnRestoreFailure(Cause cause) {
-        authorityFailure = Option.some(cause);
-        ownRestoreFailure = Option.some(cause);
-        logRestoreFailure(cause);
-    }
-
-    /// A backup's voter configuration is not authority: a cold restart forms a fresh genesis and restores
-    /// only the data under it (owner ruling, #1526). Own restores, and COLD sync answers served from such a backup
-    /// ([#coldAnswerState]), therefore carry no configuration.
-    private static <C extends Command> SavedState<C> withoutConfiguration(SavedState<C> state) {
-        return new SavedState<>(state.snapshot(), state.lastCommittedPhase(), state.pendingBatches(), Option.none());
-    }
-
-    /// #3213 — the state a COLD sync answer serves. A backup loaded across a restart is data, never authority (#1526), so it
-    /// travels without its configuration, as before. State THIS engine persisted keeps the configuration it was saved under:
-    /// that was this engine's own installed electorate at that phase. Stripping it made a phase past a roster change read as
-    /// genesis-epoch evidence, so a laggard still at the genesis epoch adopted it from one COLD answer and voted the next slot
-    /// under the old roster. With it, a receiver at a lower epoch sees a NEWER epoch, which only a LIVE responder authorizes
-    /// ([#newerEpochCandidates]), and keeps waiting for one. No receiver installs a configuration from a COLD answer: a newer
-    /// epoch is refused there, and an equal one is already installed. No wire or persisted shape changes.
-    /// In production (`RabiaPersistence.inMemory`, a dead node never returns) the strip arm is reached only by restored backups.
-    private SavedState<C> coldAnswerState(SavedState<C> state) {
-        return persistedByThisEngine
-               ? state
-               : withoutConfiguration(state);
-    }
-
-    private void activateOnLiveState(String reason) {
+    private void activateWithoutAdoption(String reason) {
         log.debug("Node {} activating on its own state ({}); own phase {}", self, reason, currentPhase.get());
         syncResponses.clear();
         restoreAnnouncePending.set(true);
@@ -3335,10 +3154,10 @@ public class RabiaEngine<C extends Command> {
 
     private void sendSyncResponse(NodeId peer, SyncResponse<C> response) {
         var emptyPending = new SyncResponse<C>(self,
-                                               new SavedState<C>(response.state().snapshot(),
-                                                                 response.state().lastCommittedPhase(),
-                                                                 List.of(),
-                                                                 response.state().configuration()),
+                                               new SyncedState<C>(response.state().snapshot(),
+                                                                  response.state().lastCommittedPhase(),
+                                                                  List.of(),
+                                                                  response.state().configuration()),
                                                response.responder());
         var bounded = network.validateOutboundMessage(response)
                              .fold(_ -> network.validateOutboundMessage(emptyPending)
@@ -3418,7 +3237,7 @@ public class RabiaEngine<C extends Command> {
         }
     }
 
-    private void restoreState(SavedState<C> state, Consumer<Cause> onRestoreFailure) {
+    private void restoreState(SyncedState<C> state, Consumer<Cause> onRestoreFailure) {
         observeClusterPhase(state.lastCommittedPhase());
         syncResponses.clear();
         // Always carry forward the source's lastCommittedPhase + pendingBatches even when
@@ -3454,8 +3273,7 @@ public class RabiaEngine<C extends Command> {
     /// WARN ([#warnIfSyncStuck]) also counts these rounds since #1447, so the stall is reported by its
     /// length too. It spells out that the node is NOT active rather than logging a bare cause.
     ///
-    /// It covers every failed restore that reaches [#restoreState]: a responder's snapshot, or the
-    /// own-restore arm of [#activateWithoutAdoption] (fail-closed per #1468).
+    /// It covers every failed restore that reaches [#restoreState]: a responder's snapshot (fail-closed per #1468).
     private void logRestoreFailure(Cause cause) {
         log.error("Node {} FAILED to restore state and is NOT active: {}. It stays in sync/retry and serves no "
                  + "requests; every retry re-enters this same branch until the snapshot can be read.",
@@ -3463,34 +3281,12 @@ public class RabiaEngine<C extends Command> {
                   cause.message());
     }
 
-    /// #1020 (rc4) — this re-persist is what makes the restored state durable for the NEXT restart, and
-    /// its failure used to be silent end to end. #1390 routes the save through the authority snapshot;
-    /// rc4's ERROR is kept alongside (union, merge of #1390 into rc4).
-    ///
-    /// FER (degrade forward): the failure is absorbed here, not propagated — the restored state stays
-    /// in memory, [#recordRestoredStateSaveFailure] sets `authorityFailure` (#1390), which keeps
-    /// [#activate] from activating the node, and names the stale-disk consequence at ERROR (#1020).
-    /// The `Unit` fallback only supplies the return value; the refusal itself is routed by
-    /// `onFailure`. The fence is currently PERMANENT (nothing on this path clears it) and later sync
-    /// rounds re-adopt and re-fire the restore hooks on the inactive node — open in #1516.
-    private Unit persistRestoredState() {
-        return saveState().onFailure(this::recordRestoredStateSaveFailure)
-                        .or(Unit.unit());
-    }
-
-    /// #1020 — a failed re-persist after a restore. #1390's `authorityFailure` keeps the node from
-    /// activating; rc4's ERROR names the consequence, because a persistence adapter need carry no logger
-    /// of its own and this is the only place the failure is heard. Pinned by
-    /// `RabiaRestoredStateSaveFailureLogTest#syncAdoptionSaveFails_nodeDoesNotActivate_pinsCurrentBehaviour`
-    /// and `#syncAdoptionSaveFails_logsFailedToPersistAtError`.
-    private void recordRestoredStateSaveFailure(Cause cause) {
-        authorityFailure = Option.some(cause);
-        restoredStateSaveFailure = Option.some(cause);
-        log.error("Node {} restored state but FAILED to persist it: {}. The restore is "
-                 + "in memory ONLY — this node's disk still holds its previous checkpoint, "
-                 + "so a restart will lose the restored history and serve a stale store.",
-                  self,
-                  cause);
+    /// Saves an adopted state for the COLD sync answer ([#savedState]). FER (degrade forward): a failed snapshot is logged and
+    /// absorbed, because the node itself runs on the state it just restored; only a COLD answer it may give later is older.
+    private void saveAdoptedState() {
+        saveState().onFailure(cause -> log.error("Node {} adopted a state but failed to save it for later sync answers: {}",
+                                                 self,
+                                                 cause));
     }
 
     /// The ONE write path for the serving states `Idle`, `InPhase` and `Observing` (#1516). A restore that is waiting to be
@@ -3546,56 +3342,6 @@ public class RabiaEngine<C extends Command> {
     @Contract
     private void replayStateNotifications() {
         stateMachine.replayNotifications();
-    }
-
-    /// Wave-1 §6.4 boot-time future-history sanity check (DETECT-ONLY, ratified D9). Runs ONCE
-    /// per process, at the first sync restore — the moment this node first learns the cluster's
-    /// reported Rabia phase (`candidate.lastCommittedPhase()`, the max among the quorum of sync
-    /// responses). Compares it against this node's OWN persisted phase (`persistence.load()`).
-    /// Persisted phase EXCEEDING the cluster-reported phase means "I have a future this cluster
-    /// never saw" — the mixed-wipe / `down -v` hazard. Emits WARN + notifies the
-    /// [#onBootFutureHistory] listener (journal feed); changes NO control flow — restore
-    /// proceeds exactly as before. Rabia is leaderless: the phase counter is the log index and
-    /// there is no separate persisted term, so the phase pair is precisely what is comparable.
-    /// With the in-memory persistence (no snapshot survives restart) `load()` is empty and the
-    /// check is trivially silent.
-    ///
-    /// The candidate passed here MUST be the max over peer RESPONSES ONLY. Comparing self against a
-    /// candidate that already includes self makes `persisted > candidate` unsatisfiable, which retires
-    /// this detector without removing it — and burns its one-shot latch while doing so. The persisted
-    /// state is passed in rather than re-loaded because an adapter's `load()` may do I/O, and
-    /// the adoption path must not pay that twice on the consensus apply thread.
-    @Contract
-    private void detectBootFutureHistory(Option<SavedState<C>> persisted, SavedState<C> candidate) {
-        if (!bootFutureHistoryChecked.compareAndSet(false, true)) {
-            return;
-        }
-
-        persisted.map(SavedState::lastCommittedPhase)
-                 .filter(phase -> phase.compareTo(candidate.lastCommittedPhase()) > 0)
-                 .onPresent(phase -> warnBootFutureHistory(phase,
-                                                           candidate.lastCommittedPhase()));
-    }
-
-    @Contract
-    private void warnBootFutureHistory(Phase persisted, Phase clusterReported) {
-        log.warn("Node {} BOOT FUTURE-HISTORY detected (§6.4, detect-only): persisted Rabia phase {} exceeds "
-                + "cluster-reported sync phase {} — this node carries history the joined cluster never saw "
-                + "(mixed-wipe / down -v hazard). Recovery is NOT attempted (RC2).",
-                 self,
-                 persisted,
-                 clusterReported);
-        onBootFutureHistory.accept(persisted.value(), clusterReported.value());
-    }
-
-    /// Install the Wave-1 §6.4 boot future-history listener (invoked with
-    /// `(persistedPhaseValue, clusterReportedPhaseValue)` when [#detectBootFutureHistory] trips).
-    /// Diagnostic-only; default no-op. A `null` argument resets to the no-op.
-    @Contract
-    public void onBootFutureHistory(BiConsumer<Long, Long> listener) {
-        this.onBootFutureHistory = listener == null
-                                   ? (persisted, cluster) -> {}
-                                   : listener;
     }
 
     /// Register a post-restore listener, invoked after EVERY successful sync restore once the
@@ -3663,7 +3409,7 @@ public class RabiaEngine<C extends Command> {
         }
     }
 
-    private void applyRestoredState(SavedState<C> state) {
+    private void applyRestoredState(SyncedState<C> state) {
         stateTransferFailure = Option.none();
         reconcileSnapshotPending(state.lastCommittedPhase(), state.pendingBatches());
         // Advance-only: never regress currentPhase below where it already is. A live Decision
@@ -3675,12 +3421,12 @@ public class RabiaEngine<C extends Command> {
                                               ? existing
                                               : state.lastCommittedPhase());
         state.configuration().onPresent(this::adoptSyncedConfiguration);
-        persistRestoredState();
+        saveAdoptedState();
         // #3274: an adoption, not a completion: the label may move past slots this node never applied (the advance-only max above, the
         // empty-snapshot branch over untouched content), and the state machine records that.
         runIsolated("phase publish",
                     () -> stateMachine.onPhaseAdopted(currentPhase.get().value()));
-        log.info("Node {} restored state from persistence. Current phase {}", self, currentPhase.get());
+        log.info("Node {} restored state. Current phase {}", self, currentPhase.get());
     }
 
     /// Activate node and adjust phase, if necessary.
@@ -3974,25 +3720,20 @@ public class RabiaEngine<C extends Command> {
         // A Paused responder retains its full in-memory protocol state (stateMachine,
         // currentPhase, pendingBatches) so it can serve the SAME live-equivalent payload an
         // active/observing node would. Only genuinely stateless engines (Stopped/Syncing) fall
-        // back to the persisted/empty snapshot, which omits pendingBatches and would otherwise
-        // leave a joiner unable to re-propose an in-flight batch. A Paused engine that never activated
+        // back to the last saved (or empty) state, which omits batches that arrived since the save and would
+        // otherwise leave a joiner unable to re-propose an in-flight batch. A Paused engine that never activated
         // (paused from Syncing, #3211) holds no adopted state: it answers COLD, exactly as Syncing does.
         if (state.isActive() || state.isObserving() || state instanceof EngineState.Paused paused && paused.activated()) {
             stateMachine.makeSnapshot()
                         .map(snapshot -> new SyncResponse<>(self,
-                                                            new SavedState<C>(snapshot,
-                                                                              currentPhase.get(),
-                                                                              List.copyOf(pendingBatches.values()),
-                                                                              voters),
+                                                            liveState(snapshot),
                                                             ResponderState.LIVE))
                         .onSuccess(response -> sendSyncResponse(request.sender(),
                                                                 response))
                         .onFailure(cause -> log.error("Node {} failed to create snapshot: {}", self, cause));
         } else {
             log.trace("Node {} is inactive, trying to share saved (or empty) state for request: {}", self, request);
-            var response = new SyncResponse<>(self,
-                                              persistence.load().map(this::coldAnswerState).or(SavedState.empty()),
-                                              ResponderState.COLD);
+            var response = new SyncResponse<>(self, savedState.or(SyncedState::empty), ResponderState.COLD);
 
             sendSyncResponse(request.sender(), response);
         }
@@ -4048,10 +3789,10 @@ public class RabiaEngine<C extends Command> {
     /// - any LIVE responder, and `clusterSize / 2 + 1` RESPONSES of any mix: adopt the maximum over
     ///   the LIVE responders. The response quorum is what carries the safety argument — responders
     ///   alone are a majority, so they intersect every majority that could have committed anything,
-    ///   without leaning on self's history (the #667 hole was exactly a self whose in-memory
-    ///   persistence left it at phase 0, unable to refuse). [#ownStateFloor] stays as the belt.
+    ///   without leaning on self's history (the #667 hole was exactly a self restarted at
+    ///   phase 0, unable to refuse). [#ownStateFloor] stays as the belt.
     /// - no LIVE responder: #660's cold rule, unchanged — `clusterSize / 2` responses with self as the
-    ///   floor. Nothing durable answered live, so this is the full-cluster cold bootstrap.
+    ///   floor. Nothing answered live, so this is the full-cluster cold bootstrap.
     ///
     /// A response minority still waits, which is the arm the live bound existed to protect: a stale
     /// LIVE responder in a minority partition cannot by itself authorize adoption.
@@ -4085,7 +3826,7 @@ public class RabiaEngine<C extends Command> {
             return newerEpochCandidates(responses);
         }
         // An observer is outside the electorate: its own state cannot supply the missing
-        // member of a response majority, even on a cold start or with durable history.
+        // member of a response majority, even on a cold start or with history of its own.
         if (role().observes()) {
             return responses.size() >= clusterSize / 2 + 1
                    ? Option.some(responses)
@@ -4175,8 +3916,8 @@ public class RabiaEngine<C extends Command> {
     /// Responses required once any responder is live.
     ///
     /// The set that must intersect every commit quorum is `{responders} ∪ {self}`, so self may be
-    /// counted — but ONLY when it brings history of its own. An amnesiac self (in-memory persistence,
-    /// or a wiped disk) sits inside that majority contributing nothing, and that is #667's hole
+    /// counted — but ONLY when it brings history of its own. An amnesiac self (a restarted
+    /// process keeps no consensus state) sits inside that majority contributing nothing, and that is #667's hole
     /// exactly: its floor is `Phase.ZERO`, it can refuse nothing, and two responders that never
     /// witnessed the latest commit are enough to pull it forward. Excluded from its own count, the
     /// responders must be a majority alone.
@@ -4185,7 +3926,7 @@ public class RabiaEngine<C extends Command> {
     /// never a majority of three — so in a degraded 3-node cluster #667's safety property and joiner
     /// liveness are incompatible, and the owner chose liveness. The property being spent is one the
     /// system does not in fact hold: #660's cold rule, shipping today and untouched by #667, already
-    /// activates a self whose durable snapshot is STALE relative to a commit it witnessed — verified
+    /// activates a self whose own snapshot is STALE relative to a commit it witnessed — verified
     /// against rc4 `4af02125c`, where 2 of 5 minority responses activate and install the stale state
     /// while a 1-of-5 control stays inactive. This makes the live arm consistent with the cold arm
     /// rather than introducing a new exposure.
@@ -4203,8 +3944,8 @@ public class RabiaEngine<C extends Command> {
     /// `{responders} ∪ {self}` intersects at a RESPONDER that holds the commit. Admitting it on
     /// `clusterSize / 2` spends nothing.
     ///
-    /// The two disjuncts are independent and neither subsumes the other: a returning node with
-    /// durable state vouches for its own history, a brand-new node has no history TO vouch for. Both
+    /// The two disjuncts are independent and neither subsumes the other: a node that has already advanced
+    /// past phase zero vouches for its own history, a brand-new node has no history TO vouch for. Both
     /// reach the cold bound, for opposite reasons.
     private int responsesRequiredWithALiveResponder(int clusterSize) {
         return selfCanVouchForItsOwnHistory() || selfProvablyNeverVoted()
@@ -4224,7 +3965,7 @@ public class RabiaEngine<C extends Command> {
     /// [#ownStateFloor] uses to refuse a response set that is behind this node, so the two cannot
     /// disagree about what self knows.
     private boolean selfCanVouchForItsOwnHistory() {
-        return ownStateFloor(persistence.load()).compareTo(Phase.ZERO) > 0;
+        return ownStateFloor().compareTo(Phase.ZERO) > 0;
     }
 
     /// Adopts when the collected responses already satisfy the rule, reporting whether it did so the

@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.consensus.rabia;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -16,13 +15,10 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.AfterEach;
@@ -216,7 +212,6 @@ class RabiaAnnounceAfterServingWriteTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        gatedObserver,
-                                       emptyDisk(),
                                        timeSpan(50).millis(),
                                        event -> observation.events.add(event.getClass().getSimpleName()));
 
@@ -235,25 +230,7 @@ class RabiaAnnounceAfterServingWriteTest {
     }
 
     private static SyncResponse<TestCommand> cold(NodeId sender) {
-        return new SyncResponse<>(sender, SavedState.savedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD);
-    }
-
-    private static RabiaPersistence<TestCommand> emptyDisk() {
-        record emptyDisk() implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                                         Phase lastCommittedPhase,
-                                                         Collection<StateMachine.Batch<TestCommand>> pendingBatches) {
-                return Result.success(Unit.unit());
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new emptyDisk();
+        return new SyncResponse<>(sender, SyncedState.syncedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD);
     }
 
     private static boolean awaitCondition(BooleanSupplier condition) {

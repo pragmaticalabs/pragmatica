@@ -86,7 +86,7 @@ class RabiaObserverStaleSyncTickTest {
         engine = observerEngine();
         adoptFromPeers();
         var settledPhase = engine.currentPhaseForTesting();
-        seedSyncResponses(RabiaPersistence.SavedState.<TestCommand>savedState(new byte[]{1}, Phase.phase(7), List.of()));
+        seedSyncResponses(SyncedState.<TestCommand>syncedState(new byte[]{1}, Phase.phase(7), List.of()));
 
         runQueuedSyncTick();
 
@@ -137,10 +137,10 @@ class RabiaObserverStaleSyncTickTest {
     }
 
     private void seedSyncResponses() throws Exception {
-        seedSyncResponses(RabiaPersistence.SavedState.empty());
+        seedSyncResponses(SyncedState.empty());
     }
 
-    private void seedSyncResponses(RabiaPersistence.SavedState<TestCommand> state) throws Exception {
+    private void seedSyncResponses(SyncedState<TestCommand> state) throws Exception {
         var field = RabiaEngine.class.getDeclaredField("syncResponses");
 
         field.setAccessible(true);
@@ -161,8 +161,8 @@ class RabiaObserverStaleSyncTickTest {
 
     private void adoptFromPeers() {
         engine.clusterState(ClusterStateNotification.active());
-        engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         settle();
     }
 
@@ -184,7 +184,7 @@ class RabiaObserverStaleSyncTickTest {
         router.addRoute(ObserverResumedNotification.class, resumed::add);
         var created = new RabiaEngine<>(new TestTopologyManager(A, 5), network, machine,
             ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-            ConsensusMetrics.noop(), false, RabiaPersistence.inMemory(), RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
+            ConsensusMetrics.noop(), false, RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
             ConsensusBridge.consensusBridge(router));
         assertThat(created.initializeVoters(new VoterConfiguration(0, ROSTER)).isSuccess()).isTrue();
         return created;

@@ -46,15 +46,11 @@ import org.pragmatica.lang.Unit;
 /// written before the node participates in anything. Getting this backwards reopens #667 wider than
 /// it is today.
 ///
-/// ## LOAD-BEARING: this must NOT move into `RabiaPersistence`
+/// ## LOAD-BEARING: this must stay on a durable medium of its own
 ///
-/// The obvious simplification for a later reader is to fold this into [RabiaPersistence], which
-/// already persists consensus state. **Do not.** `AetherNode.resolvePersistence` falls back to
-/// `RabiaPersistence.inMemory()` whenever no `BackupConfig` path is set, and a marker living there
-/// dies with the process. Such a node would re-assert newness on EVERY restart — that is precisely
-/// the amnesiac-returning-node case #667 exists to refuse, so the fix would reopen the hole it was
-/// written to close, and would do so silently. The marker needs a durable medium of its own,
-/// independent of whether consensus persistence is configured.
+/// Rabia keeps its consensus state in memory only, so everything the engine holds dies with the process. A marker kept
+/// there would re-assert newness on EVERY restart: precisely the amnesiac-returning-node case #667 exists to refuse, and
+/// it would do so silently. The marker therefore owns its medium and must not be folded into the engine's state.
 ///
 /// ## LIMITATION — what this does and does not survive (owner ruling, session 20)
 ///

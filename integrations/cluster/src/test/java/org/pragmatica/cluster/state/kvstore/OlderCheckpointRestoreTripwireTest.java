@@ -16,14 +16,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// TW-O13 of the worker-replica-feed design (W-OBS): the crash restart under ONE cluster identity.
 ///
-/// A core persists its state only on pause, stop and restore, never on commit (`RabiaEngine.saveState`). A cluster that
-/// restarts from such a checkpoint has lost every slot committed after it, and when it commits again it REUSES those slot
-/// numbers for different batches. Nothing at this commit detects that across a restart (only `detectBootFutureHistory`, which
-/// compares a restarting node with what its peers report). A replica that followed the first history by slot number alone
+/// A core keeps no consensus state across a restart. A cluster that is rebuilt from an older copy of its state has lost every slot committed after it, and when it commits again it REUSES those slot
+/// numbers for different batches. Nothing at this commit detects that across a restart. A replica that followed the first history by slot number alone
 /// cannot tell the two apart; the design's anchor (the last 8 `(slot, batchId)` pairs) is what makes it refuse.
 ///
 /// The harness is `OlderCheckpointCluster`: real engines, real `KVStore`, in-process network. The checkpoint comes from a real
-/// pause (so the saved state is the engine's own), the restart seeds every node with it, and each store records what it applied
+/// pause (the state is the engine's own), the restart hands it to every node as a sync answer, and each store records what it applied
 /// as `(slot, batchId)`. The enabled half pins the premise (slot reuse with different ids, undetected). The probe that decides
 /// what a single-pair and an 8-pair anchor accept is P-0 and is not part of this PR.
 class OlderCheckpointRestoreTripwireTest {
@@ -62,12 +60,9 @@ class OlderCheckpointRestoreTripwireTest {
             assertThat(second.node(1).store().get(new StringKey("first-history-a")).isPresent())
                     .as("the restarted cluster no longer holds what the first history committed after the checkpoint")
                     .isFalse();
-            second.nodes().forEach(node -> assertThat(node.engine().stateTransferFailure().isEmpty() && node.engine().ownRestoreFailure().isEmpty())
+            second.nodes().forEach(node -> assertThat(node.engine().stateTransferFailure().isEmpty())
                     .as("nothing across the restart flags the divergence on %s", node.id())
                     .isTrue());
-            second.nodes().forEach(node -> assertThat(node.bootFutureHistoryEvents())
-                    .as("and neither does the one detector the design names, RabiaEngine.detectBootFutureHistory (it compares a restarting node with what its peers report, here they report the same checkpoint), on %s", node.id())
-                    .isEmpty());
         } finally {
             second.close();
         }

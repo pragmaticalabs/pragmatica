@@ -199,7 +199,6 @@ RabiaHierarchySafetyTest 5  # median of the header's runs
 RabiaNoReplayWhileInactiveTest 6  # median of the header's runs
 RabiaObserverPromotionRaceTest 1  # median of the header's runs
 RabiaObserverStaleSyncTickTest 1  # median of the header's runs
-RabiaOwnRestoreFailureTest 7  # median of the header's runs
 RabiaPartialPartitionLivenessTest 28  # median of the header's runs
 RabiaPauseWhileSyncingTest 1  # median of the header's runs
 RabiaPausedSyncResponseTest 1  # median of the header's runs

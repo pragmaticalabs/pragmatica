@@ -88,7 +88,7 @@ final class ScheduledCluster {
         }
     }
 
-    /// Builds replica `index` with no durable state (in-memory persistence) and puts it in that slot.
+    /// Builds replica `index` with no state and puts it in that slot.
     private void install(int index) {
         var sender = index;
         var machine = new SnapshotMachine();
@@ -132,8 +132,7 @@ final class ScheduledCluster {
         events.set(index, consensusEvents);
         var config = ProtocolConfig.consensusConfig(timeSpan(60).seconds(), syncRetryInterval)
                                    .withDecisionGapTimeout(decisionGapTimeout);
-        var engine = new RabiaEngine<>(topology, network, machine, config, ConsensusMetrics.noop(), false,
-                                      RabiaPersistence.inMemory(), RabiaEngine.DEFAULT_PHASE_STALL_CHECK, consensusEvents::add);
+        var engine = new RabiaEngine<>(topology, network, machine, config, ConsensusMetrics.noop(), false, RabiaEngine.DEFAULT_PHASE_STALL_CHECK, consensusEvents::add);
         assertThat(engine.initializeVoters(new VoterConfiguration(0, new ClusterConfig(members.subList(0, initialVoters)))).isSuccess()).isTrue();
         if (index >= initialVoters) { engine.authorizeObservation(); }
         engines.set(index, engine);

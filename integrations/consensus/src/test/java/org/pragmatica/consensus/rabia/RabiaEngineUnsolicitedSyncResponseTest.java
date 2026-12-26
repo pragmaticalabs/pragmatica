@@ -66,7 +66,7 @@ class RabiaEngineUnsolicitedSyncResponseTest {
     }
 
     private void deliverOneColdReply() throws InterruptedException {
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
         settle();
     }
 

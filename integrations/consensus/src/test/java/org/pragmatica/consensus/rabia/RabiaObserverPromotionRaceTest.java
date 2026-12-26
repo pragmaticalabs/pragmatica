@@ -19,22 +19,17 @@ package org.pragmatica.consensus.rabia;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.StateMachine;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -171,7 +166,6 @@ class RabiaObserverPromotionRaceTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        true,
-                                       emptyDisk(),
                                        timeSpan(50).millis(),
                                        event -> events.add(event.getClass().getSimpleName()));
 
@@ -181,8 +175,8 @@ class RabiaObserverPromotionRaceTest {
         engine.clusterState(ClusterStateNotification.active());
         engine.authorizeObservation();
         assertThat(await(() -> network.getMessages().stream().anyMatch(SyncRequest.class::isInstance))).isTrue();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         assertThat(await(engine::isObserving)).as("observing; events=" + events).isTrue();
         assertThat(engine.role()).as("events=" + events).isEqualTo(RabiaEngine.Role.ROSTER_OBSERVER);
 
@@ -209,7 +203,6 @@ class RabiaObserverPromotionRaceTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        true,
-                                       emptyDisk(),
                                        timeSpan(50).millis(),
                                        event -> events.add(event.getClass().getSimpleName()));
 
@@ -254,25 +247,8 @@ class RabiaObserverPromotionRaceTest {
 
     private static SyncResponse<TestCommand> cold(NodeId sender) {
         return new SyncResponse<>(sender,
-                                  SavedState.savedState(new byte[]{1, 2, 3}, Phase.phase(10), List.of()),
+                                  SyncedState.syncedState(new byte[]{1, 2, 3}, Phase.phase(10), List.of()),
                                   ResponderState.COLD);
-    }
-
-    private static RabiaPersistence<TestCommand> emptyDisk() {
-        record emptyDisk() implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<StateMachine.Batch<TestCommand>> pendingBatches) {
-                return Result.unitResult();
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-        return new emptyDisk();
     }
 
     private static boolean await(BooleanSupplier condition) {

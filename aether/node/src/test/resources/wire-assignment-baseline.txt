@@ -575,7 +575,6 @@ SHAPE org.pragmatica.consensus.net.NodeInfo (id:org.pragmatica.consensus.NodeId,
 SHAPE org.pragmatica.consensus.rabia.ClusterConfig (members:java.util.List<org.pragmatica.consensus.NodeId>)
 SHAPE org.pragmatica.consensus.rabia.CorrelationId (id:java.lang.String)
 SHAPE org.pragmatica.consensus.rabia.Phase (value:long)
-SHAPE org.pragmatica.consensus.rabia.RabiaPersistence$SavedState (snapshot:byte[],lastCommittedPhase:org.pragmatica.consensus.rabia.Phase,pendingBatches:java.util.List<org.pragmatica.consensus.StateMachine$Batch<C>>,configuration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.VoterConfiguration>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$BatchCommitted (sender:org.pragmatica.consensus.NodeId,batchId:org.pragmatica.consensus.StateMachine$Batch$Id,correlationIds:java.util.List<org.pragmatica.consensus.rabia.CorrelationId>,outcome:org.pragmatica.consensus.rabia.CommittedOutcome)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAnnouncement (sender:org.pragmatica.consensus.NodeId,round:long,view:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ClusterConfig>,formed:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.VoterConfiguration>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch (sender:org.pragmatica.consensus.NodeId,batch:org.pragmatica.consensus.StateMachine$Batch<C>)
@@ -590,10 +589,11 @@ SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncReque
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$VoterHeartbeat (incarnationMsb:long,incarnationLsb:long,epoch:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,beat:long)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Decision (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,stateValue:org.pragmatica.consensus.rabia.StateValue,value:org.pragmatica.consensus.StateMachine$Batch<C>,reconfiguration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ReconfigurationCommand>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Propose (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,value:org.pragmatica.consensus.StateMachine$Batch<C>,reconfiguration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ReconfigurationCommand>)
-SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$SyncResponse (sender:org.pragmatica.consensus.NodeId,state:org.pragmatica.consensus.rabia.RabiaPersistence$SavedState<C>,responder:org.pragmatica.consensus.rabia.ResponderState)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$SyncResponse (sender:org.pragmatica.consensus.NodeId,state:org.pragmatica.consensus.rabia.SyncedState<C>,responder:org.pragmatica.consensus.rabia.ResponderState)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$VoteRound1 (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,round:long,stateValue:org.pragmatica.consensus.rabia.StateValue)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$VoteRound2 (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,round:long,stateValue:org.pragmatica.consensus.rabia.StateValue)
 SHAPE org.pragmatica.consensus.rabia.ReconfigurationCommand (baseEpoch:long,target:org.pragmatica.consensus.rabia.ClusterConfig)
+SHAPE org.pragmatica.consensus.rabia.SyncedState (snapshot:byte[],lastCommittedPhase:org.pragmatica.consensus.rabia.Phase,pendingBatches:java.util.List<org.pragmatica.consensus.StateMachine$Batch<C>>,configuration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.VoterConfiguration>)
 SHAPE org.pragmatica.consensus.rabia.VoterConfiguration (epoch:long,roster:org.pragmatica.consensus.rabia.ClusterConfig)
 SHAPE org.pragmatica.dht.DHTMessage$DigestRequest (requestId:java.lang.String,sender:org.pragmatica.consensus.NodeId,partitionStart:int,partitionEnd:int)
 SHAPE org.pragmatica.dht.DHTMessage$DigestResponse (requestId:java.lang.String,sender:org.pragmatica.consensus.NodeId,digest:byte[],readiness:org.pragmatica.dht.DHTMessage$Readiness)
@@ -1219,7 +1219,6 @@ TAG  org.pragmatica.consensus.rabia.ClusterConfig 24
 TAG  org.pragmatica.consensus.rabia.CommittedOutcome 3305
 TAG  org.pragmatica.consensus.rabia.CorrelationId 25
 TAG  org.pragmatica.consensus.rabia.Phase 26
-TAG  org.pragmatica.consensus.rabia.RabiaPersistence$SavedState 27
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$BatchCommitted 2201
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAnnouncement 89
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch 28
@@ -1240,6 +1239,7 @@ TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$VoteRound2 
 TAG  org.pragmatica.consensus.rabia.ReconfigurationCommand 123
 TAG  org.pragmatica.consensus.rabia.ResponderState 112
 TAG  org.pragmatica.consensus.rabia.StateValue 35
+TAG  org.pragmatica.consensus.rabia.SyncedState 3310
 TAG  org.pragmatica.consensus.rabia.VoterConfiguration 114
 TAG  org.pragmatica.dht.DHTMessage$DigestRequest 54
 TAG  org.pragmatica.dht.DHTMessage$DigestResponse 55

@@ -25,17 +25,14 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
@@ -49,7 +46,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// #660 relaxed adoption to `clusterSize / 2` peer responses with self as a FLOOR, sound for a
 /// full-cluster cold start where nothing durable survived anywhere. It was weaker than the old
-/// bound for ONE node restarting with in-memory persistence into a still-live cluster: its floor is
+/// bound for ONE node restarting with no state into a still-live cluster: its floor is
 /// phase 0, the first two responders may be live peers that never witnessed the latest commit, and
 /// the floor cannot refuse them — a committed phase held only by the two peers that had not
 /// answered yet is silently discarded.
@@ -87,7 +84,7 @@ class RabiaSyncAdoptionLiveResponderTest {
     @Nested
     class AResponseQuorumDecides {
         /// (i) THE #667 RESIDUAL, and the arm that survived the round-2 amendment unchanged. n=5, self
-        /// restarted with in-memory persistence (floor 0). Two LIVE peers answer, both behind the
+        /// restarted with no state (floor 0). Two LIVE peers answer, both behind the
         /// cluster's latest commit. Before #667 this was `clusterSize / 2` responses and the floor could
         /// not refuse — adopted, commit lost. Two responders plus a history-less self are not a majority
         /// that witnessed anything. Round 2 still refuses it, now because two responses are not a
@@ -95,7 +92,7 @@ class RabiaSyncAdoptionLiveResponderTest {
         @Test
         void twoResponsesOfFive_isNotAResponseQuorum_andMustNotAdopt() throws InterruptedException {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(10), BEHIND_SNAPSHOT));
@@ -117,12 +114,12 @@ class RabiaSyncAdoptionLiveResponderTest {
         @Test
         void twoLivePlusOneCold_isAResponseQuorum_andAdoptsOverTheWholeQuorum() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(new SyncResponse<>(NODE_4,
-                                                         SavedState.savedState(AHEAD_SNAPSHOT, Phase.phase(500), List.of()),
+                                                         SyncedState.syncedState(AHEAD_SNAPSHOT, Phase.phase(500), List.of()),
                                                          ResponderState.COLD));
 
             assertThat(awaitActive(engine)).as("3 of 5 responses is a response quorum").isTrue();
@@ -146,12 +143,12 @@ class RabiaSyncAdoptionLiveResponderTest {
         /// n=5, two LIVE behind plus a third responder ahead carrying `flag`; returns what was installed.
         private byte[] adoptedWithThirdResponder(ResponderState flag) {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(new SyncResponse<>(NODE_4,
-                                                         SavedState.savedState(AHEAD_SNAPSHOT, Phase.phase(500), List.of()),
+                                                         SyncedState.syncedState(AHEAD_SNAPSHOT, Phase.phase(500), List.of()),
                                                          flag));
 
             assertThat(awaitActive(engine)).isTrue();
@@ -167,7 +164,7 @@ class RabiaSyncAdoptionLiveResponderTest {
         @Test
         void thirdLiveResponse_completesTheMajority_andTheLiveMaximumIsAdopted() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(10), BEHIND_SNAPSHOT));
@@ -196,7 +193,7 @@ class RabiaSyncAdoptionLiveResponderTest {
         @Test
         void aColdResponseArrivingAfterTheQuorumDecided_isIgnored() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), BEHIND_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(10), BEHIND_SNAPSHOT));
@@ -208,7 +205,7 @@ class RabiaSyncAdoptionLiveResponderTest {
                 .isEqualTo(AHEAD_SNAPSHOT);
 
             engine.processSyncResponse(new SyncResponse<>(NODE_1,
-                                                         SavedState.savedState(SELF_SNAPSHOT, Phase.phase(500), List.of()),
+                                                         SyncedState.syncedState(SELF_SNAPSHOT, Phase.phase(500), List.of()),
                                                          ResponderState.COLD));
 
             assertThat(stateMachine.lastRestored())
@@ -223,10 +220,10 @@ class RabiaSyncAdoptionLiveResponderTest {
         /// bootstrap, and `clusterSize / 2` COLD responses plus self still activate.
         @Test
         void allColdBareMajority_stillActivates() {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(awaitActive(engine)).as("cold bootstrap: 2 COLD + self = 3 of 5").isTrue();
         }
@@ -234,17 +231,13 @@ class RabiaSyncAdoptionLiveResponderTest {
 
     @Nested
     class OwnStateFloorLiveArm {
-        /// (iv) `ownStateFloor` is the more advanced of the PERSISTED and the LIVE phase. Persistence
-        /// here never records anything — `RabiaPersistence.inMemory()` would not do: `applyRestoredState`
-        /// saves the adopted phase into it, so the PERSISTED arm would cover this case and the test would
-        /// stay green with the live arm deleted (it did, on the first run). The live phase reaches 99 by
-        /// adopting a live majority; a far-future Propose forces a resync; a fresh live majority answers
-        /// at phase 50 with a different snapshot. The floor is the live 99 alone, so nothing is
-        /// installed and the engine activates on its own state.
+        /// (iv) `ownStateFloor` is the LIVE phase. It reaches 99 by adopting a live majority; a
+        /// far-future Propose forces a resync; a fresh live majority answers at phase 50 with a different
+        /// snapshot. The floor is 99, so nothing is installed and the engine activates on its own state.
         @Test
         void resyncFromActive_refusesALiveMajorityBehindTheLivePhase() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, neverPersists());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(99), AHEAD_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(99), AHEAD_SNAPSHOT));
@@ -263,7 +256,7 @@ class RabiaSyncAdoptionLiveResponderTest {
 
             assertThat(awaitActive(engine)).as("the node re-activates on its own state").isTrue();
             assertThat(stateMachine.lastRestored())
-                .as("live phase 99 outranks the responders' 50 — the LIVE arm of the floor must refuse the install")
+                .as("live phase 99 outranks the responders' 50 — the floor must refuse the install")
                 .isNull();
         }
     }
@@ -272,32 +265,12 @@ class RabiaSyncAdoptionLiveResponderTest {
         return new Batch<>(Batch.Id.randomId(), List.of(CorrelationId.randomCorrelationId()), System.nanoTime(), List.of(new TestCommand("resync")));
     }
 
-    /// Persistence that records nothing: `load()` is always empty, so only the LIVE phase can floor.
-    private static RabiaPersistence<TestCommand> neverPersists() {
-        record never() implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<Batch<TestCommand>> pendingBatches) {
-                return Result.success(Unit.unit());
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new never();
-    }
-
     private static SyncResponse<TestCommand> live(NodeId sender, Phase phase, byte[] snapshot) {
-        return new SyncResponse<>(sender, SavedState.savedState(snapshot, phase, List.of()), ResponderState.LIVE);
+        return new SyncResponse<>(sender, SyncedState.syncedState(snapshot, phase, List.of()), ResponderState.LIVE);
     }
 
     private RabiaEngine<TestCommand> coldStarted(int clusterSize,
-                                                 StateMachine<TestCommand> stateMachine,
-                                                 RabiaPersistence<TestCommand> persistence) {
+                                                 StateMachine<TestCommand> stateMachine) {
         var network = new TestClusterNetwork();
         var engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, clusterSize),
                                        network,
@@ -305,7 +278,6 @@ class RabiaSyncAdoptionLiveResponderTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       persistence,
                                        timeSpan(50).millis());
 
         engines.add(engine);

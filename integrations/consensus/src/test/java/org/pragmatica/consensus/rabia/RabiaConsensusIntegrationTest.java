@@ -31,7 +31,6 @@ import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.Server;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.*;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.*;
 import org.pragmatica.consensus.topology.NodeState;
@@ -515,7 +514,7 @@ class RabiaConsensusIntegrationTest {
                 }
                 for (var otherId : nodeIds) {
                     if (!nodeId.equals(otherId)) {
-                        engine.processSyncResponse(new SyncResponse<>(otherId, SavedState.empty(), ResponderState.COLD));
+                        engine.processSyncResponse(new SyncResponse<>(otherId, SyncedState.empty(), ResponderState.COLD));
                     }
                 }
                 awaitSettled(engine);

@@ -31,10 +31,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #3213 — a laggard genesis voter must not adopt a phase past a roster change from a COLD sync answer alone.
 ///
-/// The production path (cores use in-memory persistence, so no restart reloads an older disk): A and C are genesis
+/// The production path (a node keeps no consensus state across a restart): A and C are genesis
 /// voters that missed the slot-0 change {A,B,C} → {A,B,D} and stay at epoch 0. B decided it and the slot-1 batch, so it
-/// sits at epoch 1, phase 2; it paused once (persisting phase 2 under epoch 1) and is now Syncing, so it answers COLD
-/// from that persisted state. If a COLD answer drops the configuration, A and C read B's phase 2 as epoch-0 evidence,
+/// sits at epoch 1, phase 2; it paused once (saving phase 2 under epoch 1) and is now Syncing, so it answers COLD
+/// from that saved state. If a COLD answer drops the configuration, A and C read B's phase 2 as epoch-0 evidence,
 /// adopt it, and decide slot 2 under the genesis roster while B and D decide slot 2 under the epoch-1 roster: two
 /// disjoint majorities ({A,C} of {A,B,C}, {B,D} of {A,B,D}) for one slot.
 ///
@@ -51,7 +51,6 @@ class RabiaColdSyncEpochTest {
     private static final ClusterConfig GENESIS_ROSTER = new ClusterConfig(List.of(A, B, C));
     private static final ClusterConfig REPLACED = new ClusterConfig(List.of(A, B, D));
 
-    private final Map<NodeId, RabiaPersistence<TestCommand>> disks = new HashMap<>();
     private final Map<NodeId, RabiaEngine<TestCommand>> engines = new HashMap<>();
     private final Map<NodeId, SnapshotMachine> machines = new HashMap<>();
     private final List<Delivery> queue = new ArrayList<>();
@@ -64,7 +63,7 @@ class RabiaColdSyncEpochTest {
     @Test void laggardGenesisVoters_neverDecideASlotTheNewerEpochGoverns_fromAColdAnswer() {
         persistedEpochOneOnB();
 
-        // B, A and C each go Syncing; B now answers COLD from its persisted phase 2.
+        // B, A and C each go Syncing; B now answers COLD from its saved phase 2.
         triggerResync(B, D, 1);
         triggerResync(A, C, 0);
         triggerResync(C, A, 0);
@@ -72,6 +71,7 @@ class RabiaColdSyncEpochTest {
         // A and C hear only B (one answer is the no-live adoption bound at n=3); B hears only D.
         deliverOnly(d -> (d.source().equals(A) || d.source().equals(C)) && d.target().equals(B) && d.message() instanceof SyncRequest);
         deliverOnly(d -> d.source().equals(B) && (d.target().equals(A) || d.target().equals(C)) && d.message() instanceof SyncResponse<?>);
+        assertServedSavedEpochOne(A);
         deliverOnly(d -> d.source().equals(B) && d.target().equals(D) && d.message() instanceof SyncRequest);
         deliverOnly(d -> d.source().equals(D) && d.target().equals(B) && d.message() instanceof SyncResponse<?>);
         queue.removeIf(d -> d.message() instanceof SyncRequest || d.message() instanceof SyncResponse<?>);
@@ -135,6 +135,7 @@ class RabiaColdSyncEpochTest {
 
         deliverOnly(d -> d.source().equals(A) && d.target().equals(B) && d.message() instanceof SyncRequest);
         deliverOnly(d -> d.source().equals(B) && d.target().equals(A) && d.message() instanceof SyncResponse<?>);
+        assertServedSavedEpochOne(A);
         assertThat(engine(A).isActive()).as("the epoch-1 COLD answer is refused, not adopted").isFalse();
         assertThat(engine(A).voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(0, GENESIS_ROSTER));
         assertThat(engine(A).currentPhaseForTesting()).as("no phase adopted from the COLD answer").isNotEqualTo(Phase.phase(2));
@@ -147,57 +148,9 @@ class RabiaColdSyncEpochTest {
         assertThat(engine(A).currentPhaseForTesting()).isEqualTo(Phase.phase(2));
     }
 
-    /// The flag is set only by a SUCCESSFUL save. B's disk holds an epoch-1 backup it never wrote and every save B makes
-    /// fails (so B never activates): its COLD answer must still be stripped (#1526), whatever the failed save did.
-    @Test void coldAnswer_isStripped_whenTheEnginesOwnSaveFailed() {
-        var failing = new FailingSave();
-        ALL.forEach(id -> disks.put(id, RabiaPersistence.inMemory()));
-        disks.put(B, failing);
-        failing.backup.save(new SnapshotMachine(), Phase.phase(2), List.of(), new VoterConfiguration(1, REPLACED)).unwrap();
-        start(A); start(B); start(C);
-        deliverWhile(_ -> true, () -> true);
-
-        assertThat(failing.saveAttempts.get()).as("positive control: B attempted (and failed) a save").isGreaterThan(0);
-        assertThat(engine(B).isActive()).as("positive control: a node whose save failed does not activate").isFalse();
-
-        engine(B).handleSyncRequest(new SyncRequest(A));
-        settle();
-        var answerFromB = sent.stream()
-                              .filter(d -> d.source().equals(B) && d.target().equals(A) && d.message() instanceof SyncResponse<?>)
-                              .map(d -> (SyncResponse<?>) d.message())
-                              .reduce((first, second) -> second)
-                              .orElseThrow();
-        assertThat(answerFromB.responder()).isEqualTo(ResponderState.COLD);
-        assertThat(answerFromB.state().lastCommittedPhase()).as("the answer serves the loaded backup").isEqualTo(Phase.phase(2));
-        assertThat(answerFromB.state().configuration().isEmpty()).as("a backup the engine never wrote carries no configuration").isTrue();
-    }
-
-    /// Persistence whose saves always fail; `load` serves a backup written behind the engine's back.
-    private static final class FailingSave implements RabiaPersistence<TestCommand> {
-        private final RabiaPersistence<TestCommand> backup = RabiaPersistence.inMemory();
-        private final java.util.concurrent.atomic.AtomicInteger saveAttempts = new java.util.concurrent.atomic.AtomicInteger();
-
-        @Override public org.pragmatica.lang.Result<Unit> save(org.pragmatica.consensus.StateMachine<TestCommand> machine,
-                                                               Phase phase,
-                                                               java.util.Collection<Batch<TestCommand>> pending) {
-            saveAttempts.incrementAndGet();
-            return org.pragmatica.lang.utils.Causes.cause("disk full").result();
-        }
-
-        @Override public org.pragmatica.lang.Result<Unit> save(org.pragmatica.consensus.StateMachine<TestCommand> machine,
-                                                               Phase phase,
-                                                               java.util.Collection<Batch<TestCommand>> pending,
-                                                               VoterConfiguration configuration) {
-            return save(machine, phase, pending);
-        }
-
-        @Override public Option<SavedState<TestCommand>> load() { return backup.load(); }
-    }
-
     /// A and C lag at epoch 0; B decided the roster change and a batch, D joined epoch 1 from B's LIVE answer, and B
-    /// persisted phase 2 under epoch 1 by pausing and resuming.
+    /// saved phase 2 under epoch 1 by pausing and resuming; [#assertServedSavedEpochOne] checks the save where B serves it.
     private void persistedEpochOneOnB() {
-        ALL.forEach(id -> disks.put(id, RabiaPersistence.inMemory()));
         start(A); start(B); start(C);
         deliverAllWhile(() -> !(engine(A).isActive() && engine(B).isActive() && engine(C).isActive()));
         queue.clear();
@@ -217,14 +170,11 @@ class RabiaColdSyncEpochTest {
         assertThat(engine(D).currentPhaseForTesting()).isEqualTo(Phase.phase(2));
         queue.clear();
 
-        // B loses and regains quorum: the pause persists phase 2 under epoch 1.
+        // B loses and regains quorum: the pause saves phase 2 under epoch 1.
         engine(B).clusterState(ClusterStateNotification.passive());
         settle();
         engine(B).clusterState(ClusterStateNotification.active());
         settle();
-        var persistedB = disks.get(B).load().unwrap();
-        assertThat(persistedB.lastCommittedPhase()).isEqualTo(Phase.phase(2));
-        assertThat(persistedB.configuration().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
         queue.clear();
     }
 
@@ -250,16 +200,23 @@ class RabiaColdSyncEpochTest {
         // asks for at n=3; with D's own state that is 2 of the 3 voters, the #660 majority.
         deliverOnly(d -> d.source().equals(D) && d.target().equals(B) && d.message() instanceof SyncRequest);
         deliverOnly(d -> d.source().equals(B) && d.target().equals(D) && d.message() instanceof SyncResponse<?>);
+        assertServedSavedEpochOne(D);
+        assertThat(engine(D).isActive()).as("one same-epoch COLD answer plus D itself is the #660 majority").isTrue();
+        assertThat(engine(D).voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
+    }
+
+    /// B's last answer to `target` is COLD and is the state B saved at its pause: phase 2 under epoch 1.
+    private void assertServedSavedEpochOne(NodeId target) {
         var answerFromB = sent.stream()
-                              .filter(d -> d.source().equals(B) && d.target().equals(D) && d.message() instanceof SyncResponse<?>)
+                              .filter(d -> d.source().equals(B) && d.target().equals(target) && d.message() instanceof SyncResponse<?>)
                               .map(d -> (SyncResponse<?>) d.message())
                               .reduce((first, second) -> second)
                               .orElseThrow();
+
         assertThat(answerFromB.responder()).as("B answered COLD").isEqualTo(ResponderState.COLD);
-        assertThat(answerFromB.state().configuration().isPresent()).as("B's COLD answer carries the configuration it persisted").isTrue();
+        assertThat(answerFromB.state().lastCommittedPhase()).isEqualTo(Phase.phase(2));
+        assertThat(answerFromB.state().configuration().isPresent()).as("B's COLD answer carries the configuration it saved").isTrue();
         assertThat(answerFromB.state().configuration().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
-        assertThat(engine(D).isActive()).as("one same-epoch COLD answer plus D itself is the #660 majority").isTrue();
-        assertThat(engine(D).voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
     }
 
     /// Moves `target` into Syncing the way a far-future ballot does; the Propose itself is discarded by the engine.
@@ -319,7 +276,7 @@ class RabiaColdSyncEpochTest {
         };
         var engine = new RabiaEngine<>(topology, network, machine,
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-                                       ConsensusMetrics.noop(), false, disks.get(self));
+                                       ConsensusMetrics.noop(), false);
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
         machines.put(self, machine);
         engines.put(self, engine);

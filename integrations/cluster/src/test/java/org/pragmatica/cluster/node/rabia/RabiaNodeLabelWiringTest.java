@@ -23,7 +23,6 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.rabia.RabiaEngine;
-import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.lang.io.TimeSpan;
@@ -202,7 +201,6 @@ class RabiaNodeLabelWiringTest {
                                    deserializer,
                                    ConsensusMetrics.noop(),
                                    true,
-                                   RabiaPersistence.<KVCommand<StructuredKey>> inMemory(),
                                    tls())
                         .unwrap();
     }

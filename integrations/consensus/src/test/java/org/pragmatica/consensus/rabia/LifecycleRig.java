@@ -6,7 +6,6 @@ package org.pragmatica.consensus.rabia;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -19,12 +18,10 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -44,7 +41,6 @@ final class LifecycleRig {
     static final NodeId N3 = nodeId("node-3").unwrap();
     static final NodeId N4 = nodeId("node-4").unwrap();
     static final NodeId N5 = nodeId("node-5").unwrap();
-    static final Cause DISK_FULL = Causes.cause("no space left on device");
     static final long FAR = 500;
 
     volatile java.util.Set<NodeId> peers = java.util.Set.of();
@@ -64,34 +60,29 @@ final class LifecycleRig {
     private int seenCompletions;
     private int seenMessages;
 
-    private LifecycleRig(boolean gated, int topologySize, RabiaPersistence<TestCommand> persistence, NodeId self) {
+    private LifecycleRig(boolean gated, int topologySize, NodeId self) {
         engine = new RabiaEngine<>(new TestTopologyManager(self, topologySize),
                                    network,
                                    machine,
                                    ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds(), Option.some(marker)),
                                    ConsensusMetrics.noop(),
                                    gated,
-                                   persistence,
                                    timeSpan(60).seconds(),
                                    event -> events.add(event.getClass().getSimpleName()));
         engine.onStateRestored(hooks::incrementAndGet);
     }
 
     static LifecycleRig rig(boolean gated) {
-        return new LifecycleRig(gated, 3, RabiaPersistence.inMemory(), N1);
-    }
-
-    static LifecycleRig rig(boolean gated, RabiaPersistence<TestCommand> persistence) {
-        return new LifecycleRig(gated, 3, persistence, N1);
+        return new LifecycleRig(gated, 3, N1);
     }
 
     static LifecycleRig fiveNodeRig() {
-        return new LifecycleRig(false, 5, RabiaPersistence.inMemory(), N1);
+        return new LifecycleRig(false, 5, N1);
     }
 
     /// A genesis-pending node `N2` (configured cores N1..N3, discovered N2, N4, N5) as `GenesisJoinRuleTest` builds it.
     static LifecycleRig genesisPendingRig() {
-        var created = new LifecycleRig(false, 5, RabiaPersistence.inMemory(), N2);
+        var created = new LifecycleRig(false, 5, N2);
 
         created.peers = java.util.Set.of(N1, N2, N3, N4, N5);
         created.engine.deferGenesis(() -> java.util.Set.of(N2, N4, N5), 3, Option.none(), java.util.Set.of(N1, N2, N3));
@@ -171,12 +162,12 @@ final class LifecycleRig {
     }
 
     void answer(NodeId peer, long phase, byte[] snapshot) {
-        engine.processSyncResponse(new SyncResponse<>(peer, SavedState.savedState(snapshot, Phase.phase(phase), List.of()), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(peer, SyncedState.syncedState(snapshot, Phase.phase(phase), List.of()), ResponderState.COLD));
     }
 
     void emptyAnswers() {
-        engine.processSyncResponse(new SyncResponse<>(N2, SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(N3, SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(N2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(N3, SyncedState.empty(), ResponderState.COLD));
         settle();
     }
 
@@ -323,21 +314,5 @@ final class LifecycleRig {
 
             return Unit.unit();
         }
-    }
-
-    static RabiaPersistence<TestCommand> failingSave() {
-        record failingSave() implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine, Phase lastCommittedPhase, Collection<StateMachine.Batch<TestCommand>> pendingBatches) {
-                return DISK_FULL.result();
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new failingSave();
     }
 }

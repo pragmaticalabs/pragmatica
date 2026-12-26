@@ -71,7 +71,6 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService;
 import org.pragmatica.aether.node.backup.BackupGenesis;
 import org.pragmatica.aether.node.backup.BackupPreflight;
-import org.pragmatica.aether.node.backup.BackupRestoreCoordinator;
 import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.node.lifecycle.NodeLifecycle;
@@ -195,7 +194,6 @@ import org.pragmatica.cluster.node.SwitchableClusterNode;
 import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.rabia.CorrelationId;
-import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
@@ -459,12 +457,6 @@ public interface AetherNode extends ManageableNode {
     /// "drained" by exit status alone. 78 is `EX_CONFIG` in sysexits(3): the node's configured identity is
     /// unusable, and restarting it unchanged cannot succeed.
     int EXIT_IDENTITY_REFUSED = 78;
-    /// Process exit code when this node restored (or adopted) consensus state but could not persist it, and stayed
-    /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3).
-    /// Rabia is in memory, so the failure is `KVStore.makeSnapshot` (an encode error or an out-of-memory), not a
-    /// disk; a restart re-syncs from peers. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist
-    /// fence in RHc.
-    int EXIT_CONSENSUS_STATE_PERSIST_FAILED = 75;
     /// Process exit code when the SWIM gossip-key divergence gate refuses the boot (#683): gossip arrives
     /// under a key epoch this node does not hold and none has ever decrypted. Production reaches it through
     /// `System.exit` so the node's shutdown hooks run ([GossipKeyDivergenceGuard] measured that path); an
@@ -836,7 +828,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                                                               storageKeyring,
                                                                                                                                               identity,
                                                                                                                                               opened,
-                                                                                                                                              resolvePersistence(config),
                                                                                                                                               bootToken,
                                                                                                                                               clusterEventsLimits,
                                                                                                                                               streamMemoryBudget,
@@ -897,7 +888,6 @@ public interface AetherNode extends ManageableNode {
                                                             Option<EncryptionKeyring> storageKeyring,
                                                             StorageIdentityLock.Outcome storageIdentity,
                                                             OpenedStorage opened,
-                                                            RabiaPersistence<KVCommand<AetherKey>> persistence,
                                                             long bootToken,
                                                             ClusterEventsLimits clusterEventsLimits,
                                                             StreamMemoryBudget streamMemoryBudget,
@@ -1063,7 +1053,6 @@ public interface AetherNode extends ManageableNode {
                                    deserializer,
                                    rabiaMetricsCollector,
                                    true,
-                                   persistence,
                                    config.quicTls(),
                                    rabiaTermSupplier,
                                    isDecommissioned,
@@ -1158,14 +1147,6 @@ public interface AetherNode extends ManageableNode {
     static AlertConfig resolveAlertConfig(AetherNodeConfig config) {
         return config.alerts()
                      .or(AlertConfig.alertConfig());
-    }
-
-    /// Cores AND workers run in-memory Rabia (owner ruling, session 28: #1390's durable control
-    /// storage is removed; a dead NodeId never returns). A whole-cluster cold restart gets its state back
-    /// from the change-triggered KV backup instead (#1532/#1533, [BackupRestoreCoordinator]), so own-snapshot
-    /// adoption can only ever install state this same process saved.
-    private static RabiaPersistence<KVCommand<AetherKey>> resolvePersistence(AetherNodeConfig config) {
-        return RabiaPersistence.inMemory();
     }
 
     /// `[backup]` enabled with a path — the one condition for the backup service, its restore source, and
@@ -3063,13 +3044,6 @@ public interface AetherNode extends ManageableNode {
             @Override
             public org.pragmatica.consensus.rabia.VoterReconfigurationStatus voterReconfigurationStatus() {
                 return clusterNode.voterReconfigurationStatus();
-            }
-
-            /// Ruling C-RHa-2 (a), #4115: read by the exit-75 arm of [OwnRestoreWatchdog]; deleted with the re-persist
-            /// fence in RHc.
-            @Override
-            public Option<Cause> restoredStateSaveFailure() {
-                return clusterNode.restoredStateSaveFailure();
             }
 
             @Override

@@ -43,8 +43,8 @@ class RabiaStopAdmissionTest {
         var target = ClusterConfig.clusterConfig(List.of(A, B, C)).unwrap();
         try {
             engine.clusterState(ClusterStateNotification.active());
-            engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
             engine.settleForTesting().await().unwrap();
             assertThat(engine.isActive()).isTrue();
             var batch = Batch.create(machine.serializer(), List.of(new TestCommand("blocked")));
@@ -100,8 +100,8 @@ class RabiaStopAdmissionTest {
         var refused = new TestCommand("refused-at-execution");
         try {
             engine.clusterState(ClusterStateNotification.active());
-            engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
             engine.settleForTesting().await().unwrap();
             assertThat(engine.isActive()).isTrue();
             var batch = Batch.create(machine.serializer(), List.of(new TestCommand("blocked")));
@@ -140,8 +140,8 @@ class RabiaStopAdmissionTest {
         var pending = new TestCommand("registered-awaiting-decision");
         try {
             engine.clusterState(ClusterStateNotification.active());
-            engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
             engine.settleForTesting().await().unwrap();
             assertThat(engine.isActive()).isTrue();
             var admitted = engine.apply(List.of(pending));

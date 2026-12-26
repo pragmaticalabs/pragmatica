@@ -86,12 +86,12 @@ class V1796ProbeTest {
         router.addRoute(ClusterStateNotification.class, routed::add);
         var created = new RabiaEngine<>(new TestTopologyManager(A, 5), network, machine,
             ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-            ConsensusMetrics.noop(), false, RabiaPersistence.inMemory(), RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
+            ConsensusMetrics.noop(), false, RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
             ConsensusBridge.consensusBridge(router));
         assertThat(created.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
         created.clusterState(ClusterStateNotification.active());
-        created.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        created.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        created.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        created.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         created.settleForTesting().await();
         created.settleForTesting().await();
         assertThat(created.isActive()).isTrue();

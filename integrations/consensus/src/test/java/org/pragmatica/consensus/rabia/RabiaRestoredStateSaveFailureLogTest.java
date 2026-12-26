@@ -16,26 +16,22 @@
 package org.pragmatica.consensus.rabia;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.Level;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine;
-import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -51,31 +47,20 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #1020 → #1468 — the re-persist that follows restoring a node's own durable history.
+/// #1020, #4810: the snapshot the engine keeps for its COLD sync answer after an adoption. A failure to take it is logged at ERROR
+/// and does not fence the node: Rabia is in memory, the node runs on the state it has just restored, and only a COLD answer it may
+/// give later is older (or absent). The fence and its exit code 75 (#1468, #1516) went with the persistence interface.
 ///
-/// **Decided (owner ruling, session 27): fail closed.** rc4 (#1020) let the node ACTIVATE after that
-/// save failed, on the restore it held in memory, and pinned only that the failure was logged. That is
-/// a durability risk: the node serves and votes on state its disk does not hold, and loses it one
-/// restart later. The re-persist runs in `RabiaEngine.persistRestoredState`; its failure is recorded as
-/// the authority failure that fences activation, and is logged at ERROR. (#1390's boot-recovery arm for
-/// this failure is removed with the vote WAL, owner ruling session 28.) #1468 stays OPEN for bounded
-/// wedge vs termination and for the start promise.
-///
-/// **This test is an instrument, and its assertions are deliberately positive.** A renamed logger or a
-/// detached appender leaves the capture EMPTY, which fails `isNotEmpty()`. The control runs the
-/// identical restore with a SUCCEEDING save and asserts the node activates and logs no failure — it is
-/// what makes the failing arm's inactivity a genuine refusal rather than a fixture that never ran.
+/// **The log assertions are deliberately positive.** A renamed logger or a detached appender leaves the capture EMPTY, which fails
+/// the failing arm. The control runs the identical adoption with a SUCCEEDING snapshot and logs no failure.
 class RabiaRestoredStateSaveFailureLogTest {
     private static final String LOGGER_NAME = RabiaEngine.class.getName();
-    private static final String ADOPTION_FAILURE_FRAGMENT = "restored state but FAILED to persist it";
-    private static final String ADOPTION_CONSEQUENCE_FRAGMENT = "in memory ONLY";
+    private static final String SAVE_FAILURE_FRAGMENT = "adopted a state but failed to save it";
     private static final Phase PEER_PHASE = Phase.phase(10);
     private static final NodeId NODE_1 = nodeId("node-1").unwrap();
     private static final NodeId NODE_2 = nodeId("node-2").unwrap();
     private static final long ACTIVATION_TIMEOUT_MILLIS = 5_000;
-    private static final byte[] OWN_SNAPSHOT = "own".getBytes(StandardCharsets.UTF_8);
     private static final byte[] PEER_SNAPSHOT = "peer".getBytes(StandardCharsets.UTF_8);
-    private static final Phase OWN_PHASE = Phase.phase(5);
     private static final Cause DISK_FULL = Causes.cause("no space left on device");
 
     private final List<RabiaEngine<TestCommand>> engines = new CopyOnWriteArrayList<>();
@@ -95,275 +80,70 @@ class RabiaRestoredStateSaveFailureLogTest {
         appender.close();
     }
 
-    /// A restart from disk restores its own snapshot, and the re-persist that should make the restore
-    /// durable fails. The node must fail closed — never activate on history its disk does not hold —
-    /// and the ERROR must name the stale-disk consequence, with the cause.
     @Test
-    void restoredStateSaveFails_failsClosedAndLogsAtError() {
-        var stateMachine = new RecordingStateMachine();
-        var started = started(3, stateMachine, failingSaveAt(OWN_PHASE, OWN_SNAPSHOT));
-
-        started.engine().processSyncResponse(cold(NODE_2, Phase.phase(4), PEER_SNAPSHOT));
-
-        assertThat(awaitActive(started.engine())).as("""
-                                                    a failed re-persist of restored own history must FAIL CLOSED (owner ruling, \
-                                                    session 27, #1468): rc4 activated here on in-memory state its disk did not hold\
-                                                    """)
-                  .isFalse();
-        assertThat(stateMachine.lastRestored()).as("precondition: the restore itself must have run — only the save failed")
-                  .isEqualTo(OWN_SNAPSHOT);
-        assertThat(started.engine().voterReconfigurationStatus().failure())
-            .as("the save failure is recorded as the authority failure that fences activation")
-            .contains(DISK_FULL.message());
-        assertThat(appender.messages(Level.ERROR)).as("the failed re-persist must be logged at ERROR, naming the consequence and the cause")
-                  .isNotEmpty()
-                  .anyMatch(message -> message.contains(ADOPTION_FAILURE_FRAGMENT)
-                                       && message.contains(ADOPTION_CONSEQUENCE_FRAGMENT)
-                                       && message.contains(DISK_FULL.message()));
-    }
-
-    /// CONTROL — the identical restore with a SUCCEEDING save logs no failure line. Without the test
-    /// above this would be satisfied by an appender that never worked; with it, the pair separates
-    /// "nothing to report" from "nothing observed".
-    @Test
-    void restoredStateSaveSucceeds_logsNoFailure() {
-        var stateMachine = new RecordingStateMachine();
-        var engine = coldStarted(3, stateMachine, durableAt(OWN_PHASE, OWN_SNAPSHOT));
-
-        engine.processSyncResponse(cold(NODE_2, Phase.phase(4), PEER_SNAPSHOT));
-
-        assertThat(awaitActive(engine)).isTrue();
-        assertThat(stateMachine.lastRestored()).as("precondition: the same restore path must have run")
-                  .isEqualTo(OWN_SNAPSHOT);
-        assertThat(appender.messages(Level.ERROR)).as("a save that succeeded must not report a persist failure")
-                  .noneMatch(message -> message.contains(ADOPTION_FAILURE_FRAGMENT));
-    }
-
-    /// SYNC-ADOPTION arm — a node with NO own history adopts a responder's snapshot, and the re-persist
-    /// of the adopted state fails. **This pins CURRENT behaviour; it does not endorse it.** The node
-    /// records the failure as its authority failure and does not activate. That the stop is PERMANENT
-    /// (nothing on this path clears the failure, even after the disk recovers) and that each further
-    /// sync round re-adopts and re-fires the restore hooks on the inactive node are open in **#1516**
-    /// and are not endorsed here. The property pinned is the durability one: never activate on adopted
-    /// history the disk does not hold.
-    @Test
-    void syncAdoptionSaveFails_nodeDoesNotActivate_pinsCurrentBehaviour() {
-        var stateMachine = new RecordingStateMachine();
-        var engine = coldStarted(3, stateMachine, emptyDisk(true));
+    void syncAdoptionSaveFails_activatesOnTheAdoptedState_andLogsAtError() {
+        var stateMachine = new RecordingStateMachine(DISK_FULL.result());
+        var engine = coldStarted(3, stateMachine);
 
         engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
 
-        assertThat(awaitCondition(() -> Arrays.equals(PEER_SNAPSHOT, stateMachine.lastRestored())))
-            .as("precondition: the responder's snapshot must actually have been adopted — only the save failed")
-            .isTrue();
-        assertThat(awaitActive(engine)).as("""
-                                          CURRENT behaviour, not endorsed: a failed re-persist of ADOPTED state keeps the \
-                                          node inactive (authorityFailure fence). Its permanence and the per-round hook \
-                                          replay are open in #1516.\
-                                          """)
-                  .isFalse();
-        assertThat(engine.voterReconfigurationStatus().failure())
-            .as("the save failure is recorded as the authority failure that fences activation")
-            .contains(DISK_FULL.message());
-    }
-
-    /// A failed re-persist fences the node through `authorityFailure`. It is not a failure to restore the node's OWN
-    /// history, so `ownRestoreFailure` stays empty and the watchdog's own-restore arm does not fire; the re-persist arm
-    /// is the one the watchdog bounds (`restoredStateSaveFailure`, #1516), asserted here on both restore paths. The
-    /// precondition on each arm shows the failing save was really reached.
-    @Test
-    void syncAdoptionSaveFails_firesTheRepersistArmNotTheOwnRestoreArm() {
-        var stateMachine = new RecordingStateMachine();
-        var engine = coldStarted(3, stateMachine, emptyDisk(true));
-
-        engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
-
-        assertThat(awaitCondition(() -> engine.voterReconfigurationStatus().failure().contains(DISK_FULL.message())))
-            .as("precondition: the failed re-persist was recorded as the authority failure")
-            .isTrue();
-        assertThat(engine.ownRestoreFailure()).isEqualTo(Option.none());
-        assertThat(engine.restoredStateSaveFailure()).as("the re-persist fence has its own accessor, which the watchdog bounds (#1516)")
-                                                     .isEqualTo(Option.some(DISK_FULL));
-    }
-
-    @Test
-    void ownRestoreSaveFails_firesTheRepersistArmNotTheOwnRestoreArm() {
-        var stateMachine = new RecordingStateMachine();
-        var started = started(3, stateMachine, failingSaveAt(OWN_PHASE, OWN_SNAPSHOT));
-
-        started.engine().processSyncResponse(cold(NODE_2, Phase.phase(4), PEER_SNAPSHOT));
-
-        assertThat(awaitCondition(() -> started.engine().voterReconfigurationStatus().failure().contains(DISK_FULL.message())))
-            .as("precondition: the own restore ran and only the re-persist failed")
-            .isTrue();
-        assertThat(stateMachine.lastRestored()).isEqualTo(OWN_SNAPSHOT);
-        assertThat(started.engine().ownRestoreFailure()).isEqualTo(Option.none());
-        assertThat(started.engine().restoredStateSaveFailure()).isEqualTo(Option.some(DISK_FULL));
-    }
-
-    /// CONTROL for the re-persist accessor: a save that succeeds leaves it empty, so it is not a constant.
-    @Test
-    void syncAdoptionSaveSucceeds_leavesRestoredStateSaveFailureEmpty() {
-        var engine = coldStarted(3, new RecordingStateMachine(), emptyDisk(false));
-
-        engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
-
-        assertThat(awaitActive(engine)).isTrue();
-        assertThat(engine.restoredStateSaveFailure()).isEqualTo(Option.none());
-    }
-
-    /// The re-persist fence is permanent like the own-restore one: nothing clears it in-process, so the watchdog's
-    /// clock never restarts on a recovered node. Same entry point as the own-restore pin: a started engine refuses
-    /// `initializeVoters`, which is the only external way to install a genesis.
-    @Test
-    void syncAdoptionSaveFails_noGenesisCanInstallAfterwards_theFailureStays() {
-        var engine = coldStarted(3, new RecordingStateMachine(), emptyDisk(true));
-
-        engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
-        assertThat(awaitCondition(() -> engine.restoredStateSaveFailure().isPresent())).as("precondition: the failure was recorded").isTrue();
-
-        var refusal = engine.initializeVoters(new VoterConfiguration(0, new ClusterConfig(List.of(NODE_1, NODE_2))));
-
-        assertThat(refusal.isFailure()).as("a started engine refuses a genesis install").isTrue();
-        assertThat(engine.restoredStateSaveFailure()).isEqualTo(Option.some(DISK_FULL));
-    }
-
-    /// E1, #1468/#1516: a cluster that is still forming must never be halted. The watchdog bounds only
-    /// `ownRestoreFailure` and `restoredStateSaveFailure`, and `authorityFailure` is NOT one of its sources because the
-    /// engine constructor sets it and a later genesis clears it. An invalid initial electorate fails the constructor's
-    /// `initializeVoters`: the authority failure is recorded (precondition) and neither watchdog source may be.
-    @Test
-    void constructorFailure_setsTheAuthorityFailure_butNeitherWatchdogSource() {
-        var engine = startedOn(new TestTopologyManager(NODE_1, 0), new RecordingStateMachine(), emptyDisk(false), false).engine();
-
-        assertThat(engine.voterReconfigurationStatus().failure()).as("precondition: the constructor recorded the authority failure")
-                                                                 .contains("at least one member");
-        assertThat(engine.ownRestoreFailure()).isEqualTo(Option.none());
-        assertThat(engine.restoredStateSaveFailure()).as("a forming cluster must not reach the watchdog's re-persist arm")
-                                                     .isEqualTo(Option.none());
-    }
-
-    /// E1, the other half: while genesis is pending the engine neither adopts nor restores, so a persistence whose save
-    /// always fails is never reached, however many cold sync answers arrive. The state is event-driven, so a run of
-    /// answers stands in for the minutes a cluster may spend forming.
-    @Test
-    void genesisPending_repeatedSyncAnswers_withAFailingSave_leaveBothWatchdogSourcesEmpty() {
-        var stateMachine = new RecordingStateMachine();
-        var engine = startedOn(new TestTopologyManager(NODE_1, 3), stateMachine, emptyDisk(true), true).engine();
-
-        for (var round = 0; round < 50; round++) {
-            engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
-            assertThat(engine.isGenesisPending()).as("precondition: genesis is still pending at round " + round).isTrue();
-            assertThat(engine.ownRestoreFailure()).isEqualTo(Option.none());
-            assertThat(engine.restoredStateSaveFailure()).isEqualTo(Option.none());
-        }
-        assertThat(stateMachine.lastRestored()).as("nothing was adopted while genesis was pending").isNull();
-    }
-
-    /// The #1020 diagnostic on the sync-adoption arm: the failed re-persist is logged at ERROR, naming
-    /// the stale-disk consequence and the cause.
-    @Test
-    void syncAdoptionSaveFails_logsFailedToPersistAtError() {
-        var stateMachine = new RecordingStateMachine();
-        var engine = coldStarted(3, stateMachine, emptyDisk(true));
-
-        engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
-
-        assertThat(awaitCondition(() -> appender.messages(Level.ERROR)
-                                                .stream()
-                                                .anyMatch(message -> message.contains(ADOPTION_FAILURE_FRAGMENT)
-                                                                     && message.contains(ADOPTION_CONSEQUENCE_FRAGMENT)
-                                                                     && message.contains(DISK_FULL.message()))))
-            .as("a failed re-persist after adoption must be logged at ERROR with its consequence and cause")
+        assertThat(awaitActive(engine)).as("a failed save does not fence the node").isTrue();
+        assertThat(stateMachine.lastRestored()).isEqualTo(PEER_SNAPSHOT);
+        assertThat(awaitCondition(() -> saveFailures().anyMatch(message -> message.contains(DISK_FULL.message()))))
+            .as("a failed save after adoption must be logged at ERROR with its cause")
             .isTrue();
     }
 
-    /// CONTROL — the identical adoption with a SUCCEEDING save activates on the responder's state and
-    /// logs no persist failure, so the two tests above observe a refusal rather than a fixture that
-    /// never adopts.
+    /// CONTROL: the identical adoption with a SUCCEEDING save logs no failure, so the test above observes the save.
     @Test
     void syncAdoptionSaveSucceeds_activatesWithoutFailureLog() {
-        var stateMachine = new RecordingStateMachine();
-        var engine = coldStarted(3, stateMachine, emptyDisk(false));
+        var stateMachine = new RecordingStateMachine(Result.success(PEER_SNAPSHOT));
+        var engine = coldStarted(3, stateMachine);
 
         engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
 
         assertThat(awaitActive(engine)).isTrue();
         assertThat(stateMachine.lastRestored()).isEqualTo(PEER_SNAPSHOT);
-        assertThat(appender.messages(Level.ERROR)).noneMatch(message -> message.contains(ADOPTION_FAILURE_FRAGMENT));
+        assertThat(saveFailures()).isEmpty();
     }
 
-    /// Persistence with NO own history — nothing to restore — whose `save` fails
-    /// when `failSave` is set, so the first save attempted is the adoption re-persist.
-    private static RabiaPersistence<TestCommand> emptyDisk(boolean failSave) {
-        record emptyDisk(boolean failSave) implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<Batch<TestCommand>> pendingBatches) {
-                return failSave
-                       ? DISK_FULL.result()
-                       : Result.success(Unit.unit());
-            }
+    /// An invalid initial electorate fails the constructor's `initializeVoters`, and the engine records it as the authority failure.
+    @Test
+    void constructorFailure_setsTheAuthorityFailure() {
+        var engine = startedOn(new TestTopologyManager(NODE_1, 0), new RecordingStateMachine(Result.success(PEER_SNAPSHOT)), false).engine();
 
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new emptyDisk(failSave);
+        assertThat(engine.voterReconfigurationStatus().failure()).contains("at least one member");
     }
 
-    /// Persistence holding a durable snapshot whose every `save` FAILS: a node restarted from disk
-    /// onto a backup path it can no longer write.
-    private static RabiaPersistence<TestCommand> failingSaveAt(Phase phase, byte[] snapshot) {
-        record failingSave(Phase phase, byte[] snapshot) implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<Batch<TestCommand>> pendingBatches) {
-                return DISK_FULL.result();
-            }
+    /// While genesis is pending the engine neither adopts nor restores, however many cold sync answers arrive.
+    @Test
+    void genesisPending_repeatedSyncAnswers_adoptNothing() {
+        var stateMachine = new RecordingStateMachine(DISK_FULL.result());
+        var engine = startedOn(new TestTopologyManager(NODE_1, 3), stateMachine, true).engine();
 
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.some(SavedState.savedState(snapshot, phase, List.of()));
-            }
+        for (var round = 0; round < 50; round++) {
+            engine.processSyncResponse(cold(NODE_2, PEER_PHASE, PEER_SNAPSHOT));
+            assertThat(engine.isGenesisPending()).as("precondition: genesis is still pending at round " + round).isTrue();
         }
-
-        return new failingSave(phase, snapshot);
+        assertThat(stateMachine.lastRestored()).as("nothing was adopted while genesis was pending").isNull();
+        assertThat(saveFailures()).isEmpty();
     }
 
-    /// CONTROL fixture — the same durable snapshot with a save that succeeds.
-    private static RabiaPersistence<TestCommand> durableAt(Phase phase, byte[] snapshot) {
-        record durable(Phase phase, byte[] snapshot) implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<Batch<TestCommand>> pendingBatches) {
-                return Result.success(Unit.unit());
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.some(SavedState.savedState(snapshot, phase, List.of()));
-            }
-        }
-
-        return new durable(phase, snapshot);
+    private Stream<String> saveFailures() {
+        return appender.messages(Level.ERROR)
+                       .stream()
+                       .filter(message -> message.contains(SAVE_FAILURE_FRAGMENT));
     }
 
     private static SyncResponse<TestCommand> cold(NodeId sender, Phase phase, byte[] snapshot) {
         return new SyncResponse<>(sender,
-                                  SavedState.savedState(snapshot, phase, List.of()),
+                                  SyncedState.syncedState(snapshot, phase, List.of()),
                                   ResponderState.COLD);
     }
 
     private RabiaEngine<TestCommand> coldStarted(int clusterSize,
-                                                 StateMachine<TestCommand> stateMachine,
-                                                 RabiaPersistence<TestCommand> persistence) {
-        var started = started(clusterSize, stateMachine, persistence);
+                                                 StateMachine<TestCommand> stateMachine) {
+        var started = started(clusterSize, stateMachine);
 
         assertThat(awaitCondition(() -> started.network()
                                                .getMessages()
@@ -376,17 +156,14 @@ class RabiaRestoredStateSaveFailureLogTest {
 
     private record Started(RabiaEngine<TestCommand> engine, TestClusterNetwork network) {}
 
-    /// Constructs and notifies the engine without waiting for a sync round — the fail-closed arm never
-    /// starts one.
+    /// Constructs and notifies the engine without waiting for a sync round.
     private Started started(int clusterSize,
-                            StateMachine<TestCommand> stateMachine,
-                            RabiaPersistence<TestCommand> persistence) {
-        return startedOn(new TestTopologyManager(NODE_1, clusterSize), stateMachine, persistence, false);
+                            StateMachine<TestCommand> stateMachine) {
+        return startedOn(new TestTopologyManager(NODE_1, clusterSize), stateMachine, false);
     }
 
     private Started startedOn(TestTopologyManager topology,
                               StateMachine<TestCommand> stateMachine,
-                              RabiaPersistence<TestCommand> persistence,
                               boolean pendingGenesis) {
         var network = new TestClusterNetwork();
         var engine = new RabiaEngine<>(topology,
@@ -395,7 +172,6 @@ class RabiaRestoredStateSaveFailureLogTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       persistence,
                                        timeSpan(50).millis());
 
         engines.add(engine);
@@ -408,7 +184,17 @@ class RabiaRestoredStateSaveFailureLogTest {
     }
 
     private static final class RecordingStateMachine extends TestStateMachine {
+        private final Result<byte[]> snapshot;
         private volatile byte[] lastRestored;
+
+        RecordingStateMachine(Result<byte[]> snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        @Override
+        public Result<byte[]> makeSnapshot() {
+            return snapshot;
+        }
 
         @Override
         public Result<Unit> restoreSnapshot(byte[] snapshot) {

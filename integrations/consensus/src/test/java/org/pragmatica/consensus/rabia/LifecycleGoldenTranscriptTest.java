@@ -184,11 +184,6 @@ class LifecycleGoldenTranscriptTest {
             rig.active();
             rig.emptyAnswers();
         }, false));
-        lines.add(scenario("restore-persist-fails-fences", LifecycleRig.rig(false, LifecycleRig.failingSave()).started(), rig -> {
-            rig.active();
-            rig.snapshotAnswers(10);
-            rig.snapshotAnswers(10);
-        }));
         lines.add(scenario("restore-refused-participation-then-pause-resume", LifecycleGoldenTranscriptTest::refusedThenResume, false));
         lines.add(scenario("restore-undecodable-snapshot-three-rounds", LifecycleGoldenTranscriptTest::undecodable, false));
         lines.add(scenario("observer-restore-then-promotion", LifecycleGoldenTranscriptTest::observerPromoted, true));

@@ -26,7 +26,7 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.*;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
+import org.pragmatica.consensus.rabia.SyncedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
@@ -120,7 +120,7 @@ class WorkerMetadataStaleViewAfterRefusedRestoreTest {
                                                           // A 60 s sync retry: a retry tick queued before the first activation would otherwise run on the
                                                           // Observing engine and send it back to Syncing, which the scenario does not mean to test.
                                                           // TODO(#2306): doSynchronize treats an Observing engine as settled once #2306 is on rc5; then drop the 60 s workaround.
-                                                          ConsensusMetrics.noop(), true, RabiaPersistence.inMemory(), timeSpan(50).millis());
+                                                          ConsensusMetrics.noop(), true, timeSpan(50).millis());
         try {
             var announces = new AtomicInteger();
 
@@ -226,7 +226,7 @@ class WorkerMetadataStaleViewAfterRefusedRestoreTest {
     void deliver(RabiaEngine<KVCommand<AetherKey>> engine, KVStore<AetherKey, AetherValue> src, long phase) {
         var bytes = src.makeSnapshot().unwrap();
         for (var sender : List.of(NODE_2, NODE_3)) {
-            engine.processSyncResponse(new SyncResponse<>(sender, SavedState.savedState(bytes, Phase.phase(phase), List.of()), ResponderState.LIVE));
+            engine.processSyncResponse(new SyncResponse<>(sender, SyncedState.syncedState(bytes, Phase.phase(phase), List.of()), ResponderState.LIVE));
         }
     }
 

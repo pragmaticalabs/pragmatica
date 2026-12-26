@@ -94,8 +94,8 @@ class RabiaEngineApplyOrderTest {
                                    ProtocolConfig.testConfig());
         engine.clusterState(ClusterStateNotification.active());
         engine.settleForTesting().await().unwrap();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         engine.settleForTesting().await().unwrap();
     }
 

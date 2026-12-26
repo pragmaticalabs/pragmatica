@@ -47,7 +47,8 @@ class SystemCodecPinningTest {
     /// Retired pins that sit under a hot prefix. Their types were deleted, so no message carries them; the
     /// pins stay only so the tag is never reused (SystemTags rules). A retired type is not hot.
     private static final Set<String> RETIRED_IN_HOT_PACKAGES = Set.of("org.pragmatica.consensus.rabia.VotingJournalCheckpoint",
-                                                                      "org.pragmatica.consensus.rabia.VotingJournalRecord");
+                                                                      "org.pragmatica.consensus.rabia.VotingJournalRecord",
+                                                                      "org.pragmatica.consensus.rabia.RabiaPersistence.SavedState");
 
     /// The coverage assertion. [SliceCodec#systemCodec] refuses any type whose tag came back from the
     /// hash, so a framework codec added without a pin fails HERE, naming itself — which is why the
@@ -258,11 +259,14 @@ class SystemCodecPinningTest {
 
     @Test
     void hotProtocolTypes_fitInTheOneByteWindow() {
+        // `SyncedState` (3310, #4810) took over from the retired one-byte 27 when no one-byte slot was free. Its cost: one extra byte
+        // per sync answer, next to a whole snapshot, and only during catch-up.
         var hot = SystemTags.TAGS.entrySet()
                                  .stream()
                                  .filter(entry -> !entry.getKey().endsWith(".SyncRejected") && !entry.getKey().endsWith(".HelloRefused")
                                                   && !entry.getKey().endsWith(".BatchCommitted")
                                                   && !entry.getKey().endsWith(".CommittedOutcome")
+                                                  && !entry.getKey().equals("org.pragmatica.consensus.rabia.SyncedState")
                                                   && !entry.getKey().endsWith(".IdentityRefused")
                                                   && !entry.getKey().endsWith(".AppGossip")
                                                   && !entry.getKey().endsWith(".LeaderPreVoteRequest")
