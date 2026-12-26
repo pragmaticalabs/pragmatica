@@ -20,21 +20,17 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MetadataStore;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import static org.pragmatica.lang.Option.option;
 
 
 // test seam: not for subclassing -- opened only so a test can spy on the lookups; no production subclass may exist.
 public class SegmentIndex {
-    private static final Logger log = LoggerFactory.getLogger(SegmentIndex.class);
     private static final long NOTHING_SEALED = -1L;
 
     private static final Cause MALFORMED_REF = Causes.cause("the name does not have the parts of a segment or floor ref");
 
-    /// Refs left out as unreadable, per process and not per index: the WAL truncation tick builds a new index over the same refs each time.
-    private static final Set<String> UNREADABLE_REFS = ConcurrentHashMap.newKeySet();
+    /// Per process and not per index: the WAL truncation tick builds a new index over the same refs each time.
+    private static final UnreadableRefs UNREADABLE_REFS = UnreadableRefs.unreadableRefs();
 
     private final ConcurrentHashMap<PartitionKey, ConcurrentSkipListMap<Long, SegmentRef>> partitions = new ConcurrentHashMap<>();
 
@@ -559,16 +555,7 @@ public class SegmentIndex {
                         ? installFloorRef(refName)
                         : installSegmentRef(refName);
 
-        installed.onFailure(cause -> reportUnreadableRef(refName, cause));
-    }
-
-    private static void reportUnreadableRef(String refName, Cause cause) {
-        if (UNREADABLE_REFS.add(refName)) {
-            log.warn("Stream ref '{}' cannot be read and is left out of the segment index: {}. The sealed range or reclaim floor it names is"
-                    + " missing on this node (logged once)",
-                     refName,
-                     cause.message());
-        }
+        installed.onFailure(cause -> UNREADABLE_REFS.report(refName, cause));
     }
 
     /// The `<stream>[@<incarnation>]` segment of a `streams/` or `stream-floors/` ref.

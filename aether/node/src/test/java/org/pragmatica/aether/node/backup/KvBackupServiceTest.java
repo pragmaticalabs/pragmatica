@@ -1218,7 +1218,7 @@ class KvBackupServiceTest {
             settle(service.stopFlushed(DEADLINE));
             deleteFile(hook);
 
-            var marker = onlyStopFlushMarker();
+            var marker = temp.resolve("local.stop-flush-failed");
 
             Files.delete(marker);
             Files.createDirectory(marker);
@@ -1237,12 +1237,6 @@ class KvBackupServiceTest {
 
             assertThat(warnings).extracting(BackupWarning::code)
                                 .containsExactly(Code.BACKUP_STOP_FLUSH_FAILED, Code.BACKUP_STOP_FLUSH_RECOVERED);
-        }
-
-        private Path onlyStopFlushMarker() throws IOException {
-            try (var files = Files.walk(temp)) {
-                return files.filter(file -> file.toString().endsWith(".stop-flush-failed")).findFirst().orElseThrow();
-            }
         }
 
         /// A leader whose cluster has no committed incarnation yet has no backup to write: the stop is quiet.

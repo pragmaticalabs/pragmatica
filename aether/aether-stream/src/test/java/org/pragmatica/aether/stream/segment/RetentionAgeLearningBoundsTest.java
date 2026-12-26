@@ -241,7 +241,7 @@ class RetentionAgeLearningBoundsTest {
     }
 
     /// A scheduled pass that fails reclaims nothing and reports no disk pressure: the tick says so once, and again after a pass succeeded in
-    /// between. Mutation: drop the `onFailure` of `enforce`, or never clear its once-guard.
+    /// between. Mutation: drop the `onFailure` of `noted`, or never clear its once-guard.
     @Test
     void enforce_aFailedPass_isSaidOnce_andAgainAfterASuccess() {
         var setup = restartedWith(new CountingTier(), 1);

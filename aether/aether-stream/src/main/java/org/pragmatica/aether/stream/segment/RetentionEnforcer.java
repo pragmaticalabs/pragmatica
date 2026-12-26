@@ -121,7 +121,7 @@ public final class RetentionEnforcer implements AutoCloseable {
     /// The pass in flight, or [#IDLE] (#1616 R2).
     private final AtomicReference<Promise<Integer>> passInFlight = new AtomicReference<>(IDLE);
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    /// Set while scheduled passes fail, so a run of failed passes is said once.
+    /// Set while passes fail, so a run of failed passes is said once.
     private final AtomicBoolean passFailing = new AtomicBoolean(false);
     private volatile ScheduledFuture<?> scheduledFuture;
 
@@ -367,7 +367,7 @@ public final class RetentionEnforcer implements AutoCloseable {
 
     @Contract
     void enforce() {
-        enforceNow().onSuccess(_ -> passFailing.set(false)).onFailure(this::reportFailedPass);
+        enforceNow();
     }
 
     private void reportFailedPass(Cause cause) {
@@ -399,7 +399,12 @@ public final class RetentionEnforcer implements AutoCloseable {
     private Promise<Integer> runPass(Promise<Integer> mine) {
         return learnUnknownAges().flatMap(_ -> reclaimExpired(System.currentTimeMillis()))
                                .map(this::relieveUnderPressure)
-                               .fold(result -> finishPass(mine, result));
+                               .fold(result -> finishPass(mine, noted(result)));
+    }
+
+    /// Runs once per pass and before its callers resume, however many joined it.
+    private Result<Integer> noted(Result<Integer> result) {
+        return result.onSuccess(_ -> passFailing.set(false)).onFailure(this::reportFailedPass);
     }
 
     /// The slot is freed BEFORE the joined callers are resumed, so a call made after the pass resolved starts

@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.projection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.logging.log4j.Level;
@@ -161,6 +162,25 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
         }
     }
 
+    /// A projection withdrawn while it could not be followed takes its warning with it: deployed again and still ambiguous, it is said again.
+    /// Mutation: drop the `keepOnly` of `followCommittedCursors`.
+    @Test
+    void followCommittedCursors_aProjectionDeployedAgain_isSaidAgain() {
+        var ambiguous = new RegistryError.AmbiguousSubscriber(SLICE, STREAM, List.of("a", "b")).<String>result();
+        var hosted = new AtomicBoolean(true);
+        var store = hookOver(hosting(new AtomicReference<>(ambiguous), new AtomicReference<>(Result.success(LIVE)), hosted));
+
+        try (var capture = LogCapture.capture(ProjectionAwareCursorStore.class, Level.WARN, false)) {
+            follow(store, 2);
+            hosted.set(false);
+            follow(store, 1);
+            hosted.set(true);
+            follow(store, 2);
+
+            assertThat(capture.messages()).hasSize(2);
+        }
+    }
+
     private static final ArtifactBase SLICE = Artifact.artifact("org.example:orders:1.0.0").unwrap().base();
     private static final ReplayStatus LIVE = new ReplayStatus(1L, Map.of(), Option.none());
 
@@ -171,6 +191,12 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
     }
 
     private static ProjectionRegistry hosting(AtomicReference<Result<String>> group, AtomicReference<Result<ReplayStatus>> status) {
+        return hosting(group, status, new AtomicBoolean(true));
+    }
+
+    private static ProjectionRegistry hosting(AtomicReference<Result<String>> group,
+                                              AtomicReference<Result<ReplayStatus>> status,
+                                              AtomicBoolean hosted) {
         var registration = new Registration(SLICE, STREAM, Option.none(), new StatusHandle(status));
 
         return new StubRegistry() {
@@ -186,7 +212,7 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
 
             @Override
             public List<Registration> registrations() {
-                return List.of(registration);
+                return hosted.get() ? List.of(registration) : List.of();
             }
         };
     }

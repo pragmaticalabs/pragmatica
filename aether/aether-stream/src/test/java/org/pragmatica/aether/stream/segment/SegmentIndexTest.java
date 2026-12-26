@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MetadataStore;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -203,9 +204,9 @@ class SegmentIndexTest {
     }
 
     /// A damaged or foreign ref is left out of the index and named once per process: the truncation tick rebuilds an index over the same refs
-    /// again and again. Each name stands for one way out of the parser. Mutation: drop the `onFailure` of `installRef`, or its once-guard.
+    /// again and again. Each name stands for one way out of the parser. Mutation: drop the `onFailure` of `installRef`, or the once-guard of `UnreadableRefs`.
     @Nested
-    class UnreadableRefs {
+    class RefsLeftOut {
 
         @ParameterizedTest
         @ValueSource(strings = {"streams/unreadable-a/0", "streams/unreadable-b/x/0-9", "streams/unreadable-c/0/09", "streams/unreadable-d/0/0-x",
@@ -214,7 +215,7 @@ class SegmentIndexTest {
             var block = BlockId.blockId("segment".getBytes()).unwrap();
             var refs = Map.of(unreadable, block, "streams/" + STREAM + "/0/0-9", block);
 
-            try (var capture = LogCapture.capture(SegmentIndex.class, Level.WARN, false)) {
+            try (var capture = LogCapture.capture(UnreadableRefs.class, Level.WARN, false)) {
                 index.rebuildFromRefs(refs);
                 new SegmentIndex().rebuildFromRefs(refs);
 
@@ -228,13 +229,29 @@ class SegmentIndexTest {
         void rebuildFromRefs_readableRefs_areInstalledInSilence() {
             var block = BlockId.blockId("segment".getBytes()).unwrap();
 
-            try (var capture = LogCapture.capture(SegmentIndex.class, Level.WARN, false)) {
+            try (var capture = LogCapture.capture(UnreadableRefs.class, Level.WARN, false)) {
                 index.rebuildFromRefs(Map.of("stream-floors/" + STREAM + "/0/9", block, "streams/" + STREAM + "/0/10-19", block));
 
                 assertThat(capture.messages()).isEmpty();
             }
 
             assertThat(index.lastSealedOffset(STREAM, PARTITION)).isEqualTo(19L);
+        }
+
+        /// The names are held for the life of the process, so their number is bounded; the reader is told that the list ends.
+        /// Mutation: drop the bound, or the last line.
+        @Test
+        void report_moreNamesThanTheBound_endsWithOneLastLine() {
+            var refs = UnreadableRefs.unreadableRefs();
+
+            try (var capture = LogCapture.capture(UnreadableRefs.class, Level.WARN, false)) {
+                for (var ref = 0; ref < UnreadableRefs.MAX_NAMED + 5; ref++) {
+                    refs.report("streams/many-" + ref, Causes.cause("unreadable"));
+                }
+
+                assertThat(capture.messages()).hasSize(UnreadableRefs.MAX_NAMED + 1);
+                assertThat(capture.messages().getLast()).contains("More than " + UnreadableRefs.MAX_NAMED);
+            }
         }
     }
 }

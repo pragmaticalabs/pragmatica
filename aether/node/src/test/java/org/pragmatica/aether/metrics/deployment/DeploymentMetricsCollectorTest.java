@@ -247,6 +247,20 @@ class DeploymentMetricsCollectorTest {
         }
     }
 
+    /// The names come from peers and are held for the life of the node, so their number is bounded; the reader is told that the list ends.
+    /// Mutation: drop the bound, or the last line.
+    @Test
+    void onDeploymentMetricsPing_moreUnreadableNamesThanTheBound_endsWithOneLastLine() {
+        try (var capture = LogCapture.capture(DeploymentMetricsCollectorImpl.class, Level.WARN, false)) {
+            for (var name = 0; name < 105; name++) {
+                collector.onDeploymentMetricsPing(new DeploymentMetricsPing(remoteNode, Map.of("unreadable-" + name, List.of())));
+            }
+
+            assertThat(capture.messages()).hasSize(101);
+            assertThat(capture.messages().getLast()).contains("more than 100");
+        }
+    }
+
     @Test
     void onDeploymentMetricsPong_withRemoteMetrics_storesRemoteMetrics() {
         var remoteArtifact = Artifact.artifact("org.remote:slice:1.0.0").unwrap();

@@ -33,6 +33,12 @@ public final class WarnOnce {
         said.remove(key);
     }
 
+    /// Forgets every key outside `keys`: their owners are gone, and one that comes back is said again.
+    @Contract
+    public void keepOnly(Set<String> keys) {
+        said.retainAll(keys);
+    }
+
     @Contract
     public void allSucceeded() {
         said.clear();

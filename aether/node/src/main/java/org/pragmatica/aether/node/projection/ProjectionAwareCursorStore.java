@@ -7,6 +7,8 @@ package org.pragmatica.aether.node.projection;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.node.WarnOnce;
 import org.pragmatica.aether.node.projection.ProjectionRegistry.Registration;
@@ -180,7 +182,12 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
     /// reports REBUILDING, so a node whose projections are all LIVE sends nothing.
     @Contract
     public void followCommittedCursors(CommittedCursorRead reader) {
-        registry.registrations().forEach(registration -> followRegistration(registration, reader));
+        var registrations = registry.registrations();
+
+        unfollowed.keepOnly(registrations.stream()
+                                         .flatMap(ProjectionAwareCursorStore::warningKeys)
+                                         .collect(Collectors.toSet()));
+        registrations.forEach(registration -> followRegistration(registration, reader));
     }
 
     @Contract
@@ -206,6 +213,11 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
                  registration.slice().asString(),
                  registration.topicStream(),
                  cause.message());
+    }
+
+    /// Every key this registration can hold in [#unfollowed], so one that was withdrawn leaves nothing behind.
+    private static Stream<String> warningKeys(Registration registration) {
+        return Stream.of(groupKey(registration), statusKey(registration));
     }
 
     private static String groupKey(Registration registration) {
