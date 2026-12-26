@@ -151,7 +151,7 @@ The per-node addressed forms of the status, slice and in-flight reads are:
 
 ## Request Bodies
 
-An endpoint that reads a JSON body accepts only the members it declares, at the top level and in nested objects. Any other member is answered `400 Bad Request` with `Unknown field '<path>'` (for example `canary.stages[1].observeMinutes`), and nothing is applied: remove or correct the named member and send the request again. An endpoint that reads no body ignores what is sent. Application (slice) routes follow their own JSON options.
+An endpoint that reads a JSON body accepts only the members it declares, at the top level and in nested objects. Any other member is answered `400 Bad Request` with `Unknown field '<path>'` (for example `canary.stages[1].observeMinutes`), and nothing is applied: remove or correct the named member and send the request again. An endpoint that reads no body ignores what is sent. A member that is not text (a number, a boolean, a time) refuses `""`, a blank and `"null"` with `400 Bad Request` naming the member, whether the member is required or optional; a text member keeps them as its value. Application (slice) routes follow their own JSON options.
 
 ---
 
@@ -2894,7 +2894,7 @@ and global (`*/*`) scopes.
 
 ### POST /api/v1/observability/config
 
-Set a whole config snapshot at a scope (ADMIN). Absent boolean fields are `false` (facet off).
+Set a whole config snapshot at a scope (ADMIN). Every field is required; a `false` turns that facet off.
 
 **Request:**
 ```json
@@ -4097,8 +4097,6 @@ is refused with `409 Conflict` and nothing is written.
 {
   "keyId": "ak_1a2b3c4d",
   "keyHash": "<SHA-256 hex>",
-  "status": "ACTIVE",
-  "expiresAt": -1,
   "gracePeriodMs": 300000
 }
 ```
@@ -4207,9 +4205,12 @@ a supported way to apply it.
 **Request:**
 ```json
 {
-  "immediate": false
+  "immediate": false,
+  "gracePeriodMs": 300000
 }
 ```
+
+Both fields are required; `gracePeriodMs` is ignored when `immediate` is `true`.
 
 **Response:**
 ```json

@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -85,7 +86,7 @@ class MemoryStorageEngineEpochFenceTest {
         void putVersioned_firstWriteNoCommitted_accepted() {
             var engine = memoryStorageEngine(new RecordingGate());
 
-            engine.putVersioned(key("k"), value("v"), 100L, 0L, 5L, 0L)
+            engine.putVersioned(key("k"), value("v"), writeVersionAt(100L), 0L, 5L, 0L)
                   .await()
                   .onFailure(c -> fail("Expected accept: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -95,9 +96,9 @@ class MemoryStorageEngineEpochFenceTest {
         void putVersioned_firstWriteSeedsHighWater_laterOlderEpochRejected() {
             var engine = memoryStorageEngine(new RecordingGate());
 
-            engine.putVersioned(key("k"), value("v"), 100L, 0L, 5L, 0L).await();
+            engine.putVersioned(key("k"), value("v"), writeVersionAt(100L), 0L, 5L, 0L).await();
 
-            engine.putVersioned(key("k"), value("stale"), 200L, 0L, 4L, 9L)
+            engine.putVersioned(key("k"), value("stale"), writeVersionAt(200L), 0L, 4L, 9L)
                   .await()
                   .onSuccess(_ -> fail("Expected stale-epoch reject"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -111,12 +112,12 @@ class MemoryStorageEngineEpochFenceTest {
         @BeforeEach
         void setUp() {
             engine = memoryStorageEngine(new RecordingGate());
-            engine.putVersioned(key("k"), value("v0"), 100L, 0L, 7L, 3L).await();
+            engine.putVersioned(key("k"), value("v0"), writeVersionAt(100L), 0L, 7L, 3L).await();
         }
 
         @Test
         void putVersioned_strictlyOlderTerm_rejectedNoWrite() {
-            engine.putVersioned(key("k"), value("deposed"), 999L, 0L, 6L, 99L)
+            engine.putVersioned(key("k"), value("deposed"), writeVersionAt(999L), 0L, 6L, 99L)
                   .await()
                   .onSuccess(_ -> fail("Expected reject"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -129,7 +130,7 @@ class MemoryStorageEngineEpochFenceTest {
 
         @Test
         void putVersioned_sameTermOlderCounter_rejected() {
-            engine.putVersioned(key("k"), value("deposed"), 999L, 0L, 7L, 2L)
+            engine.putVersioned(key("k"), value("deposed"), writeVersionAt(999L), 0L, 7L, 2L)
                   .await()
                   .onSuccess(_ -> fail("Expected reject"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -143,12 +144,12 @@ class MemoryStorageEngineEpochFenceTest {
         @BeforeEach
         void setUp() {
             engine = memoryStorageEngine(new RecordingGate());
-            engine.putVersioned(key("k"), value("v1"), 200L, 0L, 7L, 3L).await();
+            engine.putVersioned(key("k"), value("v1"), writeVersionAt(200L), 0L, 7L, 3L).await();
         }
 
         @Test
         void putVersioned_sameEpochOlderVersion_supersededReportedFalse() {
-            engine.putVersioned(key("k"), value("v2"), 100L, 0L, 7L, 3L)
+            engine.putVersioned(key("k"), value("v2"), writeVersionAt(100L), 0L, 7L, 3L)
                   .await()
                   .onFailure(c -> fail("Same-epoch supersede must be a success(false), not a failure: " + c.message()))
                   .onSuccess(written -> assertThat(written).isFalse());
@@ -160,7 +161,7 @@ class MemoryStorageEngineEpochFenceTest {
 
         @Test
         void putVersioned_sameEpochNewerVersion_accepted() {
-            engine.putVersioned(key("k"), value("v3"), 300L, 0L, 7L, 3L)
+            engine.putVersioned(key("k"), value("v3"), writeVersionAt(300L), 0L, 7L, 3L)
                   .await()
                   .onFailure(c -> fail("Expected accept: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -176,15 +177,15 @@ class MemoryStorageEngineEpochFenceTest {
         @Test
         void putVersioned_newerEpoch_acceptedThenDeposesPriorEpoch() {
             var engine = memoryStorageEngine(new RecordingGate());
-            engine.putVersioned(key("k"), value("v1"), 200L, 0L, 7L, 3L).await();
+            engine.putVersioned(key("k"), value("v1"), writeVersionAt(200L), 0L, 7L, 3L).await();
 
-            engine.putVersioned(key("k"), value("v2-newepoch"), 50L, 0L, 8L, 0L)
+            engine.putVersioned(key("k"), value("v2-newepoch"), writeVersionAt(50L), 0L, 8L, 0L)
                   .await()
                   .onFailure(c -> fail("Newer epoch must be accepted even with a smaller HLC version: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
 
             // High-water advanced to 8:0 → the prior owner at 7:x is now rejected.
-            engine.putVersioned(key("k"), value("v3-oldepoch"), 9999L, 0L, 7L, 9L)
+            engine.putVersioned(key("k"), value("v3-oldepoch"), writeVersionAt(9999L), 0L, 7L, 9L)
                   .await()
                   .onSuccess(_ -> fail("Prior epoch must now be fenced"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -201,9 +202,9 @@ class MemoryStorageEngineEpochFenceTest {
         @Test
         void putVersioned_newerIncarnationAtALowerTerm_replacesThePreviousRunsEntry() {
             var engine = memoryStorageEngine(new RecordingGate());
-            engine.putVersioned(key("k"), value("previous-run"), 200L, 0L, 9L, 9L).await();
+            engine.putVersioned(key("k"), value("previous-run"), writeVersionAt(200L), 0L, 9L, 9L).await();
 
-            engine.putVersioned(key("k"), value("next-run"), 50L, 1L, 1L, 0L)
+            engine.putVersioned(key("k"), value("next-run"), writeVersionAt(50L), 1L, 1L, 0L)
                   .await()
                   .onFailure(c -> fail("A newer incarnation must be accepted: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -223,10 +224,10 @@ class MemoryStorageEngineEpochFenceTest {
 
             for (int replica = 0; replica < 3; replica++) {
                 var engine = memoryStorageEngine(new RecordingGate());
-                engine.putVersioned(key("k"), value("v0"), 100L, 0L, 7L, 3L).await();
+                engine.putVersioned(key("k"), value("v0"), writeVersionAt(100L), 0L, 7L, 3L).await();
 
                 var idx = replica;
-                engine.putVersioned(key("k"), value("v1"), 200L, 0L, 6L, 0L)
+                engine.putVersioned(key("k"), value("v1"), writeVersionAt(200L), 0L, 6L, 0L)
                       .await()
                       .onSuccess(_ -> decisions.put(idx, Boolean.TRUE))
                       .onFailure(_ -> decisions.put(idx, Boolean.FALSE));
@@ -242,10 +243,10 @@ class MemoryStorageEngineEpochFenceTest {
         @Test
         void putVersioned_noOpGate_neverFencesRegardlessOfEpoch() {
             var engine = memoryStorageEngine();
-            engine.putVersioned(key("k"), value("v0"), 100L, 0L, 7L, 3L).await();
+            engine.putVersioned(key("k"), value("v0"), writeVersionAt(100L), 0L, 7L, 3L).await();
 
             // A wildly older epoch is NOT fenced when the engine has the no-op gate (non-cluster path).
-            engine.putVersioned(key("k"), value("v1"), 200L, 0L, 1L, 0L)
+            engine.putVersioned(key("k"), value("v1"), writeVersionAt(200L), 0L, 1L, 0L)
                   .await()
                   .onFailure(c -> fail("No-op gate must never fence: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());

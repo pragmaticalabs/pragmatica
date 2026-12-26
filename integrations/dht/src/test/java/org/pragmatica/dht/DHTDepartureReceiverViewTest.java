@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
@@ -309,7 +310,7 @@ class DHTDepartureReceiverViewTest {
 
             keys.add(key);
             responsible.remove(i % responsible.size());
-            responsible.forEach(holder -> cluster.members.get(holder).node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await());
+            responsible.forEach(holder -> cluster.members.get(holder).node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await());
         }
 
         cluster.departing.addAll(receiversKnow);
