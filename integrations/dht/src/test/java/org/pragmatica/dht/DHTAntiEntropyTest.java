@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -51,8 +52,8 @@ class DHTAntiEntropyTest {
         @Test
         void computeDigest_isDeterministic_forSameEntries() {
             var entries = List.of(
-                new DHTMessage.KeyValue(key("a"), value("1"), 100L, 0L, 0L, 0L),
-                new DHTMessage.KeyValue(key("b"), value("2"), 200L, 0L, 0L, 0L)
+                new DHTMessage.KeyValue(key("a"), value("1"), writeVersionAt(100L), 0L, 0L, 0L),
+                new DHTMessage.KeyValue(key("b"), value("2"), writeVersionAt(200L), 0L, 0L, 0L)
             );
 
             var digest1 = DHTNode.computeDigest(entries);
@@ -64,12 +65,12 @@ class DHTAntiEntropyTest {
         @Test
         void computeDigest_isDeterministic_regardlessOfInputOrder() {
             var ordered = List.of(
-                new DHTMessage.KeyValue(key("a"), value("1"), 100L, 0L, 0L, 0L),
-                new DHTMessage.KeyValue(key("b"), value("2"), 200L, 0L, 0L, 0L)
+                new DHTMessage.KeyValue(key("a"), value("1"), writeVersionAt(100L), 0L, 0L, 0L),
+                new DHTMessage.KeyValue(key("b"), value("2"), writeVersionAt(200L), 0L, 0L, 0L)
             );
             var reversed = List.of(
-                new DHTMessage.KeyValue(key("b"), value("2"), 200L, 0L, 0L, 0L),
-                new DHTMessage.KeyValue(key("a"), value("1"), 100L, 0L, 0L, 0L)
+                new DHTMessage.KeyValue(key("b"), value("2"), writeVersionAt(200L), 0L, 0L, 0L),
+                new DHTMessage.KeyValue(key("a"), value("1"), writeVersionAt(100L), 0L, 0L, 0L)
             );
 
             var digest1 = DHTNode.computeDigest(ordered);
@@ -80,8 +81,8 @@ class DHTAntiEntropyTest {
 
         @Test
         void computeDigest_differs_forDifferentEntries() {
-            var entries1 = List.of(new DHTMessage.KeyValue(key("a"), value("1"), 100L, 0L, 0L, 0L));
-            var entries2 = List.of(new DHTMessage.KeyValue(key("a"), value("2"), 300L, 0L, 0L, 0L));
+            var entries1 = List.of(new DHTMessage.KeyValue(key("a"), value("1"), writeVersionAt(100L), 0L, 0L, 0L));
+            var entries2 = List.of(new DHTMessage.KeyValue(key("a"), value("2"), writeVersionAt(300L), 0L, 0L, 0L));
 
             var digest1 = DHTNode.computeDigest(entries1);
             var digest2 = DHTNode.computeDigest(entries2);
@@ -134,7 +135,7 @@ class DHTAntiEntropyTest {
         @Test
         void onDigestResponse_requestsMigration_whenDigestsDiffer() {
             var localDigest = DHTNode.computeDigest(List.of());
-            var remoteDigest = DHTNode.computeDigest(List.of(new DHTMessage.KeyValue(key("x"), value("y"), 100L, 0L, 0L, 0L)));
+            var remoteDigest = DHTNode.computeDigest(List.of(new DHTMessage.KeyValue(key("x"), value("y"), writeVersionAt(100L), 0L, 0L, 0L)));
             var requestId = "test-req-2";
             injectPendingDigest(requestId, PEER, 5, localDigest);
 
@@ -162,7 +163,7 @@ class DHTAntiEntropyTest {
         void onDigestResponse_requestsLegacyMigration_whenThePeerIsRecordedAsLegacy() {
             node.handleDigestRequest(new DHTMessage.DigestRequest("legacy-hello", PEER, 5, 5), _ -> {});
             var localDigest = DHTNode.computeDigest(List.of());
-            var remoteDigest = DHTNode.computeDigest(List.of(new DHTMessage.KeyValue(key("x"), value("y"), 100L, 0L, 0L, 0L)));
+            var remoteDigest = DHTNode.computeDigest(List.of(new DHTMessage.KeyValue(key("x"), value("y"), writeVersionAt(100L), 0L, 0L, 0L)));
             injectPendingDigest("test-req-legacy", PEER, 5, localDigest);
 
             antiEntropy.onDigestResponse(new DHTMessage.DigestResponse("test-req-legacy", PEER, remoteDigest, DHTMessage.Readiness.SERVING));
@@ -210,7 +211,7 @@ class DHTAntiEntropyTest {
         @Test
         void onDigestResponse_doesNotRequestMigration_whenTheRingNoLongerMakesThisNodeAReplica() {
             var localDigest = DHTNode.computeDigest(List.of());
-            var remoteDigest = DHTNode.computeDigest(List.of(new DHTMessage.KeyValue(key("x"), value("y"), 100L, 0L, 0L, 0L)));
+            var remoteDigest = DHTNode.computeDigest(List.of(new DHTMessage.KeyValue(key("x"), value("y"), writeVersionAt(100L), 0L, 0L, 0L)));
 
             // The ring grows while the digest is in flight — widening only, the same `addNode` the join
             // path uses. Afterwards some partitions no longer have LOCAL among their replicas.
@@ -282,8 +283,8 @@ class DHTAntiEntropyTest {
             var antiEntropy = dhtAntiEntropy(node, network, config);
 
             var entries = List.of(
-                new DHTMessage.KeyValue(key("repaired-k1"), value("repaired-v1"), 100L, 0L, 0L, 0L),
-                new DHTMessage.KeyValue(key("repaired-k2"), value("repaired-v2"), 200L, 0L, 0L, 0L)
+                new DHTMessage.KeyValue(key("repaired-k1"), value("repaired-v1"), writeVersionAt(100L), 0L, 0L, 0L),
+                new DHTMessage.KeyValue(key("repaired-k2"), value("repaired-v2"), writeVersionAt(200L), 0L, 0L, 0L)
             );
 
             antiEntropy.onMigrationDataResponse(
@@ -323,7 +324,7 @@ class DHTAntiEntropyTest {
             var network = new CapturingNetwork();
             var antiEntropy = dhtAntiEntropy(node, network, DHTConfig.SINGLE_NODE, PEER::equals);
 
-            var entries = List.of(new DHTMessage.KeyValue(key("pushed-k1"), value("pushed-v1"), 100L, 0L, 0L, 0L));
+            var entries = List.of(new DHTMessage.KeyValue(key("pushed-k1"), value("pushed-v1"), writeVersionAt(100L), 0L, 0L, 0L));
 
             antiEntropy.onMigrationDataResponse(
                 new DHTMessage.MigrationDataResponse("push-1", PEER, entries, true, List.of()));
@@ -353,7 +354,7 @@ class DHTAntiEntropyTest {
             var network = new CapturingNetwork();
             var antiEntropy = dhtAntiEntropy(node, network, config);
 
-            var entries = List.of(new DHTMessage.KeyValue(key("pull-k1"), value("pull-v1"), 100L, 0L, 0L, 0L));
+            var entries = List.of(new DHTMessage.KeyValue(key("pull-k1"), value("pull-v1"), writeVersionAt(100L), 0L, 0L, 0L));
 
             antiEntropy.onMigrationDataResponse(
                 new DHTMessage.MigrationDataResponse("pull-1", PEER, entries, false, List.of()));

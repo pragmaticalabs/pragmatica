@@ -56,6 +56,13 @@ public sealed interface QuicTransportError extends Cause {
                 return true;
             }
         },
+        /// #4705: `start()` after `stop()` on one server instance. A rotation or a restart builds a new instance. Terminal.
+        START_AFTER_STOP("QUIC cluster server was stopped; an instance runs once") {
+            @Override
+            public boolean isTerminal() {
+                return true;
+            }
+        },
         NO_TLS_CONFIGURATION("No TLS configuration provided. Set AETHER_INSECURE_DEV_MODE=true for development without TLS verification");
         private final String message;
         General(String message) {

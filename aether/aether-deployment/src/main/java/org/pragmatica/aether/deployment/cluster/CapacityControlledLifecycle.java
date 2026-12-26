@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -470,8 +471,21 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     @Override
     public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role) {
+        return allocatedNodes(role, _ -> true);
+    }
+
+    @Override
+    public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+        return allocatedNodes(role,
+                              value -> value.sourceName()
+                                            .equals(source.value()));
+    }
+
+    private Map<NodeId, CapacityReservationPhase> allocatedNodes(String role,
+                                                                 Predicate<CapacityReservationValue> included) {
         return reservations().entrySet()
                            .stream()
+                           .filter(entry -> included.test(entry.getValue()))
                            .filter(entry -> entry.getValue()
                                                  .intendedRole()
                                                  .equalsIgnoreCase(role))
@@ -1149,11 +1163,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                                                               .isPresent()));
     }
 
-    /// The release of an OBSERVED reservation of a node the operator started. It records no instance, so there is nothing to read by id and #2146 does not
-    /// apply to it. A reservation with a provider binding is never released here.
+    /// The release of an OBSERVED reservation of a node the operator started, when [#releaseCleared] finds an external binding. The usual clear of such a node
+    /// goes through [#releaseExternal]; this path is taken when the node turned external after the clear's first read. It records no instance, so there is
+    /// nothing to read by id (#2146). A listing never releases it, an empty one included (#4478). A provider binding is never released here.
     private Promise<Unit> releaseExternalHold(NodeId node, SourceName source, String binding) {
-        return release(node,
-                       heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding())));
+        return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding()))
+                              .fold(Promise::unitPromise,
+                                    reservation -> releaseExternal(node, reservation));
     }
 
     private Promise<Unit> release(NodeId node,
@@ -1258,20 +1274,15 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         }
 
         var settled = instances.isEmpty()
-                      ? releaseEmpty(node, source, binding, instances)
+                      ? releaseUnlisted(node, source, binding, instances)
                       : observeBound(instances, source, binding);
 
         return settled.map(_ -> instances);
     }
 
-    private Promise<Unit> releaseEmpty(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
-        return isExternalBinding(binding)
-               ? releaseExternalHold(node, source, binding)
-               : releaseUnlisted(node, source, binding, listing);
-    }
-
     /// The labels list nothing for the node: its recorded instance is read by id, and the slot is returned only on an [AbsenceProof] (#2146).
-    /// A node that is listed is not asked about, and a reservation with no recorded instance cannot be proven gone: both are kept.
+    /// A node that is listed is not asked about, and a reservation with no recorded instance (an external node's among them) cannot be proven gone: both are
+    /// kept (#4478).
     private Promise<Unit> releaseUnlisted(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
         return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(_ -> listing.isEmpty())
                               .flatMap(CapacityReservationValue::instanceId)

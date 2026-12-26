@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.Prompt;
@@ -34,6 +35,7 @@ import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator;
 import org.pragmatica.aether.config.cluster.CloudProviderName;
 import org.pragmatica.aether.config.cluster.SourceType;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -43,6 +45,8 @@ import org.pragmatica.lang.Verify;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
+
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 @Command(name = "init", description = "Generate a cluster-config.toml interactively or from flags")
@@ -596,7 +600,7 @@ class ClusterInitCommand implements Callable<Integer> {
     /// because a merge cannot tell a hand-added key from one init used to generate and no longer does.
     private Result<String> consented(InPlaceTomlMerge.Plan plan, String existing) {
         var diffs = plan.changes().stream().map(InPlaceTomlMerge.Change::toString).toList();
-        var additions = plan.added().stream().map(path -> "+ " + path).toList();
+        var additions = plan.added().stream().map(path -> "+ " + printedKey(path)).toList();
 
         if (plan.isEmpty()) {
             report(plan, true);
@@ -628,6 +632,12 @@ class ClusterInitCommand implements Callable<Integer> {
         return prompt.confirm("Apply these edits? (No leaves the file untouched)", false);
     }
 
+    private static String printedKeys(List<String> keys) {
+        return keys.stream()
+                   .map(PrintedKey::printedKey)
+                   .collect(Collectors.joining(", "));
+    }
+
     private void report(InPlaceTomlMerge.Plan plan, boolean applied) {
         var parts = new java.util.ArrayList<String>();
 
@@ -647,12 +657,11 @@ class ClusterInitCommand implements Callable<Integer> {
         }
 
         if (applied && !plan.added().isEmpty()) {
-            parts.add("added " + plan.added().size() + " key(s) — " + String.join(", ", plan.added()));
+            parts.add("added " + plan.added().size() + " key(s) — " + printedKeys(plan.added()));
         }
 
         if (!plan.kept().isEmpty()) {
-            parts.add("kept " + plan.kept().size()
-                     + " key(s) init does not generate — " + String.join(", ", plan.kept()));
+            parts.add("kept " + plan.kept().size() + " key(s) init does not generate — " + printedKeys(plan.kept()));
         }
 
         System.out.println("Merged into " + output + (parts.isEmpty()

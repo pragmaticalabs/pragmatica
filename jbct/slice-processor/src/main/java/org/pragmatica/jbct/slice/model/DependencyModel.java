@@ -213,6 +213,13 @@ public record DependencyModel(String parameterName,
                : Option.none();
     }
 
+    /// The type of the messages of a topic or of the events of a stream, as declared.
+    public Option<TypeMirror> messageType() {
+        return isPublisher() || isStreamResource()
+               ? eventTypeMirror(interfaceType)
+               : Option.none();
+    }
+
     /// Extract event type from StreamPublisher<T> or StreamAccess<T> generic parameter.
     /// Returns the qualified type name of T, or empty if not a stream resource or no type arg.
     public Option<String> streamEventType() {

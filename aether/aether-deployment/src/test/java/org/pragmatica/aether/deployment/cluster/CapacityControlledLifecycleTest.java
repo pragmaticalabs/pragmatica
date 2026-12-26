@@ -275,6 +275,8 @@ class CapacityControlledLifecycleTest {
             Map.entry(new NodeId("dispatched-core"), AetherValue.CapacityReservationPhase.DISPATCHED),
             Map.entry(new NodeId("observed-core"), AetherValue.CapacityReservationPhase.OBSERVED));
         assertThat(lifecycle.allocatedNodes("worker")).containsOnlyKeys(new NodeId("a-worker"));
+        assertThat(lifecycle.allocatedNodes("worker", lifecycle.sourceOf(new NodeId("a-worker")).unwrap())).containsOnlyKeys(new NodeId("a-worker"));
+        assertThat(lifecycle.allocatedNodes("worker", SourceName.sourceName("another").unwrap())).isEmpty();
     }
 
     /// F6 (s25), the removal half: provider-confirmed absence deletes the dead worker's NodePlacement in the transaction that releases its slot.
@@ -1529,10 +1531,40 @@ class CapacityControlledLifecycleTest {
         assertThat(ledger().allocated()).isEqualTo(1);
     }
 
-    /// #2146 changes nothing for a node the operator started: its reservation has no provider binding and records no instance, so an empty listing returns its
-    /// slot with no by-id read, as it did before.
+    /// #4478: a machine that is stopping holds its slot until the provider says it is terminated, or no longer knows it.
     @Test
-    void emptyListing_ofAnExternalNode_releasesItsReservationWithoutAProof() {
+    void emptyListing_whileTheRecordedInstanceIsStopping_keepsTheSlot_untilItReadsTerminated() {
+        stoppingThenUnlisted("first");
+
+        byId.put("instance-first", Promise.success(observedCore("first").withStatus(InstanceStatus.TERMINATED)));
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(ledger().allocated()).isZero();
+    }
+
+    @Test
+    void emptyListing_whileTheRecordedInstanceIsStopping_keepsTheSlot_untilTheProviderForgetsIt() {
+        stoppingThenUnlisted("first");
+
+        byId.clear();
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(ledger().allocated()).isZero();
+    }
+
+    private void stoppingThenUnlisted(String node) {
+        observedThenUnlisted(node);
+        byId.put("instance-" + node, Promise.success(observedCore(node).withStatus(InstanceStatus.STOPPING)));
+
+        lifecycle.instancesForNode(new NodeId(node), EAST).await().unwrap();
+
+        assertThat(ledger().allocated()).as("the guest may still run").isEqualTo(1);
+    }
+
+    /// C-2146-ID am2: an empty listing says nothing about a machine the provider does not manage, so it releases no reservation of a node the operator
+    /// started. The operator's clear and the node's departure from the membership do.
+    @Test
+    void emptyListing_ofAnExternalNode_keepsItsReservation() {
         initialize(EXTERNAL_BINDINGS.size());
 
         for (var binding : EXTERNAL_BINDINGS) {
@@ -1540,11 +1572,61 @@ class CapacityControlledLifecycleTest {
 
             lifecycle.instancesForNode(new NodeId("ext" + binding), EAST).await().unwrap();
 
-            assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext" + binding))).isEmpty()).as("released, binding '%s'", binding).isTrue();
+            assertThat(phaseOf("ext" + binding)).as("kept, binding '%s'", binding).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
         }
 
-        assertThat(ledger().allocated()).isZero();
+        assertThat(ledger().allocated()).isEqualTo(EXTERNAL_BINDINGS.size());
         assertThat(byIdReads).isEmpty();
+    }
+
+    /// Whether production reaches the case above at all: it does not. The registry answers a source's binding with a digest, so it refuses an external binding
+    /// before the provider is asked for a listing. The reservation with the source's own binding is the control: that one is listed.
+    @Test
+    void anExternalReservation_isRefusedByTheRegistryBeforeAnyListing_whateverTheSourceType() {
+        initialize(EXTERNAL_BINDINGS.size() + 1);
+
+        for (var toml : List.of(EAST_TOML, EAST_TOML.replace("\"forge\"", "\"docker\""),
+                                EAST_TOML.replace("type = \"forge\"", "type = \"cloud\"\nprovider = \"hetzner\"\ncredentials = \"east-token\"\nregion = \"east-region\""))) {
+            replaceEastConfig(toml);
+            var asked = new AtomicInteger();
+            var registry = countingRegistry(asked);
+            var routed = CapacityControlledLifecycle.capacityControlledLifecycle(
+                NodeLifecycleManager.nodeLifecycleManager(registry, _ -> org.pragmatica.lang.Result.success(EAST), Option.none(), Option.none()),
+                CORE, store, commands -> Promise.success(store.process(store.createBatch(commands))), () -> true, () -> 1);
+
+            for (var binding : EXTERNAL_BINDINGS) {
+                var node = "ext-" + UUID.randomUUID();
+
+                externalReservation(node, binding);
+
+                assertThat(routed.instancesForNode(new NodeId(node), EAST).await().isFailure()).as("refused, binding '%s', %s", binding, toml).isTrue();
+                assertThat(phaseOf(node)).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
+            }
+            assertThat(asked).as("the provider is not asked, %s", toml).hasValue(0);
+
+            var own = "own-" + UUID.randomUUID();
+
+            seedReservation(own, new AetherValue.CapacityReservationValue("east", registry.binding(EAST).unwrap(), "core", AetherValue.CapacityReservationPhase.OBSERVED));
+            routed.instancesForNode(new NodeId(own), EAST).await().unwrap();
+            assertThat(asked.get()).as("control: a node of ours is listed, %s", toml).isPositive();
+        }
+    }
+
+    private SourceComputeRegistry countingRegistry(AtomicInteger asked) {
+        var compute = new ComputeProvider() {
+            @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) { return Causes.cause("unused").promise(); }
+            @Override public Promise<Unit> terminate(InstanceId id) { return Causes.cause("unused").promise(); }
+            @Override public Promise<List<InstanceInfo>> listInstances() {
+                asked.incrementAndGet();
+                return Promise.success(List.of());
+            }
+            @Override public Promise<InstanceInfo> instanceStatus(InstanceId id) { return Causes.cause("unused").promise(); }
+        };
+
+        return SourceComputeRegistry.sourceComputeRegistry(
+            () -> store.getTyped(AetherKey.ClusterConfigKey.CURRENT, AetherValue.ClusterConfigValue.class),
+            Option.some(compute), Option.none(),
+            _ -> org.pragmatica.lang.Result.success(EnvironmentIntegration.withCompute(compute)));
     }
 
     @Test
@@ -1590,9 +1672,21 @@ class CapacityControlledLifecycleTest {
             assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext" + binding))).isEmpty()).as("released, binding '%s'", binding).isTrue();
         }
 
-        assertThat(ledger().allocated()).isZero();
+        assertThat(ledger().allocated()).as("only the counted reservation returns a slot").isEqualTo(1);
         assertThat(lookups).hasValue(0);
         assertThat(byIdReads).isEmpty();
+    }
+
+    /// No ledger could count an [CapacityControlledLifecycle#UNCOUNTED_BINDING] reservation, so its release gives no slot back.
+    @Test
+    void operatorClear_ofAnUncountedExternalNode_leavesTheAllocatedCountUnchanged() {
+        initialize(1);
+        externalReservation("ext", CapacityControlledLifecycle.UNCOUNTED_BINDING);
+
+        lifecycle.releaseAfterOperatorClear(new NodeId("ext"), EAST).await().unwrap();
+
+        assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext"))).isEmpty()).isTrue();
+        assertThat(ledger().allocated()).isEqualTo(1);
     }
 
     /// #2146 is about OBSERVED reservations: with any other one, or none, the clear has nothing to release and asks the provider nothing, so a provider that is

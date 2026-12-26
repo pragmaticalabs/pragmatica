@@ -33,7 +33,14 @@ import org.pragmatica.consensus.NodeId;
 /// @param incarnation the member's SWIM-incarnation high-water mark after the transition
 /// @param role        the member's last-known descriptor role label (blank when unknown;
 ///                    blank/unknown counts as core, matching [MemberDescriptor#isCore])
-public record MembershipDeltaEdge(NodeId node, Kind kind, long incarnation, String role) {
+/// @param commanded   on REMOVED: the member died in the DEPARTING tenure of a drain it had acknowledged, so it had stopped taking work
+///                    before it left (#3374). False on JOINED, and on every other death.
+public record MembershipDeltaEdge(NodeId node, Kind kind, long incarnation, String role, boolean commanded) {
+    /// An edge that is not the end of a commanded drain.
+    public MembershipDeltaEdge(NodeId node, Kind kind, long incarnation, String role) {
+        this(node, kind, incarnation, role, false);
+    }
+
     /// The two counted-set membership edges the FSM emits.
     public enum Kind {
         JOINED,

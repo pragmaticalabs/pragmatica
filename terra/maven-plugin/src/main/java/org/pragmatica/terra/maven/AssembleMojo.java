@@ -6,7 +6,9 @@ package org.pragmatica.terra.maven;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 
+import org.pragmatica.jbct.inputs.InputCheck;
 import org.pragmatica.lang.Result;
 
 import org.apache.maven.plugin.AbstractMojo;
@@ -26,6 +28,9 @@ public final class AssembleMojo extends AbstractMojo {
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
+    @Parameter(defaultValue = "${session.allProjects}", readonly = true, required = true)
+    private List<MavenProject> allProjects;
+
     @Component
     private MavenProjectHelper helper;
 
@@ -41,7 +46,7 @@ public final class AssembleMojo extends AbstractMojo {
     @Override
     @SuppressWarnings({"JBCT-EX-01", "JBCT-RET-01"})  // Maven SPI requires throwing the build failure at this boundary.
     public void execute() throws MojoExecutionException {
-        var result = assemble();
+        var result = InputCheck.check(project, allProjects).flatMap(_ -> assemble());
 
         if (result instanceof Result.Failure<Path>(var cause)) {
             throw new MojoExecutionException(cause.message());

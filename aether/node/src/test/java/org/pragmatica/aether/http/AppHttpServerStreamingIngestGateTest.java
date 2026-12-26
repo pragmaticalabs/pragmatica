@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.http;
 
+import io.netty.util.concurrent.FastThreadLocalThread;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -12,11 +13,14 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -139,7 +143,8 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
     private static final String NO_PART_WORKER = "U2: the streaming path has no part-limit worker; the decoder enforces the part "
                                                  + "limits as the body streams (MultipartDecoderTest, the maxFiles/maxFileSize/"
-                                                 + "maxFields/maxFieldSize tests of this class)";
+                                                 + "maxFields/maxFieldSize tests of this class). The override is empty on purpose: without "
+                                                 + "it the inherited test would run here";
 
     @Override
     @Test
@@ -173,7 +178,8 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
     private static final String RESERVES_WRITE_BUFFER = "U2: a streamed upload reserves the smaller of its length and its write "
                                                         + "buffer, not its declared length: "
-                                                        + "streamedUpload_reservesTheSmallerOfItsLengthAndItsWriteBuffer";
+                                                        + "streamedUpload_reservesTheSmallerOfItsLengthAndItsWriteBuffer. The override is empty "
+                                                        + "on purpose: without it the inherited test would run here";
 
     @Override
     @Test
@@ -809,11 +815,14 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     /// The configured `idle_timeout`, which is also the bound on an `accept` with no block write completing.
     private static final TimeSpan SHORT_STALL_BOUND = timeSpan(2).seconds();
 
-    /// Thirty small files arrive in one chunk, two block writes each (block and manifest), each far under the bound and
-    /// their sum far over it: storage is progressing the whole time, so the upload is stored.
+    /// Thirty small files, three block writes each (block, manifest, catalog entry), each write far under the bound:
+    /// storage is progressing the whole time, so the upload is stored. The bound counts per `accept`, and the body reaches
+    /// the sink in more than one chunk (30 and 60 of the 90 writes when probed), so the longest `accept` is what has to
+    /// outlast it: 45 writes or more with two chunks, over 2.2 s at 50 ms each.
     @Test
     void manySmallWritesUnderTheStallBound_whoseSumExceedsIt_areNotRefusedAsStalled() throws Exception {
-        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(100).millis());
+        var spans = new AcceptSpans();
+        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(50).millis(), spans);
         start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
         stallNextWrite.set(true);
         var parts = new Part[30];
@@ -822,12 +831,12 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
             parts[index] = new Part("f" + index, "f" + index + ".bin", random(64, index));
         }
 
-        var started = System.nanoTime();
         var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(parts));
 
         assertThat(status).as("every block write completed within the stall bound").isEqualTo(200);
-        assertThat(System.nanoTime() - started).as("control: the writes together outlasted the bound")
-                                               .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(spans.firstWriteSeenAsAnAcceptStart()).as("control: accept starts are recognised").isTrue();
+        assertThat(spans.longestNanos()).as("control: the writes of one accept outlasted the bound")
+                                        .isGreaterThan(SHORT_STALL_BOUND.nanos());
         assertThat(served.get()).isEqualTo(1);
     }
 
@@ -862,6 +871,50 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         assertThat(served.get()).isZero();
     }
 
+    /// How long the block writes of each `accept` took. The server calls `accept` on the connection's event loop, so the
+    /// first write of an `accept` is asked for on a Netty thread; each later one is asked for where the write before it
+    /// completed, which for a delayed write is not one.
+    private static final class AcceptSpans {
+        private final List<Long> starts = new CopyOnWriteArrayList<>();
+        private final AtomicInteger writes = new AtomicInteger();
+        private final AtomicBoolean firstIsStart = new AtomicBoolean();
+        private final AtomicLong lastCompleted = new AtomicLong();
+
+        Promise<Unit> observed(Supplier<Promise<Unit>> write) {
+            noteAsk(writes.incrementAndGet() == 1, Thread.currentThread() instanceof FastThreadLocalThread);
+
+            return write.get()
+                        .withResult(_ -> lastCompleted.set(System.nanoTime()));
+        }
+
+        private void noteAsk(boolean first, boolean startsAnAccept) {
+            if (startsAnAccept) {
+                starts.add(System.nanoTime());
+                firstIsStart.compareAndSet(false, first);
+            }
+        }
+
+        boolean firstWriteSeenAsAnAcceptStart() {
+            return firstIsStart.get();
+        }
+
+        /// From each start to the next one, and from the last start to the last completion.
+        long longestNanos() {
+            return IntStream.range(0, starts.size())
+                            .mapToLong(this::spanNanos)
+                            .max()
+                            .orElse(0);
+        }
+
+        private long spanNanos(int index) {
+            var end = index + 1 < starts.size()
+                      ? starts.get(index + 1)
+                      : lastCompleted.get();
+
+            return end - starts.get(index);
+        }
+    }
+
     /// A disk whose block writes go through `onPut`, which may delay or swallow them; every other call goes straight
     /// through.
     private static final class StallingTier implements StorageTier {
@@ -881,11 +934,11 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
                                              : write.get());
         }
 
-        /// Every block write, once `armed`, is held for `delay`.
-        static StallingTier slowTier(StorageTier disk, AtomicBoolean armed, TimeSpan delay) {
+        /// Every block write, once `armed`, is held for `delay` and noted in `spans`.
+        static StallingTier slowTier(StorageTier disk, AtomicBoolean armed, TimeSpan delay, AcceptSpans spans) {
             return new StallingTier(disk,
                                     write -> armed.get()
-                                             ? delayed(delay, write)
+                                             ? spans.observed(() -> delayed(delay, write))
                                              : write.get());
         }
 
