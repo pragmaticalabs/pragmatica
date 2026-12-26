@@ -38,9 +38,12 @@ class DrainRegistrySingleWriterScanTest {
     private static final Pattern MUTATES_REGISTRY = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
                                                                    + "(?:requestDrain|clearDrain|release|clearEndedLife|clearPriorLives|project|projectExactly)\\b");
 
-    /// #4761: the time of a command is read, assumed and removed in one place, the rule that holds a deletion.
+    /// #4761: the time of a command is read and removed in one place, the rule that holds a deletion.
     private static final Pattern USES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
-                                                                        + "(?:commandedWithin|commandedUnseen|forgetOrder)\\b");
+                                                                        + "(?:commandedWithin|forgetOrder)\\b");
+
+    /// The time of a command this process did not see is assumed by the deletion rule (#4761) and by the ledger writer for an inherited head (#4457).
+    private static final Pattern ASSUMES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*commandedUnseen\\b");
 
     /// #4457: the time of a command moves to the acknowledgement in one place, the binding of the DRAINING reports.
     private static final Pattern MOVES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*commandAcknowledged\\b");
@@ -99,9 +102,15 @@ class DrainRegistrySingleWriterScanTest {
     }
 
     @Test
-    void onlyTheDeletionRule_readsAssumesOrForgetsTheCommandTime() throws IOException {
+    void onlyTheDeletionRule_readsOrForgetsTheCommandTime() throws IOException {
         assertThat(callersInTheRepository(USES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that use the command time")
                   .containsExactly(DELETION_RULE_FILE);
+    }
+
+    @Test
+    void onlyTheDeletionRuleAndTheLedgerWriter_assumeTheCommandTime() throws IOException {
+        assertThat(callersInTheRepository(ASSUMES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that assume the command time")
+                  .containsExactly(WRITER_FILE, DELETION_RULE_FILE);
     }
 
     @Test
@@ -165,7 +174,8 @@ class DrainRegistrySingleWriterScanTest {
         Files.writeString(main.resolve("PlantedAcknowledged.java"),
                           "class PlantedAcknowledged { Object f = drainCommandRegistry::commandAcknowledged; }");
         assertThat(callers(scratch, MOVES_THE_COMMAND_TIME)).containsExactly("PlantedAcknowledged.java");
-        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java", "PlantedUnseen.java");
+        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java");
+        assertThat(callers(scratch, ASSUMES_THE_COMMAND_TIME)).containsExactly("PlantedUnseen.java");
         assertThat(callers(scratch, MUTATES_REGISTRY)).containsExactly("PlantedClear.java",
                                                      "PlantedEnded.java",
                                                      "PlantedPrior.java",

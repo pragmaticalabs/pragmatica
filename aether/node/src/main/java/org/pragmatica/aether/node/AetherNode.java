@@ -3994,6 +3994,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                  dhtSettlement,
                                                                                                                  metricsCollector,
                                                                                                                  drainCommandRegistry,
+                                                                                                                 drainLedgerWriter,
                                                                                                                  pongSignalFan,
                                                                                                                  metricsScheduler,
                                                                                                                  leaderReconcilerRef,

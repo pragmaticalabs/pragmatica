@@ -425,6 +425,7 @@ public sealed interface MembershipAssembly {
                                  DhtReplicationSettlement dhtSettlement,
                                  ClusterSyncCollector metricsCollector,
                                  DrainCommandRegistry drainCommandRegistry,
+                                 DrainLedgerWriter drainLedgerWriter,
                                  ClusterSyncPongSignalFan pongSignalFan,
                                  ClusterSyncScheduler metricsScheduler,
                                  AtomicReference<LeaderReconciler> leaderReconcilerRef,
@@ -469,6 +470,7 @@ public sealed interface MembershipAssembly {
         var dhtSettlement = in.dhtSettlement();
         var metricsCollector = in.metricsCollector();
         var drainCommandRegistry = in.drainCommandRegistry();
+        var drainLedgerWriter = in.drainLedgerWriter();
         var pongSignalFan = in.pongSignalFan();
         var metricsScheduler = in.metricsScheduler();
         var leaderReconcilerRef = in.leaderReconcilerRef();
@@ -692,7 +694,7 @@ public sealed interface MembershipAssembly {
         // listener pruned from this ring on the departing edge (#3415): a worker, never a ring member, stays off it.
         membershipFsm.onDepartingRecovery(node -> {
             if (!configuredWorker(config)) {
-                dhtTopologyListener.onNodeRecovered(node);
+                followRecovery(dhtTopologyListener, drainLedgerWriter, node);
             }
         });
         var hierarchyPeerPolicy = org.pragmatica.aether.node.health.HierarchyPeerPolicy.hierarchyPeerPolicy(config.self(),
@@ -1070,6 +1072,16 @@ public sealed interface MembershipAssembly {
         } else {
             dhtTopologyListener.onNodeDeparting(node);
         }
+    }
+
+    /// A departing node is a member again. It returns to the ring first, then the writer may command its drain (#4457): commanded before, it would drain
+    /// off this ring.
+    @Contract
+    static void followRecovery(DHTTopologyListener dhtTopologyListener,
+                               DrainLedgerWriter drainLedgerWriter,
+                               NodeId node) {
+        dhtTopologyListener.onNodeRecovered(node);
+        drainLedgerWriter.projectAgain();
     }
 
     static boolean bootstrapInitiator(WorkerNode<KVCommand<AetherKey>> node,

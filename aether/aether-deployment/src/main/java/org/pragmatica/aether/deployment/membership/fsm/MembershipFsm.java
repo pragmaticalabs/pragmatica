@@ -965,6 +965,14 @@ public final class MembershipFsm {
                      .or(false);
     }
 
+    /// Whether the node is DEPARTING without an order (#4457): it fell silent or left. The leader commands no drain of it. The state ends by a sign of
+    /// life ([`#onDepartingRecovery`]) or, at the latest when the DEPARTING timeout expires, in DEAD.
+    public boolean departsWithoutOrder(NodeId id) {
+        return Option.option(members.get(id))
+                     .map(MemberTracking::isDepartingUnordered)
+                     .or(false);
+    }
+
     /// The presence sampler down-hysteresis threshold was crossed for `id` (sustained absence over the
     /// down-hysteresis window). Routes that crossing INTO this FSM so a sustained-absence SUSPECT
     /// member is bounded by the FSM (SUSPECT→DEPARTING per spec §3.3 / invariant I4), rather than presence sampler

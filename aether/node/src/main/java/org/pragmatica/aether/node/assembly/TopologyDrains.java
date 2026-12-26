@@ -205,10 +205,18 @@ final class TopologyDrains {
         }
     }
 
-    /// Judged again where it runs: the drain may have ended, or the tenure, between the projection and here.
+    /// Judged again where it runs: the drain may have ended, or the tenure, between the projection and here. A target that fell silent since is not
+    /// ordered (#4457): the command is forgotten and the registry projected again, so it is told when the node is a member again.
     @Contract
     private void tellIfCommanded(NodeId target, Command command) {
-        if (commanded(command)) {
+        if (!commanded(command)) {
+            return;
+        }
+
+        if (writer.heldBack(target)) {
+            told.updateAndGet(held -> held.filter(last -> !last.equals(command)));
+            writer.projectAgain();
+        } else {
             membership.get().accept(target);
         }
     }

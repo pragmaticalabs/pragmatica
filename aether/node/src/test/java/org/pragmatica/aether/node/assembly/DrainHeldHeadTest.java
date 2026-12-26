@@ -103,7 +103,7 @@ class DrainHeldHeadTest {
         }
 
         private void recovered(NodeId node) {
-            dht.onNodeRecovered(node);
+            MembershipAssembly.followRecovery(dht, writer, node);
         }
 
         private void joined(NodeId node) {
