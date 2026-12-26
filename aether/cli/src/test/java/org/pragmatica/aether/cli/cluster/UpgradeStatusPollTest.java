@@ -74,6 +74,29 @@ class UpgradeStatusPollTest {
     }
 
     @Test
+    void poll_endpointHoldingAtSign_isNotNamedWhenItIsLeft() {
+        var primary = "http://op:qzmark@10.0.0.9:7777";
+        var poll = UpgradeStatusPoll.upgradeStatusPoll(primary,
+                                                       this::status,
+                                                       () -> Result.success(TOPOLOGY),
+                                                       this::sameCluster,
+                                                       inForce::set,
+                                                       notes::add);
+
+        inForce.set(primary);
+        alive.add(primary);
+        poll.get();
+        alive.remove(primary);
+        alive.removeAll(Set.of(A, B, C));
+        alive.add("http://10.0.0.1:7777");
+        assertThat(poll.get().isSuccess()).isTrue();
+        assertThat(notes).singleElement()
+                  .asString()
+                  .contains("the configured server")
+                  .doesNotContain("qzmark", "10.0.0.9", "7777");
+    }
+
+    @Test
     void poll_afterFailingOver_staysOnTheNewEndpoint_andFollowsItOnward() {
         var poll = poll(TOPOLOGY);
 

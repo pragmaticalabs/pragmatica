@@ -102,7 +102,7 @@ await_generation_quiesced() {
 
     # Preferred: aether CLI
     if command -v aether >/dev/null 2>&1; then
-        aether -c "$host_port" --api-key "${API_KEY}" cluster await-quiesced \
+        AETHER_API_KEY="${API_KEY}" aether -c "$host_port" cluster await-quiesced \
             --epoch "$target_epoch" --timeout "${timeout}s" >/dev/null 2>&1
         local rc=$?
         local elapsed=$(( $(_now_ms) - start_ns ))

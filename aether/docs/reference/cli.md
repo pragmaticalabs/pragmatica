@@ -52,7 +52,7 @@ Interactive CLI for managing Aether clusters.
 |--------|-------------|---------|
 | `-c, --connect, --endpoint <host:port>` | Node address to connect to | `AETHER_ENDPOINT`, else the active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file; a blank value is a usage error | |
-| `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `--api-key <key>` | API key for authenticated access. A key that begins with `-` can be read as an option here (also in the `--api-key=<key>` form); `AETHER_API_KEY` takes any key | `AETHER_API_KEY` env, else the active context's `api_key_env` |
 | `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `--request-timeout <seconds>` | Per-request timeout; `0` disables. At the start of a REPL session it holds for every line that does not give its own | 130 |
 | `--no-color` | No colour in help and usage errors (`NO_COLOR` does the same) | off |
@@ -101,6 +101,8 @@ aether --api-key mykey123 status
 export AETHER_API_KEY=mykey123
 aether status
 ```
+
+A command line the parser refuses is reported by the position of the refused argument or the name of the option; for example, a mistyped command prints `Unknown option or argument (argument 1).`, followed by a suggestion.
 
 The CLI will display user-friendly error messages for authentication and authorization failures:
 - `Authentication required` (401) — API key not provided

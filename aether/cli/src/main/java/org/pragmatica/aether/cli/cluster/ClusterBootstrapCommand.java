@@ -12,6 +12,7 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import org.pragmatica.aether.cli.CliJson;
+import org.pragmatica.aether.cli.UnreadableFile;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -143,9 +144,9 @@ class ClusterBootstrapCommand implements Callable<Integer> {
         return Result.lift(e -> readFailed(path, e), () -> Files.readString(path));
     }
 
-    /// The I/O failure text stays in `detail` for the log; the client text names the file only (#2108).
+    /// `detail` names the file and why; the client text names the file only (#2108).
     static ClusterConfigError readFailed(Path path, Throwable failure) {
-        return new ClusterConfigError.ParseFailed("Failed to read file: " + path + " (" + failure.getMessage() + ")",
+        return new ClusterConfigError.ParseFailed(UnreadableFile.unreadableFile(path, failure).message(),
                                                   "Failed to read file: " + path);
     }
 
@@ -273,7 +274,10 @@ class ClusterBootstrapCommand implements Callable<Integer> {
             return;
         }
 
-        ClusterHttpClient.setApiKeyOverride(result.apiKey());
+        ApiKey.apiKey("the bootstrap",
+                      result.apiKey())
+              .onSuccess(ClusterHttpClient::setApiKeyOverride)
+              .onFailure(cause -> System.err.println("Warning: " + cause.message()));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")

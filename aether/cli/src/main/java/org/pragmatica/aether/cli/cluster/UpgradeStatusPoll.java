@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.DeferredHttpOperations;
 import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -116,9 +117,7 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
             var answered = sameCluster.get().flatMap(_ -> status.get());
 
             if (answered.isSuccess()) {
-                note.accept("  The endpoint " + current
-                           + " no longer answers; following the run through " + candidate
-                           + ".");
+                note.accept(switched(current, candidate));
                 current = candidate;
                 refreshMembers();
 
@@ -129,6 +128,14 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
         switchTo.accept(current);
 
         return failure;
+    }
+
+    /// A member's address takes its scheme and port from `lost`, so it is named only when `lost` may be shown.
+    private static String switched(String lost, String followed) {
+        return DeferredHttpOperations.isShowable(lost)
+               ? "  The endpoint " + lost + " no longer answers; following the run through " + followed + "."
+               : "  " + DeferredHttpOperations.shown(lost)
+                + " no longer answers; following the run through another member.";
     }
 
     /// The endpoints of the members with a live link, under `endpoint`'s scheme and port; the endpoint itself is left out. Package-private

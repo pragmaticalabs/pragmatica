@@ -26,9 +26,10 @@ import org.slf4j.LoggerFactory;
 /// Resolves the platform version used to scaffold new projects.
 /// All components (pragmatica-lite, aether, jbct) share the same monorepo version.
 ///
-/// Resolution order: latest GitHub release -> the resolver's own embedded build version
-/// (self-derived) -> a fail-loud [Result] failure carrying an actionable message. Successful
-/// GitHub lookups are cached for 24 hours to avoid excessive API calls.
+/// A new project gets the version of the running build ([#jbctVersion()], no network). `jbct migrate` asks for the latest
+/// release ([#latestVersion()]): latest GitHub release -> the resolver's own embedded build version (self-derived) -> a
+/// fail-loud [Result] failure carrying an actionable message. Successful GitHub lookups are cached for 24 hours to avoid
+/// excessive API calls.
 ///
 /// The embedded version is injected at build time into `jbct-init-build.properties` via Maven
 /// resource filtering, mirroring the slice-processor #403 staleness guard ([org.pragmatica.jbct.slice.BuildInfo]).
@@ -101,10 +102,16 @@ public final class GitHubVersionResolver {
         return jbctVersion();
     }
 
-    /// Get latest jbct-cli version.
-    /// Uses the newer of: own build version or latest GitHub release.
-    /// The own version is only considered when it is a stable release (no "-" suffix like -SNAPSHOT or -candidate).
+    /// The version a new project depends on: the running build's own, whatever the latest release is (#2793). A `jbct` built from
+    /// source used to scaffold projects for the latest GitHub release, an older platform than the one it was built with. The
+    /// lookup is asked only when the build carries no version.
     public String jbctVersion() {
+        return selfVersion.or(this::monorepoVersion);
+    }
+
+    /// The newer of the own build version and the latest GitHub release, for `jbct migrate`.
+    /// The own version is only considered when it is a stable release (no "-" suffix like -SNAPSHOT or -candidate).
+    public String latestVersion() {
         return selfVersion.filter(version -> !version.contains("-"))
                           .map(this::maxWithMonorepo)
                           .or(this::monorepoVersion);

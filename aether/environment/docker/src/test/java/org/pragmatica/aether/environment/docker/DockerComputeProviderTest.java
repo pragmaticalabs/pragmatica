@@ -1288,8 +1288,8 @@ class DockerComputeProviderTest {
         @Test
         void create_withUnresolvedEnvPlaceholder_fallsBackToDefaults() {
             // Simulates the case where ConfigLoader didn't substitute ${env:AETHER_MGMT_PORT_BASE}
-            // (env var unset). Integer.parseInt on the literal placeholder fails, factory
-            // must fall back to baked-in numeric defaults (5150 / 8070).
+            // (env var unset). An untouched reference to an unset variable counts as not set for these two
+            // keys, so the factory keeps its numeric defaults (5150 / 8070).
             var compute = Map.of("management_port_base", "${env:AETHER_MGMT_PORT_BASE}",
                                  "app_port_base", "${env:AETHER_APP_PORT_BASE}");
             var config = new org.pragmatica.aether.environment.CloudConfig("docker", Map.of(), compute,

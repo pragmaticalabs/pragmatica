@@ -696,7 +696,8 @@ class AetherCliEndpointPrecedenceTest {
                              "--config",
                              sessionConfig.toString());
 
-        assertRefused(output, state, "--config " + lineConfig, "Nothing was changed and nothing was sent");
+        assertRefused(output, state, "--config is read only", "Nothing was changed and nothing was sent");
+        assertThat(output).doesNotContain(lineConfig.toString());
     }
 
     /// The positive control of the refusals above: the same lines without `--config` reach their commands.
@@ -844,7 +845,8 @@ class AetherCliEndpointPrecedenceTest {
         var state = stateWithSavedKeys();
         var output = runRepl(line.formatted(config) + "\nexit\n");
 
-        assertRefused(output, state, "--config " + config, "Nothing was changed and nothing was sent");
+        assertRefused(output, state, "--config is read only", "Nothing was changed and nothing was sent");
+        assertThat(output).doesNotContain(config.toString());
     }
 
     /// Refused means refused: no listener heard anything, the registry and the saved keys are as they were and no key
