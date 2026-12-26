@@ -26,7 +26,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
-import static org.pragmatica.aether.stream.segment.SegmentSealer.segmentSealer;
+import static org.pragmatica.aether.stream.segment.ShortRunAgeSealer.shortRunAgeSealer;
 import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSegmentSink;
 
 /// #1278 review (blocking): a destroyed stream must take its durable footprint with it. A stream retention reclaimed
@@ -116,7 +116,7 @@ class StreamDestroyRecreateTest {
 
     private StreamPartitionManager manager(StorageInstance storage, SegmentIndex index) {
         var manager = streamPartitionManager(Long.MAX_VALUE,
-                                             segmentSealer(storageSegmentSink(storage, index)),
+                                             shortRunAgeSealer(storageSegmentSink(storage, index)),
                                              Option.some(walDir),
                                              index::lastSealedOffset);
 
