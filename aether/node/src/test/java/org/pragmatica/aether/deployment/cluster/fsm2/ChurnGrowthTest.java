@@ -175,7 +175,6 @@ class ChurnGrowthTest {
                                                     "placementOps",
                                                     "receipts",
                                                     "redriveAt",
-                                                    "refusedPublishes",
                                                     "reissues",
                                                     "retryAt",
                                                     "retryExhaustedWarned",

@@ -109,7 +109,6 @@ public sealed interface Blueprints {
                      : declared(expanded);
 
         m.unnotifiedAttempts = m.unnotifiedAttempts.remove(id);
-        m.refusedPublishes = m.refusedPublishes.remove(id);
         Indexer.indexBlueprint(m, id, value);
         if (value.registerOnly()) {
             return m;
@@ -335,12 +334,13 @@ public sealed interface Blueprints {
                                             base -> heldByAnother(m, value, base).map(SliceHeld::owner));
     }
 
-    private static boolean indexed(ClusterModel m, Artifact artifact, BlueprintId id) {
+    /// The mirror counts `artifact` among the slices of `id`.
+    static boolean indexed(ClusterModel m, Artifact artifact, BlueprintId id) {
         return Idx.members(m.blueprintsByArtifact, artifact).contains(id);
     }
 
-    /// The mirror holds the record of `id` without its slices ([Indexer#indexRefused]): it declares a slice another blueprint owns, so it claims
-    /// nothing, deploys nothing and declares no route. It stays so until it is published again, or a target names it as the owner.
+    /// The mirror holds the stored version of `id` without all of its slices ([Indexer#indexRefused]): its publish was refused, so it owns only the
+    /// slices whose committed target names it. It stays so until it is published again, or the targets of all its slices name it.
     static boolean isRefused(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
                            .map(value -> value.blueprint()
@@ -355,21 +355,7 @@ public sealed interface Blueprints {
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         warnRejected(m, ctx, id, value);
 
-        return keepsSlices(m, id)
-               ? Reconcile.request(noteRefusedPublish(m, id, value), ctx)
-               : Indexer.indexRefused(m, id, value);
-    }
-
-    /// A blueprint the mirror already holds with its slices keeps them when a later publish of it is refused: they run, and the committed targets
-    /// name it. Only the apply of the refused publish ends ([#redrive]). The notification ([#rejected]) and a refusal reindex ([#admit]) share this.
-    private static boolean keepsSlices(ClusterModel m, BlueprintId id) {
-        return m.blueprints.containsKey(id) && !isRefused(m, id);
-    }
-
-    private static ClusterModel noteRefusedPublish(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        m.refusedPublishes = m.refusedPublishes.put(id, value);
-
-        return m;
+        return Reconcile.request(Indexer.indexRefused(m, id, value), ctx);
     }
 
     private static ClusterModel warnRejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
@@ -385,36 +371,23 @@ public sealed interface Blueprints {
     /// The rule of C2 for a blueprint read from the committed state. A refusal that is already closed is read from its outcome record: with the
     /// apply record gone, nothing else tells it from a blueprint that deployed long ago.
     static ClusterModel admit(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        if (!refusalCommitted(m, id, value) && !refused(m, value)) {
-            return Indexer.indexBlueprint(m, id, value);
-        }
-
-        return keepsSlices(m, id) && !heldSlicesLost(m, id)
-               ? noteRefusedPublish(m, id, value)
-               : Indexer.indexRefused(m, id, value);
-    }
-
-    /// The version the mirror holds is itself refused by now: another application took one of its slices, so it has nothing to keep. A read of
-    /// the committed state can find that; the notification of a rejected publish leaves it to this read.
-    private static boolean heldSlicesLost(ClusterModel m, BlueprintId id) {
-        return m.blueprints.get(id)
-                           .map(held -> refused(m, held))
-                           .or(false);
+        return refusalCommitted(m, id, value) || refused(m, value)
+               ? Indexer.indexRefused(m, id, value)
+               : Indexer.indexBlueprint(m, id, value);
     }
 
     private static boolean refusalCommitted(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
         return m.outcomes.get(id)
                          .filter(outcome -> outcome.describesAttempt(value.attemptId()))
                          .filter(outcome -> REJECTED.equals(outcome.cause()))
-                         .isPresent() && !ownsTarget(m, id, value.blueprint());
+                         .isPresent();
     }
 
-    private static boolean ownsTarget(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
-                       .anyMatch(slice -> m.targets.get(slice.artifact().base())
-                                                   .map(target -> SliceOwnership.mayRemove(target, id))
-                                                   .or(false));
+    /// The committed target of `base` names exactly `id`.
+    static boolean ownsTarget(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.targets.get(base)
+                        .map(target -> SliceOwnership.mayRemove(target, id))
+                        .or(false);
     }
 
     /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
@@ -447,7 +420,7 @@ public sealed interface Blueprints {
                       .toList();
     }
 
-    /// A rollout may start a refused blueprint once the owner of its slices is gone; the target it commits names the blueprint.
+    /// A target that lands gives its slice to the refused blueprint it names: one a rollout started, or a put in flight at the refusal.
     private static ClusterModel admitOwner(ClusterModel m, SliceTargetValue target) {
         m.blueprints.get(target.owningBlueprint())
                     .filter(value -> isRefused(m,
@@ -559,7 +532,8 @@ public sealed interface Blueprints {
 
     /// The owner blueprint at the value the mirror holds when the batch is built. On the awaited-target re-send (`watch` -> `resend` ->
     /// `submitTargets`) that is the mirror's value at re-send time, not the declaration's; the two differ only after a change that does
-    /// not re-declare (a republish C2 rejected; an owner that is only registered by now is not re-sent, [#ownerDeclares]).
+    /// not re-declare (a republish C2 rejected, which the mirror holds as stored; an owner that is only registered by now is not re-sent,
+    /// [#ownerDeclares]).
     static KVCommand.ReadWitness<AetherKey> ownerWitness(ClusterModel m, BlueprintId owner) {
         return new KVCommand.ReadWitness<>(new AppBlueprintKey(owner),
                                            m.blueprints.get(owner).map(value -> (Object) value));
@@ -979,7 +953,7 @@ public sealed interface Blueprints {
         var artifact = base.withVersion(pending.currentVersion());
         var landed = landed(m, base, pending);
 
-        if (landed || !m.blueprintsByArtifact.containsKey(artifact) || !ownerDeclares(m, pending, artifact)) {
+        if (landed || !ownerDeclares(m, pending, artifact)) {
             return forgetPending(m,
                                  ctx,
                                  artifact,
@@ -1127,7 +1101,7 @@ public sealed interface Blueprints {
     }
 
     /// An open apply whose blueprint is committed but whose targets are not all committed gets C4's batch again, at most
-    /// once per bound per blueprint. The open apply of a refused blueprint is closed instead, and so is that of a refused publish.
+    /// once per bound per blueprint. The open apply of a refused blueprint is closed instead.
     static ClusterModel redrive(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget() * 1_000_000L;
 
@@ -1137,9 +1111,7 @@ public sealed interface Blueprints {
                                                             .asString()))
                  .filter(entry -> isOpen(m,
                                          entry.getKey(),
-                                         entry.getValue()) || isRefusedPublish(m,
-                                                                               entry.getKey(),
-                                                                               entry.getValue()))
+                                         entry.getValue()))
                  .forEach(entry -> redriveOne(m,
                                               ctx,
                                               entry.getKey(),
@@ -1149,21 +1121,11 @@ public sealed interface Blueprints {
         return m;
     }
 
-    /// The apply of a publish the engine refused while the mirror keeps the earlier value. The end is sent again until it lands: the committed
-    /// removal of the apply record drops the entry ([Indexer#removeApply]).
-    private static boolean isRefusedPublish(ClusterModel m, BlueprintId id, DeploymentApplyValue apply) {
-        return ! isOpen(m, id, apply) && OpenApply.isOpen(m.refusedPublishes.get(id), apply, m.outcomes.get(id));
-    }
-
     private static ClusterModel redriveOne(ClusterModel m,
                                            Ctx ctx,
                                            BlueprintId id,
                                            DeploymentApplyValue apply,
                                            long boundNs) {
-        if (isRefusedPublish(m, id, apply)) {
-            return Outcomes.fail(m, ctx, id, foreignSlices(m, m.refusedPublishes.get(id)), REJECTED);
-        }
-
         if (hasRefusedApply(m, id)) {
             return Outcomes.fail(m, ctx, id, foreignSlices(m, m.blueprints.get(id)), REJECTED);
         }

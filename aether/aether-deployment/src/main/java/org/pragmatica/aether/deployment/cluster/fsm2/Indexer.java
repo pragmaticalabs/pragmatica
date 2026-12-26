@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -191,23 +192,37 @@ public sealed interface Indexer {
 
     // -- blueprints, targets, routings -----------------------------------------------------------------------------
     static ClusterModel indexBlueprint(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        removeBlueprint(m, id);
-        m.blueprints = m.blueprints.put(id, value);
-        value.blueprint().loadOrder().forEach(slice -> indexSlice(m, id, slice));
-        if (!value.registerOnly()) {
-            value.blueprint()
-                 .loadOrder()
-                 .forEach(slice -> m.ownerByBase = m.ownerByBase.put(slice.artifact().base(),
-                                                                     id));
-        }
-
-        return m;
+        return indexClaimed(m,
+                            id,
+                            value,
+                            value.blueprint().loadOrder());
     }
 
-    /// The record alone: a refused blueprint ([Blueprints#isRefused]) claims no slice.
+    /// The stored version of a refused blueprint ([Blueprints#isRefused]): it claims only the slices whose committed target names it.
     static ClusterModel indexRefused(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return indexClaimed(m,
+                            id,
+                            value,
+                            value.blueprint()
+                                 .loadOrder()
+                                 .stream()
+                                 .filter(slice -> Blueprints.ownsTarget(m,
+                                                                        id,
+                                                                        slice.artifact().base()))
+                                 .toList());
+    }
+
+    private static ClusterModel indexClaimed(ClusterModel m,
+                                             BlueprintId id,
+                                             AppBlueprintValue value,
+                                             List<ResolvedSlice> claimed) {
         removeBlueprint(m, id);
         m.blueprints = m.blueprints.put(id, value);
+        claimed.forEach(slice -> indexSlice(m, id, slice));
+        if (!value.registerOnly()) {
+            claimed.forEach(slice -> m.ownerByBase = m.ownerByBase.put(slice.artifact().base(),
+                                                                       id));
+        }
 
         return m;
     }
@@ -700,7 +715,6 @@ public sealed interface Indexer {
 
     static ClusterModel removeApply(ClusterModel m, BlueprintId id) {
         m.applies = m.applies.remove(id);
-        m.refusedPublishes = m.refusedPublishes.remove(id);
 
         return m;
     }

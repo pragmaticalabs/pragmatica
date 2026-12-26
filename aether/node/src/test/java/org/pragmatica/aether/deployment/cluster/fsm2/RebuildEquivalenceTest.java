@@ -292,7 +292,6 @@ class RebuildEquivalenceTest {
                                                            "orphanTargets",
                                                            "pendingJoins",
                                                            "redriveAt",
-                                                           "refusedPublishes",
                                                            "reissues",
                                                            "retryAt",
                                                            "unnotifiedAttempts",

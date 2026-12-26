@@ -986,18 +986,19 @@ class CrossBlueprintDependencyTest {
         assertThat(OpenApply.openApplyOf(h.store, blueprintId(SHOP).base())).as("open apply").isEqualTo(Option.none());
     }
 
-    /// Red when: the apply of a publish the engine refuses stays open because the engine keeps the registered blueprint.
+    /// Red when: the apply of a publish the engine refuses stays open because the engine keeps the registered blueprint
+    /// instead of the stored one.
     @Test
     void registeredBlueprint_publishRefusedByTheEngine_itsApplyEndsFailed() throws IOException {
         emptyCluster();
         register(SHOP);
-        var registered = h.model().blueprints.get(blueprintId(SHOP));
 
         publishTheShopRefusedByTheEngine(ORDERS);
         h.advanceBySeconds(5);
 
         assertTheShopIsClosedAsRejected(ORDERS);
-        assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("registered blueprint").isEqualTo(registered);
+        assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("stored blueprint")
+                                                               .isEqualTo(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP)), AppBlueprintValue.class));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
