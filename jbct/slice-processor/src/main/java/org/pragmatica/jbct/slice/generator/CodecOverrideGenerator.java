@@ -29,6 +29,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -67,6 +68,7 @@ final class CodecOverrideGenerator {
     private final Elements elements;
     private final Types types;
     private final Set<String> reportedUnchecked = new HashSet<>();
+    private final Map<Element, Option<TypeMirror>> registeredSupertypes = new HashMap<>();
 
     /// Past this many steps from a signature a type is taken to expand without end (`Node<List<T>>`).
     /// The refusal of such a type shows only the first [#MAX_REPORTED_STEPS] of them.
@@ -741,8 +743,28 @@ final class CodecOverrideGenerator {
         }
     }
 
-    /// A type above `type` that the runtime registers a codec for, if there is one.
+    /// A type above `type` that the runtime registers a codec for, if there is one. Whether there is one depends on the
+    /// declaration alone, so it is searched once per declaration: interfaces that meet again above a type would double
+    /// the search at each level.
     private Option<TypeMirror> registeredSupertype(TypeMirror type) {
+        return Option.option(types.asElement(type))
+                     .flatMap(this::registeredAbove)
+                     .flatMap(_ -> firstRegisteredAbove(type));
+    }
+
+    private Option<TypeMirror> registeredAbove(Element declaration) {
+        return Option.option(registeredSupertypes.get(declaration)).or(() -> searchAbove(declaration));
+    }
+
+    private Option<TypeMirror> searchAbove(Element declaration) {
+        var found = firstRegisteredAbove(declaration.asType());
+
+        registeredSupertypes.put(declaration, found);
+
+        return found;
+    }
+
+    private Option<TypeMirror> firstRegisteredAbove(TypeMirror type) {
         for (var supertype : types.directSupertypes(type)) {
             var found = RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype)))
                         ? Option.<TypeMirror> some(supertype)
@@ -881,6 +903,7 @@ final class CodecOverrideGenerator {
                      walk);
         }
 
+        walk.leaveNestedUnchecked();
         walk.unchecked().forEach((path, reasons) -> warnUnchecked(model, address, path, reasons));
 
         return MessageFormat.messageFormat(walk.lines());
@@ -915,18 +938,31 @@ final class CodecOverrideGenerator {
     private record Declaration(TypeElement element, Reach reach) {}
 
     /// State of the walk of one message type: the lines, the paths whose content it cannot see, each with every reason,
-    /// the declarations met so far and those of them still to describe.
+    /// the declarations met so far and those of them still to describe. `nested` is where a variant holds a type variable
+    /// that its parent names only inside an argument, `subtypeArgument` whether an argument `? extends X` was met.
     private record FormatWalk(String packageName,
                               Set<String> lines,
                               Map<String, Set<String>> unchecked,
+                              List<Reach> nested,
+                              AtomicBoolean subtypeArgument,
                               Set<TypeElement> met,
                               Deque<Declaration> pending) {
         static FormatWalk formatWalk(String packageName) {
             return new FormatWalk(packageName,
                                   new HashSet<>(),
                                   new LinkedHashMap<>(),
+                                  new ArrayList<>(),
+                                  new AtomicBoolean(),
                                   new HashSet<>(),
                                   new ArrayDeque<>());
+        }
+
+        /// The argument `? extends X` can be any subtype of `X`, so it does not determine a variable nested in it. The
+        /// wildcard and the variant can be met in either order, so this is decided when both are known.
+        void leaveNestedUnchecked() {
+            if (subtypeArgument.get()) {
+                nested.forEach(reach -> leaveUnchecked(reach, ANY_CLASS));
+            }
         }
 
         void leaveUnchecked(Reach reach, String reason) {
@@ -993,10 +1029,20 @@ final class CodecOverrideGenerator {
     private void useArguments(Reach reach, DeclaredType type, FormatWalk walk) {
         var container = type.asElement().getSimpleName().toString();
 
+        if (hasSubtypeArgument(type) && !isProvidedByRuntime(qualifiedTypeOf(type))) {
+            walk.subtypeArgument().set(true);
+        }
+
         type.getTypeArguments().forEach(argument -> useType(reach.step(argument, container + " element"), walk));
         if (type.getEnclosingType() instanceof DeclaredType enclosing) {
             useArguments(reach, enclosing, walk);
         }
+    }
+
+    private static boolean hasSubtypeArgument(DeclaredType type) {
+        return type.getTypeArguments()
+                   .stream()
+                   .anyMatch(argument -> argument instanceof WildcardType wildcard && Option.option(wildcard.getExtendsBound()).isPresent());
     }
 
     private static boolean isRaw(DeclaredType type) {
@@ -1139,21 +1185,37 @@ final class CodecOverrideGenerator {
         useType(reach, walk);
     }
 
-    /// A type variable of the variant that its parent does not name can stand for any class. In a record it is reported at
-    /// each component that names it.
+    /// A type variable of the variant that its parent does not name can stand for any class. One that the parent names only
+    /// inside an argument is decided by [FormatWalk#leaveNestedUnchecked].
     private void leaveUnbound(TypeElement variant, TypeMirror parent, Reach reach, FormatWalk walk) {
-        Predicate<Element> unbound = variable -> !namesVariable(parent, variable::equals);
+        placesNaming(variant, reach, variable -> !namesVariable(parent, variable::equals)).forEach(place -> walk.leaveUnchecked(place,
+                                                                                                                                ANY_CLASS));
+        placesNaming(variant, reach, variable -> !isArgument(parent, variable)).forEach(walk.nested()::add);
+    }
 
+    /// Where the variant holds a wanted type variable: in a record each component that names it.
+    private static Stream<Reach> placesNaming(TypeElement variant, Reach reach, Predicate<Element> wanted) {
         if (variant.getKind() == ElementKind.RECORD) {
-            variant.getRecordComponents()
-                   .stream()
-                   .filter(component -> namesVariable(component.asType(),
-                                                      unbound))
-                   .forEach(component -> walk.leaveUnchecked(componentReach(reach, variant, component),
-                                                             ANY_CLASS));
-        } else if (namesVariable(variant.asType(), unbound)) {
-            walk.leaveUnchecked(reach, ANY_CLASS);
+            return variant.getRecordComponents()
+                          .stream()
+                          .filter(component -> namesVariable(component.asType(),
+                                                             wanted))
+                          .map(component -> componentReach(reach, variant, component));
         }
+
+        return Stream.of(reach).filter(_ -> namesVariable(variant.asType(), wanted));
+    }
+
+    /// Whether the variable itself is an argument of the type or of its enclosing type.
+    private static boolean isArgument(TypeMirror type, Element variable) {
+        return type instanceof DeclaredType declared && (declared.getTypeArguments()
+                                                                 .stream()
+                                                                 .anyMatch(argument -> isVariable(argument, variable)) || isArgument(declared.getEnclosingType(),
+                                                                                                                                     variable));
+    }
+
+    private static boolean isVariable(TypeMirror type, Element variable) {
+        return type instanceof TypeVariable named && variable.equals(named.asElement());
     }
 
     private static boolean namesVariable(TypeMirror type, Predicate<Element> wanted) {

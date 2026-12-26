@@ -382,6 +382,7 @@ The warning never fails the build.
 The lines name the message type as the binding spells it, and each declaration reachable from it once, as written: a type
 variable by its position (`Pair#0`), a variant of a generic sealed type with the parent it implements. A changed variant
 changes the fingerprint also where the type arguments of this message type rule that variant out.
+A type named only in a bound (`T extends Base`) is not described: the bound's name is in a line, its declaration is not.
 
 ## Blueprint Format
 

@@ -38,6 +38,9 @@ class MessageFormatManifestTest {
     private static final String ORDER = "public record Order(String from, String to, java.util.List<Item> items, Kind kind, Pay pay) {}";
 
     private static final String LEAF = "public record Leaf(int amount) {}";
+    private static final String TAG = "public sealed interface Tag { record Named<K>(String name) implements Tag {} }";
+
+    private static final String TAGGED = "public sealed interface Body<T> { record Part<K>(java.util.List<K> items) implements Body<Tag.Named<K>> {} }";
 
     @Test
     void everyBinding_carriesTheFormatOfItsMessageType() throws IOException {
@@ -404,6 +407,84 @@ class MessageFormatManifestTest {
         assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("SHAPE sample.Body.Part<?> (items:java.util.List<Part#0>)");
     }
 
+    /// `Body<? extends Tag>` holds a `Part` of any class: `Named<K>` is a `Tag` for every `K`.
+    @Test
+    void build_warnsAboutNestedVariantVariable_underWildcard() {
+        assertThat(warnings("public record Order(Body<? extends Tag> body) {}", TAG, TAGGED)).containsOnlyOnce(anyClassAt("Order.body.items"));
+    }
+
+    @Test
+    void build_warnsAboutNestedVariantVariable_underWildcardThroughRecord() {
+        assertThat(warnings("public record Order(Holder<? extends Tag> holder) {}",
+                            "public record Holder<T>(java.util.List<Body<T>> bodies) {}",
+                            TAG,
+                            TAGGED)).containsOnlyOnce(anyClassAt("Order.holder.bodies.items"));
+    }
+
+    @Test
+    void build_warnsAboutNestedVariantVariable_underWildcardWithPlatformBound() {
+        assertThat(warnings("public record Order(Body<? extends java.util.List<Leaf>> body) {}",
+                            LEAF,
+                            "public final class Leaves<K> extends java.util.ArrayList<Leaf> {}",
+                            "public sealed interface Body<T> { record Part<K>(java.util.List<K> items) implements Body<Leaves<K>> {} }")).containsOnlyOnce(anyClassAt("Order.body.items"));
+    }
+
+    /// `Body` and its variant are described before `Later`, which holds the wildcard.
+    @Test
+    void build_warnsAboutNestedVariantVariable_whenTheWildcardComesAfterTheVariant() {
+        assertThat(warnings("public record Order(Body<Tag.Named<Leaf>> body, Later later) {}",
+                            "public record Later(Body<? extends Tag> body) {}",
+                            LEAF,
+                            TAG,
+                            TAGGED)).containsOnlyOnce(anyClassAt("Order.body.items"));
+    }
+
+    @Test
+    void build_warnsAboutNestedVariantVariable_underWildcardOfEnclosingType() {
+        assertThat(warnings("public record Order(Outer<? extends Tag>.Body body) {}",
+                            TAG,
+                            "public class Outer<T> { public abstract sealed class Body permits Part {} }",
+                            "public final class Part<K> extends Outer<Tag.Named<K>>.Body { public Part(Outer<Tag.Named<K>> outer) { outer.super(); } }")).containsOnlyOnce(anyClassAt("Order.body"));
+    }
+
+    @Test
+    void build_reportsNoOpenVariable_whenTheVariantPassesItToTheEnclosingType() {
+        assertThat(warnings("public record Order(Outer<? extends Tag>.Body body) {}",
+                            TAG,
+                            "public class Outer<T> { public abstract sealed class Body permits Part {} }",
+                            "public final class Part<K> extends Outer<K>.Body { public Part(Outer<K> outer) { outer.super(); } }")).contains("Slice Orders: topic 'orders': a change in Order.body is not detected: the codec of sample.Part is written by hand.")
+                  .doesNotContain(anyClassAt("Order.body"));
+    }
+
+    @Test
+    void build_isSilent_whenTheVariantPassesItsVariableUnderWildcard() {
+        assertBuildsInSilence("public record Order(Body<? extends Tag> body) {}",
+                              TAG,
+                              "public sealed interface Body<T> { record Part<K>(java.util.List<K> items) implements Body<K> {} }");
+    }
+
+    /// The runtime's list has no variants, so its wildcard hides no variable.
+    @Test
+    void build_isSilent_whenOnlyRuntimeTypeHasWildcard() {
+        assertBuildsInSilence("public record Order(Body<Tag.Named<Leaf>> body, java.util.List<? extends Tag> tags) {}",
+                              LEAF,
+                              TAG,
+                              TAGGED);
+    }
+
+    @Test
+    void build_warnsAboutVariantInterfaceVariable_theSealedTypeDoesNotBind() {
+        assertThat(warnings("public record Order(Top top) {}",
+                            "public sealed interface Top permits Mid {}",
+                            "public sealed interface Mid<U> extends Top { record Part<K>(java.util.List<K> items) implements Mid<K> {} }")).contains(anyClassAt("Order.top"));
+    }
+
+    @Test
+    void build_warnsAboutMemberOfRawEnclosingType() {
+        assertThat(warnings("public record Order(Outer.Items items) {}",
+                            "public class Outer<T> { public class Items extends java.util.ArrayList<T> {} }")).contains("Slice Orders: topic 'orders': a change in Order.items is not detected: it is used without type arguments.");
+    }
+
     @Test
     void build_warnsAboutTheCauseOfResult() {
         assertThat(warnings("public record Order(org.pragmatica.lang.Result<Leaf> outcome) {}", LEAF)).contains("Slice Orders: topic 'orders': a change in Order.outcome is not detected: the cause of a failure is written by its own class.");
@@ -484,6 +565,11 @@ class MessageFormatManifestTest {
         assertThat(warnings(compilation)).containsExactlyInAnyOrder("Slice Orders: topic 'orders': a change in the message type is not detected: a value of any class can be there.",
                                                                     "Slice Orders: stream 'feed': a change in the message type is not detected: a value of any class can be there.");
         assertThat(format(manifest(compilation), "publish.topic.0.").lines()).containsExactly("ROOT ?");
+    }
+
+    private static String anyClassAt(String path) {
+        return "Slice Orders: topic 'orders': a change in " + path
+             + " is not detected: a value of any class can be there.";
     }
 
     private static void assertBuildsInSilence(String... types) {
