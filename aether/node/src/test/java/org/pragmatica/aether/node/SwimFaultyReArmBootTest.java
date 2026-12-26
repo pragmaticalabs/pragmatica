@@ -84,6 +84,8 @@ class SwimFaultyReArmBootTest {
     private static final String SWIM_STARTED = "SWIM protocol started for node";
     private static final String CTM_ACTIVATED = "CTM: Activated";
     // The CTM logs the NodeId record (`NodeId[id=…]`); SwimProtocol logs the bare id.
+    // Logged by the CTM's join handling after it has reset what it holds for the joined id.
+    private static final String JOIN_HANDLED = "CTM: node " + PHANTOM.id() + " observed on NodeJoined";
     private static final String ABANDONED = "CTM: reap of " + PHANTOM + " ABANDONED";
     private static final String TOMBSTONED = "SWIM tombstone set at FAULTY edge for id " + PHANTOM.id();
     private static final String RE_ARMED = "CTM: SWIM reported " + PHANTOM + " FAULTY — re-arming the abandoned reap";
@@ -167,6 +169,13 @@ class SwimFaultyReArmBootTest {
                        .as("the gossiped ALIVE promoted the descriptor through the actual SWIM listener")
                        .isEqualTo("Member");
                });
+
+        // The FSM shows the promotion before the resulting `NodeJoined` reaches the CTM: the projector emits it on its
+        // own thread. A join handled after step 2 ends the reap that step 2 starts, so the CTM must have it first.
+        await().atMost(STEP_BOUND)
+               .untilAsserted(() -> assertThat(messages())
+                   .as("arming: the CTM has handled the phantom's join, so it cannot end the reap armed next")
+                   .anyMatch(line -> line.contains(JOIN_HANDLED)));
 
         // Step 2: the reap defers on SWIM life and runs out of re-checks — parked.
         ctm.onMembershipDecision(MembershipDecision.nodeRemoved(PHANTOM, List.of(node.self())));

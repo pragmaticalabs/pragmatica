@@ -82,7 +82,7 @@ class ConfigNotificationManagerSharedThreadTest {
     }
 
     @Test
-    @Disabled("W-1: red today - the legacy push shares one thread (F2). Enable when the legacy path is re-seated on the feed.")
+    @Disabled("#4786: enable when a slice that blocks in its config callback no longer delays the others")
     void everyOtherSlice_isNotifiedWhileASliceIsBlocked() throws Exception {
         var manager = notifyBoth();
 

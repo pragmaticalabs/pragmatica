@@ -495,7 +495,7 @@ class StreamResourceValidatorTest {
         }
 
         /// Item 1 design assertion, beside the tripwire: accepted once S2a3 / S2b wire the tables.
-        @Disabled("S2a3 wires [retention] and S2b wires [hot]: enable and delete the tripwire above")
+        @Disabled("#3334: enable when the [retention] and [hot] keys are wired, and delete the tripwire above")
         @Test
         void retentionAndHotDeclarationKeys_areAccepted_onceWired() {
             var toml = """

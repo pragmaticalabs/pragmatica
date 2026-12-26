@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,6 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.metrics.ClusterDirectory;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
+import org.pragmatica.cluster.replica.ReplicaClientLimits;
 import org.pragmatica.cluster.replica.ReplicaFeedClient;
 import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaSnapshotRequest;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -316,11 +318,15 @@ class EmberReplicaRelayTest {
     /// Names, for every silence switch a member makes (`replica_silence_switch_total`), the source it waited out. The client keeps its source for the
     /// retry delay after the switch, so a short poll reads the one that went silent. A silent core is load (up to 32 nodes in one JVM, a
     /// 3 s silence limit); a silent governor is what phase one pins: a governor is followed only over a link that is up.
+    /// The client keeps the time it last heard its source to itself, so a silence is named by its bounds: at least the client's limit, at most the
+    /// time the member had followed that source. Equal bounds mean the source never sent anything.
     private final class SilenceWatch {
         private static final long POLL_MILLIS = 10L;
+        private static final long SILENCE_LIMIT_MILLIS = ReplicaClientLimits.DEFAULT.silenceMillis();
         private final List<String> governorSilences = new CopyOnWriteArrayList<>();
         private final List<String> coreSilences = new CopyOnWriteArrayList<>();
         private final Map<String, Long> seen = new ConcurrentHashMap<>();
+        private final Map<String, Followed> followed = new ConcurrentHashMap<>();
         private volatile boolean running;
         private Thread thread;
 
@@ -361,17 +367,31 @@ class EmberReplicaRelayTest {
         }
 
         private void note(String id, ReplicaFeedClient<?, ?> client) {
+            var source = client.source().map(NodeId::id).or("none");
+            var current = followed.compute(id, (_, last) -> last != null && last.source().equals(source) ? last : Followed.followed(source));
             var total = client.counters().get("replica_silence_switch_total");
             var before = seen.getOrDefault(id, 0L);
 
             if (total > before) {
                 seen.put(id, total);
-                record(id, client.source().map(NodeId::id).or("none"));
+                record(id, current);
             }
         }
 
-        private void record(String id, String source) {
-            (cores.contains(source) ? coreSilences : governorSilences).add(id + " -> " + source);
+        private void record(String id, Followed silent) {
+            (cores.contains(silent.source()) ? coreSilences : governorSilences)
+                .add("%s -> %s at %s, silent for %d to %d ms".formatted(id, silent.source(), LocalTime.now(), SILENCE_LIMIT_MILLIS, silent.millis()));
+        }
+    }
+
+    /// The source a member follows, and since when.
+    private record Followed(String source, long sinceNanos) {
+        static Followed followed(String source) {
+            return new Followed(source, System.nanoTime());
+        }
+
+        long millis() {
+            return (System.nanoTime() - sinceNanos) / 1_000_000L;
         }
     }
 

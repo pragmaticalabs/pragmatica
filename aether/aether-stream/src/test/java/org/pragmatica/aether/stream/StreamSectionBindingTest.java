@@ -226,7 +226,7 @@ class StreamSectionBindingTest {
             assertThat(bound.partitions()).isEqualTo(3);
         }
 
-        @Disabled("S2a3 wires [retention] and S2b wires [hot]: enable and delete the tripwire above")
+        @Disabled("#3334: enable when the [retention] and [hot] keys are wired, and delete the tripwire above")
         @Test
         void declarationRetentionAndHotKeys_bind_onceWired() {
             var toml = "[streams.orders]\n[streams.orders.retention]\nmax_bytes = \"2GB\"\n[streams.orders.hot]\nmax_count = 10000\n";

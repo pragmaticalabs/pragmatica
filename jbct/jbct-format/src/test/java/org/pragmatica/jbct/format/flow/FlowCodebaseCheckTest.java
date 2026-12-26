@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class FlowCodebaseCheckTest {
 
-    @Disabled("Slow — full codebase scan. Run manually when regenerating parser.")
+    @Disabled("manual: slow scan of the whole codebase, run when the parser is regenerated")
     @Test
     @SuppressWarnings("JBCT-PAT-01")
     void formatEntireCodebase_noErrorsAndIdempotent() throws IOException {
@@ -147,7 +147,7 @@ class FlowCodebaseCheckTest {
     /// (bug report 2026-06-09). This sweep re-parses the output and asserts the input comment
     /// multiset is a subset of the output comment multiset (compared by whitespace-normalized
     /// text, so re-indentation of block-comment continuation lines does not register as loss).
-    @Disabled("Slow — full codebase scan. Run manually when changing trivia handling.")
+    @Disabled("manual: slow scan of the whole codebase, run when trivia handling changes")
     @Test
     @SuppressWarnings("JBCT-PAT-01")
     void formatEntireCodebase_preservesAllComments() throws IOException {

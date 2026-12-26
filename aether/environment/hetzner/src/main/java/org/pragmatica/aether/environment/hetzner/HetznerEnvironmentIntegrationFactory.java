@@ -4,12 +4,12 @@
 package org.pragmatica.aether.environment.hetzner;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.CloudConfig;
+import org.pragmatica.aether.environment.CloudSection;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
@@ -18,7 +18,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 
-import static org.pragmatica.aether.environment.hetzner.HetznerEnvironmentConfig.HetznerLbConfig.hetznerLbConfig;
 import static org.pragmatica.aether.environment.hetzner.HetznerEnvironmentConfig.hetznerEnvironmentConfig;
 
 
@@ -63,45 +62,60 @@ public record HetznerEnvironmentIntegrationFactory() implements EnvironmentInteg
     private static Result<HetznerEnvironmentConfig> buildFromValidated(Map<String, String> creds, CloudConfig config) {
         var compute = config.compute();
         var hetznerConfig = HetznerConfig.hetznerConfig(creds.get("api_token"));
+        var ids = CloudSection.compute(config);
 
-        return hetznerEnvironmentConfig(hetznerConfig,
-                                        nonBlank(compute.get("server_type"),
-                                                 ""),
-                                        nonBlank(compute.get("image"),
-                                                 ""),
-                                        compute.getOrDefault("region", ""),
-                                        parseLongList(compute.getOrDefault("ssh_key_ids", "")),
-                                        parseLongList(compute.getOrDefault("network_ids", "")),
-                                        parseLongList(compute.getOrDefault("firewall_ids", "")),
-                                        compute.getOrDefault("user_data", "")).map(envConfig -> applyLoadBalancer(envConfig,
-                                                                                                                  config.loadBalancer()))
-                                       .map(envConfig -> applyDiscovery(envConfig,
-                                                                        config.discovery()));
+        return Result.all(ids.longList("ssh_key_ids"),
+                          ids.longList("network_ids"),
+                          ids.longList("firewall_ids"))
+                     .flatMap((sshKeyIds, networkIds, firewallIds) -> hetznerEnvironmentConfig(hetznerConfig,
+                                                                                               nonBlank(compute.get("server_type"),
+                                                                                                        ""),
+                                                                                               nonBlank(compute.get("image"),
+                                                                                                        ""),
+                                                                                               compute.getOrDefault("region",
+                                                                                                                    ""),
+                                                                                               sshKeyIds,
+                                                                                               networkIds,
+                                                                                               firewallIds,
+                                                                                               compute.getOrDefault("user_data",
+                                                                                                                    "")))
+                     .flatMap(envConfig -> applyLoadBalancer(envConfig,
+                                                             CloudSection.loadBalancer(config)))
+                     .flatMap(envConfig -> applyDiscovery(envConfig,
+                                                          CloudSection.discovery(config)));
     }
 
-    private static HetznerEnvironmentConfig applyLoadBalancer(HetznerEnvironmentConfig envConfig,
-                                                              Map<String, String> lbMap) {
-        var lbIdStr = lbMap.getOrDefault("load_balancer_id", "");
-        var portStr = lbMap.getOrDefault("destination_port", "");
-
-        if (lbIdStr.isEmpty() || portStr.isEmpty()) {
-            return envConfig;
-        }
-
-        return hetznerLbConfig(Long.parseLong(lbIdStr),
-                               Integer.parseInt(portStr)).map(lb -> withLoadBalancer(envConfig, lb))
-                              .or(envConfig);
+    private static Result<HetznerEnvironmentConfig> applyLoadBalancer(HetznerEnvironmentConfig envConfig,
+                                                                      CloudSection balancer) {
+        return Result.all(balancer.allOrNone(List.of("load_balancer_id", "destination_port")),
+                          balancer.longValue("load_balancer_id"),
+                          balancer.intValue("destination_port"))
+                     .flatMap((_, id, port) -> withBalancer(envConfig, id, port));
     }
 
-    private static HetznerEnvironmentConfig applyDiscovery(HetznerEnvironmentConfig envConfig,
-                                                           Map<String, String> discoveryMap) {
-        var clusterName = ClusterName.maybeClusterName(discoveryMap.get("cluster_name"));
-        var pollInterval = discoveryMap.getOrDefault("poll_interval_ms", "");
-        var result = clusterName.map(envConfig::withDiscovery).or(envConfig);
+    private static Result<HetznerEnvironmentConfig> withBalancer(HetznerEnvironmentConfig envConfig,
+                                                                 Option<Long> id,
+                                                                 Option<Integer> port) {
+        return Option.all(id, port)
+                     .map(HetznerEnvironmentConfig.HetznerLbConfig::hetznerLbConfig)
+                     .fold(() -> Result.success(envConfig),
+                           balancer -> balancer.map(config -> withLoadBalancer(envConfig, config)));
+    }
 
-        return pollInterval.isEmpty()
-               ? result
-               : result.withDiscoveryPollInterval(Long.parseLong(pollInterval));
+    private static Result<HetznerEnvironmentConfig> applyDiscovery(HetznerEnvironmentConfig envConfig,
+                                                                   CloudSection discovery) {
+        return Result.all(discovery.clusterName(),
+                          discovery.longValue("poll_interval_ms"))
+                     .map((clusterName, pollInterval) -> withDiscovery(envConfig, clusterName, pollInterval));
+    }
+
+    private static HetznerEnvironmentConfig withDiscovery(HetznerEnvironmentConfig envConfig,
+                                                          Option<ClusterName> clusterName,
+                                                          Option<Long> pollInterval) {
+        var named = clusterName.map(envConfig::withDiscovery).or(envConfig);
+
+        return pollInterval.map(named::withDiscoveryPollInterval)
+                           .or(named);
     }
 
     private static HetznerEnvironmentConfig withLoadBalancer(HetznerEnvironmentConfig envConfig,
@@ -118,18 +132,6 @@ public record HetznerEnvironmentIntegrationFactory() implements EnvironmentInteg
                                             envConfig.clusterName(),
                                             envConfig.selfServerId(),
                                             envConfig.discoveryPollIntervalMs());
-    }
-
-    private static List<Long> parseLongList(String value) {
-        if (value.isEmpty()) {
-            return List.of();
-        }
-
-        return Arrays.stream(value.split(","))
-                     .map(String::trim)
-                     .filter(s -> !s.isEmpty())
-                     .map(Long::parseLong)
-                     .toList();
     }
 
     private static String nonBlank(String value, String fallback) {
