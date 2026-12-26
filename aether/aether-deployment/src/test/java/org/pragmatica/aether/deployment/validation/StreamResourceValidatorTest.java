@@ -322,9 +322,9 @@ class StreamResourceValidatorTest {
 
         /// #3865 F2 pin, beside the tripwire above: the two call sites of `collectDeclarationWarnings` (`validate`, `partition`)
         /// are unreachable at this head, because a warning needs a declared `[hot]`/`[retention]` and the inert gate refuses
-        /// both. Real assertion, @Disabled until #3333 S2a3 (wires `[retention]`) and S2b (wires `[hot]`) lift the gate; its
+        /// both. Real assertion, @Disabled until #3334 S2a3 (wires `[retention]`) and S2b (wires `[hot]`) lift the gate; its
         /// proof is a probe with the gate lifted (control green, the validate-site and partition-site mutants RED).
-        @Disabled("#3333 S2a3/S2b lift the inert gate for [retention]/[hot]: enable this and delete the tripwire above")
+        @Disabled("#3334 S2a3/S2b lift the inert gate for [retention]/[hot]: enable this and delete the tripwire above")
         @Test
         void aWarningDeclaration_validateCarriesBothDeclarationWarnings() {
             var validated = StreamResourceValidator.validate(Option.some(WARNING_RAISING), APP_ARTIFACT).unwrap();
@@ -334,7 +334,7 @@ class StreamResourceValidatorTest {
             assertThat(validated.warnings()).extracting(StreamValidationWarning::field).containsOnly("[streams.orders]");
         }
 
-        @Disabled("#3333 S2a3/S2b lift the inert gate for [retention]/[hot]: enable this and delete the tripwire above")
+        @Disabled("#3334 S2a3/S2b lift the inert gate for [retention]/[hot]: enable this and delete the tripwire above")
         @Test
         void aWarningDeclaration_partitionCarriesBothDeclarationWarnings() {
             var partition = StreamResourceValidator.partition(Option.some(WARNING_RAISING),
