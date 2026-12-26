@@ -18,6 +18,7 @@ import org.pragmatica.portbind.HeldPort;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,8 @@ class EverydayFailureTest {
     private HttpServer server;
     private int refusal;
 
+    private final SoftAssertions softly = new SoftAssertions();
+
     @BeforeEach
     void listen() throws IOException {
         dead = DeadEndpoint.start();
@@ -62,6 +65,11 @@ class EverydayFailureTest {
         exchange.sendResponseHeaders(refusal, body.length);
         exchange.getResponseBody().write(body);
         exchange.close();
+    }
+
+    @AfterEach
+    void report() {
+        softly.assertAll();
     }
 
     @AfterEach
@@ -82,9 +90,10 @@ class EverydayFailureTest {
                                 args);
     }
 
-    private static void assertNamed(InProcessCli.Outcome outcome, String... named) {
-        assertThat(outcome.exit()).as(outcome.output()).isNotZero();
-        assertThat(outcome.output()).contains(named).doesNotContain(MARK).doesNotContain(LEFT_OUT);
+    /// Softly, so one run reports every command of a case.
+    private void assertNamed(InProcessCli.Outcome outcome, String... named) {
+        softly.assertThat(outcome.exit()).as(outcome.output()).isNotZero();
+        softly.assertThat(outcome.output()).contains(named).doesNotContain(MARK).doesNotContain(LEFT_OUT);
     }
 
     private String deadAddress() {
@@ -141,7 +150,7 @@ class EverydayFailureTest {
         return List.of(new String[]{"artifacts", "deploy", file, "-g", "g", "-a", "a", "-v", "1.0.0"},
                        new String[]{"blueprints", "apply", file},
                        new String[]{"blueprints", "validate", file},
-                       new String[]{"blueprints", "upload", file},
+                       new String[]{"blueprints", "upload", file, "-g", "g", "-a", "a", "-v", "1.0.0"},
                        new String[]{"cluster", "apply", file},
                        new String[]{"cluster", "bootstrap", file, "--yes"});
     }
@@ -154,7 +163,7 @@ class EverydayFailureTest {
             var outcome = run("", line.toArray(String[]::new));
 
             assertNamed(outcome, file, reason);
-            assertThat(outcome.output()).as(String.join(" ", command)).doesNotContain("\tat ");
+            softly.assertThat(outcome.output()).as(String.join(" ", command)).doesNotContain("\tat ");
         }
     }
 
@@ -189,8 +198,9 @@ class EverydayFailureTest {
 
     @Test
     void unreadableArgumentFile_saysWhichArgument() throws IOException {
-        assertNamed(run("", "status", "@" + home.resolve("a-missing-directory") + "/.."),
-                    "The argument file could not be read (argument 2).");
+        var directory = Files.createDirectory(home.resolve("arguments"));
+
+        assertNamed(run("", "status", "@" + directory), "The argument file could not be read (argument 2).");
     }
 
     private InProcessCli.Outcome refused(int status, String... command) throws IOException {
