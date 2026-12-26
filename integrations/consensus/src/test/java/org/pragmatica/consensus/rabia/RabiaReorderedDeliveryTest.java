@@ -601,7 +601,8 @@ class RabiaReorderedDeliveryTest {
     }
 
     /// #1526 acceptance 1 — the wedge #1390's certified handoff had once cores are in-memory.
-    /// Voters {A,B,C}; C is dead; D replaces C; B dies once A has applied the change's slot R, and
+    /// Voters {A,B,C}; C is dead and removed first (one voter per command, #4775); D replaces C in the second
+    /// change; B dies once A has applied that change's slot R, and
     /// nothing B sent ever reaches D. Under §4, {A,B,D} governs from R+1, so A and D are a quorum and
     /// keep deciding; D learns R from A through slot repair. Red at S1's head, where D needs B's
     /// handoff transfer to certify and A is frozen awaiting it.
@@ -613,6 +614,7 @@ class RabiaReorderedDeliveryTest {
             cluster.start();
             cluster.kill(2);
             cluster.blocked = delivery -> delivery.source() == 1 && delivery.target() == 3;
+            install(cluster, 0, cluster.members.subList(0, 2), List.of(0, 1));
             var boundary = cluster.engines.getFirst().currentPhaseForTesting();
             var change = cluster.engines.getFirst().reconfigure(new ClusterConfig(List.of(cluster.members.get(0),
                                                                                          cluster.members.get(1),
@@ -633,10 +635,13 @@ class RabiaReorderedDeliveryTest {
 
     /// #1526 acceptance 2 — a change agreed at R governs from R+1 on EVERY replica, including one that
     /// applies R late, under reordered and duplicated delivery. Every ballot and decision any replica
-    /// emits for a slot at or before R carries epoch 0 and every one after R carries epoch 1; logs stay
+    /// emits for a slot at or before R carries epoch 1 and every one after R carries epoch 2; logs stay
     /// prefix-identical throughout (checked on every pump step).
     ///
-    /// A replica reaches epoch 1 one of two ways: it applies R itself (its status then reports R+1 as
+    /// The swap of v2 for v3 is two changes (one voter per command, #4775): v3 is added first, as epoch 1 on every
+    /// replica, and the change under test is the removal of v2.
+    ///
+    /// A replica reaches epoch 2 one of two ways: it applies R itself (its status then reports R+1 as
     /// the effective slot), or a decision past a gap sends it to sync and it adopts a snapshot at or
     /// after R+1 (no effective slot of its own). Which way a randomized release takes depends on how the
     /// engines' executors interleave with the pump, so it is not a function of the seed (#1669). Even
@@ -649,6 +654,7 @@ class RabiaReorderedDeliveryTest {
             var cluster = new ScheduledCluster(4, seed, 3);
             clusters.add(cluster);
             cluster.start();
+            install(cluster, 0, cluster.members, List.of(0, 1, 2, 3));
             var before = Batch.create(cluster.machines.getFirst().serializer(), List.of(new TestCommand("before")));
             cluster.engines.subList(0, 3).forEach(engine -> engine.handleNewBatch(new NewBatch<>(cluster.members.getFirst(), before)));
             cluster.pumpUntil(() -> cluster.machines.stream().allMatch(machine -> machine.getProcessedCommands().size() == 1)
@@ -666,7 +672,7 @@ class RabiaReorderedDeliveryTest {
             cluster.engines.get(3).handleNewBatch(new NewBatch<>(cluster.members.getFirst(), after));
             cluster.pumpUntil(() -> List.of(0, 3).stream()
                                          .allMatch(index -> cluster.machines.get(index).getProcessedCommands().size() == 2));
-            assertThat(cluster.engines.get(1).voterConfiguration().unwrap().epoch()).as("v1 is still late").isZero();
+            assertThat(cluster.engines.get(1).voterConfiguration().unwrap().epoch()).as("v1 is still late").isEqualTo(1);
             var releasedInOrder = seed % 2 == 0;
             if (releasedInOrder) {
                 cluster.releaseHeldInOrder();
@@ -674,11 +680,11 @@ class RabiaReorderedDeliveryTest {
                 cluster.held = _ -> false;
             }
             cluster.pumpUntil(() -> cluster.machines.stream().allMatch(machine -> machine.getProcessedCommands().size() == 2));
-            cluster.pumpUntil(() -> cluster.engines.stream().allMatch(engine -> engine.voterConfiguration().unwrap().epoch() == 1));
+            cluster.pumpUntil(() -> cluster.engines.stream().allMatch(engine -> engine.voterConfiguration().unwrap().epoch() == 2));
 
             var effective = boundary.successor().value();
             for (var engine : cluster.engines) {
-                assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, target));
+                assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(2, target));
                 assertThat(engine.voterReconfigurationStatus().effectiveSlot().map(slot -> slot == effective).or(true))
                     .as("seed %s", seed).isTrue();
             }
@@ -692,7 +698,7 @@ class RabiaReorderedDeliveryTest {
             assertThat(cluster.sent).isNotEmpty();
             for (var message : cluster.sent) {
                 assertThat(epochOf(message)).as("seed %s: %s", seed, message)
-                                            .isEqualTo(phaseOf(message).compareTo(boundary) <= 0 ? 0L : 1L);
+                                            .isEqualTo(phaseOf(message).compareTo(boundary) <= 0 ? 1L : 2L);
             }
             for (var machine : cluster.machines) {
                 assertThat(machine.getProcessedCommands()).extracting(TestCommand::value).containsExactly("before", "after");
@@ -768,29 +774,32 @@ class RabiaReorderedDeliveryTest {
             var cluster = new ScheduledCluster(4, seed, 3);
             clusters.add(cluster);
             cluster.start();
+            // One voter per command (#4775): v2 leaves first, then its replacement v3 is added.
+            install(cluster, 0, cluster.members.subList(0, 2), List.of(0, 1));
             var target = new ClusterConfig(List.of(cluster.members.get(0), cluster.members.get(1), cluster.members.get(3)));
             var change = cluster.engines.getFirst().reconfigure(target);
             cluster.pumpUntil(change::isResolved);
             assertThat(change.await().isSuccess()).isTrue();
             cluster.pumpUntil(() -> cluster.engines.getFirst().retirementSafeVoters().isPresent());
-            assertThat(cluster.engines.getFirst().retirementSafeVoters().unwrap()).isEqualTo(new VoterConfiguration(1, target));
+            assertThat(cluster.engines.getFirst().retirementSafeVoters().unwrap()).isEqualTo(new VoterConfiguration(2, target));
             assertThat(cluster.machines).allMatch(machine -> machine.getProcessedCommands().isEmpty());
             cluster.stop();
         }
     }
 
     @Test
-    void growThenShrinkInstallsTwoEpochsAndGatesRetirementOnCatchUp() {
+    void growByTwoThenShrinkByTwo_installsOneEpochPerVoter_andGatesRetirementOnCatchUp() {
         for (int seed = 0; seed < 4; seed++) {
             var cluster = new ScheduledCluster(6, seed, 3);
             clusters.add(cluster);
             cluster.start();
+            install(cluster, 0, cluster.members.subList(0, 4), List.of(0, 1, 2, 3, 4, 5));
             var grow = cluster.engines.getFirst().reconfigure(new ClusterConfig(cluster.members.subList(0, 5)));
             cluster.pumpUntil(grow::isResolved);
             assertThat(grow.await().isSuccess()).isTrue();
-            cluster.pumpUntil(() -> cluster.engines.stream().allMatch(engine -> engine.voterConfiguration().unwrap().epoch() == 1));
+            cluster.pumpUntil(() -> cluster.engines.stream().allMatch(engine -> engine.voterConfiguration().unwrap().epoch() == 2));
             // Catch-up evidence is an added member's ballot past R, so it arrives with traffic: keep
-            // committing until both added members have been seen voting in the new epoch.
+            // committing until the last added member has been seen voting in the new epoch.
             var committed = 0;
             while (cluster.engines.get(2).retirementSafeVoters().isEmpty()) {
                 assertThat(committed).as("seed %s: added members never observed voting past R", seed).isLessThan(10);
@@ -801,18 +810,30 @@ class RabiaReorderedDeliveryTest {
                                         && cluster.pending.isEmpty() && cluster.emitted.isEmpty());
             }
             assertThat(cluster.engines.get(2).voterReconfigurationStatus().awaitingCatchUp()).isEmpty();
+            install(cluster, 2, cluster.members.subList(1, 5), List.of(0, 1, 2, 3, 4, 5));
             var shrink = cluster.engines.get(2).reconfigure(new ClusterConfig(cluster.members.subList(2, 5)));
             cluster.pumpUntil(shrink::isResolved);
             assertThat(shrink.await().isSuccess()).as("shrink result %s; epoch %s; active %s", shrink.await(), cluster.engines.get(2).voterConfiguration(), cluster.engines.get(2).isActive()).isTrue();
-            cluster.pumpUntil(() -> cluster.engines.stream().allMatch(engine -> engine.voterConfiguration().unwrap().epoch() == 2));
-            assertThat(cluster.engines.get(2).retirementSafeVoters().unwrap().epoch()).isEqualTo(2);
+            cluster.pumpUntil(() -> cluster.engines.stream().allMatch(engine -> engine.voterConfiguration().unwrap().epoch() == 4));
+            assertThat(cluster.engines.get(2).retirementSafeVoters().unwrap().epoch()).isEqualTo(4);
             assertThat(cluster.engines.get(2).genesisVoters().unwrap().members()).containsExactlyElementsOf(cluster.members.subList(0, 3));
-            var batch = Batch.create(cluster.machines.getFirst().serializer(), List.of(new TestCommand("after-two-epochs")));
+            var batch = Batch.create(cluster.machines.getFirst().serializer(), List.of(new TestCommand("after-four-epochs")));
             cluster.engines.subList(2, 5).forEach(engine -> engine.handleNewBatch(new NewBatch<>(cluster.members.get(2), batch)));
             var total = committed + 1;
             cluster.pumpUntil(() -> cluster.machines.stream().allMatch(machine -> machine.getProcessedCommands().size() == total));
             cluster.stop();
         }
+    }
+
+    /// Installs `voters`, one voter away from the current roster, and waits until every replica in `appliers` is at the new epoch.
+    private static void install(ScheduledCluster cluster, int proposer, List<NodeId> voters, List<Integer> appliers) {
+        var epoch = cluster.engines.get(proposer).voterConfiguration().unwrap().epoch() + 1;
+        var change = cluster.engines.get(proposer).reconfigure(new ClusterConfig(voters));
+
+        cluster.pumpUntil(change::isResolved);
+        assertThat(change.await().isSuccess()).as("step to %s", voters).isTrue();
+        cluster.pumpUntil(() -> appliers.stream()
+                                        .allMatch(index -> cluster.engines.get(index).voterConfiguration().unwrap().epoch() == epoch));
     }
 
     /// #1683 path 1 — a replica that missed every message of slot P (it never proposes, votes or learns

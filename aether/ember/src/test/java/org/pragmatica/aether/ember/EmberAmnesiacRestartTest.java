@@ -28,6 +28,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 
@@ -37,9 +38,9 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// #1526 — [limit: amnesiac-same-id-excluded-by-boot-token] pinned on real QUIC/SWIM.
 ///
 /// The verifier's schedule (#1554, `V1554AmnesiaProbeTest` at the engine layer): voters {v0,v1,v2}; a
-/// §4 swap installs {v0,v1,D} while v2 lags at epoch 0; v1 and D decide X in slot S while v0 is slow;
+/// §4 swap installs {v0,v1,D} (two changes, one voter each, #4775) while v2 lags at epoch 0; v1 and D decide X in slot S while v0 is slow;
 /// v1 crashes and a NEW process starts under v1's NodeId; D is slow; the lagging v2 would answer the new
-/// process with the epoch-0 roster. Without the transport gate the new process adopts v0's epoch-1 state
+/// process with the epoch-0 roster. Without the transport gate the new process adopts v0's newer-epoch state
 /// from one live responder and decides slot S again with v0. With the gate, peers hold v1's original boot
 /// token and refuse the new process at the QUIC Hello and in SWIM (HelloRefused / IdentityRefused), so it
 /// exits and never takes part in consensus; once D returns, v0 learns X and every node agrees.
@@ -91,9 +92,12 @@ class EmberAmnesiacRestartTest {
         // Stage 1: swap v2 -> D while v2 hears no consensus traffic (it stays at epoch 0).
         v2.setInboundFaultFilter(dropConsensus());
         var target = new ClusterConfig(List.of(v0.self(), v1.self(), d.self()));
-        assertThat(runtime(v0).reconfigure(target).await(WRITE_BOUND).isSuccess()).as("the swap is agreed").isTrue();
-        awaitCondition("v0, v1 and D install epoch 1",
-                       () -> List.of(v0, v1, d).stream().allMatch(node -> epochOf(node) == 1));
+        // The voter reconciler runs too and may fill the seat first, so the final roster is awaited, not the epoch number.
+        assertThat(runtime(v0).reconfigure(new ClusterConfig(List.of(v0.self(), v1.self()))).await(WRITE_BOUND).isSuccess())
+            .as("v2 is removed").isTrue();
+        runtime(v0).reconfigure(target).await(WRITE_BOUND);
+        awaitCondition("v0, v1 and D install {v0, v1, D}",
+                       () -> List.of(v0, v1, d).stream().allMatch(node -> votersOf(node).equals(Set.copyOf(target.members()))));
         assertThat(epochOf(v2)).as("v2 lags at epoch 0").isZero();
 
         // Stage 2: v0 is slow; v1 and D decide X.
@@ -139,6 +143,12 @@ class EmberAmnesiacRestartTest {
 
     private static BiPredicate<NodeId, Message.Wired> dropConsensus() {
         return (_, message) -> !(message instanceof RabiaProtocolMessage);
+    }
+
+    private static Set<NodeId> votersOf(AetherNode node) {
+        return runtime(node).voterConfiguration()
+                            .map(configuration -> Set.copyOf(configuration.members()))
+                            .or(Set.of());
     }
 
     private static long epochOf(AetherNode node) {

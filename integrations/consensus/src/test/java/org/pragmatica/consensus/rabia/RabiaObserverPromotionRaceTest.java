@@ -57,7 +57,6 @@ class RabiaObserverPromotionRaceTest {
     private static final NodeId NODE_1 = nodeId("node-1").unwrap();
     private static final NodeId NODE_2 = nodeId("node-2").unwrap();
     private static final NodeId NODE_3 = nodeId("node-3").unwrap();
-    private static final NodeId NODE_4 = nodeId("node-4").unwrap();
     private final List<RabiaEngine<TestCommand>> engines = new CopyOnWriteArrayList<>();
 
     @AfterEach
@@ -191,7 +190,7 @@ class RabiaObserverPromotionRaceTest {
 
     /// Slot 0 decides a roster without this node.
     private static Decision<TestCommand> selfRemoval() {
-        var target = ClusterConfig.clusterConfig(List.of(NODE_2, NODE_3, NODE_4)).unwrap();
+        var target = ClusterConfig.clusterConfig(List.of(NODE_2, NODE_3)).unwrap();
 
         return new Decision<>(NODE_2,
                               0,
