@@ -773,8 +773,13 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(committed().unwrap().phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
     }
 
+    /// In the leader's term 1, the term the tests project in. Outside a term every first sight counts as now, so no bound would end.
     private static DrainCommandRegistry registryAt(AtomicLong nowMs) {
-        return DrainCommandRegistry.drainCommandRegistry(() -> nowMs.get() * 1_000_000L);
+        var registry = DrainCommandRegistry.drainCommandRegistry(() -> nowMs.get() * 1_000_000L);
+
+        registry.bindTerm(() -> 1L);
+
+        return registry;
     }
 
     private static DrainCommandRegistry.Head commandOf(NodeId node) {
