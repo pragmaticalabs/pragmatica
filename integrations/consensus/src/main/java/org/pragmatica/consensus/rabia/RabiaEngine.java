@@ -1115,7 +1115,10 @@ public class RabiaEngine<C extends Command> {
     }
 
     private SyncedState<C> liveState(byte[] snapshot) {
-        return new SyncedState<>(snapshot, currentPhase.get(), List.copyOf(pendingBatches.values()), voters);
+        return new SyncedState<>(snapshot,
+                                 currentPhase.get(),
+                                 List.copyOf(pendingBatches.values()),
+                                 voters);
     }
 
     private final NodeId self;
@@ -1304,13 +1307,7 @@ public class RabiaEngine<C extends Command> {
                        ClusterNetwork network,
                        StateMachine<C> stateMachine,
                        ProtocolConfig config) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             ConsensusMetrics.noop(),
-             false,
-             DEFAULT_PHASE_STALL_CHECK);
+        this(topologyManager, network, stateMachine, config, ConsensusMetrics.noop(), false, DEFAULT_PHASE_STALL_CHECK);
     }
 
     /// Creates a new Rabia consensus engine with metrics but without activation gating.
@@ -1325,13 +1322,7 @@ public class RabiaEngine<C extends Command> {
                        StateMachine<C> stateMachine,
                        ProtocolConfig config,
                        ConsensusMetrics metrics) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             metrics,
-             false,
-             DEFAULT_PHASE_STALL_CHECK);
+        this(topologyManager, network, stateMachine, config, metrics, false, DEFAULT_PHASE_STALL_CHECK);
     }
 
     /// Creates a new Rabia consensus engine with metrics and activation gating.
@@ -1352,13 +1343,7 @@ public class RabiaEngine<C extends Command> {
                        ProtocolConfig config,
                        ConsensusMetrics metrics,
                        boolean activationGated) {
-        this(topologyManager,
-             network,
-             stateMachine,
-             config,
-             metrics,
-             activationGated,
-             DEFAULT_PHASE_STALL_CHECK);
+        this(topologyManager, network, stateMachine, config, metrics, activationGated, DEFAULT_PHASE_STALL_CHECK);
     }
 
     /// Creates a new Rabia consensus engine with all parameters including the phase stall check.
@@ -3748,9 +3733,7 @@ public class RabiaEngine<C extends Command> {
                         .onFailure(cause -> log.error("Node {} failed to create snapshot: {}", self, cause));
         } else {
             log.trace("Node {} is inactive, trying to share saved (or empty) state for request: {}", self, request);
-            var response = new SyncResponse<>(self,
-                                              savedState.or(SyncedState::empty),
-                                              ResponderState.COLD);
+            var response = new SyncResponse<>(self, savedState.or(SyncedState::empty), ResponderState.COLD);
 
             sendSyncResponse(request.sender(), response);
         }

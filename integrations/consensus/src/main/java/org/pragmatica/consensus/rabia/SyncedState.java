@@ -47,8 +47,8 @@ public record SyncedState<C extends Command>(byte[] snapshot,
     }
 
     public static <C extends Command> SyncedState<C> syncedState(byte[] snapshot,
-                                                               Phase lastCommittedPhase,
-                                                               Collection<Batch<C>> pendingBatches) {
+                                                                 Phase lastCommittedPhase,
+                                                                 Collection<Batch<C>> pendingBatches) {
         return new SyncedState<>(snapshot, lastCommittedPhase, pendingBatches);
     }
 
