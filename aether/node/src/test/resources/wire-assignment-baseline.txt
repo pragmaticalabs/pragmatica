@@ -956,7 +956,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationReportValue 2
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationStage 2126
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DirectiveReceiptValue 3121
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DrainLedger 2973
-TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DurableResource 3390
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DurableResource 3400
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EncryptionMarkerCoveredValue 3254
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EncryptionMarkerValue 3250
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EndpointValue 1619
