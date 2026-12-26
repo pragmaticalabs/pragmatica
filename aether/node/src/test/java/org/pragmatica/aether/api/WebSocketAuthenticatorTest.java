@@ -4,9 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.aether.http.security.SecurityValidator;
 import org.pragmatica.http.websocket.WebSocketSession;
+import org.pragmatica.testlogging.LogCapture;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -70,6 +74,28 @@ class WebSocketAuthenticatorTest {
 
         assertThat(consumed).isFalse();
         assertThat(initialStateSends.get()).isEqualTo(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"type\":\"AUTH\"}",
+                            "{\"type\":\"AUTH\",\"apiKey\":null}",
+                            "{\"type\":\"AUTH\",\"apiKey\":\"\"}"})
+    void onMessage_noKey_answersMissingKeyAndCloses(String message) {
+        var authenticator = WebSocketAuthenticator.webSocketAuthenticator(SecurityValidator.apiKeyValidator(Set.of(VALID_KEY)),
+                                                                          true);
+        var session = new RecordingSession("s4");
+
+        try (var audit = LogCapture.capture("org.pragmatica.aether.audit", Level.WARN, false)) {
+            authenticator.onOpen(session);
+            authenticator.onMessage(session, message, () -> {});
+
+            assertThat(audit.messages()).containsExactly("WS_AUTH_FAILURE sessionId=s4 reason=empty_key");
+        }
+
+        assertThat(session.sent).containsExactly("{\"type\":\"AUTH_REQUIRED\"}",
+                                             "{\"type\":\"AUTH_FAILED\",\"reason\":\"missing_key\"}");
+        assertThat(session.isOpen()).isFalse();
+        assertThat(authenticator.isAuthenticated(session.id())).isFalse();
     }
 
     private static final class RecordingSession implements WebSocketSession {

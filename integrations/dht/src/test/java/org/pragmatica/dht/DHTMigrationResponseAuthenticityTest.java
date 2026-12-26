@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -303,7 +304,7 @@ class DHTMigrationResponseAuthenticityTest {
                     var holder = replicas.stream().filter(id -> !id.equals(receiverId)).findFirst().orElseThrow();
                     var stranger = members.keySet().stream().filter(id -> !replicas.contains(id)).findFirst().orElseThrow();
 
-                    return new Shape(key, ring.partitionFor(key), holder, stranger, new DHTMessage.KeyValue(key, VALUE, 1L, 0L, 0L, 0L));
+                    return new Shape(key, ring.partitionFor(key), holder, stranger, new DHTMessage.KeyValue(key, VALUE, writeVersionAt(1L), 0L, 0L, 0L));
                 }
             }
 
@@ -360,7 +361,7 @@ class DHTMigrationResponseAuthenticityTest {
                 var key = (prefix + "-" + i).getBytes(StandardCharsets.UTF_8);
 
                 if (wanted.test(key)) {
-                    return new DHTMessage.KeyValue(key, VALUE, 1L, 0L, 0L, 0L);
+                    return new DHTMessage.KeyValue(key, VALUE, writeVersionAt(1L), 0L, 0L, 0L);
                 }
             }
 
@@ -375,7 +376,7 @@ class DHTMigrationResponseAuthenticityTest {
                 var key = (prefix + "-" + i).getBytes(StandardCharsets.UTF_8);
 
                 if (!ring.partitionFor(key).equals(partition)) {
-                    return new DHTMessage.KeyValue(key, VALUE, 1L, 0L, 0L, 0L);
+                    return new DHTMessage.KeyValue(key, VALUE, writeVersionAt(1L), 0L, 0L, 0L);
                 }
             }
 

@@ -18,7 +18,9 @@ package org.pragmatica.http.routing;
 
 import org.pragmatica.http.CodecError;
 import org.pragmatica.http.JsonCodec;
+import org.pragmatica.json.JsonError;
 import org.pragmatica.json.JsonMapper;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
 
@@ -34,9 +36,10 @@ public record JsonCodecAdapter(JsonMapper mapper) implements JsonCodec {
 
     /// Every HTTP response body is written through an adapter, so this is where a failed `Result` or a `Cause` inside a
     /// body is held to its client text (#3723): the wrapped mapper is [JsonMapper#clientFacing()] however the adapter was
-    /// made. The general mapper the caller passed (the CLI, cloud clients and state files use such mappers) is unchanged.
+    /// made. It is also where every request body is read, so the wrapped mapper is [JsonMapper#requestReading()] (#4613).
+    /// The general mapper the caller passed (the CLI, cloud clients and state files use such mappers) is unchanged.
     public JsonCodecAdapter {
-        mapper = mapper.clientFacing();
+        mapper = mapper.clientFacing().requestReading();
     }
 
     /// Creates a JsonCodec adapter for the given JsonMapper.
@@ -86,8 +89,22 @@ public record JsonCodecAdapter(JsonMapper mapper) implements JsonCodec {
     @Override
     public <T> Result<T> deserialize(byte[] bytes, TypeToken<T> token) {
         return mapper.readBytes(bytes, token)
+                     .flatMap(value -> present(value, token))
                      .mapError(cause -> JsonBodyRejected.jsonBodyRejected(token,
                                                                           CodecError.deserializationFailed(cause.message(),
                                                                                                            cause)));
+    }
+
+    /// A document that is the literal `null` reads as Java `null`: refused, naming the expected type (#4613).
+    private static <T> Result<T> present(T value, TypeToken<T> token) {
+        return Option.option(value)
+                     .map(Result::success)
+                     .or(() -> nullDocument(token));
+    }
+
+    private static <T> Result<T> nullDocument(TypeToken<T> token) {
+        return JsonError.TypeMismatch.typeMismatch(JsonBodyRejected.simpleName(token.token()),
+                                                   "null")
+                                     .result();
     }
 }

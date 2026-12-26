@@ -28,7 +28,7 @@ import static org.pragmatica.http.routing.PathParameter.aString;
 public final class UnconfirmedMarkRoutes implements RouteSource {
     /// `instance` is the provider instance id the operator verified and terminated, or `unknown`. It is required: the audit event names it.
     /// `force` overrides the provider check (an instance still listed, a provider that cannot answer) and is recorded in the audit event.
-    public record ClearRequest(String instance, Boolean force) {}
+    public record ClearRequest(String instance, Option<Boolean> force) {}
 
     public record ClearResponse(String node, String instance, String operator, boolean forced) {}
 
@@ -64,7 +64,7 @@ public final class UnconfirmedMarkRoutes implements RouteSource {
                            .flatMap(node -> clearOn(node,
                                                     operator,
                                                     instance.unwrap(),
-                                                    Boolean.TRUE.equals(request.force())))
+                                                    request.force().or(false)))
                            .mapError(UnconfirmedMarkRoutes::asManagementError);
     }
 
