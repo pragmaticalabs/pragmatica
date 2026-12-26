@@ -814,12 +814,8 @@ public final class MembershipFsm {
         withMember(id, tracking -> tracking.inTransition(() -> peerConnected(tracking)));
     }
 
-    /// `id` came into the tracked scope ([`#setTrackingEligibility`]). Its connect event was dropped if it connected before, and
-    /// the transport reports a connection once, so the join grace would reap a live peer (#4760). Take the connection from the
-    /// transport's own view, `connected`.
-    ///
-    /// Call it AFTER the scope is set. The view is read inside the member's transition section, and the transport changes its
-    /// view before it reports the event: a disconnect after the read is applied after this one, so no stale connection stays.
+    /// Call after `id` entered the tracked scope: applies the connection the transport's view `connected` shows, read inside the
+    /// member's transition section so that a later disconnect is applied after it.
     public org.pragmatica.lang.Unit onPeerInScope(NodeId id, Predicate<NodeId> connected) {
         withMember(id, tracking -> tracking.inTransition(() -> takeConnection(tracking, connected)));
 

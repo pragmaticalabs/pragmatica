@@ -58,14 +58,10 @@ public record WorkerPeerScope(NodeId self,
                                .or(coreIds);
     }
 
-    /// The directory replaces the scope. A peer it brings in may have connected earlier, and that event was dropped (#4760), so
-    /// its connection is read from the transport once the new scope is set. Health needs no such step: SWIM records nothing for a
-    /// peer outside the scope and reports it healthy at its first answer inside.
+    /// Replaces the scope with the directory, then reads the connection of each entering peer from the transport, because a connect
+    /// event from before it entered was dropped.
     public synchronized Unit installDirectory(List<NodeInfo> directory) {
-        var entering = directory.stream()
-                                .map(NodeInfo::id)
-                                .filter(peer -> !contains(peer))
-                                .toList();
+        var entering = directory.stream().map(NodeInfo::id).filter(peer -> !contains(peer)).toList();
 
         projectedCoreIds.set(Option.some(directory.stream()
                                                   .filter(info -> "core".equalsIgnoreCase(info.labels()
