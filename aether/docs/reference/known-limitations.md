@@ -309,10 +309,6 @@ another one has no command yet: its node is not deleted while it is alive. Destr
 - **A new leader that no longer sees the node, outside a replacement,** does not know of the drain. At its activation it waits the
   provisioning window (60 s by default), so with that default the drain has had its time. With a window under 40 s the deletion can
   come before the drain has ended. A deletion that this leader starts because the node is reported faulty does not wait at any setting.
-- **No leader for more than 300 s while a replacement deletes the old machine.** The time limit of that step is in the replacement's
-  record and only a leader moves it on. The next leader finds it passed and ends the replacement in `FAILED_KEPT_BOTH`: it deletes
-  nothing, also when the old node has already left. Settle it as the
-  [management API](management-api.md) describes.
 - **What to do.** Keep the provisioning window at or above 40 s, and avoid changing leaders while a node drains.
 
 ## Cluster timeouts in a config file do not reach the node
