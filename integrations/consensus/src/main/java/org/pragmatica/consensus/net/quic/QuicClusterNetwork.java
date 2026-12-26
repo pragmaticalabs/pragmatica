@@ -2842,11 +2842,12 @@ public class QuicClusterNetwork implements ClusterNetwork {
         return Option.option(peers.get(peerId)).flatMap(PeerState::activeConnection);
     }
 
+    /// #4801: a bound link whose dialer has not taken it is not written to either; the frames are reported as dropped.
     private void resendOnBoundConnection(NodeId peerId,
                                          StreamType lane,
                                          QuicPeerConnection bound,
                                          List<byte[]> pending) {
-        laneStream(bound, lane).filter(QuicStreamChannel::isActive)
+        laneStream(bound, lane).filter(stream -> stream.isActive() && !bound.awaitsPeerFrame())
                   .onPresent(stream -> pending.forEach(bytes -> resendOnKeptStream(stream, bytes, peerId, lane)))
                   .onEmpty(() -> warnPendingDropped(peerId,
                                                     lane,
@@ -2856,7 +2857,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     private void warnPendingDropped(NodeId peerId, StreamType lane, int count) {
         quicMetrics.onWriteFailure();
         quicMetrics.onDroppedAfterSent(lane, DropSite.REPLACED_CONNECTION, count);
-        log.warn("Lane open for {} on a replaced connection to peer {} failed and the bound connection has no {} stream — {} pending message(s) dropped",
+        log.warn("Lane open for {} on a replaced connection to peer {} failed and the bound connection has no {} stream to write to yet — {} pending message(s) dropped",
                  lane,
                  peerId,
                  lane,
