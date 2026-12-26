@@ -9,7 +9,6 @@ import java.net.http.HttpResponse.BodyHandler;
 import java.nio.channels.UnresolvedAddressException;
 import java.util.Objects;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.cli.cluster.ApiKey;
@@ -29,9 +28,8 @@ import org.pragmatica.lang.Promise;
 /// HTTP operations whose client is built by the first request: a run that sends nothing builds none. Every request of
 /// the CLI passes here, so what an answer or a failure may show is settled here.
 public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements HttpOperations {
-    /// Everything up to the last `@` behind the scheme: an unencoded password may itself hold `@`, `/` or `?`.
-    private static final Pattern USER_INFO = Pattern.compile("^((?:[A-Za-z][A-Za-z0-9+.-]*://)?).*@");
-
+    /// What every output says in place of an address it does not show.
+    private static final String UNNAMED = "the configured server";
     private static final String MASKED = "***";
     private static final int CAUSE_DEPTH = 16;
 
@@ -61,9 +59,17 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
                                                  cause));
     }
 
-    /// The address without the `user:password@` in front of the host, as every output shows it.
-    public static String withoutUserInfo(String address) {
-        return USER_INFO.matcher(address).replaceFirst("$1");
+    /// How every output shows a typed or configured address.
+    public static String shown(String address) {
+        return shown(address, address);
+    }
+
+    /// `name`, unless the address it is taken from holds an `@`: then no piece of that address is shown, and nothing is
+    /// parsed out of it to find which piece would be harmless.
+    private static String shown(String address, String name) {
+        return address.contains("@")
+               ? UNNAMED
+               : name;
     }
 
     /// A refusal can repeat the key it was sent; the answer is handed on without it.
@@ -81,15 +87,16 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
                : answer;
     }
 
-    /// The transport's failure text does not say which server it was; this puts the server, without user info, in
-    /// front of the reason. The failure keeps its type, so the callers that decide by type decide as before.
+    /// The transport's failure text does not say which server it was; this puts the server in front of the reason. The
+    /// failure keeps its type, so the callers that decide by type decide as before.
     private static Cause naming(URI uri, Cause cause) {
-        var server = uri.getScheme() + "://" + withoutUserInfo(Option.option(uri.getRawAuthority()).or(""));
+        var server = shown(uri.toString(),
+                           uri.getScheme() + "://" + Option.option(uri.getRawAuthority()).or(""));
 
         return switch (cause) {
             case ConnectionFailed failed -> namedConnection(server, failed);
             case Timeout timeout -> namedTimeout(server, timeout);
-            case Failure failure -> Failure.failure(new IOException(server + ": " + reason(failure.cause()),
+            case Failure failure -> Failure.failure(new IOException(server + ": " + reason(server, failure.cause()),
                                                                     failure.cause()));
             default -> cause;
         };
@@ -97,7 +104,7 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
 
     private static Cause namedConnection(String server, ConnectionFailed failed) {
         return failed.cause()
-                     .map(thrown -> (Cause) ConnectionFailed.connectionFailed(server + ": " + reason(thrown),
+                     .map(thrown -> (Cause) ConnectionFailed.connectionFailed(server + ": " + reason(server, thrown),
                                                                               thrown))
                      .or(failed);
     }
@@ -110,13 +117,22 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
                       .or(() -> Timeout.timeout(text));
     }
 
-    private static String reason(Throwable failure) {
+    private static String reason(String server, Throwable failure) {
         return isUnresolvedHost(failure)
                ? "the host name cannot be resolved"
-               : Option.option(failure.getMessage()).or(() -> failure instanceof ConnectException
-                                                              ? "Connection refused"
-                                                              : failure.getClass()
-                                                                       .getSimpleName());
+               : transportText(server, failure).or(() -> kindOf(failure));
+    }
+
+    /// The transport's own text can repeat the host, so a server that is not named gets none of it.
+    private static Option<String> transportText(String server, Throwable failure) {
+        return Option.option(failure.getMessage()).filter(_ -> !UNNAMED.equals(server));
+    }
+
+    private static String kindOf(Throwable failure) {
+        return failure instanceof ConnectException
+               ? "Connection refused"
+               : failure.getClass()
+                        .getSimpleName();
     }
 
     private static boolean isUnresolvedHost(Throwable failure) {

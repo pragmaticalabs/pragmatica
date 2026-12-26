@@ -9,6 +9,7 @@
   `AETHER_API_KEY` takes any key, and the help text says so.
 - A refused command line or key does not repeat a secret value. A command that fails unexpectedly reports where it
   failed and leaves the error message out. `[mechanism: that report is built from class names and frames only]`
-- Connection, file and server-refusal errors name the server or the file and the reason; a server address is shown
-  without its user name and password, and the request's API key is masked in a refusal's text.
-  `[mechanism: these errors are built from the address or path and the failure]`
+- Connection, file and server-refusal errors name the server or the file and the reason, and the request's API key is
+  masked in a refusal's text. `[mechanism: these errors are built from the address or path and the failure]`
+- Errors of this command line do not show the user part of an address that was typed or configured.
+  `[mechanism: an address holding an @ is replaced whole by "the configured server"]`

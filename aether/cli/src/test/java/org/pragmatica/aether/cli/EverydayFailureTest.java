@@ -5,6 +5,9 @@ package org.pragmatica.aether.cli;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandler;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,7 +17,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.http.HttpClientError;
+import org.pragmatica.http.HttpOperations;
+import org.pragmatica.http.HttpResult;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.portbind.HeldPort;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -42,6 +50,7 @@ class EverydayFailureTest {
     private static final String USER_INFO = "operator:" + MARK + "@";
 
     private static final String LEFT_OUT = "The error message is left out";
+    private static final String UNNAMED = "the configured server";
 
     @TempDir
     private Path home;
@@ -117,28 +126,25 @@ class EverydayFailureTest {
     }
 
     @Test
-    void unreachableServer_nodeCommand_namesHostAndReason() throws IOException {
-        assertNamed(run("", "--connect", deadWithUserInfo(), "status"), "Connection failed: http://" + deadAddress());
+    void unreachableServer_nodeCommand_namesNoServerForUserPart() throws IOException {
+        assertNamed(run("", "--connect", deadWithUserInfo(), "status"), "Connection failed: " + UNNAMED);
     }
 
     @Test
-    void unreachableServer_clusterCommand_namesHostAndReason() throws IOException {
-        assertNamed(run("", "--connect", deadWithUserInfo(), "cluster", "list-keys"),
-                    "Connection failed: http://" + deadAddress());
+    void unreachableServer_clusterCommand_namesNoServerForUserPart() throws IOException {
+        assertNamed(run("", "--connect", deadWithUserInfo(), "cluster", "list-keys"), "Connection failed: " + UNNAMED);
     }
 
     @Test
-    void unreachableServer_commandThatAnnouncesItsEndpoint_namesHostAndReason() throws IOException {
-        assertNamed(deploy(deadWithUserInfo(), jar()),
-                    "Endpoint: http://" + deadAddress(),
-                    "Connection failed: http://" + deadAddress());
+    void unreachableServer_commandThatAnnouncesItsEndpoint_namesNoServerForUserPart() throws IOException {
+        assertNamed(deploy(deadWithUserInfo(), jar()), "Endpoint: " + UNNAMED, "Connection failed: " + UNNAMED);
     }
 
     @Test
-    void unreachableServer_sessionBanner_namesHostOnly() throws IOException {
+    void unreachableServer_sessionBanner_namesNoServerForUserPart() throws IOException {
         var outcome = run("exit\n", "--connect", deadWithUserInfo());
 
-        assertThat(outcome.output()).contains("Connected to http://" + deadAddress()).doesNotContain(MARK);
+        assertThat(outcome.output()).contains("Connected to " + UNNAMED).doesNotContain(MARK, deadAddress());
     }
 
     @Test
@@ -233,8 +239,6 @@ class EverydayFailureTest {
         assertNamed(refused(500, "cluster", "list-keys"), "500", "refused for key");
     }
 
-    private static final String UNNAMED = "the configured server";
-
     /// Addresses holding an `@`, each placing it somewhere else.
     private static final List<String> REACHING_THE_TRANSPORT = List.of("http://" + MARK + "/x@127.0.0.1:1",
                                                                        "http://op:4711/x@127.0.0.1:1",
@@ -250,8 +254,7 @@ class EverydayFailureTest {
     }
 
     private void assertNoPiece(InProcessCli.Outcome outcome) {
-        softly.assertThat(outcome.output())
-              .doesNotContain(MARK, "qz mark", "op:4711", "//op", "127.0.0.1");
+        softly.assertThat(outcome.output()).doesNotContain(MARK, "qz mark", "op:4711", "//op", "127.0.0.1");
     }
 
     @Test
@@ -281,6 +284,33 @@ class EverydayFailureTest {
         assertNoPiece(banner);
         softly.assertThat(banner.output()).contains("Connected to " + UNNAMED);
         assertNoPiece(run("status\ncluster list-keys\nexit\n", "--connect", address));
+    }
+
+    /// A transport can put the host it was dialing into its own text, as a certificate mismatch does.
+    @Test
+    void addressHoldingAtSign_transportTextIsLeftOut() {
+        var repeating = DeferredHttpOperations.deferredHttpOperations(() -> failingWith("No name matching " + MARK));
+
+        softly.assertThat(failureOf(repeating, "http://op@127.0.0.1:1/"))
+              .contains(UNNAMED, "IOException")
+              .doesNotContain(MARK, "127.0.0.1");
+        softly.assertThat(failureOf(repeating, "http://127.0.0.1:1/"))
+              .contains("http://127.0.0.1:1", "No name matching " + MARK);
+    }
+
+    private static String failureOf(HttpOperations operations, String address) {
+        return operations.sendString(HttpRequest.newBuilder().uri(URI.create(address)).build())
+                         .await()
+                         .fold(Cause::message, HttpResult::toString);
+    }
+
+    private static HttpOperations failingWith(String text) {
+        return new HttpOperations() {
+            @Override
+            public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
+                return HttpClientError.ConnectionFailed.connectionFailed(text, new IOException(text)).promise();
+            }
+        };
     }
 
     @Test

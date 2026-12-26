@@ -425,7 +425,7 @@ public class AetherCli implements Runnable {
 
     private void runRepl(CommandLine cmd) {
         System.out.println("Aether v" + BuildInfo.current().displayString()
-                          + " - Connected to " + DeferredHttpOperations.withoutUserInfo(nodeAddress));
+                          + " - Connected to " + DeferredHttpOperations.shown(nodeAddress));
         System.out.println("Type 'help' for available commands, 'exit' to quit.");
         System.out.println();
         try (var reader = new BufferedReader(new InputStreamReader(System.in))) {
@@ -563,7 +563,7 @@ public class AetherCli implements Runnable {
     /// that stdout stays parseable under `--format json`.
     @Contract
     public void announceEndpoint() {
-        System.err.println("Endpoint: " + DeferredHttpOperations.withoutUserInfo(resolveEndpointUrl())
+        System.err.println("Endpoint: " + DeferredHttpOperations.shown(resolveEndpointUrl())
                           + " (from " + endpointSource.label()
                           + ")");
     }
