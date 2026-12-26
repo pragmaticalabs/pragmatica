@@ -54,7 +54,9 @@ class StreamFailoverAnnouncerWiringTest {
         assertThat(code).containsOnlyOnce("MessageRouter.Entry.route(OperationalEvent.RoutePrefixCollision.class,eventAggregator::onRoutePrefixCollision)");
         assertThat(code).containsOnlyOnce("MessageRouter.Entry.route(OperationalEvent.RoutePrefixCollisionCleared.class,eventAggregator::onRoutePrefixCollisionCleared)");
         // #1930: the scheduler's in-flight observer feeds the aggregator through the operational-event path.
-        assertThat(code).containsOnlyOnce("ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),delegateRouter::route)");
+        assertThat(code).containsOnlyOnce("ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),delegateRouter::route,lostStateWrites::increment)");
+        // #3857: a lost outcome-row write is counted on the registry the management endpoint serves.
+        assertThat(code).containsOnlyOnce("in.deploymentMeters().counter(\"aether_scheduled_state_writes_lost_total\")");
         assertThat(code).containsOnlyOnce("MessageRouter.Entry.route(OperationalEvent.ScheduledTaskFireHeld.class,eventAggregator::onScheduledTaskFireHeld)");
         assertThat(code).containsOnlyOnce("MessageRouter.Entry.route(OperationalEvent.ScheduledTaskFireReleased.class,eventAggregator::onScheduledTaskFireReleased)");
         assertThat(code).containsOnlyOnce("MessageRouter.Entry.route(OperationalEvent.ScheduledTaskOutcomeUnknown.class,eventAggregator::onScheduledTaskOutcomeUnknown)");

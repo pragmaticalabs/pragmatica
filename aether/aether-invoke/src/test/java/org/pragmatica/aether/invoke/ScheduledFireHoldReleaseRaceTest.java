@@ -13,6 +13,7 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
@@ -51,7 +52,7 @@ class ScheduledFireHoldReleaseRaceTest {
                                                                 new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(),
                                                                                                               Option.none()),
                                                                 self,
-                                                                _ -> {},
+                                                                _ -> Promise.unitPromise(),
                                                                 _ -> Option.none(),
                                                                 new ScheduledTaskManagerTest.TestLeaderManager(self),
                                                                 ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,

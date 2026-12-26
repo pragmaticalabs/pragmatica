@@ -27,7 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -53,7 +53,8 @@ class WorkerRuntimeCommitWiringTest {
             .isInstanceOf(org.pragmatica.cluster.node.ForwardingClusterNode.class);
         var publisherCluster = (ClusterNode<KVCommand<AetherKey>>) field(node.appHttpServer().httpRoutePublisher().unwrap(), "cluster");
         var schedulerContext = component(component(node, "scheduledTaskManager"), "ctx");
-        var schedulerWriter = (Consumer<KVCommand<AetherKey>>) field(schedulerContext, "stateWriter");
+        var scheduledStateWrites = field(schedulerContext, "stateWrites");
+        var schedulerWriter = (Function<KVCommand<AetherKey>, Promise<Unit>>) field(scheduledStateWrites, "writer");
         var committed = new ArrayList<List<KVCommand<AetherKey>>>();
         var direct = switchable.current();
         switchable.switchTo(new ClusterNode<>() {
@@ -76,7 +77,7 @@ class WorkerRuntimeCommitWiringTest {
         var clusterCursors = (org.pragmatica.aether.node.stream.ClusterCursorStore) projectionCursors.delegate();
         var command = new KVCommand.Noop<AetherKey>(AetherKey.ClusterConfigKey.CURRENT);
         assertThat(publisherCluster.apply(List.of(command)).await().isSuccess()).isTrue();
-        schedulerWriter.accept(command);
+        assertThat(schedulerWriter.apply(command).await().isSuccess()).isTrue();
         assertThat(clusterCursors.commandWriter().apply(List.of(command)).await().isSuccess()).isTrue();
         assertThat(committed).containsExactly(List.of(command), List.of(command), List.of(command));
     }

@@ -52,7 +52,7 @@ class ScheduledTaskCronRearmLifetimeTest {
     private final ScheduledTaskManager manager = ScheduledTaskManager.scheduledTaskManager(ScheduledTaskRegistry.scheduledTaskRegistry(),
                                                                                            invoker,
                                                                                            self,
-                                                                                           _ -> {},
+                                                                                           _ -> Promise.unitPromise(),
                                                                                            _ -> Option.none(),
                                                                                            new ScheduledTaskManagerTest.TestLeaderManager(self));
 

@@ -30,6 +30,7 @@ import org.pragmatica.aether.invoke.AdaptiveSampler;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.invoke.ScheduledClaimStore;
+import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
@@ -74,6 +75,7 @@ import org.pragmatica.config.NamedConfigProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
 import org.pragmatica.http.routing.RouteMountMode;
@@ -94,6 +96,7 @@ import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import io.netty.channel.EventLoopGroup;
 import org.slf4j.LoggerFactory;
 
@@ -287,10 +290,10 @@ public sealed interface SliceRuntimeAssembly {
                               EndpointRegistry endpointRegistry,
                               TopicSubscriptionRegistry topicSubscriptionRegistry,
                               ScheduledTaskRegistry scheduledTaskRegistry,
-                              ScheduledTaskStateRegistry scheduledTaskStateRegistry,
                               AtomicReference<Runnable> scheduledTaskDrainHookRef,
                               DeploymentManager deploymentManager,
-                              OperatorWarningSink operatorWarningSink) {}
+                              OperatorWarningSink operatorWarningSink,
+                              MeterRegistry deploymentMeters) {}
 
     /// What `sliceInvoker` hands back for the rest of the assembly.
     record SliceInvokerOutputs(SliceInvoker sliceInvoker, ScheduledTaskManager scheduledTaskManager) {}
@@ -314,7 +317,6 @@ public sealed interface SliceRuntimeAssembly {
         var endpointRegistry = in.endpointRegistry();
         var topicSubscriptionRegistry = in.topicSubscriptionRegistry();
         var scheduledTaskRegistry = in.scheduledTaskRegistry();
-        var scheduledTaskStateRegistry = in.scheduledTaskStateRegistry();
         var scheduledTaskDrainHookRef = in.scheduledTaskDrainHookRef();
         var deploymentManager = in.deploymentManager();
         var operatorWarningSink = in.operatorWarningSink();
@@ -328,19 +330,18 @@ public sealed interface SliceRuntimeAssembly {
                                                      config.timeouts().observability().invocationCleanup().millis(),
                                                      config.timeouts().invocation().maxRetries(),
                                                      deploymentManager);
+        var lostStateWrites = in.deploymentMeters().counter("aether_scheduled_state_writes_lost_total");
 
         deferredInvoker.setDelegate(sliceInvoker);
-        var scheduledTaskManager = ScheduledTaskManager.scheduledTaskManager(scheduledTaskRegistry,
-                                                                             sliceInvoker,
-                                                                             config.self(),
-                                                                             command -> switchableCluster.apply(List.of(command)),
-                                                                             scheduledTaskStateRegistry::stateFor,
-                                                                             clusterNode.leaderManager(),
-                                                                             ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
-                                                                             ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),
-                                                                                                                           delegateRouter::route),
-                                                                             scheduledClaimStore(kvStore,
-                                                                                                 switchableCluster));
+        var scheduledTaskManager = schedulerOver(scheduledTaskRegistry,
+                                                 sliceInvoker,
+                                                 config.self(),
+                                                 kvStore,
+                                                 switchableCluster::apply,
+                                                 clusterNode.leaderManager(),
+                                                 ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),
+                                                                                               delegateRouter::route,
+                                                                                               lostStateWrites::increment));
         // #273 item 1: resolve the drain hook now the manager exists. `DrainProcedure.initiate` runs this
         // once at the INACTIVE->DRAINING CAS, for every trigger (QUORUM_LOSS, CORE_ABSENCE, COMMANDED).
         scheduledTaskDrainHookRef.set(scheduledTaskManager::onDrainInitiated);
@@ -356,6 +357,29 @@ public sealed interface SliceRuntimeAssembly {
                                                                          jwtSignerSource(config.appHttp())));
 
         return new SliceInvokerOutputs(sliceInvoker, scheduledTaskManager);
+    }
+
+    /// The node's scheduler over its committed state. A task's row is read from the store, not from the registry fed by its
+    /// notifications: that one can be behind a row already committed, and a write built on it would drop the row (#3857).
+    static ScheduledTaskManager schedulerOver(ScheduledTaskRegistry registry,
+                                              SliceInvoker invoker,
+                                              NodeId self,
+                                              KVStore<AetherKey, AetherValue> committed,
+                                              Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> apply,
+                                              LeaderManager leaderManager,
+                                              ScheduledFireObserver observer) {
+        var claimStore = ScheduledClaimStore.scheduledClaimStore(committed, apply);
+
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker,
+                                                         self,
+                                                         command -> apply.apply(List.of(command))
+                                                                         .mapToUnit(),
+                                                         claimStore::readState,
+                                                         leaderManager,
+                                                         ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                         observer,
+                                                         claimStore);
     }
 
     /// What `appHttpServer` reads from the assembly built so far.
@@ -458,27 +482,6 @@ public sealed interface SliceRuntimeAssembly {
     /// carries no source TOML), is the built-in default (ON). The section was validated at apply, so a failure here means a document committed
     /// before validation existed; automatic rollback is then OFF — never take a destructive action on a policy
     /// that cannot be read — and the failure is logged.
-    /// The SINGLE-mode scheduled-task claims live in committed cluster state (#1155): read from this node's applied store, written
-    /// through consensus. A write resolves once applied; one the applier refused (VersionFenced) resolves too, so the scheduler
-    /// confirms every claim write by reading the row back.
-    private static ScheduledClaimStore scheduledClaimStore(KVStore<AetherKey, AetherValue> kvStore,
-                                                           SwitchableClusterNode<KVCommand<AetherKey>> cluster) {
-        return new ScheduledClaimStore() {
-            @Override
-            public Option<AetherValue.ScheduledTaskClaimValue> read(AetherKey.ScheduledTaskClaimKey key) {
-                return kvStore.get(key)
-                              .filter(AetherValue.ScheduledTaskClaimValue.class::isInstance)
-                              .map(AetherValue.ScheduledTaskClaimValue.class::cast);
-            }
-
-            @Override
-            public Promise<Unit> write(KVCommand<AetherKey> command) {
-                return cluster.apply(List.of(command))
-                              .mapToUnit();
-            }
-        };
-    }
-
     /// The forward filter's narrowing (#2936): a core forwards only to [`MembershipFsm#forwardableMembers`] (reachable
     /// minus peers reporting quorum loss); a worker narrows through its endpoint directory, which reads the same set.
     /// The connected-peer set is read only on the worker path.

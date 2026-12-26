@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
+import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
@@ -148,7 +148,17 @@ public interface ScheduledTaskManager {
     /// (#1155). The holder MUST call [ManualClaim#release] exactly once, after its invocation settles.
     interface ManualClaim {
         Promise<Unit> release();
+
+        /// Records how the run started at `firedAt` ended, behind the outcomes this node queued for the task before it, so an
+        /// earlier fire never replaces it (#3857). For a SINGLE-mode task the write is bound to this claim, so call it BEFORE
+        /// [#release]. Resolves with the recorded outcome once its write has landed, and fails when that write was lost. Only a
+        /// manager with a state writer records; the default hold fails.
+        default Promise<ScheduledTaskStateValue> recordOutcome(Result<Unit> outcome, long firedAt) {
+            return OUTCOME_NOT_RECORDED.promise();
+        }
     }
+
+    Cause OUTCOME_NOT_RECORDED = Causes.cause("This manager has no task state to record a manual run in");
 
     /// Claims `task` for a manual run: a hold when no fire or other manual run holds it, none when one does. The default
     /// takes the in-process claim only, which is all a manager without a cluster claim store has.
@@ -194,7 +204,7 @@ public interface ScheduledTaskManager {
     static ScheduledTaskManager scheduledTaskManager(ScheduledTaskRegistry registry,
                                                      SliceInvoker invoker,
                                                      NodeId self,
-                                                     Consumer<KVCommand<AetherKey>> stateWriter,
+                                                     Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter,
                                                      Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader,
                                                      LeaderManager leaderManager) {
         return scheduledTaskManager(registry,
@@ -210,7 +220,7 @@ public interface ScheduledTaskManager {
     static ScheduledTaskManager scheduledTaskManager(ScheduledTaskRegistry registry,
                                                      SliceInvoker invoker,
                                                      NodeId self,
-                                                     Consumer<KVCommand<AetherKey>> stateWriter,
+                                                     Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter,
                                                      Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader,
                                                      LeaderManager leaderManager,
                                                      TimeSpan completionBound) {
@@ -227,7 +237,7 @@ public interface ScheduledTaskManager {
     static ScheduledTaskManager scheduledTaskManager(ScheduledTaskRegistry registry,
                                                      SliceInvoker invoker,
                                                      NodeId self,
-                                                     Consumer<KVCommand<AetherKey>> stateWriter,
+                                                     Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter,
                                                      Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader,
                                                      LeaderManager leaderManager,
                                                      TimeSpan completionBound,
@@ -249,7 +259,7 @@ public interface ScheduledTaskManager {
     static ScheduledTaskManager scheduledTaskManager(ScheduledTaskRegistry registry,
                                                      SliceInvoker invoker,
                                                      NodeId self,
-                                                     Consumer<KVCommand<AetherKey>> stateWriter,
+                                                     Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter,
                                                      Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader,
                                                      LeaderManager leaderManager,
                                                      TimeSpan completionBound,
@@ -281,7 +291,7 @@ public interface ScheduledTaskManager {
                                                               ScheduledTaskRegistry registry,
                                                               SliceInvoker invoker,
                                                               NodeId self,
-                                                              Consumer<KVCommand<AetherKey>> stateWriter,
+                                                              Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter,
                                                               Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader,
                                                               LeaderManager leaderManager,
                                                               TimeSpan completionBound,
@@ -308,18 +318,15 @@ public interface ScheduledTaskManager {
         final ScheduledTaskRegistry registry;
         final SliceInvoker invoker;
         final NodeId self;
-        final Consumer<KVCommand<AetherKey>> stateWriter;
-        final Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader;
         final LeaderManager leaderManager;
-        /// The last row THIS manager submitted per state key. The writer is asynchronous consensus and the reader the
-        /// COMMITTED registry, so for a few milliseconds after a write the committed row is older than what this manager
-        /// already decided. Every decision that builds on "the row" (the next fire's prior, a late resolution) builds on
-        /// the newer of the two by `fireSeq`, so a row in flight is never overwritten with an older fire's.
-        final Map<ScheduledTaskStateKey, ScheduledTaskStateValue> submitted = new ConcurrentHashMap<>();
         final TimeSpan completionBound;
         final ScheduledFireObserver observer;
         /// The durable half of the SINGLE-mode in-flight guard: one fire per task across leader changes (#1155).
         final ScheduledTaskClaims claims;
+        /// The committed state a late resolution is written to (#3857).
+        final ScheduledClaimStore claimStore;
+        /// The outcome-row writes, each built on the committed row after the previous one settled (#3857).
+        final ScheduledStateWrites stateWrites;
 
         static final String FIRE_LEADERSHIP_LOST = "leadership-lost";
 
@@ -356,7 +363,7 @@ public interface ScheduledTaskManager {
                 ScheduledTaskRegistry registry,
                 SliceInvoker invoker,
                 NodeId self,
-                Consumer<KVCommand<AetherKey>> stateWriter,
+                Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter,
                 Function<ScheduledTaskStateKey, Option<ScheduledTaskStateValue>> stateReader,
                 LeaderManager leaderManager,
                 TimeSpan completionBound,
@@ -366,38 +373,16 @@ public interface ScheduledTaskManager {
             this.registry = registry;
             this.invoker = invoker;
             this.self = self;
-            this.stateWriter = stateWriter;
-            this.stateReader = stateReader;
             this.leaderManager = leaderManager;
             this.completionBound = completionBound;
             this.observer = observer;
+            this.claimStore = claimStore;
             this.claims = new ScheduledTaskClaims(claimStore, self, leaderManager, completionBound, Time::millis);
+            this.stateWrites = new ScheduledStateWrites(stateWriter, stateReader, claims, observer);
             this.dormant = new Dormant(this);
             this.following = new Following(this);
             this.leading = new Leading(this);
             this.stopped = new Stopped(this);
-        }
-
-        /// The newer, by `fireSeq`, of the committed row and the last row this manager submitted (the submitted one on a
-        /// tie: it carries every write this manager has made since).
-        Option<ScheduledTaskStateValue> currentRow(ScheduledTaskStateKey key) {
-            var committed = stateReader.apply(key);
-            var mine = Option.option(submitted.get(key));
-
-            mine.filter(own -> caughtUp(own, committed)).onPresent(own -> submitted.remove(key, own));
-
-            return mine.filter(own -> !caughtUp(own, committed))
-                       .filter(own -> committed.map(row -> own.fireSeq() >= row.fireSeq())
-                                               .or(true))
-                       .fold(() -> committed,
-                             Option::some);
-        }
-
-        /// The commit has caught up with what this manager submitted: the committed row IS it, or a newer fire's. The
-        /// entry has nothing left to protect and is dropped, so the map stays as small as the writes in flight.
-        private static boolean caughtUp(ScheduledTaskStateValue own, Option<ScheduledTaskStateValue> committed) {
-            return committed.map(row -> row.equals(own) || row.fireSeq() > own.fireSeq())
-                            .or(false);
         }
 
         /// One fire in flight: when it started, whether the operator was told a tick was skipped for it, and how it ended.
@@ -498,11 +483,6 @@ public interface ScheduledTaskManager {
                                                                                                 fire.startedAt,
                                                                                                 Time.millis() - fire.startedAt)));
         }
-
-        void submit(ScheduledTaskStateKey key, ScheduledTaskStateValue value) {
-            submitted.put(key, value);
-            stateWriter.accept(new KVCommand.Put<>(key, value));
-        }
     }
 
     sealed interface SchedulerState extends FsmState<SchedulerState, ClusterFsmEvent> permits Dormant, Following, Leading, Stopped {}
@@ -595,6 +575,7 @@ public interface ScheduledTaskManager {
         @Override
         public void onEntry() {
             log.info("Node {} entering Stopped — all scheduled tasks cancelled", ctx.self);
+            ctx.stateWrites.stop();
             ctx.announceFiresLost(false);
         }
 
@@ -825,12 +806,13 @@ public interface ScheduledTaskManager {
                                                                  task.methodName());
         }
 
-        private static void recordSkippedOverlap(Context ctx, ScheduledTask task) {
+        static void recordSkippedOverlap(Context ctx, ScheduledTask task) {
             var key = stateKeyFor(ctx, task);
-            var prior = ctx.currentRow(key);
-            var value = ScheduledTaskStateValue.skippedOverlapState(prior, Time.millis());
+            var skippedAt = Time.millis();
 
-            ctx.submit(key, value);
+            ctx.stateWrites.submit(key,
+                                   Option.none(),
+                                   prior -> Option.some(ScheduledTaskStateValue.skippedOverlapState(prior, skippedAt)));
             // Per tick, so debug: the operator is told once per in-flight fire (ScheduledFireObserver), not once per tick.
             log.debug("Scheduled task {}.{} skipped fire: previous execution still in flight",
                       task.configSection(),
@@ -937,7 +919,7 @@ public interface ScheduledTaskManager {
         /// A fire of a task this node has already claimed in process (`ctx.inFlight`): the durable claim is taken before the
         /// run (#1155). When another holder's claim stands, the tick is a skipped overlap, recorded like the in-process one;
         /// otherwise the task runs, and the claim is given up when it settles.
-        private static Promise<Unit> fire(Context ctx, ScheduledTask task, LongSupplier nextFireAtSupplier) {
+        static Promise<Unit> fire(Context ctx, ScheduledTask task, LongSupplier nextFireAtSupplier) {
             return ctx.claims.acquire(task)
                              .flatMap(claim -> claim.map(ticket -> executeTask(ctx, task, ticket, nextFireAtSupplier))
                                                     .or(() -> skippedForClaim(ctx, task)));
@@ -970,7 +952,8 @@ public interface ScheduledTaskManager {
 
         /// The fire's outcome is recorded only if its claim release lands: a release the applier refused means another leader
         /// overrode the claim while this run was going, and that leader's run is the recorded one. The returned promise settles
-        /// as the invocation did, after the release, so the in-process claim is not given up before the durable one.
+        /// as the invocation did, after the release, so the in-process claim is not given up before the durable one, and after
+        /// the outcome is queued, so the outcomes of one task are queued in the order its fires ran.
         private static Promise<Unit> settleThroughClaim(Context ctx,
                                                         ScheduledTask task,
                                                         ScheduledTaskClaims.Ticket ticket,
@@ -980,38 +963,40 @@ public interface ScheduledTaskManager {
             var settled = Promise.<Unit> promise();
 
             invocation.onResult(result -> ticket.release()
-                                                .onSuccess(landed -> recordWhenLanded(ctx,
-                                                                                      task,
-                                                                                      result,
-                                                                                      landed,
-                                                                                      ticket.holder(),
-                                                                                      nextFireAtSupplier,
-                                                                                      firedAt))
+                                                .map(landed -> recordWhenLanded(ctx,
+                                                                                task,
+                                                                                result,
+                                                                                landed,
+                                                                                ticket.claims(),
+                                                                                nextFireAtSupplier,
+                                                                                firedAt))
                                                 .onResultRun(() -> settled.resolve(result)));
 
             return settled;
         }
 
-        private static void recordWhenLanded(Context ctx,
+        private static Unit recordWhenLanded(Context ctx,
                                              ScheduledTask task,
                                              Result<Unit> result,
                                              boolean landed,
-                                             Option<String> holder,
+                                             Option<ScheduledTaskClaims.OwnRun> claims,
                                              LongSupplier nextFireAtSupplier,
                                              long firedAt) {
             if (landed) {
                 result.onSuccess(_ -> writeSuccessState(ctx,
                                                         task,
-                                                        holder,
+                                                        claims,
                                                         nextFireAtSupplier.getAsLong(),
                                                         firedAt))
                       .onFailure(cause -> recordFailedFire(ctx,
                                                            task,
                                                            cause,
-                                                           holder,
+                                                           claims,
                                                            nextFireAtSupplier.getAsLong(),
                                                            firedAt));
             }
+
+            return Unit.unit();
         }
 
         /// A fire that ended without a success. A timeout of a REMOTE fire ([SliceInvokerError.CompletionUnknown]) says
@@ -1020,42 +1005,89 @@ public interface ScheduledTaskManager {
         private static void recordFailedFire(Context ctx,
                                              ScheduledTask task,
                                              Cause cause,
-                                             Option<String> holder,
+                                             Option<ScheduledTaskClaims.OwnRun> claims,
                                              long nextFireAt,
                                              long firedAt) {
             if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
-                var written = writeUnknownOutcomeState(ctx, task, holder, cause.message(), nextFireAt, firedAt);
-                var fireSeq = written.fireSeq();
+                var written = new AtomicReference<ScheduledTaskStateValue>();
 
+                writeUnknownOutcomeState(ctx, task, claims, cause.message(), nextFireAt, firedAt, written);
                 unknown.lateOutcome()
-                       .onSuccess(_ -> resolveLate(ctx,
-                                                   task,
-                                                   written,
-                                                   base -> ScheduledTaskStateValue.lateSuccessState(base, fireSeq)))
+                       .onSuccess(_ -> resolveLate(ctx, task, written, ScheduledTaskStateValue::lateSuccessState))
                        .onFailure(late -> resolveLate(ctx,
                                                       task,
                                                       written,
-                                                      base -> lateFailure(task, base, fireSeq, late)));
+                                                      (base, fired) -> lateFailure(task, base, fired, late)));
             } else {
-                handleTaskFailure(ctx, task, holder, cause.message(), nextFireAt, firedAt);
+                handleTaskFailure(ctx, task, claims, cause.message(), nextFireAt, firedAt);
+            }
+        }
+
+        /// The outcome of a manual run, queued like a fire's: success, failure, or UNKNOWN with its late answer to follow. The
+        /// failure message is the one meant for clients.
+        static Promise<ScheduledTaskStateValue> recordManualOutcome(Context ctx,
+                                                                    ScheduledTask task,
+                                                                    Option<ScheduledTaskClaims.OwnRun> claims,
+                                                                    Result<Unit> outcome,
+                                                                    long firedAt) {
+            var written = new AtomicReference<ScheduledTaskStateValue>();
+            var recorded = ctx.stateWrites.submitAnswered(stateKeyFor(ctx, task),
+                                                          claims,
+                                                          prior -> Option.some(manualRow(prior, outcome, firedAt)).onPresent(written::set));
+
+            outcome.onFailure(cause -> resolveManualLate(ctx, task, cause, written));
+
+            return recorded.map(_ -> written.get());
+        }
+
+        private static ScheduledTaskStateValue manualRow(Option<ScheduledTaskStateValue> prior,
+                                                         Result<Unit> outcome,
+                                                         long firedAt) {
+            return outcome.fold(cause -> manualFailureRow(prior, cause, firedAt),
+                                _ -> ScheduledTaskStateValue.successState(prior, 0, firedAt));
+        }
+
+        /// A timeout of a REMOTE run says nothing about the callee: UNKNOWN, neither an execution nor a failure (#1723).
+        private static ScheduledTaskStateValue manualFailureRow(Option<ScheduledTaskStateValue> prior,
+                                                                Cause cause,
+                                                                long firedAt) {
+            return cause instanceof SliceInvokerError.CompletionUnknown
+                   ? ScheduledTaskStateValue.unknownOutcomeState(prior, 0, firedAt)
+                   : ScheduledTaskStateValue.failureState(prior, 0, firedAt, cause.clientMessage());
+        }
+
+        @Contract
+        private static void resolveManualLate(Context ctx,
+                                              ScheduledTask task,
+                                              Cause cause,
+                                              AtomicReference<ScheduledTaskStateValue> written) {
+            if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
+                unknown.lateOutcome()
+                       .onSuccess(_ -> resolveLate(ctx, task, written, ScheduledTaskStateValue::lateSuccessState))
+                       .onFailure(late -> resolveLate(ctx,
+                                                      task,
+                                                      written,
+                                                      (base, run) -> ScheduledTaskStateValue.lateFailureState(base,
+                                                                                                              run,
+                                                                                                              late.clientMessage())));
             }
         }
 
         private static ScheduledTaskStateValue lateFailure(ScheduledTask task,
                                                            ScheduledTaskStateValue base,
-                                                           int fireSeq,
+                                                           ScheduledTaskStateValue written,
                                                            Cause late) {
             log.warn("Scheduled task {}.{} failed (late response): {}",
                      task.configSection(),
                      task.methodName().name(),
                      late.message());
 
-            return ScheduledTaskStateValue.lateFailureState(base, fireSeq, late.message());
+            return ScheduledTaskStateValue.lateFailureState(base, written, late.message());
         }
 
         private static void handleTaskFailure(Context ctx,
                                               ScheduledTask task,
-                                              Option<String> holder,
+                                              Option<ScheduledTaskClaims.OwnRun> claims,
                                               String message,
                                               long nextFireAt,
                                               long firedAt) {
@@ -1063,55 +1095,75 @@ public interface ScheduledTaskManager {
                      task.configSection(),
                      task.methodName().name(),
                      message);
-            writeFailureState(ctx, task, holder, message, nextFireAt, firedAt);
+            writeFailureState(ctx, task, claims, message, nextFireAt, firedAt);
         }
 
-        /// The state writes of a fire's own outcome (success, failure, unknown) are bound to the claim the fire took (`holder`):
-        /// the applier refuses one made after a newer acquisition is committed, so a superseded fire cannot overwrite the
-        /// row of the fire that replaced it (#1155). The late resolution of an UNKNOWN outcome ([#resolveLate]) is not bound,
-        /// on purpose: it normally arrives after the claim has moved on, and it resolves its own fire's counters without
-        /// touching the newest fire's outcome.
+        /// The state writes of a fire's own outcome (success, failure, unknown) are bound to the claim the fire took (`claims`):
+        /// the applier refuses one made after another leader's acquisition is committed, so a superseded fire cannot overwrite
+        /// the row of the fire that replaced it (#1155). The late resolution of an UNKNOWN outcome ([#resolveLate]) is not
+        /// bound, on purpose: it normally arrives after the claim has moved on. It is a compare-and-set on the committed row
+        /// instead ([ScheduledClaimStore#resolveLate]). Accepted limit: if another write of the same task is in flight at that
+        /// moment, it can put the outcome back to UNKNOWN and drop the late answer's counters; the warning then stays open
+        /// until the next run of the task completes. The task's schedule is not affected.
         private static void writeSuccessState(Context ctx,
                                               ScheduledTask task,
-                                              Option<String> holder,
+                                              Option<ScheduledTaskClaims.OwnRun> claims,
                                               long nextFireAt,
                                               long firedAt) {
-            var key = stateKeyFor(ctx, task);
-            var prior = ctx.currentRow(key);
+            ctx.stateWrites.submit(stateKeyFor(ctx, task), claims, prior -> successRow(task, prior, nextFireAt, firedAt));
+        }
 
+        private static Option<ScheduledTaskStateValue> successRow(ScheduledTask task,
+                                                                  Option<ScheduledTaskStateValue> prior,
+                                                                  long nextFireAt,
+                                                                  long firedAt) {
             logOutcomeTransitionOut(task, prior);
-            ctx.submit(key,
-                       ScheduledTaskStateValue.successState(prior, nextFireAt, firedAt).boundTo(holder));
+
+            return Option.some(ScheduledTaskStateValue.successState(prior, nextFireAt, firedAt));
         }
 
         private static void writeFailureState(Context ctx,
                                               ScheduledTask task,
-                                              Option<String> holder,
+                                              Option<ScheduledTaskClaims.OwnRun> claims,
                                               String message,
                                               long nextFireAt,
                                               long firedAt) {
-            var key = stateKeyFor(ctx, task);
-            var prior = ctx.currentRow(key);
+            ctx.stateWrites.submit(stateKeyFor(ctx, task),
+                                   claims,
+                                   prior -> failureRow(task, prior, message, nextFireAt, firedAt));
+        }
 
+        private static Option<ScheduledTaskStateValue> failureRow(ScheduledTask task,
+                                                                  Option<ScheduledTaskStateValue> prior,
+                                                                  String message,
+                                                                  long nextFireAt,
+                                                                  long firedAt) {
             logOutcomeTransitionOut(task, prior);
-            ctx.submit(key,
-                       ScheduledTaskStateValue.failureState(prior, nextFireAt, firedAt, message).boundTo(holder));
+
+            return Option.some(ScheduledTaskStateValue.failureState(prior, nextFireAt, firedAt, message));
         }
 
         /// The outcome is UNKNOWN (#1723). Logged ONCE per transition into the unknown state, not per fire: a task that
         /// keeps timing out is counted in `completionTimeouts`, and the log line says so; the line for leaving the state is
-        /// [#logOutcomeTransitionOut].
-        private static ScheduledTaskStateValue writeUnknownOutcomeState(Context ctx,
-                                                                        ScheduledTask task,
-                                                                        Option<String> holder,
-                                                                        String message,
-                                                                        long nextFireAt,
-                                                                        long firedAt) {
-            var key = stateKeyFor(ctx, task);
-            var prior = ctx.currentRow(key);
-            var alreadyUnknown = prior.map(ScheduledTaskStateValue::outcomeUnknown).or(false);
+        /// [#logOutcomeTransitionOut]. `written` receives the row this fire was recorded in, for its late answer.
+        private static void writeUnknownOutcomeState(Context ctx,
+                                                     ScheduledTask task,
+                                                     Option<ScheduledTaskClaims.OwnRun> claims,
+                                                     String message,
+                                                     long nextFireAt,
+                                                     long firedAt,
+                                                     AtomicReference<ScheduledTaskStateValue> written) {
+            ctx.stateWrites.submit(stateKeyFor(ctx, task),
+                                   claims,
+                                   prior -> unknownRow(task, prior, message, nextFireAt, firedAt).onPresent(written::set));
+        }
 
-            if (!alreadyUnknown) {
+        private static Option<ScheduledTaskStateValue> unknownRow(ScheduledTask task,
+                                                                  Option<ScheduledTaskStateValue> prior,
+                                                                  String message,
+                                                                  long nextFireAt,
+                                                                  long firedAt) {
+            if (!prior.map(ScheduledTaskStateValue::outcomeUnknown).or(false)) {
                 log.warn("Scheduled task {}.{} outcome UNKNOWN: {} (not counted as an execution or a failure; further unknown"
                         + " outcomes are counted in the task state, not logged, until a fire completes)",
                          task.configSection(),
@@ -1119,45 +1171,41 @@ public interface ScheduledTaskManager {
                          message);
             }
 
-            var value = ScheduledTaskStateValue.unknownOutcomeState(prior, nextFireAt, firedAt).boundTo(holder);
-
-            ctx.submit(key, value);
-
-            return value;
+            return Option.some(ScheduledTaskStateValue.unknownOutcomeState(prior, nextFireAt, firedAt));
         }
 
-        /// A late answer for the fire that wrote `written`. Applied to the newer, by `fireSeq`, of the committed row and the
-        /// last row this manager submitted ([ScheduledTaskStateValue#resolutionBase]): a newer fire's outcome stands (see
-        /// [ScheduledTaskStateValue#lateSuccessState]) even while its row is still in flight, and the sequence never goes
-        /// backwards. A row that is gone (the task was removed) has nothing to resolve.
+        /// A late answer for the fire recorded in `written`, applied to the COMMITTED row by compare-and-set
+        /// ([ScheduledClaimStore#resolveLate]) after the writes queued before it have settled, that fire's own among them: a
+        /// newer fire's outcome and counters stand. A row that is gone has nothing to resolve. One that cannot be recorded is
+        /// a lost write ([ScheduledStateWrites]): the old fire's counters stay incomplete and, if it is still the newest fire,
+        /// its outcome stays UNKNOWN.
         private static void resolveLate(Context ctx,
                                         ScheduledTask task,
-                                        ScheduledTaskStateValue written,
-                                        UnaryOperator<ScheduledTaskStateValue> resolution) {
+                                        AtomicReference<ScheduledTaskStateValue> written,
+                                        BinaryOperator<ScheduledTaskStateValue> resolution) {
             var key = stateKeyFor(ctx, task);
 
-            ctx.stateReader.apply(key)
-                           .map(row -> ScheduledTaskStateValue.resolutionBase(row,
-                                                                              Option.option(ctx.submitted.get(key)).or(written)))
-                           .onPresent(base -> writeResolved(ctx,
-                                                            task,
-                                                            key,
-                                                            base,
-                                                            resolution.apply(base)));
+            ctx.stateWrites.submitLate(key, () -> attemptLate(ctx, task, key, written.get(), resolution));
         }
 
-        private static void writeResolved(Context ctx,
-                                          ScheduledTask task,
-                                          ScheduledTaskStateKey key,
-                                          ScheduledTaskStateValue base,
-                                          ScheduledTaskStateValue resolved) {
-            if (base.outcomeUnknown() && !resolved.outcomeUnknown()) {
+        private static Promise<Unit> attemptLate(Context ctx,
+                                                 ScheduledTask task,
+                                                 ScheduledTaskStateKey key,
+                                                 ScheduledTaskStateValue fired,
+                                                 BinaryOperator<ScheduledTaskStateValue> resolution) {
+            return ctx.claimStore.resolveLate(key,
+                                              fired,
+                                              base -> resolution.apply(base, fired))
+                                 .onSuccess(applied -> applied.onPresent(row -> logLateRecorded(task, row)))
+                                 .mapToUnit();
+        }
+
+        private static void logLateRecorded(ScheduledTask task, ScheduledClaimStore.LateResolved applied) {
+            if (applied.base().outcomeUnknown() && !applied.resolved().outcomeUnknown()) {
                 log.info("Scheduled task {}.{} outcome known again: the unknown fire was answered late",
                          task.configSection(),
                          task.methodName().name());
             }
-
-            ctx.submit(key, resolved);
         }
 
         /// The task is gone: an open UNKNOWN condition ends with it, so a task registered again under the same key starts
@@ -1194,27 +1242,23 @@ public interface ScheduledTaskManager {
                                                                                  task.artifact(),
                                                                                  task.methodName(),
                                                                                  departed))
-                        .forEach(stateKey -> ctx.currentRow(stateKey)
-                                                .filter(ScheduledTaskStateValue::outcomeUnknown)
-                                                .onPresent(row -> ctx.submit(stateKey,
-                                                                             ScheduledTaskStateValue.nodeDepartedState(row))));
-            // The departed node's rows are never written by anyone again.
-            ctx.registry.allTasks()
-                        .stream()
-                        .map(task -> ScheduledTaskStateKey.scheduledTaskStateKey(task.configSection(),
-                                                                                 task.artifact(),
-                                                                                 task.methodName(),
-                                                                                 departed))
-                        .forEach(ctx.submitted::remove);
+                        .forEach(stateKey -> closeUnknown(ctx, stateKey, ScheduledTaskStateValue::nodeDepartedState));
         }
 
         private static void clearOpenCondition(Context ctx, ScheduledTaskStateKey stateKey) {
-            ctx.currentRow(stateKey)
-               .filter(ScheduledTaskStateValue::outcomeUnknown)
-               .onPresent(row -> ctx.submit(stateKey,
-                                            ScheduledTaskStateValue.conditionClearedState(row)));
-            // The task is gone: nothing fires on this row any more, so nothing in flight needs protecting.
-            ctx.submitted.remove(stateKey);
+            closeUnknown(ctx, stateKey, ScheduledTaskStateValue::conditionClearedState);
+        }
+
+        /// Queued behind the writes of that row, so an UNKNOWN still in flight or waiting is closed too. A row whose outcome is
+        /// not unknown by then is left alone.
+        private static void closeUnknown(Context ctx,
+                                         ScheduledTaskStateKey stateKey,
+                                         UnaryOperator<ScheduledTaskStateValue> closed) {
+            ctx.stateWrites.submit(stateKey,
+                                   Option.none(),
+                                   prior -> prior.map(row -> row.outcomeUnknown()
+                                                             ? closed.apply(row)
+                                                             : row));
         }
 
         /// A fire that completed (success or failure) after the task had been UNKNOWN: the outcome is known again.
@@ -1372,16 +1416,6 @@ public interface ScheduledTaskManager {
                                          .count();
         }
 
-        /// Rows this manager submitted that the commit has not yet caught up with (test seam).
-        int submittedRowCount() {
-            return ctx.submitted.size();
-        }
-
-        /// The row decisions build on (test seam).
-        Option<ScheduledTaskStateValue> currentRowFor(ScheduledTaskStateKey key) {
-            return ctx.currentRow(key);
-        }
-
         @Override
         public TimeSpan completionBound() {
             return ctx.completionBound;
@@ -1403,19 +1437,31 @@ public interface ScheduledTaskManager {
 
             return ctx.claim(key)
                    ? ctx.claims.acquire(task)
-                               .map(ticket -> heldBy(key, ticket))
+                               .map(ticket -> heldBy(task, key, ticket))
                    : Promise.success(Option.none());
         }
 
-        private Option<ManualClaim> heldBy(ScheduledTaskKey key, Option<ScheduledTaskClaims.Ticket> ticket) {
-            return ticket.map(held -> manualHold(key, held))
+        private Option<ManualClaim> heldBy(ScheduledTask task,
+                                           ScheduledTaskKey key,
+                                           Option<ScheduledTaskClaims.Ticket> ticket) {
+            return ticket.map(held -> manualHold(task, key, held))
                          .onEmpty(() -> ctx.release(key));
         }
 
-        private ManualClaim manualHold(ScheduledTaskKey key, ScheduledTaskClaims.Ticket ticket) {
-            return () -> ticket.release()
-                               .onResultRun(() -> ctx.release(key))
-                               .mapToUnit();
+        private ManualClaim manualHold(ScheduledTask task, ScheduledTaskKey key, ScheduledTaskClaims.Ticket ticket) {
+            return new ManualClaim() {
+                @Override
+                public Promise<Unit> release() {
+                    return ticket.release()
+                                 .onResultRun(() -> ctx.release(key))
+                                 .mapToUnit();
+                }
+
+                @Override
+                public Promise<ScheduledTaskStateValue> recordOutcome(Result<Unit> outcome, long firedAt) {
+                    return TaskOps.recordManualOutcome(ctx, task, ticket.claims(), outcome, firedAt);
+                }
+            };
         }
 
         @Override

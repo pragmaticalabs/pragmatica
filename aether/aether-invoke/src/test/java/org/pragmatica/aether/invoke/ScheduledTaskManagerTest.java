@@ -11,6 +11,7 @@ import java.util.function.BooleanSupplier;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.pragmatica.testing.ControlledTime;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -21,6 +22,7 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskClaimKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskPauseKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskPauseValue;
@@ -28,6 +30,7 @@ import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.KvstoreCodecsSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskClaimValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -86,13 +89,15 @@ class ScheduledTaskManagerTest {
         stateWrites = new CopyOnWriteArrayList<>();
         stateMap = new ConcurrentHashMap<>();
         leaderManager = new TestLeaderManager(self);
-        Consumer<KVCommand<AetherKey>> stateWriter = command -> {
+        Function<KVCommand<AetherKey>, Promise<Unit>> stateWriter = command -> {
             stateWrites.add(command);
             if (command instanceof KVCommand.Put<AetherKey, ?> put
                 && put.key() instanceof ScheduledTaskStateKey stateKey
                 && put.value() instanceof ScheduledTaskStateValue stateValue) {
                 stateMap.put(stateKey, stateValue);
             }
+
+            return Promise.unitPromise();
         };
 
         manager = ScheduledTaskManager.scheduledTaskManager(registry,
@@ -100,7 +105,10 @@ class ScheduledTaskManagerTest {
                                                             self,
                                                             stateWriter,
                                                             key -> Option.option(stateMap.get(key)),
-                                                            leaderManager);
+                                                            leaderManager,
+                                                            ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                            ScheduledFireObserver.NONE,
+                                                            MapStateClaimStore.over(stateMap));
     }
 
     @AfterEach
@@ -362,7 +370,7 @@ class ScheduledTaskManagerTest {
             assertThat(cleared.lastOutcome()).isEmpty();
             assertThat(cleared.completionTimeouts()).as("the history stays").isEqualTo(unknownRow.completionTimeouts());
             assertThat(cleared.fireSeq()).as("the sequence continues").isEqualTo(unknownRow.fireSeq());
-            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).submittedRowCount()).as("nothing in flight is kept for a removed task").isZero();
+            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).ctx().stateWrites.pendingRowCount()).as("nothing in flight is kept for a removed task").isZero();
         }
 
         /// A removal with nothing unknown writes nothing.
@@ -391,7 +399,7 @@ class ScheduledTaskManagerTest {
             assertThat(stateMap.get(goneKey).lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_NODE_DEPARTED);
             assertThat(stateMap.get(goneKey).completionTimeouts()).as("history stays").isEqualTo(unknownRow.completionTimeouts());
             assertThat(stateMap.get(otherKey).outcomeUnknown()).as("another node's row is untouched").isTrue();
-            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).submittedRowCount()).as("nothing in flight is kept for a departed node's row").isZero();
+            assertThat(((ScheduledTaskManager.ScheduledTaskManagerAdapter) manager).ctx().stateWrites.pendingRowCount()).as("nothing in flight is kept for a departed node's row").isZero();
         }
 
         @Test
@@ -635,7 +643,7 @@ class ScheduledTaskManagerTest {
                 var fresh = ScheduledTaskManager.scheduledTaskManager(ScheduledTaskRegistry.scheduledTaskRegistry(),
                                                                       stubInvoker,
                                                                       self,
-                                                                      _ -> {},
+                                                                      _ -> Promise.unitPromise(),
                                                                       _ -> Option.none(),
                                                                       leaderManager);
 
@@ -958,7 +966,8 @@ class ScheduledTaskManagerTest {
             time.until(() -> stateFor(key).map(resolved::test).or(false), timeSpan(3).seconds());
         }
 
-        /// Fires an ALL-mode task whose every fire times out until at least `fires` are recorded, then stops the timers.
+        /// Fires an ALL-mode task whose every fire times out until at least `fires` are recorded, then stops the timers by losing
+        /// the quorum: a stopped scheduler would drop the late answers.
         /// Each fire's late outcome is in `stubInvoker.lateOutcomes`, in fire order.
         private ScheduledTaskStateKey unknownTaskState(int fires) {
             var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method, self);
@@ -969,7 +978,7 @@ class ScheduledTaskManagerTest {
             awaitTrue(() -> stateFor(key).map(v -> v.completionTimeouts() >= fires)
                                     .or(false),
                       15000);
-            manager.stop();
+            loseQuorum();
             assertThat(stateFor(key).unwrap().lastOutcome()).as("premise").isEqualTo(ScheduledTaskStateValue.OUTCOME_UNKNOWN);
 
             return key;
@@ -1053,12 +1062,14 @@ class ScheduledTaskManagerTest {
             var invocationsB = new CopyOnWriteArrayList<InvocationRecord>();
             var stubInvokerB = new StubSliceInvoker(invocationsB, Option.none());
             var leaderManagerB = new TestLeaderManager(nodeB);
-            Consumer<KVCommand<AetherKey>> stateWriterB = command -> {
+            Function<KVCommand<AetherKey>, Promise<Unit>> stateWriterB = command -> {
                 if (command instanceof KVCommand.Put<AetherKey, ?> put
                     && put.key() instanceof ScheduledTaskStateKey stateKey
                     && put.value() instanceof ScheduledTaskStateValue stateValue) {
                     stateMap.put(stateKey, stateValue);
                 }
+
+                return Promise.unitPromise();
             };
             var managerB = ScheduledTaskManager.scheduledTaskManager(registryB,
                                                                      stubInvokerB,
@@ -1206,6 +1217,47 @@ class ScheduledTaskManagerTest {
 
     private void awaitTrue(BooleanSupplier condition, long timeoutMs) {
         time.until(condition, timeSpan(timeoutMs).millis());
+    }
+
+
+    /// Claims in a private applier, outcome rows in the map the test's state writer fills, so the compare-and-set of a late
+    /// answer runs against the rows the test reads. `beforeSwap` applies what was submitted earlier, as consensus would.
+    record MapStateClaimStore(ScheduledClaimStore claims,
+                              Map<ScheduledTaskStateKey, ScheduledTaskStateValue> rows,
+                              Runnable beforeSwap,
+                              Consumer<ScheduledTaskStateValue> swapped) implements ScheduledClaimStore {
+        static MapStateClaimStore over(Map<ScheduledTaskStateKey, ScheduledTaskStateValue> rows) {
+            return new MapStateClaimStore(ScheduledClaimStore.inMemory(), rows, () -> {}, row -> {});
+        }
+
+        @Override
+        public Option<ScheduledTaskClaimValue> read(ScheduledTaskClaimKey key) {
+            return claims.read(key);
+        }
+
+        @Override
+        public Promise<Unit> write(KVCommand<AetherKey> command) {
+            return claims.write(command);
+        }
+
+        @Override
+        public Option<ScheduledTaskStateValue> readState(ScheduledTaskStateKey key) {
+            return Option.option(rows.get(key));
+        }
+
+        @Override
+        public Promise<Boolean> replaceState(ScheduledTaskStateKey key,
+                                             ScheduledTaskStateValue expected,
+                                             ScheduledTaskStateValue replacement) {
+            beforeSwap.run();
+            var replaced = rows.replace(key, expected, replacement);
+
+            if (replaced) {
+                swapped.accept(replacement);
+            }
+
+            return Promise.success(replaced);
+        }
     }
 
     /// Minimal stub implementing only the invoke methods used by ScheduledTaskManager.

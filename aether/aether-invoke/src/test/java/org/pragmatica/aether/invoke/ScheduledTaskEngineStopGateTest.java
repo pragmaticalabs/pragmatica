@@ -22,6 +22,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.react.ReactExecutor;
 import org.pragmatica.utility.react.ReactFailureSink;
@@ -89,7 +90,7 @@ class ScheduledTaskEngineStopGateTest {
         registry,
         new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none()),
         self,
-        _ -> {},
+        _ -> Promise.unitPromise(),
         _ -> Option.none(),
         leaderManager);
 

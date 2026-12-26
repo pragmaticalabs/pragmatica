@@ -85,6 +85,10 @@ class ScheduledTaskStateFenceTest {
         store.write(new KVCommand.Put<>(key, value)).await();
     }
 
+    private static Option<String> token(ScheduledTaskClaims.Ticket ticket) {
+        return ticket.claims().map(ScheduledTaskClaims.OwnRun::newestToken);
+    }
+
     private static ScheduledTaskStateValue success(int executions, Option<String> holder) {
         return new ScheduledTaskStateValue(1, 2, 0, executions, "", 3, 0).boundTo(holder);
     }
@@ -98,13 +102,13 @@ class ScheduledTaskStateFenceTest {
         now.addAndGet(3_000);
         var fresh = claimsOf(B).acquire(SINGLE).await().unwrap().unwrap();
 
-        writeState(STATE_KEY, success(1, old.holder()));
+        writeState(STATE_KEY, success(1, token(old)));
         assertThat(stateRow().isPresent()).as("the superseded fire's late write is refused").isFalse();
 
-        writeState(STATE_KEY, success(2, fresh.holder()));
+        writeState(STATE_KEY, success(2, token(fresh)));
         assertThat(stateRow().unwrap().totalExecutions()).as("the replacement's write lands").isEqualTo(2);
 
-        writeState(STATE_KEY, success(1, old.holder()));
+        writeState(STATE_KEY, success(1, token(old)));
         assertThat(stateRow().unwrap().totalExecutions()).as("and the superseded one still cannot overwrite it").isEqualTo(2);
     }
 
@@ -115,11 +119,11 @@ class ScheduledTaskStateFenceTest {
         var ticket = claimsOf(A).acquire(SINGLE).await().unwrap().unwrap();
 
         assertThat(ticket.release().await().unwrap()).isTrue();
-        writeState(STATE_KEY, success(1, ticket.holder()));
+        writeState(STATE_KEY, success(1, token(ticket)));
         assertThat(stateRow().unwrap().totalExecutions()).isEqualTo(1);
 
         claimsOf(B).acquire(SINGLE).await().unwrap().unwrap();
-        writeState(STATE_KEY, success(5, ticket.holder()));
+        writeState(STATE_KEY, success(5, token(ticket)));
         assertThat(stateRow().unwrap().totalExecutions()).as("a newer claim is committed: A's late write is refused").isEqualTo(1);
     }
 
@@ -128,7 +132,7 @@ class ScheduledTaskStateFenceTest {
         var ticket = claimsOf(A).acquire(SINGLE).await().unwrap().unwrap();
 
         claimsOf(A).forget(ScheduledTaskKey.scheduledTaskKey(SECTION, ARTIFACT, METHOD)).await();
-        writeState(STATE_KEY, success(1, ticket.holder()));
+        writeState(STATE_KEY, success(1, token(ticket)));
 
         assertThat(stateRow().isPresent()).as("the task is gone: its fire's outcome does not bring its state row back").isFalse();
     }
@@ -193,12 +197,14 @@ class ScheduledTaskStateFenceTest {
         }
     }
 
+    private record DeferredWrite(KVCommand<AetherKey> command, Promise<Unit> pending) {}
+
     /// A node of the cluster: its own invoker over a network that records the requests it sends, and a scheduler over the one
     /// shared applier. A `deferring` node keeps its state writes back until the test releases them.
     private final class Node {
         final NodeId self;
         final CopyOnWriteArrayList<InvokeRequest> sent = new CopyOnWriteArrayList<>();
-        final CopyOnWriteArrayList<KVCommand<AetherKey>> deferred = new CopyOnWriteArrayList<>();
+        final CopyOnWriteArrayList<DeferredWrite> deferred = new CopyOnWriteArrayList<>();
         final AtomicBoolean deferring;
         final ScheduledTaskManagerTest.TestLeaderManager leaderManager;
         final SliceInvoker invoker;
@@ -240,25 +246,36 @@ class ScheduledTaskStateFenceTest {
                                                                      store);
         }
 
-        private void write(KVCommand<AetherKey> command) {
-            if (deferring.get()) {
-                deferred.add(command);
-            } else {
-                store.write(command);
+        /// Only the row of an outcome is held back: a skipped tick's write would hold the outcome's own behind it (#3857).
+        private Promise<Unit> write(KVCommand<AetherKey> command) {
+            if (deferring.get() && recordsAnOutcome(command)) {
+                var pending = Promise.<Unit> promise();
+
+                deferred.add(new DeferredWrite(command, pending));
+
+                return pending;
             }
+
+            return store.write(command);
+        }
+
+        private static boolean recordsAnOutcome(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.Put<AetherKey, ?> put
+                   && put.value() instanceof ScheduledTaskStateValue value
+                   && !value.lastOutcome().isEmpty();
         }
 
         /// Whether a state write recording `outcome` is being held back.
         boolean hasDeferredOutcome(String outcome) {
             return deferred.stream()
-                           .anyMatch(command -> command instanceof KVCommand.Put<AetherKey, ?> put
+                           .anyMatch(write -> write.command() instanceof KVCommand.Put<AetherKey, ?> put
                                                 && put.value() instanceof ScheduledTaskStateValue value
                                                 && outcome.equals(value.lastOutcome()));
         }
 
         void flushDeferred() {
             deferring.set(false);
-            List.copyOf(deferred).forEach(store::write);
+            List.copyOf(deferred).forEach(write -> store.write(write.command()).onResult(write.pending()::resolve));
             deferred.clear();
         }
 

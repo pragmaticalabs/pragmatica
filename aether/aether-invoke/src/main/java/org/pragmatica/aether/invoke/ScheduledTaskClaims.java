@@ -4,9 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.invoke;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -19,8 +21,10 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 
@@ -63,9 +67,41 @@ final class ScheduledTaskClaims {
     private static final Logger log = LoggerFactory.getLogger(ScheduledTaskClaims.class);
     private static final long MIN_MARGIN_MILLIS = 1_000L;
 
-    /// One fire's hold on its task's claim. `holder` is the token of the claim it took, none for a fire that holds no durable
-    /// claim: the state row the fire writes is bound to it, so the applier refuses the write once the claim is superseded.
-    record Ticket(Option<String> holder, Supplier<Promise<Boolean>> releaser) {
+    /// Claims of one task that this process took one directly after the other, no other holder's between them. A fire's state row
+    /// may be written after this process's own next claim, so it is bound to the run and goes out under its newest token: the
+    /// applier still refuses it once ANOTHER holder's claim is committed (#3857).
+    ///
+    /// **Directly after** is read from the numbers of the claim row. The applier admits only the successor of the committed
+    /// number, a claim and a release take one each, so the numbers have no gap. `last` is this process's own newest write of
+    /// the row as it was read back COMMITTED (the claim, then its release); the next claim belongs to the run only when it was
+    /// built on exactly that row, so it carries the next number and nobody wrote between. The claims' numbers alone would not
+    /// say: an own release and another holder's claim both leave one number between two own claims. A claim or release whose
+    /// answer is unknown ends the run, as a restart does.
+    record OwnRun(ScheduledTaskClaimKey key, AtomicReference<ScheduledTaskClaimValue> last) {
+        static OwnRun ownRun(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim) {
+            return new OwnRun(key, new AtomicReference<>(claim));
+        }
+
+        String newestToken() {
+            return last.get()
+                       .token();
+        }
+
+        private boolean endsWith(Option<ScheduledTaskClaimValue> row) {
+            return row.equals(Option.some(last.get()));
+        }
+
+        private OwnRun extendedBy(ScheduledTaskClaimValue row) {
+            last.set(row);
+
+            return this;
+        }
+    }
+
+    /// One fire's hold on its task's claim. `claims` is the run its claim belongs to, none for a fire that holds no durable
+    /// claim: the state row the fire writes is bound to it, so the applier refuses the write once another holder's claim
+    /// is committed.
+    record Ticket(Option<OwnRun> claims, Supplier<Promise<Boolean>> releaser) {
         /// A fire that holds no durable claim (ALL-mode): nothing to give up, nothing that can have been overridden.
         static final Ticket NONE = new Ticket(Option.none(), () -> Promise.success(true));
 
@@ -84,6 +120,10 @@ final class ScheduledTaskClaims {
     /// The tokens of the claims THIS process took and has not seen released. A held claim carrying one of them, found when
     /// no fire of this node is in flight, is an orphan of a release that failed, not another node's run.
     private final Set<String> issued = ConcurrentHashMap.newKeySet();
+    /// The run each task's newest own claim belongs to.
+    private final Map<ScheduledTaskClaimKey, OwnRun> runs = new ConcurrentHashMap<>();
+    /// The own claims submitted and not answered yet; each resolves once its answer has been taken into `runs`.
+    private final Map<ScheduledTaskClaimKey, Promise<Unit>> claiming = new ConcurrentHashMap<>();
 
     ScheduledTaskClaims(ScheduledClaimStore store,
                         NodeId self,
@@ -162,34 +202,71 @@ final class ScheduledTaskClaims {
                                                     leaderManager.currentLeaderEpoch().or(0L),
                                                     UUID.randomUUID().toString(),
                                                     clock.getAsLong());
+        var answered = Promise.<Unit> promise();
 
         issued.add(claim.token());
+        claiming.put(key, answered);
 
         return store.write(new KVCommand.Put<>(key, claim))
-                    .map(_ -> confirmClaim(key, claim))
+                    .map(_ -> confirmClaim(key, prior, claim))
                     // FER (degrade forward = skip the tick): a claim that cannot be written leaves this node unable to show it is
                     // the only runner, so it does not fire. Guarantee earned: no fire without a committed claim. Mechanism: the next
                     // tick reads the row again and retries; cost: the task does not run while claim writes fail.
-                    .recover(cause -> claimNotWritten(key, claim, cause));
+                    .recover(cause -> claimNotWritten(key, claim, cause))
+                    .onResultRun(() -> answered(key, answered));
     }
 
-    private Option<Ticket> confirmClaim(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim) {
+    @Contract
+    private void answered(ScheduledTaskClaimKey key, Promise<Unit> answered) {
+        claiming.remove(key, answered);
+        answered.resolve(Result.unitResult());
+    }
+
+    /// Resolves once no claim of this process is in flight for the task of `run`: until then the newest token of the run is
+    /// not known, and a write bound to the one before it would be refused if that claim is committed first.
+    Promise<Unit> claimAnswered(OwnRun run) {
+        return claiming.getOrDefault(run.key(), Promise.unitPromise());
+    }
+
+    private Option<Ticket> confirmClaim(ScheduledTaskClaimKey key,
+                                        Option<ScheduledTaskClaimValue> prior,
+                                        ScheduledTaskClaimValue claim) {
         return store.read(key)
                     .filter(row -> row.heldBy(claim.token()))
-                    .map(row -> ticketFor(key, claim))
+                    .map(row -> ticketFor(key, prior, row))
                     .onEmpty(() -> issued.remove(claim.token()));
     }
 
     private Option<Ticket> claimNotWritten(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim, Cause cause) {
         issued.remove(claim.token());
+        runs.remove(key);
         log.warn("Scheduled task {} not fired: its claim could not be written: {}", key, cause.message());
 
         return Option.none();
     }
 
-    private Ticket ticketFor(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim) {
-        return new Ticket(Option.some(claim.token()),
-                          () -> release(key, claim));
+    /// Whether the claim named by `token` is the one committed for the task of `run`, held or given up.
+    boolean isCommitted(OwnRun run, String token) {
+        return store.read(run.key())
+                    .filter(row -> row.token()
+                                      .equals(token))
+                    .isPresent();
+    }
+
+    private OwnRun runOf(ScheduledTaskClaimKey key,
+                         Option<ScheduledTaskClaimValue> prior,
+                         ScheduledTaskClaimValue claim) {
+        return runs.compute(key,
+                            (_, run) -> Option.option(run)
+                                              .filter(own -> own.endsWith(prior))
+                                              .map(own -> own.extendedBy(claim))
+                                              .or(() -> OwnRun.ownRun(key, claim)));
+    }
+
+    private Ticket ticketFor(ScheduledTaskClaimKey key,
+                             Option<ScheduledTaskClaimValue> prior,
+                             ScheduledTaskClaimValue claim) {
+        return new Ticket(Option.some(runOf(key, prior, claim)), () -> release(key, claim));
     }
 
     private Promise<Boolean> release(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim) {
@@ -204,9 +281,10 @@ final class ScheduledTaskClaims {
     }
 
     private boolean releaseLanded(ScheduledTaskClaimKey key, ScheduledTaskClaimValue claim) {
-        var landed = store.read(key).filter(row -> row.releasedBy(claim.token())).isPresent();
+        var released = store.read(key).filter(row -> row.releasedBy(claim.token()));
 
-        if (landed) {
+        released.onPresent(row -> runs.computeIfPresent(key, (_, run) -> run.extendedBy(row)));
+        if (released.isPresent()) {
             issued.remove(claim.token());
         } else {
             log.warn("Scheduled task {}: the claim this fire took at {} was overridden while it ran, its release was refused; its"
@@ -215,10 +293,11 @@ final class ScheduledTaskClaims {
                      claim.claimedAt());
         }
 
-        return landed;
+        return released.isPresent();
     }
 
     private boolean releaseNotWritten(ScheduledTaskClaimKey key, Cause cause) {
+        runs.remove(key);
         log.warn("Scheduled task {}: the claim release could not be written, this fire's outcome is not recorded: {}",
                  key,
                  cause.message());

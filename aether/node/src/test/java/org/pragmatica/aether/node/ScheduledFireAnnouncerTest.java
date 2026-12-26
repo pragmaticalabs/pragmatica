@@ -6,10 +6,12 @@ package org.pragmatica.aether.node;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
 import org.pragmatica.consensus.NodeId;
 
@@ -26,7 +28,10 @@ class ScheduledFireAnnouncerTest {
                                                                                   MethodName.methodName("cleanup").unwrap());
 
     private final List<OperationalEvent> events = new ArrayList<>();
-    private final ScheduledFireAnnouncer announcer = ScheduledFireAnnouncer.scheduledFireAnnouncer(new NodeId("node-a"), events::add);
+    private final AtomicInteger lostStateWrites = new AtomicInteger();
+    private final ScheduledFireAnnouncer announcer = ScheduledFireAnnouncer.scheduledFireAnnouncer(new NodeId("node-a"),
+                                                                                                   events::add,
+                                                                                                   lostStateWrites::incrementAndGet);
 
     @Test
     void heldFire_becomesAHeldEvent_withTaskNodeFireTimeAndInFlightTime() {
@@ -51,6 +56,16 @@ class ScheduledFireAnnouncerTest {
             assertThat(event.fireAt()).isEqualTo(1_000L);
             assertThat(event.eventId()).isEqualTo("scheduled-fire-released:node-a:cache/org.example:my-slice:1.0.0/cleanup:1000");
         });
+    }
+
+    @Test
+    void lostStateWrite_isCounted_andRaisesNoEvent() {
+        announcer.onStateWriteLost(AetherKey.ScheduledTaskStateKey.scheduledTaskStateKey(KEY.configSection(),
+                                                                                         KEY.artifact(),
+                                                                                         KEY.methodName()));
+
+        assertThat(lostStateWrites).hasValue(1);
+        assertThat(events).isEmpty();
     }
 
     @Test

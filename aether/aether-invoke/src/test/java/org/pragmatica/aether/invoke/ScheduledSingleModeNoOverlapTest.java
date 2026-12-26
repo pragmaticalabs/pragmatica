@@ -118,10 +118,12 @@ class ScheduledSingleModeNoOverlapTest {
         invoker.stop().await();
     }
 
-    private void write(KVCommand<AetherKey> command) {
+    private Promise<Unit> write(KVCommand<AetherKey> command) {
         if (command instanceof KVCommand.Put<AetherKey, ?> put && put.key() instanceof ScheduledTaskStateKey key && put.value() instanceof ScheduledTaskStateValue value) {
             state.put(key, value);
         }
+
+        return Promise.unitPromise();
     }
 
     private ScheduledTaskStateKey stateKey() {

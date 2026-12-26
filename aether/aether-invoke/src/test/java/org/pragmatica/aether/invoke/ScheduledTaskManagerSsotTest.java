@@ -22,6 +22,7 @@ import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -48,7 +49,7 @@ class ScheduledTaskManagerSsotTest {
         manager = ScheduledTaskManager.scheduledTaskManager(registry,
                                                              new StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none()),
                                                              self,
-                                                             new CopyOnWriteArrayList<KVCommand<AetherKey>>()::add,
+                                                             _ -> Promise.unitPromise(),
                                                              _ -> Option.none(),
                                                              leaderManager);
     }

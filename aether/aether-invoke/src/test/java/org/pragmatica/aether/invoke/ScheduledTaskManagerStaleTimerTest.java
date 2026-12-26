@@ -19,6 +19,8 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -50,7 +52,13 @@ class ScheduledTaskManagerStaleTimerTest {
         stateWrites = new CopyOnWriteArrayList<>();
         leaderManager = new ScheduledTaskManagerTest.TestLeaderManager(self);
         manager = ScheduledTaskManager.scheduledTaskManager(registry, stubInvoker, self,
-                                                            stateWrites::add, _ -> Option.none(), leaderManager);
+                                                            this::write, _ -> Option.none(), leaderManager);
+    }
+
+    private Promise<Unit> write(KVCommand<AetherKey> command) {
+        stateWrites.add(command);
+
+        return Promise.unitPromise();
     }
 
     @AfterEach

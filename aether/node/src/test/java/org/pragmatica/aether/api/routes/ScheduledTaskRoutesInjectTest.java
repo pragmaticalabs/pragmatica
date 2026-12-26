@@ -13,6 +13,8 @@ import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectReque
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectResponse;
 import org.pragmatica.aether.api.routes.ScheduledTaskRoutes.TaskStateResponse;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.invoke.ScheduledClaimStore;
+import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
@@ -32,15 +34,20 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -51,6 +58,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,7 +98,7 @@ class ScheduledTaskRoutesInjectTest {
     private ScheduledTaskRoutes routesWithDevMode(boolean enabled) {
         BooleanSupplier devMode = () -> enabled;
         return ScheduledTaskRoutes.scheduledTaskRoutes(registry,
-                                                       stubManager(),
+                                                       recordingManager(),
                                                        () -> node.asManageableNode(),
                                                        invoker.asSliceInvoker(),
                                                        stateRegistry,
@@ -99,7 +107,7 @@ class ScheduledTaskRoutesInjectTest {
 
     private ScheduledTaskRoutes routesWith(RecordingInvoker withInvoker) {
         return ScheduledTaskRoutes.scheduledTaskRoutes(registry,
-                                                       stubManager(),
+                                                       recordingManager(),
                                                        () -> node.asManageableNode(),
                                                        withInvoker.asSliceInvoker(),
                                                        stateRegistry,
@@ -174,61 +182,86 @@ class ScheduledTaskRoutesInjectTest {
         }
 
         /// #1723 (owner ruling N1): the callee's response arrives after the injected fire was recorded UNKNOWN. It is the
-        /// fire's real outcome and is written over the row: an execution, no longer counted as unknown.
+        /// fire's real outcome and is swapped into the committed row: an execution, no longer counted as unknown.
         @Test
         void inject_lateSuccessResponse_resolvesTheUnknownFire_intoAnExecution() {
-            var lateOutcome = injectWithUnknownOutcome();
+            var store = storeWithLeader();
+            var lateOutcome = injectWithUnknownOutcome(store);
 
             lateOutcome.succeed(Unit.unit());
-            var written = awaitWrittenStates(2);
+            var resolved = awaitLateResolutions(store, 1);
 
-            assertEquals(2, written.size(), "the unknown write, then the resolution");
-            assertEquals(ScheduledTaskStateValue.OUTCOME_SUCCESS, written.getLast().lastOutcome());
-            assertEquals(1, written.getLast().totalExecutions(), "the late answer makes the fire an execution");
-            assertEquals(1, written.getLast().lateResolutions(), "a late answer is counted");
+            assertEquals(ScheduledTaskStateValue.OUTCOME_SUCCESS, resolved.lastOutcome());
+            assertEquals(1, resolved.totalExecutions(), "the late answer makes the fire an execution");
+            assertEquals(1, resolved.lateResolutions(), "a late answer is counted");
         }
 
         @Test
         void inject_lateFailureResponse_resolvesTheUnknownFire_intoAFailure() {
-            var lateOutcome = injectWithUnknownOutcome();
+            var store = storeWithLeader();
+            var lateOutcome = injectWithUnknownOutcome(store);
 
             lateOutcome.fail(org.pragmatica.lang.utils.Causes.cause("callee failed late"));
-            var written = awaitWrittenStates(2);
+            var resolved = awaitLateResolutions(store, 1);
 
-            assertEquals(2, written.size(), "the unknown write, then the resolution");
-            assertEquals(ScheduledTaskStateValue.OUTCOME_FAILURE, written.getLast().lastOutcome());
-            assertEquals(1, written.getLast().consecutiveFailures(), "the late answer makes the fire a failure");
-            assertEquals("callee failed late", written.getLast().lastFailureMessage());
-            assertEquals(1, written.getLast().lateResolutions());
+            assertEquals(ScheduledTaskStateValue.OUTCOME_FAILURE, resolved.lastOutcome());
+            assertEquals(1, resolved.consecutiveFailures(), "the late answer makes the fire a failure");
+            assertEquals("callee failed late", resolved.lastFailureMessage());
+            assertEquals(1, resolved.lateResolutions());
         }
 
-        /// Injects a fire that times out, commits the UNKNOWN row it wrote (as the KV store would), and returns the
-        /// fire's late outcome for the test to settle.
-        private Promise<Unit> injectWithUnknownOutcome() {
+        /// The answer arrives after a newer fire's row was committed, which this node's state registry has not seen: that
+        /// fire's outcome and counters stand, and only the answered fire is counted.
+        @Test
+        void inject_lateAnswer_afterANewerFireWasCommitted_keepsTheNewerFiresOutcomeAndCounters() {
+            var store = storeWithLeader();
+            var lateOutcome = injectWithUnknownOutcome(store);
+            var key = committedStates(store).keySet().iterator().next();
+            var unknown = committedStates(store).get(key);
+            var newer = ScheduledTaskStateValue.failureState(Option.some(unknown), 0, unknown.newestFireAt() + 1, "newer fire failed");
+
+            commit(store, new KVCommand.Put<AetherKey, AetherValue>(key, newer));
+            lateOutcome.succeed(Unit.unit());
+            var resolved = awaitLateResolutions(store, newer.lateResolutions() + 1);
+
+            assertEquals(newer.fireSeq(), resolved.fireSeq());
+            assertEquals(ScheduledTaskStateValue.OUTCOME_FAILURE, resolved.lastOutcome(), "the newer outcome stands");
+            assertEquals(newer.consecutiveFailures(), resolved.consecutiveFailures(), "the newer streak stands");
+            assertEquals("newer fire failed", resolved.lastFailureMessage());
+            assertEquals(newer.completionTimeouts(), resolved.completionTimeouts());
+            assertEquals(newer.totalExecutions() + 1, resolved.totalExecutions(), "only the old fire is counted");
+        }
+
+        /// Injects a fire that times out, over a real store holding the UNKNOWN row it wrote, and returns the fire's late
+        /// outcome for the test to settle.
+        private Promise<Unit> injectWithUnknownOutcome(KVStore<AetherKey, AetherValue> store) {
             registry.addTask(SECTION, ARTIFACT, METHOD);
             var remoteLike = new RecordingInvoker();
             var lateOutcome = Promise.<Unit> promise();
 
             remoteLike.failure = org.pragmatica.aether.invoke.SliceInvokerError.CompletionUnknown.completionUnknown(Artifact.artifact(ARTIFACT).unwrap(), MethodName.methodName(METHOD).unwrap(), org.pragmatica.lang.utils.Causes.cause("timed out"), lateOutcome);
-            invokeInject(routesWith(remoteLike), new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD)).await();
-            var unknown = writtenStates();
+            var routes = ScheduledTaskRoutes.scheduledTaskRoutes(registry,
+                                                                  managerOver(store),
+                                                                  () -> nodeOverRealStore(store, SELF_NODE),
+                                                                  remoteLike.asSliceInvoker(),
+                                                                  stateRegistry,
+                                                                  () -> true);
 
-            assertEquals(1, unknown.size(), "premise: one state write");
-            assertEquals(ScheduledTaskStateValue.OUTCOME_UNKNOWN, unknown.getFirst().lastOutcome(), "premise");
-            node.commands.stream()
-                         .flatMap(List::stream)
-                         .filter(command -> command instanceof KVCommand.Put<?, ?> put && put.value() instanceof ScheduledTaskStateValue)
-                         .forEach(command -> stateRegistry.put((ScheduledTaskStateKey) ((KVCommand.Put<?, ?>) command).key(),
-                                                               (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) command).value()));
+            invokeInject(routes, new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD)).await();
+            var unknown = committedStates(store).values();
+
+            assertEquals(1, unknown.size(), "premise: one state row");
+            assertEquals(ScheduledTaskStateValue.OUTCOME_UNKNOWN, unknown.iterator().next().lastOutcome(), "premise");
 
             return lateOutcome;
         }
 
-        /// The late outcome is applied on the promise's own thread: wait for the write, bounded.
-        private List<ScheduledTaskStateValue> awaitWrittenStates(int count) {
+        /// The late outcome is applied on the promise's own thread: wait for the swap, bounded.
+        private ScheduledTaskStateValue awaitLateResolutions(KVStore<AetherKey, AetherValue> store, int count) {
             var deadline = System.currentTimeMillis() + 3_000L;
 
-            while (writtenStates().size() < count && System.currentTimeMillis() < deadline) {
+            while (committedStates(store).values().stream().noneMatch(row -> row.lateResolutions() == count)
+                   && System.currentTimeMillis() < deadline) {
                 try {
                     Thread.sleep(20);
                 } catch (InterruptedException e) {
@@ -237,15 +270,11 @@ class ScheduledTaskRoutesInjectTest {
                 }
             }
 
-            return writtenStates();
-        }
+            var row = committedStates(store).values().iterator().next();
 
-        private List<ScheduledTaskStateValue> writtenStates() {
-            return node.commands.stream()
-                                .flatMap(List::stream)
-                                .filter(command -> command instanceof KVCommand.Put<?, ?> put && put.value() instanceof ScheduledTaskStateValue)
-                                .map(command -> (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) command).value())
-                                .toList();
+            assertEquals(count, row.lateResolutions(), "premise: the late answer was applied");
+
+            return row;
         }
     }
 
@@ -293,6 +322,26 @@ class ScheduledTaskRoutesInjectTest {
         @Override public void stop() {}
         @Override public boolean tryClaim(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) { return free && claimed.incrementAndGet() > 0; }
         @Override public void release(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) { released.incrementAndGet(); }
+        @Override public Promise<Option<ManualClaim>> claimForManualRun(ScheduledTask task) {
+            return Promise.success(tryClaim(keyOf(task)) ? Option.some(hold(task)) : Option.none());
+        }
+
+        private static ScheduledTaskKey keyOf(ScheduledTask task) {
+            return ScheduledTaskKey.scheduledTaskKey(task.configSection(), task.artifact(), task.methodName());
+        }
+
+        private ManualClaim hold(ScheduledTask task) {
+            return new ManualClaim() {
+                @Override public Promise<Unit> release() {
+                    ClaimManager.this.release(keyOf(task));
+                    return Promise.unitPromise();
+                }
+
+                @Override public Promise<ScheduledTaskStateValue> recordOutcome(Result<Unit> outcome, long firedAt) {
+                    return Promise.success(ScheduledTaskStateValue.successState(Option.none(), 0, firedAt));
+                }
+            };
+        }
     }
 
     @Nested
@@ -317,6 +366,45 @@ class ScheduledTaskRoutesInjectTest {
 
     @Nested
     class HappyPath {
+
+        /// The outcome row is built from the row as it is when the run ENDS: a late answer committed during the run stays.
+        @Test
+        void inject_succeedingAfterALateAnswerWasCommitted_keepsThatAnswer() {
+            assertLateAnswerCommittedDuringTheRunSurvives(completion -> completion.succeed(Unit.unit()));
+        }
+
+        @Test
+        void inject_failingAfterALateAnswerWasCommitted_keepsThatAnswer() {
+            assertLateAnswerCommittedDuringTheRunSurvives(completion -> completion.fail(Causes.cause("boom")));
+        }
+
+        private void assertLateAnswerCommittedDuringTheRunSurvives(Consumer<Promise<Unit>> endRun) {
+            registry.addTask(SECTION, ARTIFACT, METHOD);
+            var key = ScheduledTaskStateKey.scheduledTaskStateKey(SECTION,
+                                                                   artifact(ARTIFACT),
+                                                                   new MethodName(METHOD),
+                                                                   SELF_NODE);
+            var priorTimestamp = System.currentTimeMillis() - 5_000;
+            var before = new ScheduledTaskStateValue(priorTimestamp, 0, 0, 7, "", priorTimestamp, 0);
+            stateRegistry.put(key, before);
+            invoker.pending = Promise.promise();
+
+            var response = invokeInject(routesWithDevMode(true), new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD));
+            var answered = ScheduledTaskStateValue.lateSuccessState(before,
+                                                                    ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0, priorTimestamp));
+            stateRegistry.put(key, answered);
+            endRun.accept(invoker.pending);
+            response.await();
+            var deadline = System.currentTimeMillis() + 3_000L;
+
+            while (node.commands.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.onSpinWait();
+            }
+
+            var written = (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) node.commands.getFirst().getFirst()).value();
+
+            assertEquals(answered.lateResolutions(), written.lateResolutions());
+        }
 
         @Test
         void inject_invokesTask_writesSuccessState_andAdvancesLastExecution() {
@@ -415,7 +503,7 @@ class ScheduledTaskRoutesInjectTest {
             localRegistry.addTask(SECTION, ARTIFACT, METHOD, ExecutionMode.ALL);
             var localInvoker = new RecordingInvoker();
             var routes = ScheduledTaskRoutes.scheduledTaskRoutes(localRegistry,
-                                                                  stubManager(),
+                                                                  managerOver(store),
                                                                   () -> nodeOverRealStore(store, SELF_NODE),
                                                                   localInvoker.asSliceInvoker(),
                                                                   new StubStateRegistry(),
@@ -635,12 +723,32 @@ class ScheduledTaskRoutesInjectTest {
                     @SuppressWarnings("unchecked")
                     var commands = (List<KVCommand<AetherKey>>) args[0];
 
-                    store.process(store.createBatch(commands));
-                    yield Promise.success(List.of());
+                    yield Promise.success(store.process(store.createBatch(commands)));
                 }
                 default -> throw new UnsupportedOperationException("Not implemented in test proxy: " + method.getName());
             }
         );
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static KVStore<AetherKey, AetherValue> storeWithLeader() {
+        var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubKvSerializer(), stubKvDeserializer());
+
+        commit(store, (KVCommand) new KVCommand.Put<>(LeaderKey.INSTANCE, LeaderValue.leaderValue(SELF_NODE, 1)));
+
+        return store;
+    }
+
+    private static void commit(KVStore<AetherKey, AetherValue> store, KVCommand<AetherKey> command) {
+        store.process(store.createBatch(List.of(command)));
+    }
+
+    private static java.util.Map<ScheduledTaskStateKey, ScheduledTaskStateValue> committedStates(KVStore<AetherKey, AetherValue> store) {
+        var rows = new java.util.HashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
+
+        store.forEach(ScheduledTaskStateKey.class, ScheduledTaskStateValue.class, rows::put);
+
+        return rows;
     }
 
     private static Serializer stubKvSerializer() {
@@ -657,15 +765,42 @@ class ScheduledTaskRoutesInjectTest {
         };
     }
 
-    private static ScheduledTaskManager stubManager() {
-        return new ScheduledTaskManager() {
-            @Override public void onLeaderChange(LeaderChange leaderChange) {}
-            @Override public void onQuorumStateChange(ClusterStateNotification notification) {}
-            @Override public int activeTimerCount() { return 0; }
-            @Override public void stop() {}
-            @Override public boolean tryClaim(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) { return true; }
-            @Override public void release(org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey key) {}
-        };
+    /// A real scheduler: an inject's row is written by its queue. It writes to the recording node and reads the stubbed registry.
+    private ScheduledTaskManager recordingManager() {
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker.asSliceInvoker(),
+                                                         SELF_NODE,
+                                                         command -> node.asManageableNode()
+                                                                        .<Object> apply(List.of(command))
+                                                                        .mapToUnit(),
+                                                         stateRegistry::stateFor,
+                                                         noLeader());
+    }
+
+    /// A real scheduler that claims, reads and writes in `store`, as the node's wiring does.
+    private ScheduledTaskManager managerOver(KVStore<AetherKey, AetherValue> store) {
+        var claimStore = ScheduledClaimStore.scheduledClaimStore(store, nodeOverRealStore(store, SELF_NODE)::apply);
+
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker.asSliceInvoker(),
+                                                         SELF_NODE,
+                                                         command -> nodeOverRealStore(store, SELF_NODE).<Object> apply(List.of(command))
+                                                                                                       .mapToUnit(),
+                                                         claimStore::readState,
+                                                         noLeader(),
+                                                         ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                         ScheduledFireObserver.NONE,
+                                                         claimStore);
+    }
+
+    private static LeaderManager noLeader() {
+        return (LeaderManager) Proxy.newProxyInstance(LeaderManager.class.getClassLoader(),
+                                                      new Class[]{LeaderManager.class},
+                                                      (_, method, _) -> switch (method.getName()) {
+                                                          case "isLeader" -> false;
+                                                          case "leader", "currentLeaderEpoch" -> Option.none();
+                                                          default -> null;
+                                                      });
     }
 
     private static final class StubRegistry implements ScheduledTaskRegistry {
@@ -718,6 +853,7 @@ class ScheduledTaskRoutesInjectTest {
     private static final class RecordingInvoker {
         final List<Invocation> invocations = new CopyOnWriteArrayList<>();
         Cause failure = null;
+        Promise<Unit> pending = null;
         boolean local = true;
 
         SliceInvoker asSliceInvoker() {
@@ -738,6 +874,9 @@ class ScheduledTaskRoutesInjectTest {
                         var slice = (Artifact) args[0];
                         var methodName = (MethodName) args[1];
                         invocations.add(new Invocation(slice.asString(), methodName.name()));
+                        if (pending != null) {
+                            return pending;
+                        }
                         return failure == null ? Promise.success(Unit.unit()) : failure.promise();
                     }
                     // `hasLocalSlice` is the inject-route's locality gate (added after the

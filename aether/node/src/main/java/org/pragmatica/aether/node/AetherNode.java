@@ -3533,10 +3533,10 @@ public interface AetherNode extends ManageableNode {
                                                                                                             endpointRegistry,
                                                                                                             topicSubscriptionRegistry,
                                                                                                             scheduledTaskRegistry,
-                                                                                                            scheduledTaskStateRegistry,
                                                                                                             scheduledTaskDrainHookRef,
                                                                                                             deploymentManager,
-                                                                                                            operatorWarningSink));
+                                                                                                            operatorWarningSink,
+                                                                                                            deploymentMeters));
         var sliceInvoker = sliceInvokerOut.sliceInvoker();
         var scheduledTaskManager = sliceInvokerOut.scheduledTaskManager();
         // D1-react (KVStore dispatcher design §3.5.1 rows 25/28): registry-driven timer arms run on the scheduler's react executor.
