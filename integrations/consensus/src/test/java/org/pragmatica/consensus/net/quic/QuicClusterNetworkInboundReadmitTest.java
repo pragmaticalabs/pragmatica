@@ -19,6 +19,8 @@ package org.pragmatica.consensus.net.quic;
 import org.pragmatica.net.tcp.TlsConfig;
 import io.netty.handler.codec.quic.QuicChannel;
 import io.netty.handler.codec.quic.QuicSslContext;
+import io.netty.handler.codec.quic.QuicStreamChannel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.junit.jupiter.api.AfterEach;
@@ -39,6 +41,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.messaging.StreamType;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
@@ -51,6 +54,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -440,7 +444,20 @@ class QuicClusterNetworkInboundReadmitTest {
         // The successful-attach path registers a close listener on the channel's closeFuture;
         // stub it so the mock returns a real (never-completing) promise instead of null.
         when(chan.closeFuture()).thenReturn(new DefaultChannelPromise(chan, ImmediateEventExecutor.INSTANCE));
-        return QuicPeerConnection.quicPeerConnection(peerId, chan);
+        var connection = QuicPeerConnection.quicPeerConnection(peerId, chan);
+        // A dialed link has its CONTROL stream before it is announced, and the attach writes a KeepAlive on it (#4801).
+        connection.registerStream(StreamType.CONTROL, writableStream());
+        return connection;
+    }
+
+    private static QuicStreamChannel writableStream() {
+        var stream = mock(QuicStreamChannel.class);
+        var future = mock(ChannelFuture.class);
+        when(future.addListener(any())).thenReturn(future);
+        when(stream.writeAndFlush(any())).thenReturn(future);
+        when(stream.isActive()).thenReturn(true);
+        when(stream.isWritable()).thenReturn(true);
+        return stream;
     }
 
     private static NodeAddress addressOf(String host, int port) {
