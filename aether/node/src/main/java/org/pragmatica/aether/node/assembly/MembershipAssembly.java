@@ -1370,11 +1370,12 @@ public sealed interface MembershipAssembly {
                      .values();
     }
 
-    /// Whether the committed member record of a node says it departed (#4757). Read from the store per call. It never reads
-    /// `NodeDepartureKey`: a departure can be withdrawn, a departed member record cannot, and a yes here stops the node.
+    /// Whether the committed member record of a node says it departed (#4757). It never reads `NodeDepartureKey`: a departure can be
+    /// withdrawn, a departed member record cannot, and a yes here stops the node. Read from the store per call, lock-free, because SWIM asks
+    /// while it receives; a row absent during a reset or snapshot install reads as no, and the node asks again with its next ping.
     static Predicate<NodeId> departedByRecord(KVStore<AetherKey, AetherValue> kvStore) {
-        return node -> kvStore.getTyped(AetherKey.NodeRecordKey.nodeRecordKey(node),
-                                        AetherValue.NodeRecordValue.class)
+        return node -> kvStore.peekTyped(AetherKey.NodeRecordKey.nodeRecordKey(node),
+                                         AetherValue.NodeRecordValue.class)
                               .filter(MembershipSlice::hasDeparted)
                               .isPresent();
     }
