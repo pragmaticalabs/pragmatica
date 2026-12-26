@@ -279,6 +279,7 @@ class DrainQueueUntimedHeadTest {
 
     private void acknowledged(NodeId node) {
         DrainAssembly.drainReportListener(h.fsm,
+                                          _ -> {},
                                           _ -> {}).accept(node);
     }
 

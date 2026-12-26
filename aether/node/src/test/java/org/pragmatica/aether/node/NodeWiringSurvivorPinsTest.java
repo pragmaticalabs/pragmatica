@@ -15,13 +15,13 @@ class NodeWiringSurvivorPinsTest {
     /// anode-AetherNode-04: the node binds the pong fan's DRAINING reports to the membership FSM and the deployment manager.
     @Test
     void node_bindsTheDrainReportToThePongFan() {
-        assertThat(code()).containsOnlyOnce("DrainAssembly.bindDrainReport(pongSignalFan,membershipFsm,drainReportTarget);");
+        assertThat(code()).containsOnlyOnce("DrainAssembly.bindDrainReport(pongSignalFan,membershipFsm,drainCommandRegistry::commandAcknowledged,drainReportTarget);");
     }
 
     /// anode-DrainAssembly-00: the binding registers the listener on the pong fan.
     @Test
     void drainAssembly_registersTheDrainReportListenerOnThePongFan() {
-        assertThat(code()).containsOnlyOnce("pongSignalFan.onDrainingReported(drainReportListener(membershipFsm,drainReportTarget));");
+        assertThat(code()).containsOnlyOnce("pongSignalFan.onDrainingReported(drainReportListener(membershipFsm,acknowledged,drainReportTarget));");
     }
 
     /// anode-ManagementAssembly-00: the management server's meter registry joins the registry the deployment wiring records into.

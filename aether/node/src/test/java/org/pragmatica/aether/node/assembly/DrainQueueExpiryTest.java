@@ -85,6 +85,7 @@ class DrainQueueExpiryTest {
         assertThat(queueTargets(h.ledger())).as("instrument: [head A, queued B]").isEqualTo(List.of(A, B));
         fsm.onDrainRequested(A);
         DrainAssembly.drainReportListener(fsm,
+                                          _ -> {},
                                           _ -> {}).accept(A);
 
         return new Queue(h, fsm);

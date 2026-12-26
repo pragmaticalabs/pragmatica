@@ -587,7 +587,8 @@ class NodeReplacementRealRegistryReapTest {
         ctmUnderTest.setOrderedDrains(TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry,
                                                                                                     _ -> settled.get(),
                                                                                                     Set::of,
-                                                                                                    _ -> true));
+                                                                                                    _ -> true,
+                                                                                                    () -> MembershipFsm.MIN_DRAIN_WINDOW));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(4, 1, true));
         put(new AetherKey.CapacityReservationKey(worker), new CapacityReservationValue("west", realBinding, "worker", CapacityReservationPhase.OBSERVED));
         listing.set(Promise.success(List.of(instance(worker, "i-w", InstanceStatus.RUNNING))));
@@ -665,7 +666,7 @@ class NodeReplacementRealRegistryReapTest {
 
         var listedBefore = lists.get();
 
-        now.addAndGet(NodeReplacementWiring.DRAIN_BOUND_MS - 3_001L);
+        now.addAndGet(MembershipFsm.MIN_DRAIN_WINDOW.millis() - 3_001L);
         passes(replacements);
         assertThat(terminates.get()).as("the drain may still run").isZero();
         assertThat(lists.get()).as("a held node costs no provider listing").isEqualTo(listedBefore);
@@ -747,7 +748,7 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(committed().unwrap().phase()).as("queued past the budget").isEqualTo(NodeReplacementPhase.JOINING);
 
         registry.projectExactly(Option.some(commandOf(FRESH)), 1L);
-        now.addAndGet(NodeReplacementWiring.DRAIN_BOUND_MS - 1L);
+        now.addAndGet(MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1L);
         passes(replacements);
         assertThat(terminates.get()).as("the drain may still run").isZero();
 
@@ -792,7 +793,7 @@ class NodeReplacementRealRegistryReapTest {
                                                            Predicate<NodeId> settled,
                                                            Supplier<Set<NodeId>> queued,
                                                            AtomicLong nowMs) {
-        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, settled, queued, node -> !"Dead".equals(states.get(node)));
+        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, settled, queued, node -> !"Dead".equals(states.get(node)), () -> MembershipFsm.MIN_DRAIN_WINDOW);
 
         ctm.setOrderedDrains(gate);
 
