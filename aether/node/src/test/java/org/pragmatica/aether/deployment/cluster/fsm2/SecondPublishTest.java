@@ -431,6 +431,23 @@ class SecondPublishTest {
                           .isPresent()).as("a failure under 1.0.0 is marked").isTrue();
     }
 
+    /// The rollback reaches the committed state ahead of the mark that caused it. Red when: it commits there, and the mark follows it.
+    @Test
+    void rollbackAheadOfItsMark_doesNotCommitBeforeIt() {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        publish(SHOP_V3, ORDERS, BILLING, STOCK);
+        assertOpen(SHOP_V3);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.FAILURE);
+        reportFailure(ORDERS);
+        h.drain();
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("control: the rollback was sent").isNotEmpty();
+        h.holdKinds = Set.of();
+        heldOf(ClusterModel.SubmitKind.FAILURE).forEach(this::settleLate);
+        assertOrdersRunsUnmarked();
+        assertThat(statusOf(SHOP_V3)).as("3.0.0 failed").isEqualTo("ROLLED_BACK");
+    }
+
     /// Best effort: the mark of orders is on its way when the operator aborts, and commits first. Red when: the rollback commits without the mark.
     @Test
     void abort_whileAMarkIsInFlight_givesTheSliceBackWithoutIt() {
