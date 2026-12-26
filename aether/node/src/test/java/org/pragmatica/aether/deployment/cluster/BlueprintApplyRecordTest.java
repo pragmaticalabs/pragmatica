@@ -378,7 +378,7 @@ class BlueprintApplyRecordTest {
 
                             [[slices]]
                             artifact = "org.example:app-added:1.0.0"
-                            instances = 1
+                            instances = 3
                             """)
                         .await()
                         .onFailure(cause -> fail(cause.message()));
