@@ -92,11 +92,34 @@ public sealed interface QuicClusterServer {
     /// bound.
     Option<EventLoop> loopbackEventLoop();
 
-    /// Callback for new peer connections after Hello handshake completes.
+    /// Callback for new peer connections after an admitted Hello.
     @FunctionalInterface
     interface PeerConnectionHandler {
         @Contract
         void onPeerConnected(QuicPeerConnection connection, NodeAddress peerAddress, Map<String, String> peerLabels);
+
+        /// #4716: an admitted Hello that has not been answered yet. A handler that arbitrates links overrides this and answers
+        /// through `reply` only for a link it keeps; the default keeps every link.
+        @Contract
+        default void onHello(QuicPeerConnection connection,
+                             NodeAddress peerAddress,
+                             Map<String, String> peerLabels,
+                             HelloReply reply) {
+            reply.accept();
+            onPeerConnected(connection, peerAddress, peerLabels);
+        }
+    }
+
+    /// #4716: the acceptor's answer to one Hello, called at most once and on the connection's event loop. The dialer drains its
+    /// offline buffer when it reads the Hello response, so [#accept] is called only for a link that is kept.
+    interface HelloReply {
+        /// Write the Hello response.
+        @Contract
+        void accept();
+
+        /// Tell the dialer that its identity is retired, then close the connection.
+        @Contract
+        void refuseRetired();
     }
 
     /// Callback for incoming messages after Hello handshake completes.
@@ -728,7 +751,6 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                 return;
             }
 
-            sendHelloResponse(ctx);
             registerPeerConnection(ctx, hello);
         }
 
@@ -764,7 +786,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                      hello.sender(),
                      hello.intendedPeer(),
                      selfId);
-            sendHelloResponse(ctx);
+            sendHelloResponse(ctx, encodedHello());
             ctx.executor()
                .schedule(() -> ctx.channel()
                                   .parent()
@@ -781,9 +803,11 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                                                                             "NodeId " + refused.id()
                                                                            + " belongs to a retired process; start with a fresh identity"));
 
-            ctx.writeAndFlush(Unpooled.wrappedBuffer(refusal)).addListener(_ -> ctx.channel()
-                                                                                   .parent()
-                                                                                   .close());
+            ctx.channel()
+               .writeAndFlush(Unpooled.wrappedBuffer(refusal))
+               .addListener(_ -> ctx.channel()
+                                    .parent()
+                                    .close());
         }
 
         private Object decodeMessage(ByteBuf buf) {
@@ -794,19 +818,42 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             return deserializer.decode(bytes);
         }
 
-        private ChannelFuture sendHelloResponse(ChannelHandlerContext ctx) {
-            // Responses flowing back from the acceptor carry NO preamble.
-            var helloBytes = serializer.encode(new NetworkMessage.Hello(selfId,
-                                                                        selfAddress,
-                                                                        selfLabels,
-                                                                        bootTokens.self(),
-                                                                        Option.none(),
-                                                                        bootTokens.offer().map(IdentityFacts::toWire)));
-            var written = ctx.writeAndFlush(Unpooled.wrappedBuffer(helloBytes));
+        private byte[] encodedHello() {
+            return serializer.encode(new NetworkMessage.Hello(selfId,
+                                                              selfAddress,
+                                                              selfLabels,
+                                                              bootTokens.self(),
+                                                              Option.none(),
+                                                              bootTokens.offer().map(IdentityFacts::toWire)));
+        }
+
+        /// Responses flowing back from the acceptor carry NO preamble. Written through the channel: by the time an accepted Hello
+        /// is answered, the data handler has replaced this one in the pipeline.
+        @Contract
+        private void sendHelloResponse(ChannelHandlerContext ctx, byte[] helloBytes) {
+            var _ = ctx.channel().writeAndFlush(Unpooled.wrappedBuffer(helloBytes));
             // #726: PAYLOAD bytes at the lane boundary — same honesty boundary as every other write.
             quicMetrics.onBytesSent(helloBytes.length);
+        }
 
-            return written;
+        /// #4716: the response is encoded here, before the link is bound, so that [HelloReply#accept] only writes.
+        private HelloReply helloReply(ChannelHandlerContext ctx, NetworkMessage.Hello hello) {
+            var helloBytes = encodedHello();
+
+            return new HelloReply() {
+                @Override
+                @Contract
+                public void accept() {
+                    sendHelloResponse(ctx, helloBytes);
+                    log.info("QUIC Hello handshake complete with peer {} (address={})", hello.sender(), hello.address());
+                }
+
+                @Override
+                @Contract
+                public void refuseRetired() {
+                    refuseHello(ctx, hello.sender());
+                }
+            };
         }
 
         private void registerPeerConnection(ChannelHandlerContext ctx, NetworkMessage.Hello hello) {
@@ -827,8 +874,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             ctx.pipeline().replace(this,
                                    "data-handler",
                                    laneRouter.dataHandler(hello.sender(), StreamType.CONTROL));
-            log.info("QUIC Hello handshake complete with peer {} (address={})", hello.sender(), hello.address());
-            connectionHandler.onPeerConnected(peerConnection, hello.address(), hello.labels());
+            connectionHandler.onHello(peerConnection, hello.address(), hello.labels(), helloReply(ctx, hello));
         }
 
         /// Build a [QuicPeerConnection.LaneOpener] that opens a fresh bidirectional stream on

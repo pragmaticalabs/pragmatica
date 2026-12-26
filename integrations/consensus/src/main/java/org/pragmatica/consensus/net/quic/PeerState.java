@@ -385,7 +385,19 @@ public final class PeerState {
     /// displaced OLD connection), DUPLICATE if a live, too-young link already exists, REJECTED if
     /// REMOVED. Never refreshes the receipt-evidence liveness clock (see [#markInbound]).
     public AttachOutcome attach(QuicPeerConnection newConnection, long nowNanos) {
+        return attach(newConnection, nowNanos, () -> {});
+    }
+
+    /// As [#attach(QuicPeerConnection, long)], with `onBound` run once the connection is bound (ACCEPTED or RECONNECTED) and
+    /// before the transition is announced. #4716: the acceptor writes its Hello there, so nothing the announcement sends on the
+    /// link precedes the Hello, and a link that is not kept gets none. `onBound` runs outside the per-peer monitor and must
+    /// not wait.
+    AttachOutcome attach(QuicPeerConnection newConnection, long nowNanos, Runnable onBound) {
         var outcome = attachInternal(newConnection, nowNanos);
+
+        if (outcome.result() == AttachResult.ACCEPTED || outcome.result() == AttachResult.RECONNECTED) {
+            onBound.run();
+        }
 
         flushTransitions();
 
