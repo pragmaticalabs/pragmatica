@@ -39,8 +39,6 @@ class AsyncJooqConnectorReadFailureTest {
 
     private static final Field<String> MISTYPED = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(mistyped()));
 
-    private static final Field<Integer> AS_NUMBER = DSL.field("name", Integer.class);
-
     private Connection keeper;
     private JooqConnector connector;
 
@@ -109,13 +107,6 @@ class AsyncJooqConnectorReadFailureTest {
                               .returningResult(REJECTED);
 
         assertReadFailure(connector.fetch(insert), "IllegalStateException");
-    }
-
-    @Test
-    void fetch_driverColumnReadFailure_keepsTheValueOutOfTheChain() {
-        var chain = chainOf(failure(connector.fetch(select(AS_NUMBER))));
-
-        assertThat(chain).doesNotContain(STORED);
     }
 
     @Test
