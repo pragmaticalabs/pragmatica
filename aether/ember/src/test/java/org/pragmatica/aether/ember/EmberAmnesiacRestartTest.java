@@ -131,7 +131,9 @@ class EmberAmnesiacRestartTest {
             sleep(250);
         }
         assertThat(pendingY.await(WRITE_BOUND).isSuccess()).as("v0 alone (D slow, the same-id process refused) must not commit slot S").isFalse();
-        assertThat(launch.await(START_BOUND).fold(Cause::message, _ -> "launched"))
+        // The start promise of a refused process never resolves (the node stops during its start), so the signal is the exit.
+        awaitCondition("the refused process exits", () -> cluster.getNode("amn-2").isEmpty());
+        assertThat(launch.await(TimeSpan.timeSpan(1).seconds()).fold(Cause::message, _ -> "launched"))
             .as("the refused process never completes a start")
             .isNotEqualTo("launched");
         assertThat(cluster.getNode("amn-2").isEmpty()).as("the refused process learns it was refused and exits").isTrue();

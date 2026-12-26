@@ -17,6 +17,7 @@ import org.pragmatica.aether.stream.StreamWriteRouter;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -81,7 +82,7 @@ class StreamRoutesEngineKeyRoundTripTest {
             apiRoutes.publishEvent(NAMESPACE,
                                    STREAM_NAME,
                                    VERSION,
-                                   new StreamApiRoutes.PublishRequest("payload", null))
+                                   new StreamApiRoutes.PublishRequest("payload", Option.none()))
                      .await()
                      .onFailure(cause -> fail("publish against the system-namespace address must resolve to the "
                                               + "stream CREATE minted: " + cause))

@@ -37,7 +37,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
-import static org.pragmatica.aether.stream.segment.SegmentSealer.segmentSealer;
+import static org.pragmatica.aether.stream.segment.ShortRunAgeSealer.shortRunAgeSealer;
 import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSegmentSink;
 
 /// v1866 round 2 probes, adapted to the incarnation model (#1278 review round 3). Each probe asserts what a recreated
@@ -89,9 +89,12 @@ class V1866R2ProbeTest {
 
         createStream(x, NEW_LIFE);
         var info = x.partitionInfo(STREAM, PARTITION).onFailure(cause -> fail(cause.message())).unwrap();
+        // An empty ring reports head -1 whatever offset it was seeded at; the appended head shows the seed, until the close.
+        var appendedHead = x.appendedHead(STREAM, PARTITION);
         x.close();
 
         assertThat(info.headOffset()).as("X's new life starts from nothing").isEqualTo(-1L);
+        assertThat(appendedHead).as("X's ring is not seeded at the old life's sealed offset").isEqualTo(-1L);
     }
 
     /// The destroy's reclamation did not happen (here: no footprint at all, standing for a crash or a failed drop):
@@ -356,7 +359,7 @@ class V1866R2ProbeTest {
 
     private StreamPartitionManager manager(StorageInstance storage, SegmentIndex index, StreamFootprint footprint) {
         var manager = streamPartitionManager(Long.MAX_VALUE,
-                                             segmentSealer(storageSegmentSink(storage, index)),
+                                             shortRunAgeSealer(storageSegmentSink(storage, index)),
                                              Option.some(walDir),
                                              index::lastSealedOffset);
 

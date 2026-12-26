@@ -98,7 +98,7 @@ class ManagementCompositeAndIdParseStatusTest {
                                                      null,
                                                      ConsumerGroupCoordinator.noOp(),
                                                      null);
-        var body = new StreamApiRoutes.GroupCreateRequest("g1", null);
+        var body = new StreamApiRoutes.GroupCreateRequest("g1", Option.none());
 
         assertThat(statusOf(routes.routes(), ManagementRoute.STREAMS_GROUP_CREATE, List.of("ns", "orders", "1.0.0", "groups"), body))
             .isEqualTo(HttpStatus.CONFLICT);
@@ -146,7 +146,7 @@ class ManagementCompositeAndIdParseStatusTest {
                                                      null,
                                                      supersededCoordinator(ResourceAddress.resourceAddress("ns", "orders", "1.0.0").unwrap().asString()),
                                                      null);
-        var body = new StreamApiRoutes.GroupCreateRequest("g1", null);
+        var body = new StreamApiRoutes.GroupCreateRequest("g1", Option.none());
 
         assertThat(statusOf(routes.routes(), ManagementRoute.STREAMS_GROUP_CREATE, List.of("ns", "orders", "1.0.0", "groups"), body))
             .isEqualTo(HttpStatus.CONFLICT);

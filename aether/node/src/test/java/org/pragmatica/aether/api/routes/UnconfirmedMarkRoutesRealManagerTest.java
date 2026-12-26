@@ -122,7 +122,7 @@ class UnconfirmedMarkRoutesRealManagerTest {
     @Test
     void clearRoute_whileTheRecordedInstanceRuns_isRefusedNamingIt_andKeepsTheMarkAndTheSlot() {
         var provider = new RecordingProvider(Map.of(RECORDED, running(RECORDED)));
-        var response = routes(provider).clear(RETIRED.id(), new ClearRequest(ATTESTED, false)).await();
+        var response = routes(provider).clear(RETIRED.id(), new ClearRequest(ATTESTED, some(false))).await();
 
         assertThat(response.onFailure(this::assertRefusedForTheRecordedInstance).isFailure()).as("the clear must be refused")
                   .isTrue();
@@ -133,7 +133,7 @@ class UnconfirmedMarkRoutesRealManagerTest {
     @Test
     void clearRoute_whenTheRecordedInstanceIsGone_succeeds_andFreesTheSlot() {
         var provider = new RecordingProvider(Map.of());
-        var response = routes(provider).clear(RETIRED.id(), new ClearRequest(ATTESTED, false)).await();
+        var response = routes(provider).clear(RETIRED.id(), new ClearRequest(ATTESTED, some(false))).await();
 
         response.onFailure(cause -> fail(cause.message()))
                 .onSuccess(body -> assertThat(body).isEqualTo(new UnconfirmedMarkRoutes.ClearResponse(RETIRED.id(),

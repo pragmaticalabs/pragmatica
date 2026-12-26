@@ -275,6 +275,8 @@ class CapacityControlledLifecycleTest {
             Map.entry(new NodeId("dispatched-core"), AetherValue.CapacityReservationPhase.DISPATCHED),
             Map.entry(new NodeId("observed-core"), AetherValue.CapacityReservationPhase.OBSERVED));
         assertThat(lifecycle.allocatedNodes("worker")).containsOnlyKeys(new NodeId("a-worker"));
+        assertThat(lifecycle.allocatedNodes("worker", lifecycle.sourceOf(new NodeId("a-worker")).unwrap())).containsOnlyKeys(new NodeId("a-worker"));
+        assertThat(lifecycle.allocatedNodes("worker", SourceName.sourceName("another").unwrap())).isEmpty();
     }
 
     /// F6 (s25), the removal half: provider-confirmed absence deletes the dead worker's NodePlacement in the transaction that releases its slot.

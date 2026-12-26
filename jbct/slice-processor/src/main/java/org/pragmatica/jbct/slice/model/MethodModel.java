@@ -260,21 +260,36 @@ public record MethodModel(String name,
     /// For single: parameter type T.
     /// For batch: element type T from List<T>.
     public Option<String> streamConsumerEventType() {
+        return streamConsumerEvent().filter(_ -> takesDeclaredType())
+                                  .map(TypeMirror::toString);
+    }
+
+    private boolean takesDeclaredType() {
+        return parameters.getFirst()
+                         .type() instanceof DeclaredType;
+    }
+
+    /// The event type as declared, an array included. A primitive does not compile: the generated factory names the event
+    /// type as a type argument.
+    public Option<TypeMirror> streamConsumerEvent() {
         if (!hasStreamSubscriptions() || parameters.size() != 1) {
             return Option.none();
         }
 
         var paramType = parameters.getFirst().type();
 
-        if (paramType instanceof DeclaredType dt) {
-            if (dt.asElement().toString().equals("java.util.List") && !dt.getTypeArguments().isEmpty()) {
-                return Option.some(dt.getTypeArguments().getFirst().toString());
-            }
+        return Option.some(isEventList(paramType)
+                           ? ((DeclaredType) paramType).getTypeArguments().getFirst()
+                           : paramType);
+    }
 
-            return Option.some(dt.toString());
-        }
-
-        return Option.none();
+    private static boolean isEventList(TypeMirror type) {
+        return type instanceof DeclaredType dt
+               && dt.asElement()
+                    .toString()
+                    .equals("java.util.List")
+               && !dt.getTypeArguments()
+                     .isEmpty();
     }
 
     /// The parameters that carry this method's payload.

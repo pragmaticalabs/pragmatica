@@ -14,7 +14,7 @@
 > `StreamResourceValidator.GATING_SECTION_RULES`, so the publish answers HTTP 422 naming the rule and commits
 > nothing. Copying an example from those sections into a real `resources.toml` therefore fails the
 > deployment. A key leaves the gated set when it is wired. Every such key is flagged in place. **#677 descoped them for 1.0** (2026-09-14): they
-> stay rejected, `encryption_key_id` waits on #253's production key source, and compression plus the
+> stay rejected, `encryption_key_id` waits on a key per stream (#4772), and compression plus the
 > per-consumer tuning family are a post-GA epic — a design target, not a 1.0 promise. The
 > authoritative per-operation statement of what streaming actually guarantees is
 > [`../reference/guarantees.md`](../reference/guarantees.md) §4, which is honest about these keys.

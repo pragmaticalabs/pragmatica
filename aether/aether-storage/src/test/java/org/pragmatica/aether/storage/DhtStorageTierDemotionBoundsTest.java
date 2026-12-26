@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.ConsistentHashRing;
@@ -140,7 +142,7 @@ class DhtStorageTierDemotionBoundsTest {
         dht.put(id, SEGMENT).await().onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
         store.createLifecycle(BlockLifecycle.blockLifecycle(id, TierLevel.REMOTE));
         // A repair write is never refused, so the node can sit past its cap: 120 bytes against 60.
-        engine.putVersioned(("stream-segments/repaired").getBytes(StandardCharsets.UTF_8), SEGMENT, 1L, 0L, 0L, 0L, true)
+        engine.putVersioned(("stream-segments/repaired").getBytes(StandardCharsets.UTF_8), SEGMENT, writeVersionAt(1L), 0L, 0L, 0L, true)
               .await()
               .onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
         assertThat(dht.usedBytes()).as("precondition: over the cap").isGreaterThan(dht.maxBytes());
@@ -155,5 +157,11 @@ class DhtStorageTierDemotionBoundsTest {
         assertThat(manager.stats().blocksDemoted()).isZero();
         assertThat(client.calls.get()).as("nothing read, written or removed through the DHT tier").isEqualTo(callsBefore);
         assertThat(dht.usedBytes()).as("the blocks are still held").isEqualTo(2L * CAP);
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }

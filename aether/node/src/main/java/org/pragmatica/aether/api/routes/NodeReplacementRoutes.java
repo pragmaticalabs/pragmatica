@@ -32,7 +32,7 @@ import static org.pragmatica.http.routing.PathParameter.aString;
 public final class NodeReplacementRoutes implements RouteSource {
     /// `replacement` absent: the leader provisions the new node. Present: the operator-chosen fresh id the operator starts
     /// itself. `targetVersion` is the version the replacement must run before it is kept (absent = no gate).
-    public record ReplaceNodeRequest(String replacement, String targetVersion) {}
+    public record ReplaceNodeRequest(Option<String> replacement, Option<String> targetVersion) {}
 
     /// `outcome` is `keep-new` or `roll-back`.
     public record SettleRequest(String outcome) {}
@@ -89,12 +89,12 @@ public final class NodeReplacementRoutes implements RouteSource {
     }
 
     Promise<ReplacementEntry> replace(String originalId, ReplaceNodeRequest request) {
-        var version = Option.option(request.targetVersion()).or("");
+        var version = request.targetVersion().or("");
 
         return RequestParse.asRequest(NodeId.nodeId(originalId))
                            .async()
                            .flatMap(original -> start(original,
-                                                      Option.option(request.replacement()),
+                                                      request.replacement(),
                                                       version).map(value -> ReplacementEntry.replacementEntry(original,
                                                                                                               value)))
                            .mapError(NodeReplacementRoutes::asManagementError);
