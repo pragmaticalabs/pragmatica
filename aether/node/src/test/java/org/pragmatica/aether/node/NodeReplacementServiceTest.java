@@ -402,7 +402,9 @@ class NodeReplacementServiceTest {
                   new NodeReplacementValue(FRESH, "worker", NodeReplacementPhase.JOINING, 999_999L, "hetzner", "", NodeReplacementValue.MODE_CTM, 0, "", 1L));
         wiring.reconciler().reconcile().await();
 
-        assertThat(recordIn(onlyTransaction(), OLD_WORKER).phase()).isEqualTo(NodeReplacementPhase.CANARY);
+        assertThat(commands.stream()
+                           .map(command -> recordIn((KVCommand.LeaderTransaction<AetherKey, AetherValue>) command, OLD_WORKER).phase())).as("admitted to the canary, which is already due to drain")
+                  .containsExactly(NodeReplacementPhase.CANARY, NodeReplacementPhase.DRAINING_OLD);
 
         commands.clear();
         index.remove(new AetherKey.NodeReplacementKey(OLD_WORKER));
