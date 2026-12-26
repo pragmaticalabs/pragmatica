@@ -91,9 +91,9 @@ aether_failover() {
     # cluster-B fleet died. coreutils `timeout` closes that class for EVERY CLI call site;
     # when it is not installed the invocation runs unbounded exactly as before.
     if command -v timeout >/dev/null 2>&1; then
-        timeout "$((timeout + 30))s" aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
+        AETHER_API_KEY="${API_KEY}" timeout "$((timeout + 30))s" aether -c "${MGMT_SCHEME}://${host_port}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
     else
-        aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
+        AETHER_API_KEY="${API_KEY}" aether -c "${MGMT_SCHEME}://${host_port}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
     fi
 }
 
@@ -1046,7 +1046,7 @@ connectivity_preflight() {
     fi
 
     # --- Probe 2: the `aether` CLI against the SAME endpoint. ---
-    # Mirrors aether_failover's invocation (scheme, --api-key, --request-timeout,
+    # Mirrors aether_failover's invocation (scheme, AETHER_API_KEY, --request-timeout,
     # optional --tls-skip-verify) so the comparison is apples-to-apples. The CLI execs
     # `java`; if Local Network Privacy / a proxy / IPv6 blocks java from the cluster LAN,
     # this fails while curl above succeeds — exactly the signal we want to surface.
@@ -1061,7 +1061,7 @@ connectivity_preflight() {
             cli_tls_flag="--tls-skip-verify"
         fi
         # shellcheck disable=SC2086
-        if aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" \
+        if AETHER_API_KEY="${API_KEY}" aether -c "${MGMT_SCHEME}://${host_port}" \
                 "--request-timeout=${timeout}" ${cli_tls_flag} status >/dev/null 2>&1; then
             cli_ok=true
         fi

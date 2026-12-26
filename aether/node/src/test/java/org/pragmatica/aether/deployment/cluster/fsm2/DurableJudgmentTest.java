@@ -283,7 +283,7 @@ class DurableJudgmentTest {
 
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 6, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 6, 1, TARGET_OWNER));
         h.drain();
         for (var i = 0; i < 6; i++) {
             node(h, cores[i], 20 + i).writes(ORDERS, SliceObservedState.LOADING);
@@ -320,7 +320,7 @@ class DurableJudgmentTest {
 
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         h.advance(3 * 120_000L + 31_000L);
         assertThat(judgment(h).map(j -> j.unresponsive()
@@ -345,7 +345,7 @@ class DurableJudgmentTest {
 
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         h.advance(3 * 120_000L + 31_000L);
         h.deliver(new ClusterInput.Deactivate());
@@ -369,7 +369,7 @@ class DurableJudgmentTest {
 
         h.activate();
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         h.advance(3 * 120_000L + 31_000L);
         assertThat(judgment(h).map(j -> j.unresponsive()

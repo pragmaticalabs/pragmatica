@@ -24,6 +24,7 @@ import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.cli.cluster.ApiKey;
 import org.pragmatica.aether.cli.cluster.ClusterHttpClient;
 import org.pragmatica.aether.cli.cluster.ClusterRegistry;
 import org.pragmatica.aether.cli.cluster.ClusterTargetMixin;
@@ -53,7 +54,6 @@ import picocli.CommandLine.Parameters;
 import static org.pragmatica.aether.management.route.ManagementRoute.*;
 import static org.pragmatica.lang.Option.empty;
 import static org.pragmatica.lang.Option.option;
-import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.config.RuntimeSecretKeys.printedValue;
 import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
@@ -64,6 +64,10 @@ public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
     private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
+    /// Where a key was given, as its refusal names it.
+    private static final String KEY_OPTION = "--api-key";
+    private static final String SESSION_KEY = "the session's --api-key";
+    private static final String KEY_VARIABLE = "AETHER_API_KEY";
 
     /// The options a REPL session is started with, by their shortest names.
     private static final Set<String> SESSION_OPTIONS = Set.of("-c",
@@ -94,8 +98,12 @@ public class AetherCli implements Runnable {
     @CommandLine.Option(names = {"--config"}, converter = NonBlankTarget.class, description = "Path to aether.toml config file")
     private String configPath;
 
-    @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure)")
+    @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure). A key that begins with '-' can be read as an option here; AETHER_API_KEY takes any key.")
     private String apiKey;
+
+    /// The `--api-key` a session was started with. It stays out of a REPL line's arguments, where picocli would read a
+    /// value such as `-k...` as an option (#4734).
+    private Option<String> sessionKey = Option.empty();
 
     /// The explicit default is what `-k` is the opposite of. Without it picocli takes the field's value at its first parse,
     /// which [#start] has already set to `true`, so `-k` would turn TLS off and send the key over plain http (#2745).
@@ -155,7 +163,8 @@ public class AetherCli implements Runnable {
         cli.sessionWithoutColor = withoutColor(parsed, args, false);
         cmd.setColorScheme(colorScheme(cli.sessionWithoutColor));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        int code = parsed.map(arguments -> cli.start(cmd, args, arguments)).or(() -> cmd.execute(args));
+        int code = parsed.map(arguments -> cli.start(cmd, args, arguments))
+                         .or(() -> UsageErrors.execute(cmd, args, args));
 
         DeferredHttpOperations.release(cli.httpOps);
 
@@ -213,9 +222,12 @@ public class AetherCli implements Runnable {
 
         installSessionEndpoint();
         // The session's key: what every REPL line without its own is sent with.
-        processKey.onPresent(key -> apiKey = key);
-        processKey.orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
-                  .onPresent(ClusterHttpClient::setExplicitApiKey);
+        sessionKey = processKey;
+        processKey.onPresent(key -> ClusterHttpClient.setExplicitApiKey(isReplMode(arguments)
+                                                                        ? SESSION_KEY
+                                                                        : KEY_OPTION,
+                                                                        key))
+                  .onEmpty(() -> variableKey().onPresent(key -> ClusterHttpClient.setExplicitApiKey(KEY_VARIABLE, key)));
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
         sessionRequestTimeout = given(arguments, "--request-timeout");
@@ -225,7 +237,7 @@ public class AetherCli implements Runnable {
             return 0;
         }
 
-        return cmd.execute(args);
+        return UsageErrors.execute(cmd, args, args);
     }
 
     private String resolveEndpointUrl() {
@@ -358,7 +370,9 @@ public class AetherCli implements Runnable {
 
     @Contract
     void readConfigFromPath(Path path) {
-        ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
+        ConfigLoader.load(path)
+                    .onSuccess(this::setAddressFromConfig)
+                    .onFailure(cause -> onConfigLoadFailure(path, cause));
     }
 
     private void setAddressFromConfig(AetherConfig config) {
@@ -367,9 +381,16 @@ public class AetherCli implements Runnable {
         useAddress(EndpointSource.CONFIG, "localhost:" + port);
     }
 
-    private void onConfigLoadFailure(Cause cause) {
-        System.err.println(configLoadWarning(cause));
+    private void onConfigLoadFailure(Path path, Cause cause) {
+        System.err.println(configLoadWarning(unreadableOr(path, cause)));
         useAddress(EndpointSource.CONFIG, DEFAULT_ADDRESS);
+    }
+
+    /// A config file that cannot be read at all is reported by its path and why, not by the loader's text.
+    private static Cause unreadableOr(Path path, Cause loaded) {
+        return Result.lift(failure -> UnreadableFile.unreadableFile(path, failure),
+                           () -> Files.readAllBytes(path))
+                     .fold(unreadable -> unreadable, _ -> loaded);
     }
 
     /// The CLI keeps going on its default address when a config file fails to load (it is a client, not a node), but the warning carries the
@@ -405,7 +426,8 @@ public class AetherCli implements Runnable {
     }
 
     private void runRepl(CommandLine cmd) {
-        System.out.println("Aether v" + BuildInfo.current().displayString() + " - Connected to " + nodeAddress);
+        System.out.println("Aether v" + BuildInfo.current().displayString()
+                          + " - Connected to " + DeferredHttpOperations.shown(nodeAddress));
         System.out.println("Type 'help' for available commands, 'exit' to quit.");
         System.out.println();
         try (var reader = new BufferedReader(new InputStreamReader(System.in))) {
@@ -427,7 +449,7 @@ public class AetherCli implements Runnable {
                 sendReplCommand(cmd, line.trim());
             }
         } catch (IOException e) {
-            System.err.println("Error reading input: " + e.getMessage());
+            System.err.println("Error reading input: " + e.getClass().getName());
         }
     }
 
@@ -446,7 +468,8 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            lineConfig(replArgs).onPresent(AetherCli::refuseLineConfig).onEmpty(() -> runSessionLine(cmd, replArgs));
+            lineConfig(replArgs).onPresent(_ -> UsageErrors.refuseLineConfig(cmd))
+                      .onEmpty(() -> runSessionLine(cmd, replArgs));
         }
     }
 
@@ -455,13 +478,6 @@ public class AetherCli implements Runnable {
     private static Option<String> lineConfig(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--config"));
-    }
-
-    @Contract
-    private static void refuseLineConfig(String path) {
-        System.err.println("Error: --config " + path
-                          + " is read only when a session is started, so this line would ignore it. Nothing was changed and "
-                          + "nothing was sent. Remove it, or leave the session and give --config on the command line.");
     }
 
     @Contract
@@ -481,22 +497,22 @@ public class AetherCli implements Runnable {
     }
 
     /// Whatever a line installs is that line's alone, on both request paths: [#apiKey] and [#tlsSkipVerify], which the
-    /// next line's arguments are assembled from, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
+    /// next line would otherwise inherit, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
     @Contract
     private void runIsolatedLine(CommandLine cmd, String[] replArgs) {
-        var sessionKey = apiKey;
+        var previousKey = apiKey;
         var sessionTlsSkipVerify = tlsSkipVerify;
         var sessionHttpOps = httpOps;
 
         ClusterHttpClient.restoringConnectionState(() -> runWithLineKey(cmd, replArgs));
-        apiKey = sessionKey;
+        apiKey = previousKey;
         tlsSkipVerify = sessionTlsSkipVerify;
         httpOps = sessionHttpOps;
     }
 
     @Contract
     private void runWithLineKey(CommandLine cmd, String[] replArgs) {
-        lineApiKey(replArgs).onPresent(ClusterHttpClient::setExplicitApiKey);
+        lineApiKey(replArgs).onPresent(key -> ClusterHttpClient.setExplicitApiKey(KEY_OPTION, key));
         if (lineSkipsTlsVerification(replArgs)) {
             skipTlsVerification();
             // A bare session address takes its scheme from `-k`.
@@ -549,7 +565,9 @@ public class AetherCli implements Runnable {
     /// that stdout stays parseable under `--format json`.
     @Contract
     public void announceEndpoint() {
-        System.err.println("Endpoint: " + resolveEndpointUrl() + " (from " + endpointSource.label() + ")");
+        System.err.println("Endpoint: " + DeferredHttpOperations.shown(resolveEndpointUrl())
+                          + " (from " + endpointSource.label()
+                          + ")");
     }
 
     @Contract
@@ -563,7 +581,7 @@ public class AetherCli implements Runnable {
 
     @Contract
     private void runReplLine(CommandLine cmd, String[] replArgs) {
-        cmd.execute(buildReplArgs(replArgs));
+        UsageErrors.execute(cmd, replArgs, buildReplArgs(replArgs));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -572,12 +590,7 @@ public class AetherCli implements Runnable {
 
         args.add("--connect");
         args.add(nodeAddress);
-        // A broken key file is reported by the command the line runs, not while assembling it. A line that carries its own
-        // key gets no other: picocli refuses the option twice.
-        if (lineApiKey(replArgs).isEmpty()) {
-            resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
-        }
-        // As with the key: picocli refuses the option twice.
+        // picocli refuses the option twice.
         if (tlsSkipVerify && !lineSkipsTlsVerification(replArgs)) {
             args.add("--tls-skip-verify");
         }
@@ -591,10 +604,6 @@ public class AetherCli implements Runnable {
         }
 
         return args.toArray(String[]::new);
-    }
-
-    private static void addApiKeyArg(List<String> args, Option<String> key) {
-        key.onPresent(value -> args.addAll(List.of("--api-key", value)));
     }
 
     private URI resolveNodeUri(String path) {
@@ -779,14 +788,25 @@ public class AetherCli implements Runnable {
     /// `--api-key` > `AETHER_API_KEY` > the active context's `api_key_env` (#584: the same fallback
     /// `ClusterHttpClient.resolveApiKey` makes, so a context-routed top-level command carries the
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
-    private Result<Option<String>> resolveApiKey() {
-        return option(apiKey).filter(k -> !k.isBlank())
-                     .orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
-                     .fold(this::contextApiKey,
-                           key -> Result.success(some(key)));
+    private Result<Option<ApiKey>> resolveApiKey() {
+        return givenKey(KEY_OPTION,
+                        option(apiKey)).orElse(() -> givenKey(SESSION_KEY, sessionKey))
+                       .orElse(() -> givenKey(KEY_VARIABLE,
+                                              variableKey()))
+                       .fold(this::contextApiKey,
+                             key -> key.map(Option::some));
     }
 
-    private Result<Option<String>> contextApiKey() {
+    private static Option<Result<ApiKey>> givenKey(String source, Option<String> key) {
+        return key.filter(value -> !value.isBlank())
+                  .map(value -> ApiKey.apiKey(source, value));
+    }
+
+    private static Option<String> variableKey() {
+        return CliEnvironment.variable(KEY_VARIABLE).filter(key -> !key.isBlank());
+    }
+
+    private Result<Option<ApiKey>> contextApiKey() {
         return endpointSource == EndpointSource.CONTEXT
                ? activeContext().map(ClusterTargetMixin::apiKeyOf)
                               .or(Result.success(empty()))
@@ -800,8 +820,8 @@ public class AetherCli implements Runnable {
         return resolveApiKey().map(key -> buildWithKey(builder, key));
     }
 
-    private static HttpRequest buildWithKey(HttpRequest.Builder builder, Option<String> key) {
-        key.onPresent(value -> builder.header("X-API-Key", value));
+    private static HttpRequest buildWithKey(HttpRequest.Builder builder, Option<ApiKey> key) {
+        key.onPresent(value -> value.attachTo(builder));
 
         return builder.build();
     }
@@ -1594,7 +1614,7 @@ public class AetherCli implements Runnable {
 
                     return reportDeployResult(response, coordinates, content.length);
                 } catch (IOException e) {
-                    System.err.println("Error reading file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(jarPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2232,7 +2252,7 @@ public class AetherCli implements Runnable {
 
                     return OutputFormatter.printQuery(response, blueprintParent.parent.outputOptions());
                 } catch (IOException e) {
-                    System.err.println("Error reading blueprint file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2326,7 +2346,7 @@ public class AetherCli implements Runnable {
                                  .filter(s -> s.equalsIgnoreCase("y"))
                                  .isPresent();
                 } catch (IOException e) {
-                    System.err.println("Error reading input: " + e.getMessage());
+                    System.err.println("Error reading input: " + e.getClass().getName());
 
                     return false;
                 }
@@ -2383,7 +2403,7 @@ public class AetherCli implements Runnable {
 
                     return OutputFormatter.printQuery(response, blueprintParent.parent.outputOptions());
                 } catch (IOException e) {
-                    System.err.println("Error reading blueprint file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2690,7 +2710,7 @@ public class AetherCli implements Runnable {
                                                        blueprintParent.parent.outputOptions(),
                                                        "Uploaded and deployed " + coordinates);
                 } catch (IOException e) {
-                    System.err.println("Error reading file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintJarPath, e).message());
 
                     return ExitCode.ERROR;
                 }

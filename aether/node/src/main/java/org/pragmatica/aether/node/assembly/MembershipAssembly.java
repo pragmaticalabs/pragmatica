@@ -59,7 +59,9 @@ import org.pragmatica.aether.node.prefetch.StoragePrefetchChannel;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
 import org.pragmatica.aether.worker.health.CommunityMemberDirectory;
 import org.pragmatica.aether.worker.health.GovernorCandidateHealth;
@@ -112,6 +114,7 @@ import static org.pragmatica.aether.node.AetherNode.isCoreMember;
 import static org.pragmatica.aether.node.AetherNode.metadataDirectory;
 import static org.pragmatica.aether.node.AetherNode.reconcileReplicaSet;
 import static org.pragmatica.aether.node.AetherNode.unreachableHint;
+import static org.pragmatica.aether.node.health.DepartedWorkerGate.departedWorkerGate;
 import static org.pragmatica.aether.node.assembly.DrainAssembly.clearOperatorDrainOnDeath;
 
 
@@ -238,6 +241,7 @@ public sealed interface MembershipAssembly {
     /// What `membershipJournal` reads from the assembly built so far.
     record MembershipJournalInputs(AetherNodeConfig config,
                                    MessageRouter.DelegateRouter delegateRouter,
+                                   KVStore<AetherKey, AetherValue> kvStore,
                                    WorkerNode<KVCommand<AetherKey>> clusterNode,
                                    HlcClock hlcClock,
                                    GenerationSnapshotSource snapshotSource,
@@ -260,6 +264,28 @@ public sealed interface MembershipAssembly {
                                     Set<NodeId> configuredTransferPeers,
                                     Predicate<NodeId> transferPeer,
                                     AtomicLong dialingSinceNanos) {}
+
+    /// #4678: a core stays silent to a departed worker. A worker node gates nobody, so a governor keeps answering its members.
+    private static void gateDepartedWorkers(MembershipJournalInputs in) {
+        if (!configuredWorker(in.config())) {
+            in.metricsCollector()
+              .setDepartedWorkers(departedWorkerGate(node -> departureOf(in.kvStore(),
+                                                                         node),
+                                                     node -> hasCoreRole(in, node)));
+        }
+    }
+
+    private static Option<NodeDepartureValue> departureOf(KVStore<AetherKey, AetherValue> kvStore, NodeId node) {
+        return kvStore.getTyped(new NodeDepartureKey(node), NodeDepartureValue.class);
+    }
+
+    /// Core by role, dead or alive: `isCoreMember` is false for a DEAD core, which must not be gated either.
+    private static boolean hasCoreRole(MembershipJournalInputs in, NodeId node) {
+        return in.membershipFsm()
+                 .memberDescriptor(node)
+                 .filter(MemberDescriptor::isCore)
+                 .isPresent() || installedVoterIds(in.clusterNode()).contains(node);
+    }
 
     /// The transition journal and delta projector, the descriptor seed, the ping authority and the inbound network policy.
     static MembershipJournalOutputs membershipJournal(MembershipJournalInputs in) {
@@ -348,6 +374,7 @@ public sealed interface MembershipAssembly {
                                                              .leader()
                                                              .map(node::equals)
                                                              .or(false));
+        gateDepartedWorkers(in);
         metricsScheduler.setMetricsRecipient(node -> isCoreMember(membershipFsm, node));
         topologyObserver.setConsensusMembership(coreAdmission::isAllowed);
         var configuredTransferPeers = configuredVoters(config);

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.node.assembly.StreamAssemblyLeaseWiring;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -34,6 +35,7 @@ import static org.awaitility.Awaitility.await;
 /// of the store, whatever its path, resets the node FSM's replay watermark to the install's revision, its burst empty or not. Ported from the
 /// v2770c probes (E1, F2).
 class Fsm2WorkerInstallTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final Artifact PAYMENTS = Artifact.artifact("org.example:payments:1.0.0").unwrap();
 
@@ -50,7 +52,7 @@ class Fsm2WorkerInstallTest {
     }
 
     private static void target(Fsm2Harness worker, int n) {
-        worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), n, n));
+        worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), n, n, TARGET_OWNER));
     }
 
     private static void install(Fsm2Harness worker, Map<AetherKey, AetherValue> content, long revision) {

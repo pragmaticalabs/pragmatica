@@ -27,6 +27,7 @@ import org.pragmatica.aether.deployment.node.machine.LocalOutcome;
 import org.pragmatica.aether.deployment.node.machine.LocalStep;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmTimings;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -51,6 +52,7 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// prove, because no route is bound in this PR, is named in the report: that the production `Fsm2Routes` stamp and deliver, and which
 /// timeout the production wiring passes to `nodeFsmTimings`.
 class NodeFsmInterpreterTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     /// Records the stamp the store gave each `SliceTargetKey` put, read on the delivering thread as `Fsm2Routes` reads it.
     @SuppressWarnings("rawtypes")
     private static void stampTarget(NodeRig rig, Map<ArtifactBase, Long> stamps, KVStoreNotification.ValuePut put) {
@@ -814,7 +816,7 @@ class NodeFsmInterpreterTest {
                                                                                               new KVCommand.Put<AetherKey, org.pragmatica.aether.slice.kvstore.AetherValue>(legKey,
                                                                                                                                                                             SliceTargetValue.sliceTargetValue(AUDIT.version(),
                                                                                                                                                                                                               calls.incrementAndGet(),
-                                                                                                                                                                                                              1))))));
+                                                                                                                                                                                                              1, TARGET_OWNER))))));
                 rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
                 rig.awaitThat(() -> activeWrites(rig) == 1);
                 rig.settle();
