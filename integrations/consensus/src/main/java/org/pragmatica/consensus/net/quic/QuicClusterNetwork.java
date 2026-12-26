@@ -2303,7 +2303,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
             }
         }
 
-        log.debug("Drained {} offline messages to newly-connected peer {}",
+        log.debug("Drained {} offline messages to newly-connected peer {}, any withdrawn meanwhile included",
                   drained.live().size(),
                   state.peerId());
     }
@@ -2557,7 +2557,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     /// A frame the dead-connection path did not put back into the offline buffer is gone: if its caller was told `Sent`
-    /// (`afterSent` present) it is counted at that site.
+    /// (`afterSent` present) it is counted at that site. That includes a frame withdrawn while it was being written.
     private WriteOutcome unbufferedConnectionDead(NodeId peerId, Message.Wired message, Option<DropSite> afterSent) {
         afterSent.onPresent(site -> quicMetrics.onDroppedAfterSent(message.streamType(), site, 1));
 
@@ -4503,6 +4503,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
     @Contract
     void drainOfflineBufferForTests(PeerState state, QuicPeerConnection connection) {
         drainOfflineBufferInto(state, connection);
+    }
+
+    /// Package-private test seam: what a flush to this peer still keeps, zero once it is over (#4766).
+    int unsettledFlushSizeForTests(NodeId peerId) {
+        return Option.option(peers.get(peerId))
+                     .map(PeerState::unsettledFlushSize)
+                     .or(0);
     }
 
     /// Package-private test seam — the offline-buffer occupancy of a peer's PeerState (0 when the peer has

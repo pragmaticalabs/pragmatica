@@ -103,9 +103,7 @@ class QuicClusterNetworkOfflineTtlTest {
         assertThat(network.offlineBufferSizeForTests(peerId)).as("nothing is left to deliver later").isZero();
     }
 
-    /// #2244 F4: HTTP forwards go through the outcome-reporting `send(peer, frame, ttl)`. Its frame is bounded
-    /// by the caller's wait: buffered while the peer is down (reported `Sent`, since
-    /// it may still be delivered), and dropped at the flush once that wait has passed.
+    /// #4766: a frame whose forward has ended is taken back by instance, and an equal one stays.
     @Test
     void withdrawnFrame_isNeverFlushed_andOnlyThatInstanceIsTaken() {
         var network = network(new CopyOnWriteArrayList<>());
@@ -126,6 +124,32 @@ class QuicClusterNetworkOfflineTtlTest {
 
         verify(stream).writeAndFlush(any());
         assertThat(network.withdraw(peerId, kept)).as("a flushed frame proves nothing").isFalse();
+        assertThat(network.unsettledFlushSizeForTests(peerId)).as("the flush keeps nothing").isZero();
+    }
+
+    /// The write may already have reached the peer, so the answer must not let the forwarder send it elsewhere.
+    @Test
+    void frameWithdrawnDuringItsOwnWrite_answersFalse_andIsWrittenOnce() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-late");
+        var state = connectingPeer(network, peerId);
+        var stream = writableStream();
+        var written = stream.writeAndFlush("probe");
+        var frame = request(peerId);
+        var takenBack = new CopyOnWriteArrayList<Boolean>();
+
+        clearInvocations(stream);
+        when(stream.writeAndFlush(any())).thenAnswer(_ -> {
+            takenBack.add(network.withdraw(peerId, frame));
+
+            return written;
+        });
+        network.send(peerId, frame, LONG_WAIT);
+        network.drainOfflineBufferForTests(state, connectionWith(peerId, stream));
+
+        verify(stream, times(1)).writeAndFlush(any());
+        assertThat(takenBack).as("a frame being written is not taken back").containsExactly(false);
+        assertThat(network.unsettledFlushSizeForTests(peerId)).as("the flush keeps nothing").isZero();
     }
 
     /// The flush writes frame by frame: one whose forward ends while an earlier one is written is still taken back.
@@ -152,6 +176,7 @@ class QuicClusterNetworkOfflineTtlTest {
         verify(stream, times(1)).writeAndFlush(any());
         assertThat(takenBack).as("the frame was still unsent").containsExactly(true);
         assertThat(network.offlineBufferSizeForTests(peerId)).isZero();
+        assertThat(network.unsettledFlushSizeForTests(peerId)).as("the flush keeps nothing").isZero();
     }
 
     /// A flush whose link is already dead puts the frame back into the buffer, but not once its forward has ended.
@@ -161,10 +186,11 @@ class QuicClusterNetworkOfflineTtlTest {
         var peerId = new NodeId("peer-late");
         var state = connectingPeer(network, peerId);
         var abandoned = request(peerId);
+        var takenBack = new CopyOnWriteArrayList<Boolean>();
         var channel = mock(QuicChannel.class);
 
         when(channel.isActive()).thenAnswer(_ -> {
-            network.withdraw(peerId, abandoned);
+            takenBack.add(network.withdraw(peerId, abandoned));
 
             return false;
         });
@@ -172,6 +198,8 @@ class QuicClusterNetworkOfflineTtlTest {
         network.drainOfflineBufferForTests(state, QuicPeerConnection.quicPeerConnection(peerId, channel));
 
         assertThat(network.offlineBufferSizeForTests(peerId)).as("the retry does not revive it").isZero();
+        assertThat(takenBack).as("its write had begun").isNotEmpty().containsOnly(false);
+        assertThat(network.unsettledFlushSizeForTests(peerId)).as("a failed flush keeps nothing").isZero();
     }
 
     /// Control for the test above, with one instance buffered twice: neither copy is lost to the dead link.
@@ -187,8 +215,12 @@ class QuicClusterNetworkOfflineTtlTest {
         network.drainOfflineBufferForTests(state, deadConnection(peerId));
 
         assertThat(network.offlineBufferSizeForTests(peerId)).isEqualTo(2);
+        assertThat(network.unsettledFlushSizeForTests(peerId)).as("a failed flush keeps nothing").isZero();
     }
 
+    /// #2244 F4: HTTP forwards go through the outcome-reporting `send(peer, frame, ttl)`. Its frame is bounded
+    /// by the caller's wait: buffered while the peer is down (reported `Sent`, since
+    /// it may still be delivered), and dropped at the flush once that wait has passed.
     @Test
     void sendWithTtl_reportsSent_frameFlushedAfterItsCallerGaveUp_isDropped() {
         var routed = new CopyOnWriteArrayList<NetworkServiceMessage.OfflineFramesExpired>();

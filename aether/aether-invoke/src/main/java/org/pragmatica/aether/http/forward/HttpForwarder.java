@@ -397,10 +397,10 @@ public interface HttpForwarder {
             enum Undelivered implements Cause {
                 TARGET_NOT_CONNECTED("Target node not connected; nothing was sent"),
                 SEND_REFUSED("Transport refused the forward before writing it"),
+                EXPIRED_UNSENT("Forward was still unsent when it was taken back; it was not delivered"),
                 /// The target answered [HttpForwardMessage.HttpForwardNotApplied]: it received the request but refused
                 /// it before any router or slice code ran (route not found locally, wire budget exhausted on arrival,
                 /// request undecodable). Delivered, but provably not applied, which is what re-sending needs.
-                EXPIRED_UNSENT("Forward was still unsent when it was taken back; it was not delivered"),
                 TARGET_DID_NOT_APPLY("Target refused the forward before dispatching it");
                 private final String message;
                 Undelivered(String message) {
@@ -1132,9 +1132,10 @@ public interface HttpForwarder {
             }
 
             /// How long one attempt may wait: the whole remaining budget, capped by the configured forward timeout. It is
-            /// not divided among the candidates (#4766): the next one is tried only when this one refused the request,
-            /// its link ended or it departed, and each of these ends the wait at once. A receiver that hangs is
-            /// found by the health check and then departs. An unbounded deadline leaves the configured timeout.
+            /// not divided among the candidates (#4766): the next one is tried only when this one refused the request or
+            /// answered with a failure, its link was reported dead, the frame stayed unsent, or it departed. A link that
+            /// ends after the write gives no signal, and a slice that hangs on a live node is not detected: such a wait
+            /// lasts until the node departs or the budget ends. An unbounded deadline leaves the configured timeout.
             private TimeSpan hopTimeout(Pipeline pipeline, int shareParts, Deadline deadline) {
                 // Management keeps a share per possible attempt (#4353); an application attempt gets all that is left.
                 var share = deadline.remainingShare(pipeline == Pipeline.MANAGEMENT
@@ -1434,14 +1435,17 @@ public interface HttpForwarder {
 
             /// An application frame still unsent after [#UNSENT_LIMIT] is taken back and the hop ends: nothing was
             /// delivered, so any method may go to another node. A hop no longer than the limit needs no timer, its own
-            /// end takes the frame back.
+            /// end takes the frame back. The timer ends with the hop: left armed, it would hold the frame in memory.
             private void armUnsentLimit(Pipeline pipeline,
                                         NodeId targetNode,
                                         HttpForwardRequest frame,
                                         TimeSpan hopTimeout,
                                         Promise<HttpResponseData> hop) {
                 if (pipeline == Pipeline.APP && UNSENT_LIMIT.compareTo(hopTimeout) < 0) {
-                    Promise.<Unit> promise().timeout(UNSENT_LIMIT).onResult(_ -> expireIfUnsent(targetNode, frame, hop));
+                    var timer = Promise.<Unit> promise();
+
+                    timer.timeout(UNSENT_LIMIT).onFailureRun(() -> expireIfUnsent(targetNode, frame, hop));
+                    hop.onResultRun(() -> timer.succeed(Unit.unit()));
                 }
             }
 

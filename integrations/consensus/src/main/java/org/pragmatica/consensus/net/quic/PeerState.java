@@ -17,10 +17,12 @@ package org.pragmatica.consensus.net.quic;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
@@ -126,8 +128,7 @@ public final class PeerState {
     /// `WITHDRAWN` while being written, so not to be buffered again.
     private enum FlushStage {
         WAITING,
-        WRITING,
-        WITHDRAWN
+        WRITING
     }
 
     /// What [#drainOfflineBuffer] found at flush time: frames still worth delivering, and frames whose caller had
@@ -237,6 +238,9 @@ public final class PeerState {
     /// Frames a flush took out of [#offlineBuffer] and has not finished writing (#4766). Keyed by the entry, not by the
     /// message: one message instance may be buffered twice. Guarded by `this`.
     private final Map<Buffered, FlushStage> flushing = new IdentityHashMap<>();
+    /// The entries of [#flushing] withdrawn while they were being written. A flush writes one frame at a time, so this
+    /// holds at most one entry per running flush and [#reofferFlushed] need not search the whole flush. Guarded by `this`.
+    private final Set<Buffered> withdrawnInWrite = Collections.newSetFromMap(new IdentityHashMap<>());
     /// Wall-clock-free (`System.nanoTime`) instant of the most recent inbound frame observed on
     /// this peer's link, across ALL lanes (transport keepalives, ClusterSync pongs, consensus).
     /// RECEIPT EVIDENCE ONLY (Wave 5): refreshed EXCLUSIVELY by [#markInbound] — the single
@@ -705,19 +709,23 @@ public final class PeerState {
     /// should that write find its link dead ([#reofferFlushed]).
     public synchronized boolean withdraw(Message.Wired message) {
         var buffered = offlineBuffer.removeIf(entry -> entry.message() == message);
+
+        return withdrawFlushing(message) || buffered;
+    }
+
+    /// The emptiness check matters: the table of an [IdentityHashMap] never shrinks, and a search walks all of it.
+    private boolean withdrawFlushing(Message.Wired message) {
+        if (flushing.isEmpty()) {
+            return false;
+        }
+
         var waiting = flushing.entrySet()
                               .removeIf(entry -> entry.getKey()
                                                       .message() == message && entry.getValue() == FlushStage.WAITING);
 
-        flushing.replaceAll((entry, stage) -> withdrawnIf(entry.message() == message, stage));
+        flushing.keySet().stream().filter(entry -> entry.message() == message).forEach(withdrawnInWrite::add);
 
-        return buffered || waiting;
-    }
-
-    private static FlushStage withdrawnIf(boolean withdrawn, FlushStage stage) {
-        return withdrawn
-               ? FlushStage.WITHDRAWN
-               : stage;
+        return waiting;
     }
 
     /// The flush is about to write `entry`: `false` when it was withdrawn meanwhile and must not be written.
@@ -729,15 +737,14 @@ public final class PeerState {
     @Contract
     public synchronized void settleFlushed(Buffered entry) {
         flushing.remove(entry);
+        withdrawnInWrite.remove(entry);
     }
 
     /// As [#offerOutbound(Message.Wired, Expiry)], for a frame whose flush found its link dead: one withdrawn since the
     /// flush claimed it is dropped.
     public synchronized OfferOutcome reofferFlushed(Message.Wired message, Expiry expiry) {
-        return flushing.entrySet()
-                       .stream()
-                       .anyMatch(entry -> entry.getKey()
-                                               .message() == message && entry.getValue() == FlushStage.WITHDRAWN)
+        return withdrawnInWrite.stream()
+                               .anyMatch(entry -> entry.message() == message)
                ? new OfferOutcome.Dropped()
                : offerOutbound(message, expiry);
     }
@@ -788,6 +795,11 @@ public final class PeerState {
     /// Size of the offline buffer. Used for diagnostics and metrics.
     public synchronized int offlineBufferSize() {
         return offlineBuffer.size();
+    }
+
+    /// Test seam: what a flush still keeps, zero once it is over (#4766).
+    synchronized int unsettledFlushSize() {
+        return flushing.size() + withdrawnInWrite.size();
     }
 
     /// Returns true when the periodic missing-peer reconciler is allowed to dispatch a
