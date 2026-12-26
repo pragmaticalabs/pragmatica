@@ -1235,11 +1235,11 @@ public enum OperatorWarningCode {
     /// The stored cluster configuration text cannot be parsed (#4398). Nothing is provisioned from it; workers and communities are kept to
     /// the last readable configuration the leader has seen, and nothing is retired or resized when it has seen none. Raised by the leader
     /// once per unreadable text, again by a new leader that cannot read it either; the subject is `cluster-config`. Closed by
-    /// [#STORED_CLUSTER_CONFIG_READABLE] of the leader that raised it. When the text is repaired and a new leader reads it first, nothing
-    /// closes the warning: that the new leader does not raise it again is the sign of the repair.
+    /// [#STORED_CLUSTER_CONFIG_READABLE] of the same leader or of a later one. A later leader that never raised the warning raises it once
+    /// more just before it closes it.
     STORED_CLUSTER_CONFIG_UNREADABLE("stored-cluster-config-unreadable", "deployment", WarningLevel.WARNING),
-    /// The recovery of [#STORED_CLUSTER_CONFIG_UNREADABLE], same subject (#4398): the stored cluster configuration can be read again.
-    /// Raised only by the leader that raised the warning.
+    /// The recovery of [#STORED_CLUSTER_CONFIG_UNREADABLE], same subject (#4398): the stored cluster configuration can be read again,
+    /// or none is stored any more. Raised by the leader that reads it first: a new leader looks in the event log for the open warning.
     STORED_CLUSTER_CONFIG_READABLE("stored-cluster-config-readable",
                                    "deployment",
                                    WarningLevel.INFO,

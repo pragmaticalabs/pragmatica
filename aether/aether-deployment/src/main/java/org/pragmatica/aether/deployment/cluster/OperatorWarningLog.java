@@ -14,7 +14,6 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 public interface OperatorWarningLog {
     /// Whether the log ends, for `subject`, in `condition` rather than in its recovery `closer`. Fails when the log cannot be read.
     Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject);
-
     /// Raises `closer`, the recovery of `warning`, also on a node that never raised `warning`: `warning` is then raised first, so the log
     /// can show it twice. `true` only when the closer is in the log; the caller retries otherwise.
     Promise<Boolean> raiseClosing(OperatorWarning warning, OperatorWarning closer);
@@ -30,7 +29,6 @@ public interface OperatorWarningLog {
         public Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject) {
             return Promise.success(false);
         }
-
         @Override
         public Promise<Boolean> raiseClosing(OperatorWarning warning, OperatorWarning closer) {
             return Promise.success(false);

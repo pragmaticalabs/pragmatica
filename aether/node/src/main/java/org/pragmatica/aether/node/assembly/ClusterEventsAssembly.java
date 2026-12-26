@@ -162,6 +162,8 @@ public sealed interface ClusterEventsAssembly {
         var operatorWarningSink = operatorWarningSink(eventAggregator, kvStore::isReplaying);
         // #2062: an instance whose termination the CTM cannot confirm after its bounded retries is an operator event.
         clusterTopologyManager.setOperatorWarningSink(operatorWarningSink);
+        // #4398: a new leader closes the stored-configuration warning that an earlier leader left open in the log.
+        clusterTopologyManager.setOperatorWarningLog(eventAggregator);
         // #2062: the marks of retired nodes whose termination is unconfirmed live in the replicated store, so a new leader inherits them.
         clusterTopologyManager.setUnconfirmedMarks(() -> {
             var marks = new HashMap<NodeId, AetherValue.UnconfirmedTerminationValue>();
