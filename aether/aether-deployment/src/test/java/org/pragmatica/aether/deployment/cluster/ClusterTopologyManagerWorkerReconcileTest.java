@@ -1850,13 +1850,112 @@ class ClusterTopologyManagerWorkerReconcileTest {
     @Test
     void workerJoinWatch_endOfAnEarlierTenure_leavesTheRunningChain() {
         var watch = WorkerJoinWatch.workerJoinWatch();
-        assertThat(watch.begins("primary/worker", 1L)).isTrue();
+        var earlier = watch.begins(ENTRY, 0, LIMIT_MS).unwrap();
         watch.reset();
-        assertThat(watch.begins("primary/worker", 2L)).isTrue();
+        assertThat(watch.begins(ENTRY, 0, LIMIT_MS).isPresent()).isTrue();
 
-        watch.ends("primary/worker", 1L);
+        watch.ends(ENTRY, earlier);
 
-        assertThat(watch.begins("primary/worker", 2L)).as("the chain of tenure 2 still runs").isFalse();
+        assertThat(watch.begins(ENTRY, 0, LIMIT_MS).isPresent()).as("the chain of the later tenure still runs").isFalse();
+    }
+
+    /// A chain that takes no step for longer than the limit is replaced; one that does is not, and the replaced one neither goes on nor ends the other.
+    @Test
+    void workerJoinWatch_chainWithoutAStep_isReplacedAfterTheLimit() {
+        var watch = WorkerJoinWatch.workerJoinWatch();
+        var first = watch.begins(ENTRY, 0, LIMIT_MS).unwrap();
+        assertThat(watch.begins(ENTRY, LIMIT_MS, LIMIT_MS).isPresent()).as("at the limit").isFalse();
+        assertThat(watch.goesOn(ENTRY, first, LIMIT_MS)).isTrue();
+        assertThat(watch.begins(ENTRY, 2 * LIMIT_MS, LIMIT_MS).isPresent()).as("the step renewed it").isFalse();
+
+        var afterTheLimit = 2 * LIMIT_MS + 1;
+        assertThat(watch.begins(ENTRY, afterTheLimit, LIMIT_MS).isPresent()).isTrue();
+
+        assertThat(watch.goesOn(ENTRY, first, afterTheLimit)).as("the replaced chain").isFalse();
+        watch.ends(ENTRY, first);
+        assertThat(watch.begins(ENTRY, afterTheLimit, LIMIT_MS).isPresent()).as("its successor still runs").isFalse();
+    }
+
+    /// The termination of X lapses and is asked for again by the next chain only; the late answer of the first call does not end the mark of the second.
+    @Test
+    void workerJoinWatch_lateAnswerOfALapsedTermination_leavesTheSecondOneOutstanding() {
+        var watch = WorkerJoinWatch.workerJoinWatch();
+        var x = nodeId(X).unwrap();
+        var firstAsk = LIMIT_MS + 1;
+        var secondAsk = firstAsk + LIMIT_MS + 1;
+        observe(watch, 0, x);
+        assertThat(observe(watch, firstAsk, x).expired()).containsExactly(x);
+        watch.terminating(ENTRY, x, firstAsk);
+        assertThat(observe(watch, secondAsk, x).uncertain()).as("one chain asks a node once").containsExactly(x);
+        watch.begins(ENTRY, secondAsk, LIMIT_MS);
+        assertThat(observe(watch, secondAsk, x).expired()).containsExactly(x);
+        watch.terminating(ENTRY, x, secondAsk);
+
+        watch.terminationAnswered(ENTRY, x, firstAsk, true);
+        assertThat(observe(watch, secondAsk, x).uncertain()).as("the second call has no answer").containsExactly(x);
+
+        watch.terminationAnswered(ENTRY, x, secondAsk, true);
+        assertThat(observe(watch, secondAsk, x).uncertain()).isEmpty();
+    }
+
+    /// The termination of X has no answer: up to the limit the next chain does not ask again.
+    @Test
+    void workerJoinWatch_unansweredTermination_holdsItsSlotUpToTheLimit() {
+        var watch = WorkerJoinWatch.workerJoinWatch();
+        var x = nodeId(X).unwrap();
+        var asked = LIMIT_MS + 1;
+        observe(watch, 0, x);
+        watch.terminating(ENTRY, x, asked);
+        watch.begins(ENTRY, asked + LIMIT_MS, LIMIT_MS);
+
+        assertThat(observe(watch, asked + LIMIT_MS, x).uncertain()).containsExactly(x);
+    }
+
+    /// X was surplus when its termination was asked for. That call lapsed, X expired, and its second termination was accepted: it earns its replacement.
+    @Test
+    void workerJoinWatch_lapsedSurplusTermination_stillEarnsTheReplacement() {
+        var watch = WorkerJoinWatch.workerJoinWatch();
+        var x = nodeId(X).unwrap();
+        var replacement = nodeId("primary-worker-r1").unwrap();
+        var later = LIMIT_MS + 1;
+        observe(watch, 0, x);
+        watch.dismissing(ENTRY, x, 0);
+        watch.begins(ENTRY, later, LIMIT_MS);
+        assertThat(observe(watch, later, x).expired()).containsExactly(x);
+        watch.terminating(ENTRY, x, later);
+        watch.terminationAnswered(ENTRY, x, later, true);
+        watch.creating(ENTRY, replacement, later);
+        watch.createAnswered(ENTRY, replacement);
+
+        watch.begins(ENTRY, 3 * LIMIT_MS, LIMIT_MS);
+
+        assertThat(observe(watch, 3 * LIMIT_MS, replacement).kept()).isEqualTo(Map.of(replacement, x));
+    }
+
+    /// A create that is never answered holds its slot up to the limit, then the slot is open again.
+    @Test
+    void workerJoinWatch_createNeverAnswered_opensItsSlotAfterTheLimit() {
+        var watch = WorkerJoinWatch.workerJoinWatch();
+        var minted = nodeId("primary-worker-r1").unwrap();
+        assertThat(observe(watch, 0).open(1)).isEqualTo(1);
+        watch.creating(ENTRY, minted, 0);
+        watch.begins(ENTRY, LIMIT_MS, LIMIT_MS);
+        assertThat(observe(watch, LIMIT_MS).uncertain()).as("at the limit").containsExactly(minted);
+
+        assertThat(observe(watch, LIMIT_MS + 1).open(1)).isEqualTo(1);
+    }
+
+    private static final String ENTRY = "worker primary/worker";
+    private static final long LIMIT_MS = 1_000L;
+
+    /// One worker is wanted; `listed` are the machines the provider lists, and none of them joined.
+    private static WorkerCapacity observe(WorkerJoinWatch watch, long nowMs, NodeId... listed) {
+        return watch.observe(ENTRY,
+                             "configuration",
+                             1,
+                             WorkerJoinWatch.Sighting.sighting(Set.of(listed), Map.of(), Set.of(), Set.of(), _ -> false, Set.of()),
+                             nowMs,
+                             LIMIT_MS);
     }
 
     /// The provider never answers the termination of X: it is asked again after the join limit, and only then.
@@ -1904,6 +2003,42 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         assertThat(lifecycleManager.terminatedNodeIds()).containsExactly("primary-worker-1");
         assertThat(lifecycleManager.provisionedNodeIds()).as("the replacement of the terminated one").hasSize(1);
+    }
+
+    /// The first create throws instead of answering: it is a refused one, so the other open slot is filled by the same chain.
+    @Test
+    void reconcile_createThrows_holdsOnlyItsOwnSlot() {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.createThrowsOnce.set(true);
+
+        ctm.activate();
+
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(1);
+    }
+
+    /// The first retirement throws instead of answering: the other surplus worker is retired by the same chain.
+    @Test
+    void reconcile_retirementThrows_holdsOnlyItsOwnSlot() {
+        var requested = new CopyOnWriteArrayList<String>();
+        ctm.installCommunityPlacement(new CommunityPlacementReconciler() {
+            public Promise<Unit> reconcile() { return Promise.unitPromise(); }
+            public Promise<Unit> requestRetirement(NodeId node, AetherValue.TopologyEntry entry) {
+                requested.add(node.id());
+                if (requested.size() == 1) {
+                    throw new IllegalStateException("the retirement throws");
+                }
+                return Promise.unitPromise();
+            }
+            public Promise<Boolean> onDrainCompleted(NodeId node, String operation) { return Promise.success(false); }
+        });
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("primary", "primary-worker-0"),
+                                     workerInstance("primary", "primary-worker-1"),
+                                     workerInstance("primary", "primary-worker-2"));
+
+        ctm.activate();
+
+        assertThat(requested).containsExactly("primary-worker-2", "primary-worker-1");
     }
 
     /// A deficit of thousands: every create is refused at once, or answered later. The chain takes its steps on no growing stack and ends.
@@ -1961,6 +2096,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         private volatile boolean createFails;
         private volatile boolean answerCreatesLater;
         private volatile boolean listingThrows;
+        private final java.util.concurrent.atomic.AtomicBoolean createThrowsOnce = new java.util.concurrent.atomic.AtomicBoolean();
         private volatile String terminationThrowsFor = "";
         private final CopyOnWriteArrayList<Promise<Unit>> terminationGates = new CopyOnWriteArrayList<>();
 
@@ -2039,6 +2175,10 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         @Override
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
+            if (createThrowsOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("the create throws");
+            }
+
             provisioned.add(spec);
 
             if (createFails) {
