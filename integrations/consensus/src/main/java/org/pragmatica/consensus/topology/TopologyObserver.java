@@ -699,24 +699,38 @@ public interface TopologyObserver extends TopologyManager {
             /// otherwise route through this evaluator before the production
             /// `MessageRouter.DelegateRouter` has had its delegate field populated by the
             /// node bootstrap wiring.
+            ///
+            /// Since #4798 there is one more trigger, [#reevaluateQuorumPresence], on the SWIM thread; the reconcile tick runs
+            /// on a thread of its own each time. [#nextQuorumEdge] therefore decides under `lifecycleLock`.
             private void evaluateQuorumState() {
-                if (!started.get()) {
-                    return;
-                }
+                nextQuorumEdge().onPresent(quorumPresenceRouter::route);
+            }
 
-                var haveQuorum = haveQuorum();
+            /// The read, the latch and the sequence number of the notification are one step: otherwise a caller that read
+            /// "majority" before a loss could latch and announce it after the loss (#4798). Routing stays outside the lock;
+            /// a notification overtaken there is dropped by its sequence number (`ClusterStateNotification.advanceSequence`).
+            private Option<ClusterStateNotification> nextQuorumEdge() {
+                synchronized (lifecycleLock) {
+                    return started.get()
+                           ? latchQuorum(haveQuorum())
+                           : Option.none();
+                }
+            }
+
+            private Option<ClusterStateNotification> latchQuorum(boolean haveQuorum) {
+                if (!quorumEstablished.compareAndSet(!haveQuorum, haveQuorum)) {
+                    return Option.none();
+                }
 
                 if (haveQuorum) {
-                    if (quorumEstablished.compareAndSet(false, true)) {
-                        log.info("Quorum established (local view) — routing ClusterStateNotification.ACTIVE to RabiaEngine via private quorum-presence channel");
-                        quorumPresenceRouter.route(ClusterStateNotification.active());
-                    }
-                } else {
-                    if (quorumEstablished.compareAndSet(true, false)) {
-                        log.warn("Quorum lost (local view) — routing ClusterStateNotification.PASSIVE to RabiaEngine via private quorum-presence channel");
-                        quorumPresenceRouter.route(ClusterStateNotification.passive());
-                    }
+                    log.info("Quorum established (local view) — routing ClusterStateNotification.ACTIVE to RabiaEngine via private quorum-presence channel");
+
+                    return Option.some(ClusterStateNotification.active());
                 }
+
+                log.warn("Quorum lost (local view) — routing ClusterStateNotification.PASSIVE to RabiaEngine via private quorum-presence channel");
+
+                return Option.some(ClusterStateNotification.passive());
             }
 
             /// Quorum decision sourced from the injected `MembershipView` (membership-unification
