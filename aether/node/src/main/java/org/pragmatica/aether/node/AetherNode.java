@@ -3886,6 +3886,7 @@ public interface AetherNode extends ManageableNode {
         metricsCollector.addPongListener(deploymentWiring.coreAnswer());
         var membershipJournalOut = MembershipAssembly.membershipJournal(new MembershipAssembly.MembershipJournalInputs(config,
                                                                                                                        delegateRouter,
+                                                                                                                       kvStore,
                                                                                                                        clusterNode,
                                                                                                                        hlcClock,
                                                                                                                        snapshotSource,

@@ -169,7 +169,7 @@ class JoinTableTest {
 
     // NT-88 J3 unknown-token arm
     // Red when: a worker whose admission token is 0 and whose DEPARTED record carries a known token is not re-admitted
-    // (unknown is the same process, C8).
+    // (unknown is the same process, C8), or is before the hold of its departure is over (#4678: unknown does not prove it).
     @Test
     void j3_unknownToken_isTheSameProcess_andIsReadmitted() {
         var w = world();
@@ -178,12 +178,20 @@ class JoinTableTest {
          .directive(W1,
                     Fixtures.worker("c1"))
          .record(W1, DepartureState.DEPARTED, 1L, B, DepartureCause.WORKER_LEAVE)
-         .activateBeforeC17b();
+         .c17bLost()
+         .activate();
         var unknown = w.admit(W1, 0L);
 
         assertThat(unknown.tokenKnown()).as("the real registry has recorded no token").isFalse();
         w.h.deliver(new ClusterInput.WorkerJoin(W1, unknown));
+        assertThat(w.recordOf(W1).map(NodeDepartureValue::state)).as("waits for the end of the hold")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        passTheHold(w);
         assertThat(w.recordOf(W1).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.ADMITTED));
+    }
+
+    private static void passTheHold(MbWorld w) {
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
     }
 
     // NT-88 J8 worker
@@ -413,6 +421,8 @@ class JoinTableTest {
          .target(ORDERS, 1, "CORE_ONLY");
         w.h.policy = FsmHarness.SettlePolicy.HOLD;
         w.activate();
+        // The record goes only after the hold of the departure (#4678), so J7 alone defers the join here.
+        passTheHold(w);
         w.h.clearLog();
         w.h.deliver(new ClusterInput.WorkerJoin(W1, w.admit(W1, B)));
         assertThat(w.h.submits(SubmitKind.DIRECTIVE)).as("deferred: no mint while the record stands").isEmpty();

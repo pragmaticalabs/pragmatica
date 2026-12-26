@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
@@ -125,6 +126,46 @@ class ClusterSyncObservationAuthorityTest {
                                                         org.pragmatica.lang.Option.none()));
         assertThat(contacts).hasValue(1);
         assertThat(collector.observedRabiaTerm()).isZero();
+    }
+
+    @Test
+    void departedWorkerGetsNoPongButOtherPeersDo() {
+        var network = new RecordingNetwork();
+        var collector = ClusterSyncCollector.clusterSyncCollector(SELF, network);
+
+        collector.setDepartedWorkers(WORKER::equals);
+        collector.onClusterSyncPing(ping(WORKER, 0, Map.of(WORKER, sample(1, 1)), false));
+        assertThat(network.messages).isEmpty();
+        collector.onClusterSyncPing(ping(CORE, 0, Map.of(CORE, sample(1, 1)), false));
+        assertThat(network.messages).hasSize(1).allMatch(ClusterSyncPong.class::isInstance);
+    }
+
+    @Test
+    void readmittedWorkerGetsPongAgain() {
+        var network = new RecordingNetwork();
+        var collector = ClusterSyncCollector.clusterSyncCollector(SELF, network);
+        var departed = new AtomicBoolean(true);
+
+        collector.setDepartedWorkers(peer -> departed.get() && WORKER.equals(peer));
+        collector.onClusterSyncPing(ping(WORKER, 0, Map.of(WORKER, sample(1, 1)), false));
+        departed.set(false);
+        collector.onClusterSyncPing(ping(WORKER, 0, Map.of(WORKER, sample(1, 2)), false));
+        assertThat(network.messages).hasSize(1).allMatch(ClusterSyncPong.class::isInstance);
+    }
+
+    @Test
+    void admissionProbeIsAnsweredButDoesNotRefreshCorePresence() {
+        var network = new RecordingNetwork();
+        var collector = ClusterSyncCollector.clusterSyncCollector(SELF, network);
+        var contacts = new AtomicInteger();
+
+        collector.setPingAuthority(CORE::equals, CORE::equals);
+        collector.setCorePingObserver(contacts::incrementAndGet);
+        collector.onClusterSyncPing(ClusterSyncPing.observationProbe(CORE));
+        assertThat(network.messages).hasSize(1).allMatch(ClusterSyncPong.class::isInstance);
+        assertThat(contacts).hasValue(0);
+        collector.onClusterSyncPing(ping(CORE, 0, Map.of(CORE, sample(1, 1)), false));
+        assertThat(contacts).hasValue(1);
     }
 
     @Test
