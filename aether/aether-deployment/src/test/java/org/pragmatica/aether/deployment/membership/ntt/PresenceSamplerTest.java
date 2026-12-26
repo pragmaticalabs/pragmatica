@@ -510,6 +510,28 @@ class PresenceSamplerTest {
             assertThat(crossings).containsExactly(A, A);
         }
 
+        /// Each such link of a dropped peer starts the count anew: the peer is reported a full window after the LAST
+        /// link, never one counted from an earlier link.
+        @Test
+        void onQuicDisconnect_droppedPeerReconnectedTwiceWithinOneSampleEach_firesAfterFullWindowSinceTheLast() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+
+            sampleTimes(sampler, 1);
+
+            assertThat(crossings).as("one sample after the last link").containsExactly(A);
+        }
+
         /// A stable member that is already absent keeps its removal time: such a link neither delays nor
         /// hastens it.
         @Test
