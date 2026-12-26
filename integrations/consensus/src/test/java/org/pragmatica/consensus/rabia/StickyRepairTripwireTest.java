@@ -63,7 +63,7 @@ class StickyRepairTripwireTest {
             .isEqualTo(1);
     }
 
-    @Disabled("RJ2: rabia.md row 21 (repairRequests cleared on every SlotResendTick, so a lost RoundRequest is suppressed for at most one tick)")
+    @Disabled("#4775: enable when a lost round request is sent again after a tick")
     @Test
     void secondRoundRequestAfterATick_isSent() {
         startEngine();

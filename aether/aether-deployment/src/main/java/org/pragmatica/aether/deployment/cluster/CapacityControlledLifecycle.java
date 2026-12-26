@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -78,6 +79,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                           LeadershipGeneration leadershipGeneration,
                                           Object monitor,
                                           AtomicReference<OperatorWarningSink> warningSink,
+                                          AtomicReference<ClusterTopologyManager.OrderedDrains> orderedDrains,
                                           LongSupplier clock,
                                           TimeSpan ceiling,
                                           LongSupplier nanoClock,
@@ -171,6 +173,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                LeadershipGeneration.leadershipGeneration(),
                                                new Object(),
                                                new AtomicReference<>(OperatorWarningSink.logOnly()),
+                                               new AtomicReference<>(ClusterTopologyManager.OrderedDrains.NONE),
                                                clock,
                                                ceiling,
                                                nanoClock,
@@ -200,6 +203,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                leadershipGeneration,
                                                monitor,
                                                warningSink,
+                                               orderedDrains,
                                                clock,
                                                ceiling,
                                                nanoClock,
@@ -458,6 +462,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return Unit.unit();
     }
 
+    @Override
+    public Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
+        orderedDrains.set(drains);
+
+        return Unit.unit();
+    }
+
     private List<NodeId> nextMissing(String binding, List<NodeId> missing) {
         if (missing.size() <= 32) return missing;
 
@@ -471,8 +482,21 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     @Override
     public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role) {
+        return allocatedNodes(role, _ -> true);
+    }
+
+    @Override
+    public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+        return allocatedNodes(role,
+                              value -> value.sourceName()
+                                            .equals(source.value()));
+    }
+
+    private Map<NodeId, CapacityReservationPhase> allocatedNodes(String role,
+                                                                 Predicate<CapacityReservationValue> included) {
         return reservations().entrySet()
                            .stream()
+                           .filter(entry -> included.test(entry.getValue()))
                            .filter(entry -> entry.getValue()
                                                  .intendedRole()
                                                  .equalsIgnoreCase(role))
@@ -1759,7 +1783,17 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                       CapacityReservationValue reservation,
                                       InstanceId instance) {
         return fenced(List.of(records().witness(ticket.node(), Option.some(reservation))),
-                      () -> ticket.issue(() -> delegate.terminateInstance(instance, source, binding)));
+                      () -> unlessDraining(ticket.node(),
+                                           () -> ticket.issue(() -> delegate.terminateInstance(instance, source, binding))));
+    }
+
+    /// #4761, C-RETIRE-AFTER-DRAIN am6: the one gate of every deletion of a node's machine. The two callers hold the only provider terminates
+    /// a running node has, so a new way to a deletion cannot miss it. Asked after the witness, as late as possible; a ticket is not spent on a hold.
+    private Promise<Unit> unlessDraining(NodeId node, Supplier<Promise<Unit>> terminate) {
+        return orderedDrains.get()
+                            .mayStillRun(node)
+               ? FenceFailure.DrainMayStillRun.drainMayStillRun(node).promise()
+               : terminate.get();
     }
 
     private Promise<Unit> terminateBound(NodeId node, SourceName source, String binding) {
@@ -1785,7 +1819,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                           String binding,
                                           CapacityReservationValue reservation) {
         return fenced(List.of(records().witness(node, Option.some(reservation))),
-                      () -> delegate.terminateNode(node, source, binding));
+                      () -> unlessDraining(node, () -> delegate.terminateNode(node, source, binding)));
     }
 
     /// The port of C1 (see [FencePort]): submit a witness-only leader transaction, then, in its continuation, run `effect` only if the

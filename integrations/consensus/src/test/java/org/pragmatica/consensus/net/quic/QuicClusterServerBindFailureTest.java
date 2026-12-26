@@ -56,7 +56,7 @@ class QuicClusterServerBindFailureTest {
     /// resolution of the start promise, so it sees the group as it was when the failure was reported, whatever the
     /// release's quiet period. The observer is attached while the report is held at the `beforeBindFailureReportForTest`
     /// seam (after the release, before the failure), so the attach cannot lose a race with the bind. Mutations that redden
-    /// it: drop `releaseOwnedGroupAfterFailedBind` from `handleBind`'s failure branch; fail the promise first and release
+    /// it: drop `releaseOwnedGroup` from `handleBind`'s failure branch; fail the promise first and release
     /// after (the release then has not even begun at the report); drop the seam call (the control below goes red).
     @Test
     void failedBindOnOccupiedPort_releasesTheOwnedGroup_beforeReportingTheFailure() throws Exception {
