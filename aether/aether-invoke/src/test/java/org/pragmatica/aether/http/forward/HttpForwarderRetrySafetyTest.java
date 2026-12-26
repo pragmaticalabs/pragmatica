@@ -363,15 +363,17 @@ class HttpForwarderRetrySafetyTest {
         }
     }
 
-    /// The application forwarder is unchanged by #4353: its fallback entry still resends an idempotent write.
+    /// #3941: a retry asks for the nodes of the route that was picked. The fallback entry picks none, so it has no node to
+    /// resend to -- as with a real registry, which has no route for it. The app resend of an idempotent write is pinned
+    /// through the routed entry by [#forward_deleteWhoseFirstHopTimesOut_isRetried].
     @Test
-    void appFallbackForward_deleteWhoseReplyIsLost_isStillResent() {
+    void appFallbackForward_deleteWhoseReplyIsLost_isNotResent_asItNamesNoRoute() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
 
         appForwarder(network, "DELETE").forwardToAnyNode(context("DELETE", PATH),
                                                          "app-delete")
                     .await(timeSpan(5).seconds());
-        assertThat(network.requests()).hasSize(2);
+        assertThat(network.requests()).hasSize(1);
     }
 
     private static void assertSentOnceWithUnknownOutcome(ScriptedClusterNetwork network,
