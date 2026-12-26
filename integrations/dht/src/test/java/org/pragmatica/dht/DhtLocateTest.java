@@ -77,7 +77,7 @@ class DhtLocateTest {
     }
 
     /// The real T-L1 assertion: `locate` is `Unknown` with X silent, `Found` with X answering, `Absent` with no holder.
-    @Disabled("PR-4b adds DhtLocator and locate; enable then and assert Unknown / Found / Absent")
+    @Disabled("#420: enable when the DHT can locate the holders of a key")
     @Test
     void tL1_locateIsUnknown_whenTheOnlyHolderIsSilent() {
         fail("PR-4b: assert locate is Unknown with X silent, Found with X answering, Absent with no holder");
@@ -109,7 +109,7 @@ class DhtLocateTest {
     }
 
     /// The real T-L2 assertion: `locate` from a survivor is `Found`, on a DC network whose `livePeers` excludes X.
-    @Disabled("PR-4b adds DhtLocator and locate; enable then and assert Found on a network whose livePeers excludes X")
+    @Disabled("#420: enable when the DHT can locate the holders of a key")
     @Test
     void tL2_locateFindsTheDepartingHoldersCopy() {
         fail("PR-4b: assert locate from a survivor is Found, with livePeers excluding X (not routed through filterByLiveness)");

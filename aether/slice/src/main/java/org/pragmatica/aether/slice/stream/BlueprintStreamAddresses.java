@@ -94,7 +94,7 @@ public sealed interface BlueprintStreamAddresses {
         return kvStore.get(SliceTargetKey.sliceTargetKey(artifact.base()))
                       .filter(SliceTargetValue.class::isInstance)
                       .map(SliceTargetValue.class::cast)
-                      .flatMap(SliceTargetValue::owningBlueprint);
+                      .map(SliceTargetValue::owningBlueprint);
     }
 
     private static Option<BlueprintStreamBindingsValue> bindings(KVStore<AetherKey, AetherValue> kvStore,

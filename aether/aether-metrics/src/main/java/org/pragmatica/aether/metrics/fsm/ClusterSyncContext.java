@@ -305,9 +305,11 @@ public final class ClusterSyncContext {
 
     private final AtomicReference<Supplier<Boolean>> peerMetricsForwarding = new AtomicReference<>(() -> true);
 
+    /// The peers this tick pings and counts misses for. A departed worker is neither (#4678): a ping from a core renews its fence.
     public Set<NodeId> pingRecipients() {
         return connectedPeers().stream()
                              .filter(pingTargetEligibility.get())
+                             .filter(peer -> !collector.isDepartedWorker(peer))
                              .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 

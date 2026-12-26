@@ -31,6 +31,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
+import org.pragmatica.aether.slice.kvstore.OpenApply.CommittedApply;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
@@ -55,6 +58,7 @@ import org.pragmatica.utility.IdGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.update.DeploymentError.BlueprintApplyOpen.blueprintApplyOpen;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintNotFound.blueprintNotFound;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentChanged.deploymentChanged;
@@ -146,6 +150,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return requireActive().flatMap(_ -> checkCanaryStages(strategy, config))
                             .flatMap(_ -> requireNoActiveVersion(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
+                            .flatMap(blueprint -> SliceOwnershipCheck.ensureMayOwnSlices(kvStore, blueprint))
                             .ensureWith(this::requireNoSharedSlice)
                             .flatMap(this::checkNoSliceHeldUnreadably)
                             .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
@@ -471,15 +476,32 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// What a start is decided on, checked against the committed state on every submission: no version of the blueprint and none of its slices
-    /// is being deployed, and its slices and their versions are still those the deployment was created from. The overlap comes first: while
+    /// is being deployed, no apply of a version of the blueprint is open, and its slices and their versions are still those the deployment was
+    /// created from. The overlap comes first: while
     /// the other deployment is active it is the reason for the refusal, also when it has changed the basis. A start rebuilt over other slices
     /// would deploy what the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is
     /// not running.
     private Result<Unit> requireStartable(Deployment deployment, SliceContext context) {
         return requireNoActiveVersion(deployment.blueprintId()).flatMap(_ -> blueprintOf(deployment))
                                      .ensureWith(this::requireNoSharedSlice)
+                                     .ensureWith(this::requireNoOpenApply)
                                      .flatMap(this::checkNoSliceHeldUnreadably)
                                      .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint));
+    }
+
+    /// #4395: an apply writes the targets of its blueprint until it ends, and its rollback restores them, so it would undo the rollout.
+    private Result<Unit> requireNoOpenApply(ExpandedBlueprint blueprint) {
+        return OpenApply.openApplyOf(kvStore,
+                                     blueprint.id().base())
+                        .map(open -> applyOpen(blueprint.id(),
+                                               open).<Unit> result())
+                        .or(Result.unitResult());
+    }
+
+    private DeploymentError applyOpen(BlueprintId blueprint, CommittedApply open) {
+        return blueprintApplyOpen(blueprint,
+                                  open.blueprint(),
+                                  open.apply().openedAt());
     }
 
     private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {
@@ -516,6 +538,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// and target of a slice both deploy; when the blueprint is republished with other slices between them they share none, and the
     /// witness is what refuses the one built before the republish.
     ///
+    /// #4395: they also witness every record that says whether an apply of the blueprint is open ([OpenApply#witnesses]), so a start and the
+    /// publish that opens an apply of a version committed at the read never both commit when the publish commits first.
+    ///
     /// The routings come before the targets: the deployment engine unloads every other version of a base whose target changes while it knows
     /// no version routing for it, so with the target first the version being replaced would be unloaded as the rollout starts.
     private Result<LeaderTransaction<AetherKey, AetherValue>> startTransaction(Deployment deployment,
@@ -543,16 +568,20 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private List<TargetWrite> witnessed(List<TargetWrite> writes, AppBlueprintKey key) {
         var witness = new ReadWitness<AetherKey>(key,
                                                  kvStore.get(key).map(Object.class::cast));
+        var witnesses = Stream.concat(Stream.of(witness),
+                                      OpenApply.witnesses(kvStore,
+                                                          key.blueprintId().base()).stream())
+                              .toList();
 
         return writes.stream()
-                     .map(write -> withWitness(write, witness))
+                     .map(write -> withWitnesses(write, witnesses))
                      .toList();
     }
 
-    private static TargetWrite withWitness(TargetWrite write, ReadWitness<AetherKey> witness) {
+    private static TargetWrite withWitnesses(TargetWrite write, List<ReadWitness<AetherKey>> witnesses) {
         return new TargetWrite(write.mutation(),
                                Stream.concat(write.guards().stream(),
-                                             Stream.of(witness)).toList());
+                                             witnesses.stream()).toList());
     }
 
     private Result<TargetWrite> startTargetWrite(ArtifactBase base, SliceVersions versions, Deployment deployment) {
@@ -560,14 +589,29 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// The write of the base's target at `version` and the deployment's instance count: over the committed target, or, when none is
-    /// committed, a create witnessed by the deployment's blueprint ([SliceTargetFence#createWrite]).
+    /// committed, a create witnessed by the deployment's blueprint ([SliceTargetFence#createWrite]). A committed target is written only when no
+    /// other application holds it: another blueprint may have taken the slice since the start was checked. Its owner stays as it was read.
     private Result<TargetWrite> targetWrite(SliceTargetKey key, Deployment deployment, Version version) {
         return SliceTargetFence.committedTarget(kvStore, key).fold(() -> createTargetWrite(key, deployment, version),
-                                                                   read -> SliceTargetFence.targetWrite(kvStore,
-                                                                                                        key,
-                                                                                                        Option.some(read),
-                                                                                                        read.withVersion(version)
-                                                                                                            .withInstances(deployment.newInstances())));
+                                                                   read -> updateTargetWrite(key,
+                                                                                             deployment,
+                                                                                             version,
+                                                                                             read));
+    }
+
+    private Result<TargetWrite> updateTargetWrite(SliceTargetKey key,
+                                                  Deployment deployment,
+                                                  Version version,
+                                                  SliceTargetValue read) {
+        return BlueprintId.blueprintId(deployment.blueprintId())
+                          .flatMap(blueprint -> SliceOwnershipCheck.ensureMayWrite(key.artifactBase(),
+                                                                                   read,
+                                                                                   blueprint))
+                          .flatMap(target -> SliceTargetFence.targetWrite(kvStore,
+                                                                          key,
+                                                                          Option.some(read),
+                                                                          target.withVersion(version)
+                                                                                .withInstances(deployment.newInstances())));
     }
 
     private Result<TargetWrite> createTargetWrite(SliceTargetKey key, Deployment deployment, Version version) {
@@ -575,7 +619,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                                                                    key,
                                                                                                                    blueprint,
                                                                                                                    SliceTargetValue.sliceTargetValue(version,
-                                                                                                                                                     deployment.newInstances())));
+                                                                                                                                                     deployment.newInstances(),
+                                                                                                                                                     blueprint)));
     }
 
     private Result<Deployment> commitPromote(TrackedDeployment before) {
@@ -653,9 +698,10 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// value read and witnesses its owning blueprint; a target that is not committed is created as before, witnessed by the deployment's
     /// blueprint. A base whose committed target names an owner that is not committed, or whose target is absent while the deployment's
     /// blueprint is not committed, is not restored: writing it would keep alive (or re-create) the target of a deleted blueprint, and there
-    /// is nothing left to roll back. Each base goes back to its own old version; one whose versions are not known (its routing was not
-    /// committed when this node restored the deployment) is not restored either, never to another slice's version. The routing
-    /// removal and the deployment record still commit, so the deployment ends.
+    /// is nothing left to roll back. A base that a publish during the rollout moved to another version stays there: its target names the
+    /// publish's blueprint, which does not declare the old version. Each base goes back to its own old version; one whose versions are not
+    /// known (its routing was not committed when this node restored the deployment) is not restored either, never to another slice's
+    /// version. The routing removal and the deployment record still commit, so the deployment ends.
     private Result<Deployment> rollbackCommitted(String deploymentId) {
         return unreadableRecord(deploymentId).fold(() -> findTracked(deploymentId).flatMap(this::commitRollback),
                                                    this::rollbackUnreadable);
@@ -707,12 +753,23 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     private Result<LeaderTransaction<AetherKey, AetherValue>> rollbackTransaction(Deployment finalized,
                                                                                   Mutation<AetherKey, AetherValue> recordChange) {
-        var bases = finalized.artifacts().stream().distinct().toList();
+        var writes = finalized.artifacts()
+                              .stream()
+                              .distinct()
+                              .flatMap(base -> rollbackTargetWrite(base, finalized).stream())
+                              .toList();
+
+        return endTransaction(finalized, recordChange, writes);
+    }
+
+    /// The transaction that ends a rollout: `writes`, the removal of every routing it committed, and `recordChange`, its terminal record.
+    private Result<LeaderTransaction<AetherKey, AetherValue>> endTransaction(Deployment ended,
+                                                                             Mutation<AetherKey, AetherValue> recordChange,
+                                                                             List<TargetWrite> writes) {
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
 
-        bases.forEach(base -> routingRemoval(base).onPresent(others::add));
+        ended.artifacts().stream().distinct().forEach(base -> routingRemoval(base).onPresent(others::add));
         others.add(recordChange);
-        var writes = bases.stream().flatMap(base -> rollbackTargetWrite(base, finalized).stream()).toList();
 
         return SliceTargetFence.transaction(kvStore, writes, others);
     }
@@ -720,14 +777,34 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Option<TargetWrite> rollbackTargetWrite(ArtifactBase base, Deployment finalized) {
         return finalized.versionsOf(base)
                         .toResult(noCurrentVersion(base.asString()))
-                        .flatMap(versions -> targetWrite(SliceTargetKey.sliceTargetKey(base),
-                                                         finalized,
-                                                         versions.oldVersion()))
+                        .flatMap(versions -> restoringWrite(base,
+                                                            finalized,
+                                                            versions.oldVersion()))
                         .onFailure(cause -> log.info("Deployment {} rollback does not restore the target of {}: {}",
                                                      finalized.deploymentId(),
                                                      base,
                                                      cause.message()))
                         .option();
+    }
+
+    /// The write of the base's target at `oldVersion`. The check and the write use one read: a publish between two reads would be overwritten.
+    private Result<TargetWrite> restoringWrite(ArtifactBase base, Deployment finalized, Version oldVersion) {
+        var key = SliceTargetKey.sliceTargetKey(base);
+
+        return SliceTargetFence.committedTarget(kvStore, key).fold(() -> createTargetWrite(key, finalized, oldVersion),
+                                                                   read -> restoringUpdate(key,
+                                                                                           finalized,
+                                                                                           oldVersion,
+                                                                                           read));
+    }
+
+    private Result<TargetWrite> restoringUpdate(SliceTargetKey key,
+                                                Deployment finalized,
+                                                Version oldVersion,
+                                                SliceTargetValue read) {
+        return movedOn(key.artifactBase(), finalized, read)
+               ? Causes.cause("a publish during the rollout moved it to " + read.currentVersion().withQualifier()).result()
+               : updateTargetWrite(key, finalized, oldVersion, read);
     }
 
     /// The removal of the base's version routing over the value read; nothing when none is committed.
@@ -762,6 +839,10 @@ final class DeploymentManagerImpl implements DeploymentManager {
                               Option.some(deploymentValue(deployment)));
     }
 
+    /// The completion is ONE fenced transaction, rebuilt from a fresh read on every submission: the routing removals, the deployment record
+    /// that ends the rollout, and the new owner of every target the rollout moved. Until then a target keeps naming the blueprint it had
+    /// before the start, so that a rollback needs no lookup; no committed state has the rollout ended and the target still naming the
+    /// replaced blueprint, whose delete would remove the running version.
     private Result<Deployment> commitComplete(TrackedDeployment before) {
         return before.deployment()
                      .complete()
@@ -773,13 +854,45 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     private Result<LeaderTransaction<AetherKey, AetherValue>> completeTransaction(TrackedDeployment before,
                                                                                   Deployment completed) {
-        var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
+        return BlueprintId.blueprintId(completed.blueprintId())
+                          .flatMap(blueprint -> completedTargets(completed, blueprint))
+                          .flatMap(writes -> endTransaction(completed,
+                                                            recordMutation(completed,
+                                                                           Option.some(before.stored())),
+                                                            writes));
+    }
 
-        completed.artifacts().stream().distinct().forEach(base -> routingRemoval(base).onPresent(others::add));
-        others.add(recordMutation(completed,
-                                  Option.some(before.stored())));
+    private Result<List<TargetWrite>> completedTargets(Deployment deployment, BlueprintId blueprint) {
+        return Result.firstFailureOf(deployment.artifacts()
+                                               .stream()
+                                               .distinct()
+                                               .flatMap(base -> completedTarget(base, deployment, blueprint).stream())
+                                               .toList());
+    }
 
-        return SliceTargetFence.transaction(kvStore, List.of(), others);
+    /// The base's target with the deployment's blueprint as its owner. Empty, and the target is left as it is, when none is committed, when
+    /// `blueprint` may not change it, or when it no longer runs the version of the rollout. A blueprint that is not committed fails the
+    /// write and with it the completion ([SliceTargetFence#targetWrite]): the rollout can then only be rolled back.
+    private Option<Result<TargetWrite>> completedTarget(ArtifactBase base,
+                                                        Deployment deployment,
+                                                        BlueprintId blueprint) {
+        var key = SliceTargetKey.sliceTargetKey(base);
+
+        return SliceTargetFence.committedTarget(kvStore, key)
+                               .filter(read -> SliceOwnership.mayChange(read, blueprint))
+                               .filter(read -> !movedOn(base, deployment, read))
+                               .map(read -> SliceTargetFence.targetWrite(kvStore,
+                                                                         key,
+                                                                         Option.some(read),
+                                                                         read.withOwner(blueprint)));
+    }
+
+    /// Whether the target runs another version than the one this rollout moved it to: a publish during the rollout deployed it since.
+    private static boolean movedOn(ArtifactBase base, Deployment deployment, SliceTargetValue target) {
+        return deployment.versionsOf(base)
+                         .map(SliceVersions::newVersion)
+                         .filter(rolledOut -> !rolledOut.equals(target.currentVersion()))
+                         .isPresent();
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -902,7 +1015,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// #2662: a fenced write, rebuilt by `build` from a fresh read while refused (bounded by [SliceTargetFence#MAX_REBUILDS]). A fence
-    /// refusal is reported as itself; any other failure is the consensus apply's.
+    /// refusal and a refusal `build` decides are reported as themselves; any other failure is the consensus apply's.
     @SuppressWarnings("JBCT-RET-01")
     private Result<Unit> applyFenced(String write, Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
         return SliceTargetFence.submit(write, clusterNode::apply, build)

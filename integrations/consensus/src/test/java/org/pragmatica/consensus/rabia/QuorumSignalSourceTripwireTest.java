@@ -39,7 +39,7 @@ class QuorumSignalSourceTripwireTest {
             .isEqualTo("Paused");
     }
 
-    @Disabled("RJ1: rabia.md row 48 (pause comes from ClusterQuorumLost(qseq) only; a PASSIVE notification is not a quorum signal)")
+    @Disabled("#4775: enable when a passive notification no longer pauses the engine")
     @Test
     void passiveClusterStateNotification_doesNotPauseTheEngine() {
         var idle = idleEngine();

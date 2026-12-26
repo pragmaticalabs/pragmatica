@@ -25,14 +25,14 @@ public class AddPersistenceCommand implements Callable<Integer> {
                                             .or(() -> Path.of(System.getProperty("user.dir")));
 
         return PersistenceAdder.persistenceAdder(dir, packageOverride)
-                               .flatMap(PersistenceAdder::addPersistence)
+                               .flatMap(adder -> adder.addPersistence()
+                                                      .onSuccess(files -> printResult(dir, adder, files)))
                                .onFailure(cause -> System.err.println("Error: " + cause.message()))
-                               .onSuccess(files -> printResult(dir, files))
                                .map(_ -> 0)
                                .or(1);
     }
 
-    private void printResult(Path dir, java.util.List<Path> files) {
+    private void printResult(Path dir, PersistenceAdder adder, java.util.List<Path> files) {
         System.out.println("Added PostgreSQL persistence support.");
         System.out.println();
         System.out.println("Created/updated files:");
@@ -42,9 +42,12 @@ public class AddPersistenceCommand implements Callable<Integer> {
 
         System.out.println();
         System.out.println("Next steps:");
-        System.out.println("  1. Edit src/main/resources/schema/V001__initial.sql with your tables");
+        System.out.println("  1. Edit " + dir.relativize(adder.schemaDirectory())
+                          + "/V001__initial.sql with your tables");
         System.out.println("  2. Edit the persistence interface with your queries");
         System.out.println("  3. Add @PgSql SamplePersistence parameter to your slice factory");
-        System.out.println("  4. Enable database in aether.toml and run ./start-postgres.sh");
+        System.out.println(adder.isTerra()
+                           ? "  4. Set the database in " + dir.relativize(adder.resourcesFile())
+                           : "  4. Enable database in aether.toml and run ./start-postgres.sh");
     }
 }

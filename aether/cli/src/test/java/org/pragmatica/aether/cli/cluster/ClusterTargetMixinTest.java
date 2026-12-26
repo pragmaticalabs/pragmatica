@@ -10,10 +10,12 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.cli.cluster.ClusterTargetMixin.ClusterTargetError;
+import org.pragmatica.lang.Option;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -39,7 +41,7 @@ class ClusterTargetMixinTest {
 
     private String originalEndpoint;
 
-    private String originalApiKey;
+    private ApiKey originalApiKey;
 
     private Path registryPath;
 
@@ -176,7 +178,7 @@ class ClusterTargetMixinTest {
                  .onFailure(c -> fail("Expected success, got: " + c.message()));
 
             assertEquals("https://k:5150", ClusterHttpClient.ENDPOINT_OVERRIDE.get());
-            assertEquals("secret-token-xyz", ClusterHttpClient.API_KEY_OVERRIDE.get());
+            assertEquals("secret-token-xyz", ClusterHttpClient.API_KEY_OVERRIDE.get().value());
         }
 
         @Test
@@ -209,6 +211,19 @@ class ClusterTargetMixinTest {
         }
     }
 
+    @Test
+    void requireConfigAgrees_addressHoldingAtSign_isNotNamed() {
+        var address = "http://op:qzmark@127.0.0.1:1";
+
+        for (var cluster : List.of(Option.<String> none(), some("no-such-cluster"))) {
+            TargetConflict.requireConfigAgrees(some(address), cluster)
+                          .onSuccess(_ -> fail("Expected a refusal"))
+                          .onFailure(cause -> assertTrue(cause.message().contains("the configured server")
+                                                         && !cause.message().contains("qzmark"),
+                                                         cause.message()));
+        }
+    }
+
     /// #2133: the one key resolver. A registry section name is parsed as a cluster name before it becomes a path segment of the key file.
     @Nested
     class ApiKeyOf {
@@ -218,7 +233,7 @@ class ClusterTargetMixinTest {
 
             assertEquals("saved-key",
                          ClusterTargetMixin.apiKeyOf(new ClusterRegistry.ClusterEntry("saved-cluster", "https://s:5150", none()))
-                                           .map(key -> key.or("no key"))
+                                           .map(key -> key.map(ApiKey::value).or("no key"))
                                            .or("refused"));
         }
 
@@ -228,7 +243,7 @@ class ClusterTargetMixinTest {
 
             assertEquals("no key",
                          ClusterTargetMixin.apiKeyOf(new ClusterRegistry.ClusterEntry("Not_A_Cluster", "https://p:5150", none()))
-                                           .map(key -> key.or("no key"))
+                                           .map(key -> key.map(ApiKey::value).or("no key"))
                                            .or("refused"));
         }
     }

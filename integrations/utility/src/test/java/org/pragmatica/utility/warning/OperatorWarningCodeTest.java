@@ -196,6 +196,16 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.TERMINATION_RETIREMENT_RESOLVED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.TERMINATION_RETIREMENT_OVERDUE);
     }
 
+    /// #4395: the dropped version is a past event that nothing recovers, so it is an INFO that opens no alarm; the leader logs its
+    /// message at WARN besides.
+    @Test
+    void rolloutDroppedTarget_isAnInfoEventWithoutARecovery() {
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.code()).isEqualTo("rollout-dropped-target");
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.subsystem()).isEqualTo("deployment");
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.recoveryOf()).isEqualTo(Option.none());
+    }
+
     /// #2981 step 5: the lease and clock codes are operator-visible literals, each WARNING closed by an INFO recovery; the
     /// truncation codes split by outcome (refused WARNING with recovery, retracted INFO). A change would orphan open alerts or silence the lease signal.
     @Test
@@ -276,6 +286,17 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.INSTANCE_REAP_HELD.code()).isEqualTo("instance-reap-held");
         assertThat(OperatorWarningCode.INSTANCE_REAP_RELEASED.code()).isEqualTo("instance-reap-released");
         assertThat(OperatorWarningCode.INSTANCE_REAP_HELD.level()).isEqualTo(WarningLevel.WARNING);
+    }
+
+    /// #2360: a kept worker that never joined is a WARNING with an INFO recovery for the same subject.
+    @Test
+    void workerNeverJoined_isClosedByAnInfoRecovery() {
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.recoveryOf()
+                                                                  .unwrap()).isEqualTo(OperatorWarningCode.WORKER_NEVER_JOINED);
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED.code()).isEqualTo("worker-never-joined");
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.code()).isEqualTo("worker-never-joined-resolved");
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED.level()).isEqualTo(WarningLevel.WARNING);
     }
 
     /// The FSM2 list may only shrink, as the list above: a listed code that has gained a recovery (or been removed, or

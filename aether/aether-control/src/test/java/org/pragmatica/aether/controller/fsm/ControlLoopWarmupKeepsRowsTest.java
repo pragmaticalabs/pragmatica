@@ -7,6 +7,7 @@ package org.pragmatica.aether.controller.fsm;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.controller.ControllerConfig;
@@ -25,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// became leader but before Warmup entry (Dormant, activation dispatched) must survive Warmup entry; the entry reset undoes the
 /// previous term's cooldowns, not the live rows. Red if Warmup entry clears the slice states: the row is never replayed and the
 /// scaling gate misses an in-progress slice.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopWarmupKeepsRowsTest {
     private static final NodeId SELF = NodeId.nodeId("ctl-warmup").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:warmup:1.0.0").unwrap();

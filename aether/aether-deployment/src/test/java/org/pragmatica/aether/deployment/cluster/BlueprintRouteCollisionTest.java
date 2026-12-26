@@ -51,6 +51,7 @@ class BlueprintRouteCollisionTest {
     @BeforeEach
     void setUp() {
         store = new BlueprintPublishOwnershipTest.TestKVStore();
+        store.commitLeader();
         cluster = new BlueprintPublishOwnershipTest.TestClusterNode(store);
     }
 

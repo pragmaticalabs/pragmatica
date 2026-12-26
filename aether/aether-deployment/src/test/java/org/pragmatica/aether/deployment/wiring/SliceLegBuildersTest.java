@@ -152,7 +152,7 @@ class SliceLegBuildersTest {
 
     private void owned(BlueprintId blueprint) {
         kv.process(kv.createBatch(List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(ARTIFACT.base()),
-                                                              SliceTargetValue.sliceTargetValue(ARTIFACT.version(), 1, Option.some(blueprint))))));
+                                                              SliceTargetValue.sliceTargetValue(ARTIFACT.version(), 1, blueprint)))));
     }
 
     private static List<KVCommand<AetherKey>> commandsOf(List<LegCommand> legs) {
@@ -747,7 +747,7 @@ class SliceLegBuildersTest {
         var blueprint = BlueprintId.blueprintId(BLUEPRINT);
         owned(blueprint);
         kv.process(kv.createBatch(List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(OTHER_PUBLISHER.base()),
-                                                              SliceTargetValue.sliceTargetValue(OTHER_PUBLISHER.version(), 1, Option.some(blueprint))))));
+                                                              SliceTargetValue.sliceTargetValue(OTHER_PUBLISHER.version(), 1, blueprint)))));
         var written = allLegs(new PublisherOnlySlice()).stream().filter(SliceLegBuildersTest::isPublisherPut).toList();
 
         kv.process(kv.createBatch(written));

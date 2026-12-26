@@ -8,6 +8,7 @@ package org.pragmatica.aether.controller.fsm;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.controller.ControllerConfig;
@@ -30,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// source is the node's observed row (`SliceObservedKey`) shown by the state feed (F5a), not `NodeArtifactKey`, which FSM2 never writes. The seams that
 /// record what the loop learned are the scaling gate ([ControlLoopContext#anySliceInProgress] with
 /// [ControlLoopContext#describeInProgressSlice]) and the slice cooldown an ACTIVE transition marks.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopObservedSourceTest {
     private static final NodeId SELF = NodeId.nodeId("ctl-loop-observed").unwrap();
     private static final NodeId HOST = NodeId.nodeId("ctl-loop-observed-host").unwrap();

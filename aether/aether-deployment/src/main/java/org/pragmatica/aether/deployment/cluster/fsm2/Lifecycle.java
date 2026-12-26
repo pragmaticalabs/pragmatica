@@ -13,11 +13,15 @@ import java.util.stream.Stream;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId.Kind;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -76,9 +80,10 @@ public sealed interface Lifecycle {
         m.leader = snapshot.leader();
         m.seams = snapshot.seams();
         snapshot.admissions().forEach((node, admission) -> m.admissions = m.admissions.put(node, admission));
-        snapshot.entries().forEach(entry -> Indexer.indexPut(m, ctx, entry.key(), entry.value()));
+        index(m, ctx, snapshot.entries());
         m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
+        Blueprints.warnRefusedApplies(m, ctx);
         m.inherited = inheritedAtRebuild(m);
         Holds.atRebuild(m, ctx);
         m.announcementSeenAt = PMap.empty(m.scans);
@@ -107,6 +112,33 @@ public sealed interface Lifecycle {
         Reconcile.request(m, ctx);
 
         return Warnings.clean(m, ctx);
+    }
+
+    /// The blueprints come last: whether one may own its slices is read from the targets, the applies and the outcomes. All their records are
+    /// indexed before the first is admitted, and they are admitted in the order they were published, so the answer is that of the live publish
+    /// and not of the order they are read in.
+    private static ClusterModel index(ClusterModel m, Ctx ctx, List<KvPut> entries) {
+        entries.stream()
+               .filter(entry -> !(entry.key() instanceof AppBlueprintKey))
+               .forEach(entry -> Indexer.indexPut(m,
+                                                  ctx,
+                                                  entry.key(),
+                                                  entry.value()));
+        var blueprints = entries.stream()
+                                .map(KvPut::value)
+                                .filter(AppBlueprintValue.class::isInstance)
+                                .map(AppBlueprintValue.class::cast)
+                                .sorted(SliceOwnership.PUBLISH_ORDER)
+                                .toList();
+
+        blueprints.forEach(value -> Indexer.indexRefused(m,
+                                                         value.blueprint().id(),
+                                                         value));
+        blueprints.forEach(value -> Blueprints.admit(m,
+                                                     value.blueprint().id(),
+                                                     value));
+
+        return m;
     }
 
     /// #4509: the views an activation starts from, one line per `Rebuild`: a core that is counted but departed waits for its join.

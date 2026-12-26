@@ -4,10 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership;
 
+import org.pragmatica.aether.config.MembershipConfigBinding;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.membership.MembershipConfig.membershipConfig;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// One split timeout `T` ordering invariant (cluster-topology-overhaul Wave 9 item 2).
 ///
@@ -50,6 +53,12 @@ class MembershipConfigSplitTimeoutOrderingTest {
 
         assertThat(config.splitTimeout())
             .as("the single split-timeout knob T governs both the minority self-drain and the majority re-provision")
+            .isEqualTo(MembershipConfig.DEFAULT_SPLIT_TIMEOUT);
+        assertThat(MembershipConfig.DEFAULT_SPLIT_TIMEOUT)
+            .as("the default T; Ember tests that shorten it rely on this statement of the default")
+            .isEqualTo(timeSpan(15).seconds());
+        assertThat(MembershipConfigBinding.DEFAULT_SPLIT_TIMEOUT)
+            .as("the default T of the configuration file binding, which production takes, is the same value")
             .isEqualTo(MembershipConfig.DEFAULT_SPLIT_TIMEOUT);
     }
 }

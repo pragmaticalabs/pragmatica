@@ -19,8 +19,10 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
@@ -174,13 +176,59 @@ class DepartureHoldTest {
         assertThat(w.present(replacement)).as("the worker stopped its slices before it left").isTrue();
     }
 
-    // Red when: the departure the backstop records is held: its own absence window is longer than the stop bound.
+    // Red when: the slot of a worker the backstop recorded (STALE) is refilled before its stop bound has passed, or never.
     @Test
-    void staleRecordFoundAtRebuild_slotIsRefilledWithoutAWait() {
+    void staleRecordFoundAtRebuild_slotWaitsTheFullBound() {
+        assertHeldForTheBound(recordedBeforeRebuild(DepartureCause.STALE));
+    }
+
+    // Red when: a STALE worker that was draining is refilled like one that acknowledged a commanded drain, before its stop bound has passed.
+    @Test
+    void staleRecordOfADrainingWorker_slotWaitsTheFullBound() {
+        var w = recordedBeforeRebuild(DepartureCause.STALE);
+
+        w.refreshSeams(seams -> seams.withDraining(Set.of(dead)));
+        assertHeldForTheBound(w);
+    }
+
+    // Red when: the record of a STALE worker goes before its stop bound, so that the cores contact it again and its fence never fires (#4678); or
+    // its directive does, which is what lets the leader probe it for admission.
+    @Test
+    void staleRecordAndDirective_standUntilTheStopBound() {
         var w = recordedBeforeRebuild(DepartureCause.STALE);
 
         pass(w, A_PASS_MS);
-        assertThat(w.present(replacement)).as("a STALE departure holds nothing").isTrue();
+        assertRecordAndDirective(w, true);
+        pass(w, JUST_BEFORE_THE_BOUND_MS - A_PASS_MS);
+        assertRecordAndDirective(w, true);
+        pass(w, A_PASS_MS);
+        assertRecordAndDirective(w, false);
+    }
+
+    private void assertRecordAndDirective(MbWorld w, boolean present) {
+        assertThat(w.recordOf(dead).isPresent()).as("the DEPARTED record").isEqualTo(present);
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("the directive").isEqualTo(present);
+    }
+
+    // Red when: a worker restarted under the id of a STALE one, as a new process, waits longer than the stop bound: its refused join restarts the
+    // hold, or the id is not free once the hold is over.
+    @Test
+    void staleWorkerRestartedAsANewProcess_isAdmittedOnceTheStopBoundHasPassed() {
+        var w = recordedBeforeRebuild(DepartureCause.STALE);
+        // Built here because the token registry keeps the first token it was told.
+        var restarted = new Admission(process(MbWorld.tokenOf(dead) + 1));
+
+        pass(w, JUST_BEFORE_THE_BOUND_MS);
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, restarted));
+        w.h.drain();
+        assertThat(w.h.warns("join-refused-process")).as("control: refused while the old process is on record").hasSize(1);
+        pass(w, A_PASS_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("the id is free 17.5 s after the hold started").isFalse();
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, restarted));
+        pass(w, A_PASS_MS, survivor, dead);
+        assertThat(w.counts(dead)).as("the new process is admitted").isTrue();
+        assertThat(w.stored(new ActivationDirectiveKey(dead)).map(value -> ((ActivationDirectiveValue) value).role())).as("and directed again")
+                  .isEqualTo(Option.some(ActivationDirectiveValue.WORKER));
     }
 
     // Red when: a new leader trusts the age of a recorded departure, or takes no hold for it.
@@ -276,19 +324,226 @@ class DepartureHoldTest {
                                                     .isPresent()).isTrue());
     }
 
-    // Red when: a removal that takes over the inferred departure still in flight records its cause and takes no hold.
+    // Red when: the hold counts from the decision, so a record that commits 12 s later goes 5 s after the cores fell silent (#4678).
     @Test
-    void removalOverAnInferredDeparture_takesTheHold() {
-        var w = world();
-        var ctx = new Ctx(w.h.settings, w.h.wallMs, w.h.monoNs);
-        var m = DepartureFlow.infer(w.h.model(), ctx, dead);
+    void recordCommittedLate_standsForTheFullBoundAfterItsCommit() {
+        assertHeldFromTheCommit(world(), 12_000L);
+    }
 
-        assertThat(Holds.holds(m, ctx, dead, ORDERS)).as("control: the inferred departure holds nothing").isFalse();
-        assertThat(Holds.holds(DepartureFlow.onDeparture(m, ctx, dead, DepartureCause.WORKER_LEAVE),
-                               ctx,
+    // Red when: a departure whose record commits only after the bound (every write is lost until then) frees the slot while the cores still contact the
+    // worker, or its resubmissions keep the record for ever (#4678).
+    @Test
+    void recordCommittedAfterTheBound_slotStaysEmptyUntilTheBoundAfterItsCommit() {
+        assertHeldFromTheCommit(world(), 40_000L);
+    }
+
+    private void assertHeldFromTheCommit(MbWorld w, long lostForMs) {
+        w.h.loseKinds = Set.of(SubmitKind.DEPARTURE);
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, lostForMs);
+        assertThat(w.recordOf(dead).isPresent()).as("control: no departure has committed").isFalse();
+        assertThat(w.present(replacement)).as("no new goal while the cores still contact the worker").isFalse();
+        w.h.loseKinds = Set.of();
+        for (var second = 0; second < 90 && w.recordOf(dead).isEmpty(); second++) {
+            pass(w, 1_000L);
+        }
+
+        assertThat(w.recordOf(dead).isPresent()).as("a resubmission has committed and its record stands").isTrue();
+        pass(w, 15_000L);
+        assertThat(w.recordOf(dead).isPresent()).as("the record stands 15 s after its commit").isTrue();
+        assertThat(w.present(replacement)).as("no new goal 15 s after the commit").isFalse();
+        pass(w, 3_000L);
+        assertThat(w.recordOf(dead).isPresent()).as("the record goes once the bound has passed since its commit").isFalse();
+        assertThat(w.present(replacement)).as("and the slot is filled").isTrue();
+    }
+
+    // Red when: a committed departure written once more starts the hold again, so that repeated writes keep the record for ever.
+    @Test
+    void departureWrittenAgain_doesNotRestartTheHold() {
+        var w = world();
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, 10_000L);
+        w.h.seed(new NodeDepartureKey(dead), departed(dead, DepartureCause.WORKER_LEAVE));
+        pass(w, 8_000L);
+        assertThat(w.recordOf(dead).isPresent()).as("gone 18 s after the first commit").isFalse();
+    }
+
+    // Red when: a STALE worker with a receipt and no directive is admitted during the hold (#4678): the cores contact it again, and without a
+    // directive it never counts, so its slot is filled beside it. Such a worker exists: a scale-down that completes without a departure record
+    // removes the directive and leaves the receipt.
+    @Test
+    void staleWorkerWithoutADirective_isAdmittedOnlyOnceTheStopBoundHasPassed() {
+        var w = seeded(1, dead, survivor).record(dead, DepartureState.DEPARTED, 1L, MbWorld.tokenOf(dead), DepartureCause.STALE);
+
+        w.h.seedQuietly(new DirectiveReceiptKey(dead), DirectiveReceiptValue.directiveReceiptValue(ActivationDirectiveValue.WORKER));
+        w.activate().announce(COMMUNITY, survivor, survivor);
+        w.h.seedRemove(new ActivationDirectiveKey(dead));
+        w.h.drain();
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, w.admissionOf(dead)));
+        pass(w, 15_000L);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted during the hold")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        pass(w, PAST_THE_BOUND_MS, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("no DEPARTED record after it")
+                  .isNotEqualTo(Option.some(DepartureState.DEPARTED));
+        pass(w, PAST_THE_BOUND_MS, survivor, dead);
+        assertThat(w.counts(dead)).as("directed and counted again").isTrue();
+    }
+
+    // Red when: a join that does not prove the same process is admitted over a STALE record during the hold.
+    @Test
+    void joinOfAnUnknownProcess_isAdmittedOnlyOnceTheStopBoundHasPassed() {
+        var w = recordedBeforeRebuild(DepartureCause.STALE);
+
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        pass(w, 15_000L);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted during the hold")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        pass(w, 2 * PAST_THE_BOUND_MS, survivor, dead);
+        assertThat(w.counts(dead)).as("admitted after it").isTrue();
+    }
+
+    // Red when: the listing of a departed worker during its hold is kept as a join, so that a roster from before the worker stopped admits it after
+    // the hold (#4678).
+    @Test
+    void listingDuringTheHold_isNotKeptForItsEnd() {
+        var w = recordedBeforeRebuild(DepartureCause.WORKER_LEAVE);
+
+        w.announce(COMMUNITY, survivor, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted during the hold")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        // Asserted here: the record's removal at the end of the hold consumes a pending join, so the end state does not show one.
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("no join is kept for it").isFalse();
+        assertThat(w.h.warns("worker-readmitted-on-evidence")).as("nor is a re-admission reported").isEmpty();
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("the record goes after it").isFalse();
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("and nothing directs the worker again").isFalse();
+    }
+
+    // C-4678-J3: the leader keeps a join of unknown token during the hold, but the cleanup at the end of the hold takes it along with the record and the
+    // directive. A new process comes back by the admission probe, not by this join, and only while the leader's membership does not hold the id
+    // Dead: a Dead id is never admitted again (both in DepartedWorkerRejoinTest).
+    // Red when: the join is admitted during the hold, or outlives the cleanup and directs the worker again.
+    @Test
+    void pendingJoinOfAnUnknownToken_isConsumedWhenTheHoldEnds() {
+        var w = seeded(1, dead, survivor).record(dead, DepartureState.DEPARTED, 1L, 0L, DepartureCause.WORKER_LEAVE);
+
+        w.h.admissions.remove(dead);
+        w.activate().announce(COMMUNITY, survivor, survivor);
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        w.h.advance(JUST_BEFORE_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted 16 s after the commit")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("precondition: the join is pending").isTrue();
+        w.h.advance(A_PASS_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("the record goes when the hold ends").isFalse();
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("with the directive").isFalse();
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("and the pending join").isFalse();
+    }
+
+    // The control of the test above: the same listing, of a worker known to be the process that left, is evaluated at once.
+    // Red when: the hold also keeps out the listed process that left (#4678).
+    @Test
+    void listingOfTheProcessThatLeft_duringTheHold_isAdmittedAtOnce() {
+        var w = seeded(1, dead, survivor).record(dead,
+                                                 DepartureState.DEPARTED,
+                                                 1L,
+                                                 MbWorld.tokenOf(dead),
+                                                 DepartureCause.WORKER_LEAVE)
+                      .activate()
+                      .announce(COMMUNITY, survivor, survivor);
+
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("precondition: departed until it is listed")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.announce(COMMUNITY, survivor, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("admitted during the hold")
+                  .isEqualTo(Option.some(DepartureState.ADMITTED));
+        assertThat(w.h.warns("worker-readmitted-on-evidence")).as("and reported once").hasSize(1);
+    }
+
+    // Red when: the directive of a held worker goes and the record goes with it, because the id's receipt names a core; or the record then stays for
+    // ever (#4678).
+    @Test
+    void directiveRemovedDuringTheHold_underACoreReceipt_recordStandsUntilTheBound() {
+        var w = seeded(1, dead, survivor).directive(dead, ActivationDirectiveValue.core());
+
+        w.h.seedQuietly(new DirectiveReceiptKey(dead), DirectiveReceiptValue.directiveReceiptValue(ActivationDirectiveValue.CORE));
+        w.activate().announce(COMMUNITY, survivor, survivor, dead);
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, 10_000L);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("precondition: the departure is recorded")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.h.seedRemove(new ActivationDirectiveKey(dead));
+        pass(w, 5_000L);
+        assertThat(w.recordOf(dead).isPresent()).as("the record stands 15 s after its commit").isTrue();
+        pass(w, PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("and goes once the bound has passed").isFalse();
+        assertThat(w.present(new DirectiveReceiptKey(dead))).as("with the receipt").isFalse();
+    }
+
+    // Red when: the record of a predecessor's departure, landing over a worker this leader has joined, stays (the cores would fall silent towards a
+    // running worker), or frees its slot. This admission does not wait for the bound: the worker was never replaced.
+    @Test
+    void recordOverAJoinedWorker_isRewrittenAtOnce_andFreesNoSlot() {
+        var w = seeded(1, dead, survivor);
+
+        w.h.admissions.remove(dead);
+        w.activate().announce(COMMUNITY, survivor, survivor, dead);
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        pass(w, 1_000L, survivor, dead);
+        w.h.seed(new NodeDepartureKey(dead), departed(dead, DepartureCause.STALE));
+        pass(w, 1_000L, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("rewritten")
+                  .isEqualTo(Option.some(DepartureState.ADMITTED));
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS, survivor, dead);
+        assertThat(w.counts(dead)).as("the worker counts").isTrue();
+        assertThat(w.present(replacement)).as("its slot was not filled again").isFalse();
+    }
+
+    // Red when: an inferred departure holds nothing, or its hold ends before the departure is committed, with or without a removal taking it over.
+    @Test
+    void departureNotYetCommitted_isHeldPastTheBound_alsoOnceARemovalTakesItOver() {
+        var w = world();
+        var pastTheBound = later(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
+        var m = DepartureFlow.infer(w.h.model(), later(w, 0L), dead);
+
+        assertThat(Holds.holds(m, pastTheBound, dead, ORDERS)).as("the inferred departure").isTrue();
+        assertThat(Holds.holds(DepartureFlow.onDeparture(m, pastTheBound, dead, DepartureCause.WORKER_LEAVE),
+                               later(w, 2 * (JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS)),
                                dead,
-                               ORDERS)).as("the worker is declared dead")
+                               ORDERS)).as("the removal that took it over")
                   .isTrue();
+    }
+
+    // C-4678-J3 am1: row J0 (a join while the departure record is not committed yet) follows the hold like J3.
+    // Red when: the hold is asked only after J0, so that a worker whose departure is still being written is admitted by a join that does not show
+    // which process it is.
+    @Test
+    void joinOfAnUnknownToken_beforeTheDepartureCommits_isNotAdmittedDuringTheHold() {
+        var w = world();
+
+        w.h.loseKinds = Set.of(SubmitKind.DEPARTURE);
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        assertThat(w.h.model().departing.containsKey(dead)).as("precondition: the departure is not committed").isTrue();
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("no admission is written while the departure is not committed").isFalse();
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("the join waits").isTrue();
+        w.h.loseKinds = Set.of();
+        for (var second = 0; second < 90 && w.recordOf(dead).isEmpty(); second++) {
+            pass(w, 1_000L);
+        }
+
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("the departure commits, not an admission")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        pass(w, 15_000L);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("still not admitted 15 s after the commit")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+    }
+
+    private static Ctx later(MbWorld w, long ms) {
+        return new Ctx(w.h.settings, w.h.wallMs + ms, w.h.monoNs + ms * 1_000_000L);
     }
 
     /// Both kinds of hold at once: `w` has an instance on each of the workers `dying`, and `pending` are cores with an instance each that are

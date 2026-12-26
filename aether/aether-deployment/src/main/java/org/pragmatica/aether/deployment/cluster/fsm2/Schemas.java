@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 
@@ -139,9 +140,8 @@ public sealed interface Schemas {
                         .stream()
                         .filter(entry -> entry.getValue()
                                               .owningBlueprint()
-                                              .map(owned -> owned.base()
-                                                                 .equals(owner.base()))
-                                              .or(false))
+                                              .base()
+                                              .equals(owner.base()))
                         .map(entry -> entry.getKey()
                                            .withVersion(entry.getValue().currentVersion())
                                            .asString())
@@ -347,7 +347,7 @@ public sealed interface Schemas {
     /// The committed owner of the slice: the `SliceTargetValue` record is the ownership authority (#805 item 1).
     static Option<BlueprintId> owner(ClusterModel m, Artifact artifact) {
         return m.targets.get(artifact.base())
-                        .flatMap(target -> target.owningBlueprint());
+                        .map(SliceTargetValue::owningBlueprint);
     }
 
     /// The blueprint's `schema_required` as resolved at publish; true when there is no blueprint entry.
