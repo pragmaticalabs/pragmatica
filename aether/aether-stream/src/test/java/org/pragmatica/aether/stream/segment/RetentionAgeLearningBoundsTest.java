@@ -272,6 +272,35 @@ class RetentionAgeLearningBoundsTest {
         }
     }
 
+    /// A pass still running when the node stops has no next tick, so its failure is not said. Mutation: drop the `closed` check of
+    /// `reportFailedPass`.
+    @Test
+    void enforce_aPassThatFailsAfterTheStop_isSilent() {
+        var setup = restartedWith(new CountingTier(), 1);
+        var stop = new AtomicReference<Runnable>(() -> {});
+        var enforcer = RetentionEnforcer.retentionEnforcer(setup.storage(),
+                                                           setup.index(),
+                                                           WINDOW_MS,
+                                                           RetentionEnforcer.SegmentRetentionFloor.NONE,
+                                                           RefDurability.LIVE,
+                                                           SegmentReader.segmentReader(setup.storage(), setup.index()),
+                                                           () -> stopThenThrow(stop.get()),
+                                                           () -> 0);
+
+        stop.set(enforcer::close);
+
+        try (var capture = LogCapture.capture(RetentionEnforcer.class, Level.WARN, false)) {
+            assertThat(enforcer.enforceNow().await().isFailure()).as("the pass did fail").isTrue();
+            assertThat(capture.messages()).isEmpty();
+        }
+    }
+
+    private static double stopThenThrow(Runnable stop) {
+        stop.run();
+
+        return pressureOrThrow(new AtomicBoolean(true));
+    }
+
     private static double pressureOrThrow(AtomicBoolean broken) {
         if (broken.get()) {
             throw new IllegalStateException("pressure gauge failed");

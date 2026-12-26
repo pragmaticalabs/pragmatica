@@ -9,12 +9,14 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.apache.logging.log4j.Level;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.node.projection.ProjectionRegistry.Registration;
 import org.pragmatica.aether.node.projection.ProjectionRegistry.RegistryError;
+import org.pragmatica.aether.resource.projection.ProjectionStore.PartitionReplay;
 import org.pragmatica.aether.resource.projection.ProjectionStore.ReplayStatus;
 import org.pragmatica.aether.resource.projection.ProjectionStore.RewindToken;
 import org.pragmatica.aether.slice.MethodName;
@@ -181,6 +183,33 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
         }
     }
 
+    /// The replay status is slice code and may throw instead of failing: it is said once like any other failure, and the projection hosted after
+    /// it is still followed in the same tick. Mutation: drop the lift around `replayStatus` in `followRebuilding`.
+    @Test
+    void followCommittedCursors_aThrowingReplayStatus_isSaidOnce_andTheNextProjectionIsFollowed() {
+        var rebuilding = new ReplayStatus(1L, Map.of(0, new PartitionReplay(0L, 9L)), Option.none());
+        var throwing = new Registration(SLICE, STREAM, Option.none(), new ThrowingStatusHandle());
+        var healthy = new Registration(SLICE, "healthy", Option.none(), new StatusHandle(new AtomicReference<>(Result.success(rebuilding))));
+        var store = hookOver(hosting(new AtomicReference<>(Result.success(GROUP)), () -> List.of(throwing, healthy)));
+        var read = new CopyOnWriteArrayList<String>();
+
+        try (var capture = LogCapture.capture(ProjectionAwareCursorStore.class, Level.WARN, false)) {
+            for (var tick = 0; tick < 2; tick++) {
+                store.followCommittedCursors(key -> noCursor(read, key));
+            }
+
+            assertThat(capture.messages()).singleElement().asString().contains("throwing").contains("status is broken");
+        }
+
+        assertThat(read).containsExactly("healthy", "healthy");
+    }
+
+    private static Promise<Option<StreamCursorCheckpointValue>> noCursor(List<String> read, StreamCursorCheckpointKey key) {
+        read.add(key.streamName());
+
+        return Promise.success(Option.none());
+    }
+
     private static final ArtifactBase SLICE = Artifact.artifact("org.example:orders:1.0.0").unwrap().base();
     private static final ReplayStatus LIVE = new ReplayStatus(1L, Map.of(), Option.none());
 
@@ -199,6 +228,10 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
                                               AtomicBoolean hosted) {
         var registration = new Registration(SLICE, STREAM, Option.none(), new StatusHandle(status));
 
+        return hosting(group, () -> hosted.get() ? List.of(registration) : List.of());
+    }
+
+    private static ProjectionRegistry hosting(AtomicReference<Result<String>> group, Supplier<List<Registration>> registrations) {
         return new StubRegistry() {
             @Override
             public Option<ProjectionHandle> lookup(String topicStream, String groupId) {
@@ -212,7 +245,7 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
 
             @Override
             public List<Registration> registrations() {
-                return hosted.get() ? List.of(registration) : List.of();
+                return registrations.get();
             }
         };
     }
@@ -236,6 +269,28 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
         @Override
         public Promise<ReplayStatus> replayStatus() {
             return Promise.resolved(status.get());
+        }
+    }
+
+    private record ThrowingStatusHandle() implements ProjectionHandle {
+        @Override
+        public String projectionName() {
+            return "throwing";
+        }
+
+        @Override
+        public Promise<Unit> onCursorCommitted(RewindToken token, int partition, long committedCursor) {
+            return Promise.success(Unit.unit());
+        }
+
+        @Override
+        public Promise<Unit> rebuild() {
+            return Promise.success(Unit.unit());
+        }
+
+        @Override
+        public Promise<ReplayStatus> replayStatus() {
+            throw new IllegalStateException("status is broken");
         }
     }
 
