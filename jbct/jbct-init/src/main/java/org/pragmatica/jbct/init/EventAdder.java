@@ -134,7 +134,10 @@ public final class EventAdder {
 
             var configSection = substituteVariables(MESSAGING_CONFIG_TEMPLATE);
 
-            Files.writeString(configFile, (existing + configSection).stripLeading());
+            Files.writeString(configFile,
+                              existing.isEmpty()
+                              ? configSection.stripLeading()
+                              : existing + configSection);
 
             return Result.success(Unit.unit());
         } catch (Exception e) {

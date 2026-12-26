@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -21,6 +22,8 @@ public final class SliceAdder {
     private static final Cause SLICE_NAME_MISSING = Causes.cause("Slice name must not be null or empty");
 
     private static final Fn1<Cause, String> INVALID_SLICE_NAME = Causes.forOneValue("Slice name must be a valid Java identifier starting with uppercase: %s");
+
+    private static final Fn1<Cause, Path> FILE_EXISTS = Causes.forOneValue("File already exists: %s. Remove it or choose a different slice name or package.");
 
     private final Path projectDir;
     private final String groupId;
@@ -75,34 +78,38 @@ public final class SliceAdder {
         return SLICE_CONFIG_TEMPLATE.replace("{{sliceName}}", sliceName);
     }
 
-    /// A Terra project has no per-slice Aether files; the slice is entered in its blueprint instead (#2793).
+    /// A Terra project has no per-slice Aether files; the slice is entered in its blueprint instead (#2793). Every refusal comes
+    /// before the first write, and the blueprint is written last: it never names a slice that could not be created.
     private Result<List<Path>> addTerraSlice(TerraProject terra) {
         var packagePath = slicePackage.replace(".", "/");
         var slice = projectDir.resolve("src/main/java").resolve(packagePath).resolve(sliceName + ".java");
         var test = projectDir.resolve("src/test/java").resolve(packagePath).resolve(sliceName + "Test.java");
         var routes = projectDir.resolve("src/main/resources").resolve(packagePath).resolve("routes.toml");
 
-        return terra.addSlice(groupId, artifactId, sliceName)
-                    .flatMap(blueprint -> createParents(slice, test, routes).map(_ -> blueprint))
-                    .flatMap(blueprint -> Result.allOf(ProjectFiles.writeNewFile(slice,
-                                                                                 substituteVariables(SLICE_INTERFACE_TEMPLATE)),
-                                                       ProjectFiles.writeNewFile(test,
-                                                                                 substituteVariables(SLICE_TEST_TEMPLATE)),
-                                                       ProjectFiles.writeNewFile(routes,
-                                                                                 substituteVariables(TERRA_ROUTES_TOML_TEMPLATE)),
-                                                       Result.success(blueprint)));
+        return Result.allOf(absent(slice),
+                            absent(test),
+                            absent(routes))
+                     .flatMap(_ -> terra.blueprintWith(groupId, artifactId, sliceName))
+                     .flatMap(blueprint -> Result.allOf(createTerraFile(slice, SLICE_INTERFACE_TEMPLATE),
+                                                        createTerraFile(test, SLICE_TEST_TEMPLATE),
+                                                        createTerraFile(routes, TERRA_ROUTES_TOML_TEMPLATE)).flatMap(files -> terra.writeBlueprint(blueprint)
+                                                                                                                                   .map(path -> withPath(files,
+                                                                                                                                                         path))));
     }
 
-    private static Result<Unit> createParents(Path... files) {
-        try {
-            for (var file : files) {
-                Files.createDirectories(file.getParent());
-            }
+    private static Result<Path> absent(Path file) {
+        return Result.success(file).filter(FILE_EXISTS.apply(file), path -> !Files.exists(path));
+    }
 
-            return Result.success(Unit.unit());
-        } catch (Exception e) {
-            return Causes.cause("Failed to create directories: " + e.getMessage()).result();
-        }
+    private Result<Path> createTerraFile(Path file, String template) {
+        return Result.lift(() -> Files.createDirectories(file.getParent())).flatMap(_ -> ProjectFiles.writeNewFile(file,
+                                                                                                                   substituteVariables(template)));
+    }
+
+    private static List<Path> withPath(List<Path> files, Path added) {
+        return Stream.concat(files.stream(),
+                             Stream.of(added))
+                     .toList();
     }
 
     private Result<Unit> createDirectories() {

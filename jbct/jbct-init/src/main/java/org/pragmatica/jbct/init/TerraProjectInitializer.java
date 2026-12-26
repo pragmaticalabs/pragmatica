@@ -5,6 +5,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
@@ -22,6 +24,10 @@ public record TerraProjectInitializer(Path projectDir,
                                       String pragmaticaVersion,
                                       String aetherVersion) {
     static final String PROJECT_VERSION = "1.0.0-SNAPSHOT";
+    private static final String TERRA_PLUGIN = "terra-maven-plugin";
+
+    private static final Fn1<Cause, Path> NO_TERRA_POM = Causes.forOneValue("%s exists and does not name " + TERRA_PLUGIN
+                                                                           + ", so it builds no Terra application. Create the project in another directory.");
 
     /// Create an initializer with explicit platform versions.
     public static Result<TerraProjectInitializer> terraProjectInitializer(Path projectDir,
@@ -47,6 +53,21 @@ public record TerraProjectInitializer(Path projectDir,
     ///
     /// @return List of created files
     public Result<List<Path>> initialize() {
+        return buildsTerraOrIsNew(projectDir.resolve("pom.xml")).flatMap(_ -> createFiles());
+    }
+
+    /// An existing pom is kept, and one without the plugin packages no Terra application: the project would look like one and
+    /// never start.
+    private static Result<Path> buildsTerraOrIsNew(Path pom) {
+        return Files.exists(pom)
+               ? Result.lift(() -> Files.readString(pom))
+                       .filter(NO_TERRA_POM.apply(pom),
+                               content -> content.contains(TERRA_PLUGIN))
+                       .map(_ -> pom)
+               : Result.success(pom);
+    }
+
+    private Result<List<Path>> createFiles() {
         var slicePath = slicePackage().replace('.', '/') + "/";
 
         return Result.allOf(createFile("pom.xml", POM_TEMPLATE),

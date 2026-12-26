@@ -55,7 +55,7 @@ public class InitCommand implements Callable<Integer> {
     @Option(names = {"--pragmatica-version"}, description = "Override pragmatica-lite version")
     String pragmaticaVersion;
 
-    @Option(names = {"--aether-version"}, description = "Override aether version (slice projects only)")
+    @Option(names = {"--aether-version"}, description = "Override aether version (slice and Terra projects)")
     String aetherVersion;
 
     @Option(names = {"--jbct-version"}, description = "Override jbct-maven-plugin version")

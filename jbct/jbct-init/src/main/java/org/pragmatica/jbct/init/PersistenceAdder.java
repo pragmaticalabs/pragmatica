@@ -4,9 +4,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -24,6 +25,13 @@ public final class PersistenceAdder {
     private static final Pattern PG_CODEGEN_PATH_PRESENT = Pattern.compile("<path>\\s*<groupId>[^<]*</groupId>\\s*<artifactId>pg-codegen</artifactId>");
 
     private static final Pattern PG_CODEGEN_DEPENDENCY_PRESENT = Pattern.compile("<dependency>\\s*<groupId>[^<]*</groupId>\\s*<artifactId>pg-codegen</artifactId>");
+
+    private static final Pattern DATABASE_DEPENDENCY_PRESENT = Pattern.compile("<artifactId>resource-db-async</artifactId>");
+
+    private static final Pattern TERRA_SCHEMA_RESOURCE_PRESENT = Pattern.compile("<directory>" + TerraProject.DIRECTORY
+                                                                                + "</directory>");
+
+    private static final Fn2<Cause, String, String> NO_PLACE = Causes.forTwoValues("it has no place for an entry the project needs. Add this to %s and run the command again:\n%s");
 
     private static final Pattern DATABASE_SECTION_PRESENT = Pattern.compile("(?m)^\\s*\\[database(\\]|\\.)");
 
@@ -148,26 +156,36 @@ public final class PersistenceAdder {
                             ProjectFiles.writeNewFile(migrationPath, MIGRATION_TEMPLATE));
     }
 
+    /// All insertions are found before the pom is written, so a refusal leaves the project as it was.
     private Result<Unit> updatePom() {
         var pomPath = projectDir.resolve("pom.xml");
 
-        try {
-            var content = Files.readString(pomPath);
-            var updated = addAnnotationProcessor(content);
+        return Result.lift(() -> Files.readString(pomPath))
+                     .flatMap(content -> updatedPom(new PomEdit(content)).flatMap(pom -> writeWhenChanged(pomPath,
+                                                                                                          content,
+                                                                                                          pom.text())))
+                     .mapError(cause -> Causes.cause("Failed to update pom.xml: " + cause.message()));
+    }
 
-            updated = addPgCodegenDependency(updated);
-            if (isTerra()) {
-                updated = addTerraSchemaResource(addDatabaseDependency(updated));
-            }
+    private static Result<Unit> writeWhenChanged(Path pomPath, String content, String updated) {
+        return updated.equals(content)
+               ? Result.unitResult()
+               : Result.lift(() -> Files.writeString(pomPath, updated)).mapToUnit();
+    }
 
-            if (!updated.equals(content)) {
-                Files.writeString(pomPath, updated);
-            }
+    private Result<PomEdit> updatedPom(PomEdit pom) {
+        return addAnnotationProcessor(pom).flatMap(this::addPgCodegenDependency)
+                                     .flatMap(updated -> isTerra()
+                                                         ? addDatabaseDependency(updated).flatMap(this::addTerraSchemaResource)
+                                                         : Result.success(updated));
+    }
 
-            return Result.success(Unit.unit());
-        } catch (Exception e) {
-            return Causes.cause("Failed to update pom.xml: " + e.getMessage()).result();
-        }
+    /// An Aether pom without a place for an entry stays as it is: the entry may come from its parent pom. A Terra project packages
+    /// what its own pom names, so there the entry has to be added by hand (#2793).
+    private Result<PomEdit> placed(PomEdit pom, Option<PomEdit> edited, String element, String lines) {
+        return isTerra()
+               ? edited.toResult(NO_PLACE.apply(element, lines))
+               : Result.success(edited.or(pom));
     }
 
     /// Ensure src/main/resources/resources.toml declares a [database] section.
@@ -214,71 +232,41 @@ public final class PersistenceAdder {
                : "\n\n";
     }
 
-    private String addAnnotationProcessor(String pomContent) {
-        if (PG_CODEGEN_PATH_PRESENT.matcher(pomContent).find()) {
-            return pomContent;
-        }
-
-        var marker = "</annotationProcessorPaths>";
-
-        if (!pomContent.contains(marker)) {
-            return pomContent;
-        }
-
-        return insertBeforeLineOf(marker, pomContent, PG_CODEGEN_PATH_FRAGMENT);
+    private Result<PomEdit> addAnnotationProcessor(PomEdit pom) {
+        return PG_CODEGEN_PATH_PRESENT.matcher(pom.text()).find()
+               ? Result.success(pom)
+               : placed(pom,
+                        pom.withProcessorPath(PG_CODEGEN_PATH_FRAGMENT),
+                        "<annotationProcessorPaths> of the maven-compiler-plugin",
+                        PG_CODEGEN_PATH_FRAGMENT);
     }
 
     /// Adds `pg-codegen` as a `provided` dependency. The generated persistence interface imports `@Query` from it, so without the
     /// dependency the project does not compile (#1998). It used to be skipped whenever `resource-api` was present, which a slice
     /// project always has.
-    private String addPgCodegenDependency(String pomContent) {
-        if (PG_CODEGEN_DEPENDENCY_PRESENT.matcher(pomContent).find()) {
-            return pomContent;
-        }
-
-        return addDependency(pomContent, PG_CODEGEN_DEPENDENCY_FRAGMENT);
+    private Result<PomEdit> addPgCodegenDependency(PomEdit pom) {
+        return addDependency(pom, PG_CODEGEN_DEPENDENCY_PRESENT, PG_CODEGEN_DEPENDENCY_FRAGMENT);
     }
 
     /// Terra has no node that brings the database driver: the application packages it.
-    private static String addDatabaseDependency(String pomContent) {
-        return pomContent.contains("<artifactId>resource-db-async</artifactId>")
-               ? pomContent
-               : addDependency(pomContent, DATABASE_DEPENDENCY_FRAGMENT);
+    private Result<PomEdit> addDatabaseDependency(PomEdit pom) {
+        return addDependency(pom, DATABASE_DEPENDENCY_PRESENT, DATABASE_DEPENDENCY_FRAGMENT);
     }
 
-    /// Puts the migrations on the class path of the compiler, where pg-codegen checks the queries against them. Declaring any
-    /// `<resource>` replaces Maven's default one, so the default is declared again when the pom had none.
-    private static String addTerraSchemaResource(String pomContent) {
-        if (pomContent.contains("<directory>" + TerraProject.DIRECTORY + "</directory>")) {
-            return pomContent;
-        }
-
-        return pomContent.contains("</resources>")
-               ? pomContent.replaceFirst("[ \\t]*</resources>",
-                                         Matcher.quoteReplacement(TERRA_SCHEMA_RESOURCE + "        </resources>"))
-               : pomContent.replaceFirst("<build>\\s*?\\n",
-                                         Matcher.quoteReplacement("<build>\n        <resources>\n" + DEFAULT_RESOURCE + TERRA_SCHEMA_RESOURCE
-                                                                 + "        </resources>\n"));
+    private Result<PomEdit> addDependency(PomEdit pom, Pattern present, String lines) {
+        return pom.holds(present)
+               ? Result.success(pom)
+               : placed(pom, pom.withDependency(lines), "the project's <dependencies>", lines);
     }
 
-    private static String addDependency(String pomContent, String fragment) {
-        var testing = "<!-- Testing -->";
-
-        return insertBeforeLineOf(pomContent.contains(testing)
-                                  ? testing
-                                  : "</dependencies>",
-                                  pomContent,
-                                  fragment);
-    }
-
-    /// Whole lines go in front of the line that holds the first `marker`; without a marker the text stays as it is.
-    private static String insertBeforeLineOf(String marker, String text, String lines) {
-        var at = text.indexOf(marker);
-        var lineStart = text.lastIndexOf('\n', at) + 1;
-
-        return at < 0
-               ? text
-               : text.substring(0, lineStart) + lines + text.substring(lineStart);
+    /// Puts the migrations on the class path of the compiler, where pg-codegen checks the queries against them.
+    private Result<PomEdit> addTerraSchemaResource(PomEdit pom) {
+        return pom.holds(TERRA_SCHEMA_RESOURCE_PRESENT)
+               ? Result.success(pom)
+               : placed(pom,
+                        pom.withResource(DEFAULT_RESOURCE, TERRA_SCHEMA_RESOURCE),
+                        "the <resources> of the project's <build>",
+                        TERRA_SCHEMA_RESOURCE);
     }
 
     private String substituteVariables(String template) {

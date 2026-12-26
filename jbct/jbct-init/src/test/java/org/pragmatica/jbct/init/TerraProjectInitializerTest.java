@@ -257,7 +257,7 @@ class TerraProjectInitializerTest {
         var pom = read("pom.xml");
 
         for (var missing : List.of(List.of("build>", "<directory>src/main/terra</directory>"),
-                                   List.of("dependencies>", "<artifactId>resource-db-async</artifactId>"),
+                                   List.of("dependencies>", "the project's <dependencies>"),
                                    List.of("annotationProcessorPaths>", "<artifactId>pg-codegen</artifactId>"))) {
             var without = pom.replace("<" + missing.getFirst(), "<x-" + missing.getFirst())
                              .replace("</" + missing.getFirst(), "</x-" + missing.getFirst());
