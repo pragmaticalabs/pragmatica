@@ -471,7 +471,8 @@ public interface AetherNode extends ManageableNode {
     /// in-JVM host records it and stops only that node (#1312).
     int EXIT_GOSSIP_KEY_DIVERGED = 1;
     /// Process exit code when this node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner
-    /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused. The node holds committed state
+    /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused; or when a voter-change
+    /// listener threw (#4775), on a core or a worker. The node holds committed state
     /// it can no longer deliver to its own components, so it stops instead of serving it. 70 is `EX_SOFTWARE` in
     /// sysexits(3): an internal software failure; a restart re-syncs the node, and the FATAL line and thread dump name
     /// the handler. An in-JVM host records it and stops only that node.

@@ -1899,11 +1899,11 @@ public class RabiaEngine<C extends Command> {
     ///
     /// The request becomes a special command carried out-of-batch on this voter's proposals, with the
     /// current epoch as its base. Weak-MVC agrees the slot R that carries it, and from R+1 the target
-    /// governs on every replica ([#applyReconfiguration]). A single add, a single remove and a one-slot
-    /// replacement are all expressible; a change is refused unless the voters it retains are a majority
-    /// of the target. The promise completes when this replica applies the agreed command, and fails with
-    /// [ReconfigurationError#SUPERSEDED] when a different change is applied first. Retirement of removed
-    /// resources waits for [#retirementSafeVoters], not for this promise.
+    /// governs on every replica ([#applyReconfiguration]). A change is refused unless it adds or removes
+    /// exactly one voter and the voters it retains are a majority of the target. The promise completes
+    /// when this replica applies the agreed command, and fails with [ReconfigurationError#SUPERSEDED]
+    /// when a different change is applied first. Retirement of removed resources waits for
+    /// [#retirementSafeVoters], not for this promise.
     public synchronized Promise<Unit> reconfigure(ClusterConfig target) {
         if (stopping.get()) {
             return new ConsensusError.NodeInactive(self).promise();
@@ -2055,11 +2055,12 @@ public class RabiaEngine<C extends Command> {
     private void applyReconfiguration(Phase slot, ReconfigurationCommand command) {
         voters.flatMap(command::successorOf)
               .onPresent(next -> installAppliedChange(slot, next))
-              .onEmpty(() -> log.info("Node {} applied voter reconfiguration at slot {} as a no-op: base epoch {}, current epoch {}",
+              .onEmpty(() -> log.info("Node {} applied voter reconfiguration at slot {} as a no-op: base epoch {}, current epoch {}, voters changed {} (only 1 is applied)",
                                       self,
                                       slot,
                                       command.baseEpoch(),
-                                      voterEpoch()));
+                                      voterEpoch(),
+                                      voters.map(command::changedVoters).or(0L)));
         settleRequests();
     }
 

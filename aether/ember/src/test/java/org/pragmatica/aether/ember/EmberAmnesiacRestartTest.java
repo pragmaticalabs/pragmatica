@@ -17,6 +17,7 @@ import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.GenesisAnnouncement;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
+import org.pragmatica.consensus.rabia.ReconfigurationError;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
@@ -95,7 +96,8 @@ class EmberAmnesiacRestartTest {
         // The voter reconciler runs too and may fill the seat first, so the final roster is awaited, not the epoch number.
         assertThat(runtime(v0).reconfigure(new ClusterConfig(List.of(v0.self(), v1.self()))).await(WRITE_BOUND).isSuccess())
             .as("v2 is removed").isTrue();
-        runtime(v0).reconfigure(target).await(WRITE_BOUND);
+        runtime(v0).reconfigure(target).await(WRITE_BOUND)
+                   .onFailure(cause -> assertThat(cause).as("only the reconciler's own change may win the slot").isEqualTo(ReconfigurationError.SUPERSEDED));
         awaitCondition("v0, v1 and D install {v0, v1, D}",
                        () -> List.of(v0, v1, d).stream().allMatch(node -> votersOf(node).equals(Set.copyOf(target.members()))));
         assertThat(epochOf(v2)).as("v2 lags at epoch 0").isZero();
