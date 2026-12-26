@@ -626,6 +626,7 @@ A failure keeps what the database reported:
 - A cause that is already typed reaches the caller unchanged: a `RowDecodeError.RowDecode` from a generated row mapper, a `ResultNotFound`, or a failure your transaction callback returns. No connector reduces a cause to its message.
 - A row which the row mapper, or the record's factory, rejects is a row that cannot be decoded: the failure is a `RowDecodeError.RowRejected` carrying your cause, and a client is answered `Database query failed`. A caller who wants a business answer maps it after the query.
 - `DatabaseFailure` carries the original `Throwable` of a failure no variant describes; it is never built from a message.
+- On the jOOQ connectors a statement or transaction failure which the driver did not report (a converter, a row read, a record conversion, an exception thrown by a JDBC transaction callback) keeps only its class and SQLSTATE: it is classified by that SQLSTATE, else a `QueryFailed`, and has no source. A failure the driver reports (syntax, constraint, connection, pool, timeout) keeps its text.
 
 Each connector family keeps its own error types (no second mapping into `DatabaseConnectorError`), but whether a SQLSTATE is worth a retry is one decision, `org.pragmatica.lang.utils.SqlStates`, called by `DatabaseConnectorError.fromSqlState` (JDBC, jOOQ), whatever type a connector returns. postgres-async (`async_url`) surfaces its driver's `SqlError` (`SqlError.ServerError` with `response().code()` as the SQLSTATE; its transience comes from the same `SqlStates`); R2DBC surfaces `R2dbcError`.
 

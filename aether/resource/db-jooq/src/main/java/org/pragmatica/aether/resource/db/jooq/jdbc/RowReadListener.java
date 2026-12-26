@@ -7,7 +7,10 @@ import org.pragmatica.lang.Contract;
 
 import org.jooq.ExecuteContext;
 import org.jooq.ExecuteListener;
+import org.jooq.exception.DataAccessException;
+import org.jooq.exception.SQLStateClass;
 
+import static org.pragmatica.aether.resource.db.jooq.jdbc.FailureOutline.failureOutline;
 import static org.pragmatica.lang.Option.option;
 
 
@@ -29,21 +32,37 @@ final class RowReadListener implements ExecuteListener {
     @Override
     public void exception(ExecuteContext context) {
         if (option(context.data(STATEMENT_RAN)).isPresent() && !(context.exception() instanceof RowReadFailure)) {
-            context.exception(new RowReadFailure(context.exception()));
+            context.exception(new RowReadFailure(failureOutline(context.exception())));
         }
     }
 
-    /// The original failure is held as a field, not as the Java cause, so no log or stack trace renders its text.
-    static final class RowReadFailure extends RuntimeException {
-        private final transient Throwable origin;
+    /// Reaches a transaction callback which reads through `tx.dsl()`, so it is the `DataAccessException` jOOQ documents,
+    /// and it answers the SQLSTATE of the failure it replaces. The failure itself is not held.
+    static final class RowReadFailure extends DataAccessException {
+        private static final String NO_SQL_STATE = "00000";
 
-        private RowReadFailure(Throwable origin) {
+        private final transient FailureOutline outline;
+
+        private RowReadFailure(FailureOutline outline) {
             super("Row read failed");
-            this.origin = origin;
+            this.outline = outline;
         }
 
-        Throwable origin() {
-            return origin;
+        FailureOutline outline() {
+            return outline;
+        }
+
+        @Override
+        public String sqlState() {
+            return outline.sqlState()
+                          .or(NO_SQL_STATE);
+        }
+
+        @Override
+        public SQLStateClass sqlStateClass() {
+            return outline.sqlState()
+                          .map(SQLStateClass::fromCode)
+                          .or(SQLStateClass.NONE);
         }
     }
 }

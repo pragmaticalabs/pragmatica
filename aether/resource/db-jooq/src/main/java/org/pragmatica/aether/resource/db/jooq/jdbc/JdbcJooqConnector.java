@@ -15,7 +15,6 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.jooq.JooqConnector;
-import org.pragmatica.aether.resource.db.jooq.jdbc.RowReadListener.RowReadFailure;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -28,11 +27,13 @@ import org.jooq.Query;
 import org.jooq.Record;
 import org.jooq.ResultQuery;
 import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
 import org.jooq.exception.DataTypeException;
 import org.jooq.exception.MappingException;
 import org.jooq.impl.DSL;
 import org.jooq.impl.DefaultExecuteListenerProvider;
 
+import static org.pragmatica.aether.resource.db.jooq.jdbc.FailureOutline.failureOutline;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
@@ -163,7 +164,7 @@ public final class JdbcJooqConnector implements JooqConnector {
                 var result = callback.execute(transactionalConnector).await();
 
                 return result.fold(cause -> rollbackAndFail(conn, cause), value -> commitAndReturn(conn, value));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 rollbackSilently(conn);
 
                 throw e;
@@ -205,57 +206,40 @@ public final class JdbcJooqConnector implements JooqConnector {
         return unit();
     }
 
+    /// A failure the driver reported for the statement keeps the driver's text. Any other failure (a converter, a row
+    /// read, a transaction callback) may quote a stored value, so only its class and SQLSTATE are kept.
     static DatabaseConnectorError mapException(Throwable throwable, String sql) {
-        return throwable instanceof RowReadFailure failure
-               ? rowReadFailed(failure.origin(), sql)
-               : statementFailed(throwable, sql);
-    }
-
-    private static DatabaseConnectorError statementFailed(Throwable throwable, String sql) {
-        return sqlException(throwable).map(e -> mapSqlException(e, sql))
-                           .or(() -> driverless(throwable, sql));
-    }
-
-    /// A failure raised while reading rows is answered by class and SQLSTATE only: its text may quote a stored value.
-    /// The class is that of the innermost cause, the converter's or the driver's own exception.
-    private static DatabaseConnectorError rowReadFailed(Throwable origin, String sql) {
-        return statedException(origin).map(e -> mapReadException(e, sql))
-                              .or(() -> DatabaseConnectorError.readFailed(sql,
-                                                                          rootCause(origin)));
-    }
-
-    private static Option<SQLException> statedException(Throwable throwable) {
-        return throwable instanceof SQLException e && (e instanceof SQLTimeoutException || option(e.getSQLState()).isPresent())
-               ? some(e)
-               : option(throwable.getCause()).flatMap(JdbcJooqConnector::statedException);
-    }
-
-    private static DatabaseConnectorError mapReadException(SQLException e, String sql) {
-        return e instanceof SQLTimeoutException
-               ? DatabaseConnectorError.timeout(sql)
-               : DatabaseConnectorError.fromSqlState(option(e.getSQLState()),
-                                                     sql,
-                                                     e.getClass().getSimpleName(),
-                                                     none());
-    }
-
-    private static Throwable rootCause(Throwable throwable) {
-        return option(throwable.getCause()).map(JdbcJooqConnector::rootCause)
-                     .or(throwable);
-    }
-
-    /// A row conversion failure may quote the stored value, so it is answered by the error's class only.
-    private static DatabaseConnectorError driverless(Throwable throwable, String sql) {
-        return throwable instanceof DataTypeException || throwable instanceof MappingException
-               ? DatabaseConnectorError.readFailed(sql, throwable)
-               : DatabaseConnectorError.databaseFailure(throwable);
+        return driverFailure(throwable).map(e -> mapSqlException(e, sql))
+                            .or(() -> mapOutline(failureOutline(throwable),
+                                                 sql));
     }
 
     /// jOOQ reports a JDBC failure as a `DataAccessException` whose cause is the `SQLException` carrying the SQLSTATE.
-    private static Option<SQLException> sqlException(Throwable throwable) {
-        return throwable instanceof SQLException e
-               ? some(e)
-               : option(throwable.getCause()).flatMap(JdbcJooqConnector::sqlException);
+    /// Its conversion failures are `DataAccessException`s too, whatever they are caused by.
+    private static Option<SQLException> driverFailure(Throwable throwable) {
+        return switch (throwable) {
+            case DataTypeException _, MappingException _ -> none();
+            case DataAccessException e -> option(e.getCause()).flatMap(JdbcJooqConnector::driverFailure);
+            case SQLException e when!wrapsBindFailure(e) -> some(e);
+            default -> none();
+        };
+    }
+
+    /// jOOQ wraps what a converter raises for a bind value in a plain `SQLException` without a SQLSTATE.
+    private static boolean wrapsBindFailure(SQLException e) {
+        return e.getClass() == SQLException.class
+               && option(e.getSQLState()).isEmpty()
+               && option(e.getCause()).filter(cause -> !(cause instanceof SQLException))
+                        .isPresent();
+    }
+
+    private static DatabaseConnectorError mapOutline(FailureOutline outline, String sql) {
+        return outline.isTimeout()
+               ? DatabaseConnectorError.timeout(sql)
+               : DatabaseConnectorError.fromSqlState(outline.sqlState(),
+                                                     sql,
+                                                     outline.type().getSimpleName(),
+                                                     none());
     }
 
     private static DatabaseConnectorError mapSqlException(SQLException e, String sql) {

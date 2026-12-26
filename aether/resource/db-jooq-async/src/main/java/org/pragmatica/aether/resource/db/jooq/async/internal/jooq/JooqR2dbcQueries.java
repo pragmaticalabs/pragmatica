@@ -96,7 +96,7 @@ public interface JooqR2dbcQueries {
                                                                 ResultQuery<R> query,
                                                                 List<Param<?>> params) {
         return ReactiveOperations.<Record> collectFromPublisher(copyOf(ctx, query, params),
-                                                                e -> R2dbcError.fromRowStream(e,
+                                                                e -> R2dbcError.fromException(e,
                                                                                               query.getSQL()))
                                  .flatMap(rows -> recordsOf(rows,
                                                             query.getRecordType()));
@@ -128,7 +128,7 @@ public interface JooqR2dbcQueries {
     }
 
     private static <R extends Record> Promise<List<R>> recordsOf(List<Record> rows, Class<? extends R> type) {
-        return Result.<List<R>> lift(R2dbcError::conversionFailed, () -> asRecordType(rows, type)).async();
+        return Result.<List<R>> lift(R2dbcError::withoutText, () -> asRecordType(rows, type)).async();
     }
 
     private static <R extends Record> List<R> asRecordType(List<Record> rows, Class<? extends R> type) {

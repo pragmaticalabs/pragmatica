@@ -8,6 +8,10 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
@@ -183,6 +187,24 @@ class JdbcJooqReadFailureTest {
     }
 
     @Test
+    void transactionalDsl_converterError_logsNothingAtInfoOrAbove() {
+        var logged = new CopyOnWriteArrayList<String>();
+        var handler = collectingInto(logged);
+        var root = Logger.getLogger("");
+
+        root.addHandler(handler);
+
+        try {
+            System.getLogger("control").log(System.Logger.Level.INFO, "control");
+            failure(connector.transactional(tx -> Promise.success(tx.dsl().fetch(select(ERRING)).size())));
+        } finally {
+            root.removeHandler(handler);
+        }
+
+        assertThat(logged).containsExactly("control");
+    }
+
+    @Test
     void transactionalDsl_converterFailure_reachesTheCallbackAsADataAccessExceptionWithoutTheValue() {
         var seen = seenByCallback(tx -> tx.dsl().fetch(select(REJECTED)));
 
@@ -270,6 +292,25 @@ class JdbcJooqReadFailureTest {
         }
 
         return true;
+    }
+
+    private static Handler collectingInto(List<String> logged) {
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord entry) {
+                logged.add(entry.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+
+        handler.setLevel(Level.INFO);
+
+        return handler;
     }
 
     private DataSource recording(List<String> calls) {
