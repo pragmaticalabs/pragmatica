@@ -154,10 +154,14 @@ class EverydayFailureTest {
 
     @Test
     void unknownHost_namesHostAndSaysItCannotBeResolved() throws IOException {
-        var expected = new String[]{"http://no-such-host.invalid:1", "the host name cannot be resolved"};
+        var reason = "the host name cannot be resolved";
+        var userPart = run("", "--connect", "http://" + USER_INFO + "no-such-host.invalid:1", "status");
 
-        assertNamed(run("", "--connect", "http://" + USER_INFO + "no-such-host.invalid:1", "status"), expected);
-        assertNamed(run("", "--connect", "no-such-host.invalid:1", "cluster", "list-keys"), expected);
+        assertNamed(userPart, UNNAMED, reason);
+        softly.assertThat(userPart.output()).doesNotContain("no-such-host", "operator");
+        assertNamed(run("", "--connect", "no-such-host.invalid:1", "cluster", "list-keys"),
+                    "http://no-such-host.invalid:1",
+                    reason);
     }
 
     private List<String[]> fileCommands(String file) {
