@@ -168,7 +168,7 @@ public final class NodeReplacementPlanner {
 
     private static Plan provisioning(NodeReplacementValue r, Observation o, Timings t) {
         if (o.now() > r.phaseDeadlineMs()) {
-            return rollBack(r, o, provisioningDeadline(o));
+            return rollBack(r, o, t, provisioningDeadline(o));
         }
 
         if (isExternal(r) || o.replacementKnown()) {
@@ -195,11 +195,11 @@ public final class NodeReplacementPlanner {
 
     private static Plan joining(NodeReplacementValue r, Observation o, Timings t) {
         if (o.replacementKnown() && !o.replacementAlive() && !isExternal(r)) {
-            return rollBack(r, o, "replacement died while joining");
+            return rollBack(r, o, t, "replacement died while joining");
         }
 
         if (o.now() > r.phaseDeadlineMs()) {
-            return rollBack(r, o, "join deadline");
+            return rollBack(r, o, t, "join deadline");
         }
 
         if (o.replacementCaughtUp()) {
@@ -230,11 +230,11 @@ public final class NodeReplacementPlanner {
         }
 
         if (o.replacementKnown() && !o.replacementAlive()) {
-            return replacementDiedWhileSwapping(r, o);
+            return replacementDiedWhileSwapping(r, o, t);
         }
 
         if (o.now() > r.phaseDeadlineMs()) {
-            return swapDeadline(r, o);
+            return swapDeadline(r, o, t);
         }
 
         return Plan.hold();
@@ -243,24 +243,24 @@ public final class NodeReplacementPlanner {
     /// Before the add the dead replacement is rolled back. With both seats held (C-RV-1, rulings :401) the voter reconciler
     /// heals the N+1 roster by removing the dead replacement, and the row before the add then rolls back: no verdict in
     /// between. After the removal it is an ordinary dead voter (C-RV-2): surfaced, never reverted.
-    private static Plan replacementDiedWhileSwapping(NodeReplacementValue r, Observation o) {
+    private static Plan replacementDiedWhileSwapping(NodeReplacementValue r, Observation o, Timings t) {
         if (o.oldIsVoter()) {
             return o.replacementIsVoter()
                    ? Plan.hold()
-                   : rollBackWhenSettled(r, o, "replacement died before the swap");
+                   : rollBackWhenSettled(r, o, t, "replacement died before the swap");
         }
 
         return Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH, o.now(), "replacement died after the swap"));
     }
 
     /// C-RV-1: the deadline bounds only the wait before the add. Once the replacement holds a seat only state ends the swap.
-    private static Plan swapDeadline(NodeReplacementValue r, Observation o) {
+    private static Plan swapDeadline(NodeReplacementValue r, Observation o, Timings t) {
         if (o.replacementIsVoter()) {
             return Plan.hold();
         }
 
         return o.oldIsVoter()
-               ? rollBackWhenSettled(r, o, "swap deadline")
+               ? rollBackWhenSettled(r, o, t, "swap deadline")
                : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
                                         o.now(),
                                         "swap deadline: neither node holds a seat"));
@@ -283,6 +283,7 @@ public final class NodeReplacementPlanner {
         if (!o.replacementAlive() || o.now() > r.phaseDeadlineMs()) {
             return revertOrKeep(r,
                                 o,
+                                t,
                                 o.replacementAlive()
                                 ? "canary deadline"
                                 : "replacement died in canary");
@@ -307,11 +308,11 @@ public final class NodeReplacementPlanner {
     /// A failed worker canary gives the replacement up while the original still serves. A core canary runs after the
     /// original's removal, and a removed VoterId never returns (C-RV-2, rabia.md:434): the failure is surfaced and both nodes
     /// are kept, nothing is swapped back, and a dead replacement is healed by the voter reconciler like any dead voter.
-    private static Plan revertOrKeep(NodeReplacementValue r, Observation o, String why) {
+    private static Plan revertOrKeep(NodeReplacementValue r, Observation o, Timings t, String why) {
         if (!isCore(r)) {
             // Nothing was swapped, so there is no seat to give back: give the replacement up while the original still serves.
             return o.oldAlive()
-                   ? rollBack(r, o, why)
+                   ? rollBack(r, o, t, why)
                    : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
                                             o.now(),
                                             why + "; the original is gone"));
@@ -334,10 +335,8 @@ public final class NodeReplacementPlanner {
                                           "the original is gone; the replacement is kept"));
         }
 
-        if (!isCore(r) || (o.oldIsVoter() && !o.replacementIsVoter() && o.rosterSettled())) {
-            return Plan.act(Effect.TERMINATE_REPLACEMENT,
-                            r.advanced(NodeReplacementPhase.ROLLED_BACK, o.now(), r.reason()),
-                            replacementNotTerminated(r, o));
+        if (revertible(r, o)) {
+            return terminateReplacement(r, o, r.reason());
         }
         // C-RV-2: a core revert exists only before the original's removal. Once it holds no seat there is nothing to swap
         // back (a removed VoterId never returns), so the request is refused at once and the pair is kept, not reverted.
@@ -346,8 +345,9 @@ public final class NodeReplacementPlanner {
                                           o.now(),
                                           "revert refused: the original's seat is removed and never returns"));
         }
-
-        if (o.now() > r.phaseDeadlineMs()) {
+        // The deadline bounds the wait for the replacement's seat to go. Without a seat only an unsettled roster is in the way: that holds, as before the
+        // swap, however long the replacement's drain took.
+        if (o.replacementIsVoter() && o.now() > r.phaseDeadlineMs()) {
             return Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH, o.now(), "swap back did not settle"));
         }
 
@@ -371,7 +371,7 @@ public final class NodeReplacementPlanner {
 
         if (replacementLost(o)) {
             return o.oldDrain() == DrainState.NOT_REQUESTED
-                   ? revertOrKeep(r, o, "replacement died before the old node was drained")
+                   ? revertOrKeep(r, o, t, "replacement died before the old node was drained")
                    : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
                                             o.now(),
                                             "replacement died while the old node drains"));
@@ -473,16 +473,36 @@ public final class NodeReplacementPlanner {
                && !o.replacementAlive();
     }
 
-    private static Plan rollBackWhenSettled(NodeReplacementValue r, Observation o, String why) {
+    private static Plan rollBackWhenSettled(NodeReplacementValue r, Observation o, Timings t, String why) {
         return o.rosterSettled()
-               ? rollBack(r, o, why)
+               ? rollBack(r, o, t, why)
                : Plan.hold();
     }
 
-    private static Plan rollBack(NodeReplacementValue r, Observation o, String why) {
-        var done = r.advanced(NodeReplacementPhase.ROLLED_BACK, o.now(), why);
+    /// am9: the termination of a replacement that was a member may wait for its drain, and the replacement may be up again meanwhile. So the decision is
+    /// committed first: REVERTING leads only to ROLLED_BACK or FAILED_KEPT_BOTH, and authorizes no swap. One that was never a member has no drain.
+    private static Plan rollBack(NodeReplacementValue r, Observation o, Timings t, String why) {
+        return o.replacementKnown() && revertible(r, o)
+               ? Plan.commit(r.advanced(NodeReplacementPhase.REVERTING,
+                                        o.now() + t.swappingMs(),
+                                        why))
+               : terminateReplacement(r, o, why);
+    }
 
-        return Plan.act(Effect.TERMINATE_REPLACEMENT, done, replacementNotTerminated(r, o));
+    /// Whether giving the replacement up leaves the original to carry on: a worker's is up; a core's holds its seat, the replacement none, and no swap is
+    /// under way.
+    private static boolean revertible(NodeReplacementValue r, Observation o) {
+        return isCore(r)
+               ? o.oldIsVoter()
+                 && !o.replacementIsVoter()
+                 && o.rosterSettled()
+               : o.oldAlive();
+    }
+
+    private static Plan terminateReplacement(NodeReplacementValue r, Observation o, String why) {
+        return Plan.act(Effect.TERMINATE_REPLACEMENT,
+                        r.advanced(NodeReplacementPhase.ROLLED_BACK, o.now(), why),
+                        replacementNotTerminated(r, o));
     }
 
     /// A rollback is ROLLED_BACK only once the replacement's instance is confirmed gone; when the termination keeps failing

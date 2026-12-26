@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
@@ -139,6 +140,8 @@ class NodeReplacementEnvTest {
     /// The production gate over a registry of this leader's own, which mirrors the commanded set at each question.
     private ClusterTopologyManager.OrderedDrains orderedDrains() {
         var registry = DrainCommandRegistry.drainCommandRegistry(() -> now * 1_000_000L);
+
+        registry.bindTerm(() -> 1L);
         var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, _ -> oldDrainSettled.get(), Set::of, _ -> false);
 
         return new ClusterTopologyManager.OrderedDrains() {
@@ -317,6 +320,72 @@ class NodeReplacementEnvTest {
         passes(2);
 
         verifyDeleted();
+    }
+
+    /// The record is past its deadline when the new leader reads it: the first sight comes before the deadline is judged (am9).
+    @Test
+    void aNewLeader_pastTheRetiringDeadline_holdsTheDeadOldNodeForTheBound_thenDeletesIt_neverKeepsBoth() {
+        oldDrainSettled.set(false);
+        states.put(OLD, "Dead");
+        states.put(NEW, "Member");
+        index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", NodeReplacementPhase.RETIRING_OLD, now - 1, "dock", "", NodeReplacementValue.MODE_CTM, 0, NodeReplacementPlanner.DRAIN_UNFINISHED, 0L));
+        var phases = new ArrayList<>(appliedPasses(2));
+
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        phases.addAll(appliedPasses(2));
+
+        verifyNotDeleted();
+
+        now += 1;
+        phases.addAll(appliedPasses(2));
+
+        verifyDeleted();
+        assertThat(phases).doesNotContain(NodeReplacementPhase.FAILED_KEPT_BOTH).endsWith(NodeReplacementPhase.DONE);
+    }
+
+    /// Passes whose commits reach the index, as the store's notification does. Answers the phases committed.
+    private List<NodeReplacementPhase> appliedPasses(int count) {
+        return IntStream.range(0, count).boxed().flatMap(_ -> appliedPass().stream()).toList();
+    }
+
+    private List<NodeReplacementPhase> appliedPass() {
+        commands.clear();
+        passes(1);
+        var committed = IntStream.range(0, commands.size()).mapToObj(this::committedAt).toList();
+
+        committed.forEach(value -> index.put(new AetherKey.NodeReplacementKey(OLD), value));
+
+        return committed.stream().map(NodeReplacementValue::phase).toList();
+    }
+
+    // ---- a rolled back replacement whose boot token this leader does not know ----------------------------------------
+
+    /// am9: the token is this leader's own memory. A replacement it saw as a member may host work, so it is not deleted without a drain.
+    @Test
+    void aReplacementSeenAsAMember_whoseBootTokenIsUnknown_isNotDeletedAtOnce() {
+        states.put(NEW, "Member");
+        rollBackWithoutABootToken();
+
+        verify(ctm, never()).reapRetired(eq(NEW), any(), anyBoolean());
+
+        states.put(NEW, "Dead");
+        passes(2);
+
+        verify(ctm, never()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce() {
+        states.put(NEW, "Observed");
+        rollBackWithoutABootToken();
+
+        verify(ctm, atLeastOnce()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    private void rollBackWithoutABootToken() {
+        when(ctm.drainNode(eq(NEW), any())).thenAnswer(_ -> new DrainLedgerWriter.Failure.NoBootToken(NEW, "no boot token").<Unit> promise());
+        record(NodeReplacementPhase.JOINING, now - 1);
+        passes(2);
     }
 
     // ---- N1: a drain under way is not a drain nobody asked for --------------------------------------------------------

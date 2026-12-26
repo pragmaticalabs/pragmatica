@@ -1305,6 +1305,79 @@ class NodeReplacementReconcilerTest {
         assertThat(model.oldVoter).as("the removed original is never seated again").isFalse();
     }
 
+    /// am9: the rollback waits for the drain of the replacement, which turns ready meanwhile. The decision stands: the old node is not drained too.
+    @Test
+    void aWorkerCanaryRollback_thatWaitsForTheReplacementsDrain_isCommitted_andNeverGoesOnToDrainTheOldNode() {
+        var model = rollbackThatWaits(NodeReplacementPhase.CANARY, "worker");
+
+        model.newReady = true;
+        waitingPasses(model, 5);
+
+        assertThat(model.phases).as("%s", model.announcements).containsExactly(NodeReplacementPhase.REVERTING);
+        assertThat(model.effects).doesNotContain("DRAIN_OLD");
+
+        model.terminateResult = new EffectResult.Done();
+        driver(model).reconcile().await();
+
+        assertThat(model.announcements).containsExactly("REVERTING(canary deadline)", "ROLLED_BACK(canary deadline)");
+    }
+
+    /// The same for a core whose swap ran out before the add: a record left in SWAPPING would still authorize the swap.
+    @Test
+    void aCoreSwapRollback_thatWaitsForTheReplacementsDrain_isCommitted_andNoLaterSwapDrainsTheOldNode() {
+        var model = rollbackThatWaits(NodeReplacementPhase.SWAPPING, "core");
+
+        model.newVoter = true;
+        model.oldVoter = false;
+        waitingPasses(model, 5);
+
+        assertThat(model.phases).as("%s", model.announcements)
+                                .startsWith(NodeReplacementPhase.REVERTING)
+                                .doesNotContain(NodeReplacementPhase.CANARY, NodeReplacementPhase.DRAINING_OLD);
+        assertThat(model.effects).doesNotContain("DRAIN_OLD");
+    }
+
+    /// The wait outlasts the deadline of the committed rollback: a roster that is unsettled at that moment holds it, it does not fail it.
+    @Test
+    void aCoreRollback_thatWaitedPastItsDeadline_isHeldByAnUnsettledRoster_thenRollsBack() {
+        var model = rollbackThatWaits(NodeReplacementPhase.SWAPPING, "core");
+
+        model.clock.addAndGet(TIMINGS.swappingMs() + 1);
+        model.settled = false;
+        waitingPasses(model, 2);
+        model.settled = true;
+        model.terminateResult = new EffectResult.Done();
+        driver(model).reconcile().await();
+
+        assertThat(model.announcements).containsExactly("REVERTING(swap deadline)", "ROLLED_BACK(swap deadline)");
+    }
+
+    /// Past the deadline of `phase` with a replacement that is up and not ready: the rollback is asked and deferred.
+    private static Model rollbackThatWaits(NodeReplacementPhase phase, String role) {
+        var model = new Model();
+
+        model.records.put(OLD, new NodeReplacementValue(NEW, role, phase, model.clock.get() - 1, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        model.oldVoter = "core".equals(role);
+        model.newVoter = false;
+        model.newCaughtUp = true;
+        model.newReady = false;
+        model.terminateResult = new EffectResult.Deferred("termination waits for the drain");
+        waitingPasses(model, 1);
+        assertThat(model.effects).containsOnly("TERMINATE_REPLACEMENT");
+
+        return model;
+    }
+
+    /// The model drops a replacement it is asked to terminate; one whose drain still waits is up.
+    private static void waitingPasses(Model model, int count) {
+        for (int pass = 0; pass < count; pass++) {
+            model.newKnown = true;
+            model.newAlive = true;
+            driver(model).reconcile().await();
+            model.clock.addAndGet(100);
+        }
+    }
+
     /// C-RV-2 keeps the core revert BEFORE the remove: with the original still seated, a REVERTING pairing holds while the
     /// replacement holds its seat, then rolls back and terminates the replacement once the replacement has left the roster.
     @Test
