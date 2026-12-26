@@ -5,14 +5,12 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
@@ -50,8 +48,8 @@ class TargetRedriveTest {
         h.policy = FsmHarness.SettlePolicy.APPLY;
         h.applyHeld(first.correlationId());
         h.drain();
-
-        assertThat(h.store.get(first.transaction().key()).isPresent()).as("control: the declaration's target committed").isTrue();
+        assertThat(h.store.get(first.transaction().key()).isPresent()).as("control: the declaration's target committed")
+                  .isTrue();
         assertThat(h.submits(SubmitKind.TARGETS)).as("one target batch per declaration").hasSize(1);
     }
 
@@ -63,7 +61,6 @@ class TargetRedriveTest {
         publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
         assertThat(h.model().targets.get(ORDERS.base()).isPresent()).as("control: the target committed").isTrue();
         h.deliver(new ClusterInput.Reconcile());
-
         assertThat(h.submits(SubmitKind.TARGETS)).hasSize(1);
     }
 
@@ -81,8 +78,8 @@ class TargetRedriveTest {
         h.seedRemove(new SliceTargetKey(ORDERS.base()));
         h.clearLog();
         h.advanceBySeconds(300);
-
-        assertThat(h.model().apply(id).map(DeploymentApplyValue::attemptId)).as("control: the older record").isEqualTo(Option.some(ATTEMPT));
+        assertThat(h.model().apply(id).map(DeploymentApplyValue::attemptId)).as("control: the older record")
+                  .isEqualTo(Option.some(ATTEMPT));
         assertThat(h.submits(SubmitKind.TARGETS)).isEmpty();
     }
 
@@ -96,12 +93,11 @@ class TargetRedriveTest {
         h.policy = FsmHarness.SettlePolicy.HOLD;
         publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
         publish(h, blueprint("org.example:app:2.0.0", false, "attempt-2", slice(ORDERS_V2, 3, 1, Set.of())));
-        assertThat(h.model().pendingTargetPuts.get(ORDERS.base()).map(SliceTargetValue::currentVersion))
-                  .as("control: the base's put in flight names the later version")
+        assertThat(h.model().pendingTargetPuts.get(ORDERS.base()).map(SliceTargetValue::currentVersion)).as("control: the base's put in flight names the later version")
                   .isEqualTo(Option.some(ORDERS_V2.version()));
         h.deliver(new ClusterInput.Reconcile());
-
-        assertThat(h.submits(SubmitKind.TARGETS)).as("one batch per declaration, no re-drive of the earlier version").hasSize(2);
+        assertThat(h.submits(SubmitKind.TARGETS)).as("one batch per declaration, no re-drive of the earlier version")
+                  .hasSize(2);
     }
 
     /// Red when: a refused target batch is re-driven by the next reconcile (6.2: one re-send per bound), or is never re-sent at the bound.
@@ -120,7 +116,6 @@ class TargetRedriveTest {
         h.advance(h.settings.timing().awaitedTarget() - 1_000L);
         assertThat(h.submits(SubmitKind.TARGETS)).as("not by a reconcile or a tick inside the bound").hasSize(1);
         h.advance(31_000L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent once the bound has passed").hasSize(2);
     }
 
@@ -152,7 +147,11 @@ class TargetRedriveTest {
         publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of())));
         h.clearLog();
         refuseTheFirstBatch(h,
-                            blueprint(next, false, "attempt-2", slice(BILLING, 1, 1, Set.of()), slice(ORDERS_V2, 1, 1, Set.of())));
+                            blueprint(next,
+                                      false,
+                                      "attempt-2",
+                                      slice(BILLING, 1, 1, Set.of()),
+                                      slice(ORDERS_V2, 1, 1, Set.of())));
         h.seed(new SliceTargetKey(ORDERS.base()), scaled(ORDERS, APP, 5));
         h.drain();
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
@@ -185,18 +184,21 @@ class TargetRedriveTest {
         refuseTheFirstBatch(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
         h.clearLog();
         refuseTheFirstBatch(h, blueprint(next, false, "attempt-2", slice(ORDERS, 3, 1, Set.of())));
-        assertThat(h.model().pendingTargetPuts.get(ORDERS.base()).map(SliceTargetValue::owningBlueprint))
-                  .as("control: the pending put is the next version's")
+        assertThat(h.model().pendingTargetPuts.get(ORDERS.base()).map(SliceTargetValue::owningBlueprint)).as("control: the pending put is the next version's")
                   .isEqualTo(Option.some(blueprintId(next)));
         publish(h, blueprint(next, false, "attempt-3", slice(BILLING, 1, 1, Set.of())));
         h.clearLog();
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
-
-        assertThat(h.submits(SubmitKind.TARGETS).stream()
-                    .flatMap(submit -> submit.transaction().mutations().stream())
-                    .filter(mutation -> mutation.key().equals(key))
-                    .map(mutation -> mutation.replacement().map(SliceTargetValue.class::cast).map(SliceTargetValue::owningBlueprint)))
-                  .as("the owners the puts of ORDERS name")
+        assertThat(h.submits(SubmitKind.TARGETS)
+                    .stream()
+                    .flatMap(submit -> submit.transaction()
+                                             .mutations()
+                                             .stream())
+                    .filter(mutation -> mutation.key()
+                                                .equals(key))
+                    .map(mutation -> mutation.replacement()
+                                             .map(SliceTargetValue.class::cast)
+                                             .map(SliceTargetValue::owningBlueprint))).as("the owners the puts of ORDERS name")
                   .doesNotContain(Option.some(blueprintId(next)));
     }
 
@@ -215,7 +217,6 @@ class TargetRedriveTest {
         h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
         h.advance(h.settings.timing().retryBase() + 500L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused batch, the failed re-send, the re-drive").hasSize(3);
     }
 
@@ -234,11 +235,11 @@ class TargetRedriveTest {
 
         h.held.clear();
         h.policy = FsmHarness.SettlePolicy.APPLY;
-        publish(h, blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
+        publish(h,
+                blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
         h.settleHeld(first, h.refused(first));
         h.clearLog();
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent once the bound has passed").hasSize(1);
     }
 
@@ -277,7 +278,6 @@ class TargetRedriveTest {
                                  t -> "TARGETS".equals(t.get("kind")) && "failed".equals(t.get("outcome")))).as("control: the batch failed")
                   .isEqualTo(1L);
         h.advance(h.settings.timing().retryBase() + 500L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-driven one retryBase later").hasSize(2);
     }
 
@@ -296,7 +296,6 @@ class TargetRedriveTest {
         h.advance(h.settings.timing().retryBase() + 500L);
         assertThat(h.submits(SubmitKind.TARGETS)).as("control: no open apply, so no re-drive").hasSize(1);
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent by the awaited-target watch").hasSize(2);
     }
 
@@ -312,7 +311,6 @@ class TargetRedriveTest {
         h.held.clear();
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
         h.drain();
-
         assertThat(h.warns("slice-start-awaiting-target")).as("control: the wait warned").hasSize(1);
         assertThat(h.warns("slice-start-deferral-ended")).hasSize(1);
         assertThat(h.warns("slice-start-deferral-ended").getFirst().message()).contains("the committed target now names it");
@@ -326,17 +324,20 @@ class TargetRedriveTest {
         var value = blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of()));
         var id = value.blueprint().id();
 
-        h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
-        h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.failed(List.of(), "closed", h.wallMs, 1L, ATTEMPT));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs, Map.of()));
-        h.seed(new AppBlueprintKey(id), value);
+        h.policy = FsmHarness.SettlePolicy.HOLD;
+        publish(h, value);
+        var put = h.submits(SubmitKind.TARGETS).getFirst();
+
+        h.seed(new DeploymentOutcomeKey(id),
+               DeploymentOutcomeValue.failed(List.of(), "closed", h.wallMs, 2L, ATTEMPT));
         h.drain();
+        h.held.remove(put.correlationId());
+        h.settleHeld(put, new ClusterInput.Settlement.Failed("injected"));
         h.policy = FsmHarness.SettlePolicy.APPLY;
         h.held.clear();
         assertThat(h.submits(SubmitKind.TARGETS)).as("control: the declaration's batch").hasSize(1);
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("the put stays watched").isTrue();
         h.advance(h.settings.timing().awaitedTarget() + 30_000L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent by the awaited-target watch").hasSize(2);
     }
 
@@ -355,7 +356,6 @@ class TargetRedriveTest {
         h.held.remove(older.correlationId());
         h.settleHeld(older, new ClusterInput.Settlement.Failed("injected"));
         h.deliver(new ClusterInput.Reconcile());
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("the newer put stays in flight: no re-drive").hasSize(2);
     }
 
@@ -372,7 +372,6 @@ class TargetRedriveTest {
         assertThat(h.metricTotal("aether_deployment_fsm_submissions_total",
                                  t -> "TARGETS".equals(t.get("kind")) && "lost".equals(t.get("outcome")))).as("control: the batch expired")
                   .isEqualTo(1L);
-
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-driven by the reconcile that expired it, inside the awaited-target bound")
                   .hasSize(2);
     }

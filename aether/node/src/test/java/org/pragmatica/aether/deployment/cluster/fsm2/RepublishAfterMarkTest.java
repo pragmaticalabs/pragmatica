@@ -103,23 +103,27 @@ class RepublishAfterMarkTest {
 
         publish(h, AGAIN, Option.some(FIRST));
         assertThat(h.submits(SubmitKind.TARGETS).getLast().transaction().mutations()).as("the publish batch removes the mark")
-                  .anyMatch(mutation -> mutation.key().equals(new ArtifactJudgmentKey(ORDERS)) && mutation.replacement().isEmpty());
+                  .anyMatch(mutation -> mutation.key()
+                                                .equals(new ArtifactJudgmentKey(ORDERS)) && mutation.replacement()
+                                                                                                    .isEmpty());
         assertThat(judgment(h)).as("the mark is gone").isEqualTo(Option.none());
     }
 
-    // Red when: a restore keeps the mark because it judged the attempt the restored value carries (#4049), here with the target absent, so that
-    // the restore declares it.
+    // Red when: a restore declares a slice that has no target. The rollback decides every target in its own batch (#4534), so one that is absent
+    // when the restored row arrives is meant to be: its owner is gone, or it had none before the publish. The mark stays with it: nothing runs.
     @Test
-    void restoreAfterMark_targetAbsent_removesTheMarkOfItsOwnAttempt() {
+    void restoreAfterMark_targetAbsent_declaresNothing() {
         var h = succeededThenMarked();
 
         h.seedRemove(new SliceTargetKey(ORDERS.base()));
         h.drain();
-        assertThat(h.store.get(new SliceTargetKey(ORDERS.base()))).as("control: the target is absent").isEqualTo(Option.none());
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base()))).as("control: the target is absent")
+                  .isEqualTo(Option.none());
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(blueprintId(APP)), FIRST));
         h.drain();
-        assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).isPresent()).as("control: the restore declared the target").isTrue();
-        assertThat(judgment(h)).as("the restore removed the mark").isEqualTo(Option.none());
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base()))).as("the restore declares no target")
+                  .isEqualTo(Option.none());
+        assertThat(judgment(h).isPresent()).as("the mark of a slice without a target stays").isTrue();
     }
 
     // Red when: a tick's reconcile, run while the publish batch that removes the mark is in flight, rolls the fresh attempt back.
@@ -280,9 +284,7 @@ class RepublishAfterMarkTest {
         var h = lostBatchBeforeNewLeader(FsmHarness.SettlePolicy.LOSE);
 
         h.advance(h.settings.timing().tick());
-        assertThat(h.submits(SubmitKind.STALE_MARK)
-                    .stream()
-                    .filter(submit -> submit.incarnation() == 2)).as("the removal is sent once of the new leader's reconciles while it is in flight")
+        assertThat(h.submits(SubmitKind.STALE_MARK).stream().filter(submit -> submit.incarnation() == 2)).as("the removal is sent once of the new leader's reconciles while it is in flight")
                   .hasSize(1);
         assertThat(judgment(h).map(ArtifactJudgmentValue::permanentFailure)).as("control: lost, the mark stands")
                   .isEqualTo(Option.some(true));
@@ -333,7 +335,12 @@ class RepublishAfterMarkTest {
         var mark = new ArtifactJudgmentValue(true, Map.of(), Map.of(), Set.of("attempt-0"));
 
         h.seed(new ArtifactJudgmentKey(ORDERS), mark);
-        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(APP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), "attempt-1", Option.none(), h.wallMs, Map.of()));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(APP)),
+               DeploymentApplyValue.deploymentApplyValue(blueprintId(APP),
+                                                         "attempt-1",
+                                                         Option.none(),
+                                                         h.wallMs,
+                                                         Map.of()));
         h.drain();
         h.advance(h.settings.timing().tick() * 3);
         assertThat(outcomeStatus(h)).as("control: the attempt has its terminal outcome")
@@ -353,10 +360,12 @@ class RepublishAfterMarkTest {
         h.drain();
         h.seed(new AppBlueprintKey(blueprintId(APP)), AGAIN);
         h.drain();
-        h.seed(new ArtifactJudgmentKey(ORDERS), new ArtifactJudgmentValue(true, Map.of(), Map.of(), Set.of("attempt-2")));
+        h.seed(new ArtifactJudgmentKey(ORDERS),
+               new ArtifactJudgmentValue(true, Map.of(), Map.of(), Set.of("attempt-2")));
         h.drain();
         h.advance(h.settings.timing().tick() * 3);
-        assertThat(h.submits(SubmitKind.STALE_MARK)).as("the older apply says nothing about the mark of the current attempt").isEmpty();
+        assertThat(h.submits(SubmitKind.STALE_MARK)).as("the older apply says nothing about the mark of the current attempt")
+                  .isEmpty();
     }
 
     private static FsmHarness settleHeld(FsmHarness h, ClusterEffect.Submit submit) {

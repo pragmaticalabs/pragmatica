@@ -43,6 +43,7 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.publis
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.publishRoutes;
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// The claimant transient of a declared route row and its heal bound (#3836, ruling R1), and the claimant rule's fallback arm.
 ///
 /// The bound: the row reaches its claimant at the first tick after the claimant has no ROUTES draft in flight (at most submission expiry plus one
@@ -54,19 +55,27 @@ class RoutesClaimantTest {
     private static final BlueprintId V3 = blueprintId("org.example:app:3.0.0");
 
     private static AppBlueprintValue version(BlueprintId id, String attempt, DeclaredRoute... routes) {
-        var expanded = ExpandedBlueprint.expandedBlueprint(id, List.of(slice(ORDERS, 1, 1, Set.of())));
+        var expanded = ExpandedBlueprint.expandedBlueprint(id,
+                                                           List.of(slice(ORDERS, 1, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(routes)), 1L);
+        return AppBlueprintValue.appBlueprintValue(expanded,
+                                                   false,
+                                                   attempt,
+                                                   Map.of(ORDERS, List.of(routes)),
+                                                   1L);
     }
 
     private static Option<String> ownerOf(FsmHarness h, DeclaredRoute route) {
         return committed(h, route).filter(DeclaredRouteValue.class::isInstance)
-                                  .map(DeclaredRouteValue.class::cast)
-                                  .map(DeclaredRouteValue::blueprintId);
+                        .map(DeclaredRouteValue.class::cast)
+                        .map(DeclaredRouteValue::blueprintId);
     }
 
     private static List<ClusterEffect.Submit> heldRoutes(FsmHarness h) {
-        return h.held.values().stream().filter(s -> s.kind() == SubmitKind.ROUTES).toList();
+        return h.held.values()
+                     .stream()
+                     .filter(s -> s.kind() == SubmitKind.ROUTES)
+                     .toList();
     }
 
     private static void ticks(FsmHarness h, int count) {
@@ -84,6 +93,7 @@ class RoutesClaimantTest {
         var h = active();
 
         h.advance(h.settings.timing().postActivation() + 1);
+
         return h;
     }
 
@@ -103,10 +113,13 @@ class RoutesClaimantTest {
         var secondDraft = heldRoutes(h).getLast();
 
         h.holdKinds = Set.of();
-        h.settle(firstDraft, h.applyHeld(firstDraft.correlationId()));
+        h.settle(firstDraft,
+                 h.applyHeld(firstDraft.correlationId()));
         h.drain();
-        assertThat(ownerOf(h, LIST)).as("control: the late draft wrote the row at the old claimant").isEqualTo(Option.some(APP));
+        assertThat(ownerOf(h, LIST)).as("control: the late draft wrote the row at the old claimant")
+                  .isEqualTo(Option.some(APP));
         assertThat(gate(h)).as("gate closed: the row is 1.0.0's, the target owner is 2.0.0").isFalse();
+
         return secondDraft;
     }
 
@@ -126,14 +139,18 @@ class RoutesClaimantTest {
         assertThat(ownerOf(h, LIST)).as("after the refusal: still 1.0.0").isEqualTo(Option.some(APP));
         assertThat(gate(h)).as("gate closed after the refusal").isFalse();
         var untilTick = (h.timers.stream()
-                                 .filter(d -> d.timer().kind() == TimerId.Kind.TICK)
+                                 .filter(d -> d.timer()
+                                               .kind() == TimerId.Kind.TICK)
                                  .mapToLong(FsmHarness.Due::atNs)
                                  .min()
                                  .orElseThrow() - h.monoNs) / 1_000_000L;
 
         h.advance(untilTick - 1_000);
-        assertThat(ownerOf(h, LIST)).as("one second before the next tick (%s ms away): still 1.0.0 (no put, no other timer heals); timers %s", untilTick,
-                                        h.timers.stream().map(d -> d.timer().kind()).toList()).isEqualTo(Option.some(APP));
+        assertThat(ownerOf(h, LIST)).as("one second before the next tick (%s ms away): still 1.0.0 (no put, no other timer heals); timers %s",
+                                        untilTick,
+                                        h.timers.stream().map(d -> d.timer()
+                                                                    .kind()).toList())
+                  .isEqualTo(Option.some(APP));
         assertThat(gate(h)).as("gate closed one second before the tick").isFalse();
         h.advance(1_000);
         assertThat(ownerOf(h, LIST)).as("at the tick: the claimant 2.0.0").isEqualTo(Option.some(V2.asString()));
@@ -159,9 +176,11 @@ class RoutesClaimantTest {
                 assertThat(gate(h)).as("gate closed while unhealed, tick %s", tick).isFalse();
             }
         }
+
         assertThat(healedAt).as("ticks to heal a lost takeover (expiry %s ms, tick %s ms)",
-                                h.settings.submissionExpiry(), h.settings.timing().tick())
-                            .isGreaterThan(1);
+                                h.settings.submissionExpiry(),
+                                h.settings.timing().tick())
+                  .isGreaterThan(1);
         assertThat(gate(h)).as("gate opens at the heal").isTrue();
     }
 
@@ -182,7 +201,8 @@ class RoutesClaimantTest {
         assertThat(gate(h)).as("gate closed while suspended").isFalse();
         h.commitLeader(FsmHarness.SELF, 3L);
         h.drain();
-        assertThat(ownerOf(h, LIST)).as("the resume's reconcile heals without a tick").isEqualTo(Option.some(V2.asString()));
+        assertThat(ownerOf(h, LIST)).as("the resume's reconcile heals without a tick")
+                  .isEqualTo(Option.some(V2.asString()));
     }
 
     /// Red when: the activation reconcile does not run `Routes.sweep` (a new leader leaves the row at the old claimant until its first tick), or the
@@ -197,7 +217,8 @@ class RoutesClaimantTest {
         h.drain();
         h.deliver(new ClusterInput.Deactivate());
         h.activate();
-        assertThat(ownerOf(h, LIST)).as("the activation reconcile heals without a tick").isEqualTo(Option.some(V2.asString()));
+        assertThat(ownerOf(h, LIST)).as("the activation reconcile heals without a tick")
+                  .isEqualTo(Option.some(V2.asString()));
         assertThat(gate(h)).as("and the gate opens").isTrue();
     }
 
@@ -215,21 +236,30 @@ class RoutesClaimantTest {
         assertThat(flip).as("control: 1.0.0's flip is in flight").hasSize(1);
         var value = blueprintOf("attempt-2", LIST);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs, Map.of());
+        var previous = Option.some(blueprintOf("attempt-1", LIST));
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID,
+                                                              "attempt-2",
+                                                              previous,
+                                                              h.wallMs,
+                                                              h.targetsBefore(value, previous));
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
         h.seedQuietly(new AppBlueprintKey(APP_ID), value);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
-        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        assertThat(refused).as("control: the flip is refused (its witness moved)")
+                  .isInstanceOf(Settlement.Refused.class);
         h.settle(flip.getFirst(), refused);
         h.drain();
         assertThat(h.model().blueprints.get(APP_ID).map(AppBlueprintValue::attemptId)).as("control: the reindex put attempt-2 in the mirror")
-                                                                                       .isEqualTo(Option.some("attempt-2"));
+                  .isEqualTo(Option.some("attempt-2"));
         ticks(h, 1);
         assertThat(heldRoutes(h)).as("control: the sweep's redeclare at attempt-2 is in flight").hasSize(1);
-        assertThat(Routes.classify(h.model(), APP_ID, value)).as("the late put classifies").isEqualTo(Routes.Put.NEW_ATTEMPT);
+        assertThat(Routes.classify(h.model(),
+                                   APP_ID,
+                                   value)).as("the late put classifies")
+                  .isEqualTo(Routes.Put.NEW_ATTEMPT);
         var before = h.submits(SubmitKind.ROUTES).size();
 
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
@@ -239,10 +269,10 @@ class RoutesClaimantTest {
         var inFlight = heldRoutes(h).size();
 
         assertThat(inFlight).as("exactly one ROUTES draft in flight after the put (the sweep's redeclare)").isEqualTo(1);
-
         h.holdKinds = Set.of();
         new ArrayList<>(h.held.values()).forEach(s -> {
-            h.settle(s, h.applyHeld(s.correlationId()));
+            h.settle(s,
+                     h.applyHeld(s.correlationId()));
             h.drain();
         });
         ticks(h, 2);
@@ -250,9 +280,14 @@ class RoutesClaimantTest {
         var after = h.submits(SubmitKind.ROUTES).size();
 
         ticks(h, 3);
-        assertThat(h.submits(SubmitKind.ROUTES).size() - after).as("converged: no ROUTES write over 3 ticks (row %s)", settledRow).isZero();
+        assertThat(h.submits(SubmitKind.ROUTES).size() - after).as("converged: no ROUTES write over 3 ticks (row %s)",
+                                                                   settledRow)
+                  .isZero();
         assertThat(ownerOf(h, LIST)).as("row owner").isEqualTo(Option.some(APP));
-        assertThat(extra).as("ROUTES drafts submitted by the late put (in flight now %s; row after %s)", inFlight, settledRow).isZero();
+        assertThat(extra).as("ROUTES drafts submitted by the late put (in flight now %s; row after %s)",
+                             inFlight,
+                             settledRow)
+                  .isZero();
     }
 
     /// Red when: a refusal reindex that reads another value of the attempt the mirror already holds (a restore) makes its put read as a first-time
@@ -271,16 +306,21 @@ class RoutesClaimantTest {
         h.seedQuietly(new AppBlueprintKey(APP_ID), restored);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
-        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        assertThat(refused).as("control: the flip is refused (its witness moved)")
+                  .isInstanceOf(Settlement.Refused.class);
         h.settle(flip.getFirst(), refused);
         h.drain();
         ticks(h, 1);
         assertThat(heldRoutes(h)).as("control: the sweep's draft over the restored value is in flight").hasSize(1);
-        assertThat(Routes.classify(h.model(), APP_ID, restored)).as("the restore's put classifies").isEqualTo(Routes.Put.RESTORED);
+        assertThat(Routes.classify(h.model(),
+                                   APP_ID,
+                                   restored)).as("the restore's put classifies")
+                  .isEqualTo(Routes.Put.RESTORED);
         var before = h.submits(SubmitKind.ROUTES).size();
 
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), restored));
-        assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("ROUTES drafts submitted by the restore's put").isZero();
+        assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("ROUTES drafts submitted by the restore's put")
+                  .isZero();
     }
 
     /// Red when (#3864): the put of an attempt that a refusal reindex brought into the mirror classifies as a restore: it reopens the row that a
@@ -294,21 +334,26 @@ class RoutesClaimantTest {
 
         h.activate();
         h.advance(h.settings.timing().postActivation() + 1);
-
         publish(h, blueprintOf("attempt-1", LIST));
         h.holdKinds = Set.of(SubmitKind.ROUTES);
         publishRoutes(h, CORE_1);
         var flip = heldRoutes(h);
         var value = blueprintOf("attempt-2", LIST);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs, Map.of());
+        var previous = Option.some(blueprintOf("attempt-1", LIST));
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID,
+                                                              "attempt-2",
+                                                              previous,
+                                                              h.wallMs,
+                                                              h.targetsBefore(value, previous));
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
         h.seedQuietly(new AppBlueprintKey(APP_ID), value);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
-        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        assertThat(refused).as("control: the flip is refused (its witness moved)")
+                  .isInstanceOf(Settlement.Refused.class);
         h.settle(flip.getFirst(), refused);
         h.drain();
         h.holdKinds = Set.of();
@@ -323,11 +368,10 @@ class RoutesClaimantTest {
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
         assertThat(committed(h, LIST)).as("the late first put leaves the row Failed").isEqualTo(failedRow);
-
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
         assertThat(committed(h, LIST)).as("control: a second put of attempt-2 is a restore and opens the row")
-                                      .isEqualTo(Option.some(published("attempt-2")));
+                  .isEqualTo(Option.some(published("attempt-2")));
     }
 
     /// The rows attempt-2 (LIST and GET_ONE, over attempt-1's LIST) was failed at, under ALL_OR_NOTHING: the mirror learned attempt-2 from a refusal
@@ -339,21 +383,26 @@ class RoutesClaimantTest {
 
         h.activate();
         h.advance(h.settings.timing().postActivation() + 1);
-
         publish(h, blueprintOf("attempt-1", LIST));
         h.holdKinds = Set.of(SubmitKind.ROUTES);
         publishRoutes(h, CORE_1);
         var flip = heldRoutes(h);
         var value = blueprintOf("attempt-2", LIST, GET_ONE);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs, Map.of());
+        var previous = Option.some(blueprintOf("attempt-1", LIST));
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID,
+                                                              "attempt-2",
+                                                              previous,
+                                                              h.wallMs,
+                                                              h.targetsBefore(value, previous));
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
         h.seedQuietly(new AppBlueprintKey(APP_ID), value);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
-        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        assertThat(refused).as("control: the flip is refused (its witness moved)")
+                  .isInstanceOf(Settlement.Refused.class);
         h.settle(flip.getFirst(), refused);
         h.drain();
         h.holdKinds = Set.of();
@@ -361,15 +410,17 @@ class RoutesClaimantTest {
         node(h, CORE_1, 11).writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, true);
         h.drain();
         assertThat(committed(h, LIST)).as("control: the fatal failure failed LIST at attempt-2")
-                                      .isEqualTo(Option.some(failed("attempt-2", "boom")));
+                  .isEqualTo(Option.some(failed("attempt-2", "boom")));
         assertThat(committed(h, GET_ONE)).as("control: the fatal failure failed GET_ONE at attempt-2")
-                                         .isEqualTo(Option.some(failed("attempt-2", "boom")));
+                  .isEqualTo(Option.some(failed("attempt-2", "boom")));
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
         h.deliver(new ClusterInput.KvPut(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply));
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
-        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 expired and was decided again; none has committed").hasSize(2);
+        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 expired and was decided again; none has committed")
+                  .hasSize(2);
+
         return h;
     }
 
@@ -382,7 +433,10 @@ class RoutesClaimantTest {
     }
 
     private static List<ClusterEffect.Submit> heldRollbacks(FsmHarness h) {
-        return h.held.values().stream().filter(s -> s.kind() == SubmitKind.ROLLBACK).toList();
+        return h.held.values()
+                     .stream()
+                     .filter(s -> s.kind() == SubmitKind.ROLLBACK)
+                     .toList();
     }
 
     /// Red when (#3864): under ALL_OR_NOTHING the late first put of the failed attempt classifies as a restore and reopens its `Failed` rows before
@@ -392,9 +446,9 @@ class RoutesClaimantTest {
         var h = failedAttemptWithItsRollbackHeld();
 
         assertThat(committed(h, LIST)).as("the late first put leaves LIST Failed")
-                                      .isEqualTo(Option.some(failed("attempt-2", "boom")));
+                  .isEqualTo(Option.some(failed("attempt-2", "boom")));
         assertThat(committed(h, GET_ONE)).as("the late first put leaves GET_ONE Failed")
-                                         .isEqualTo(Option.some(failed("attempt-2", "boom")));
+                  .isEqualTo(Option.some(failed("attempt-2", "boom")));
     }
 
     /// Red when (#4049): the late first put of a failed attempt removes the mark that judged it. The rollback is derived from that mark, so one that
@@ -427,10 +481,10 @@ class RoutesClaimantTest {
                   .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
         assertThat(judged(h)).as("the restore removes the mark").isEqualTo(Option.none());
         assertThat(committed(h, LIST)).as("the previous blueprint's row is Published")
-                                      .isEqualTo(Option.some(published("attempt-2")));
-        assertThat(committed(h, GET_ONE)).as("the route only the failed attempt declared has no row").isEqualTo(Option.none());
-        assertThat(h.store.get(new AppBlueprintKey(APP_ID))
-                          .map(stored -> ((AppBlueprintValue) stored).declaredRoutes())).as("the committed blueprint declares the previous routes")
+                  .isEqualTo(Option.some(published("attempt-2")));
+        assertThat(committed(h, GET_ONE)).as("the route only the failed attempt declared has no row")
+                  .isEqualTo(Option.none());
+        assertThat(h.store.get(new AppBlueprintKey(APP_ID)).map(stored -> ((AppBlueprintValue) stored).declaredRoutes())).as("the committed blueprint declares the previous routes")
                   .isEqualTo(Option.some(blueprintOf("attempt-1", LIST).declaredRoutes()));
     }
 
@@ -444,7 +498,7 @@ class RoutesClaimantTest {
         publishRoutes(h, CORE_1);
         ticks(h, 1);
         assertThat(committed(h, LIST)).as("control: 1.0.0's row published")
-                                      .isEqualTo(Option.some(RouteFixtures.published("attempt-1")));
+                  .isEqualTo(Option.some(RouteFixtures.published("attempt-1")));
         publish(h, version(V2, "attempt-b", LIST), Option.some(blueprintOf("attempt-1", LIST)));
         publishRoutes(h, CORE_1);
         ticks(h, 2);
@@ -452,7 +506,9 @@ class RoutesClaimantTest {
         var before = h.submits(SubmitKind.ROUTES).size();
 
         ticks(h, 3);
-        assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("ROUTES writes over 3 sweeps (row %s)", committed(h, LIST)).isZero();
+        assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("ROUTES writes over 3 sweeps (row %s)",
+                                                                    committed(h, LIST))
+                  .isZero();
         assertThat(ownerOf(h, LIST)).as("one claimant: the target owner 2.0.0").isEqualTo(Option.some(V2.asString()));
         assertThat(gate(h)).as("the gate opens (row %s)", committed(h, LIST)).isTrue();
     }
@@ -467,8 +523,10 @@ class RoutesClaimantTest {
         publish(h, version(V3, "attempt-c", LIST), Option.some(blueprintOf("attempt-1", LIST)));
         publish(h, version(V2, "attempt-b", GET_ONE), Option.some(version(V3, "attempt-c", LIST)));
         ticks(h, 2);
-        assertThat(ownerOf(h, GET_ONE)).as("control: the target owner 2.0.0 declares GET_ONE").isEqualTo(Option.some(V2.asString()));
-        assertThat(ownerOf(h, LIST)).as("the greatest declarer 3.0.0 claims LIST, not 1.0.0").isEqualTo(Option.some(V3.asString()));
+        assertThat(ownerOf(h, GET_ONE)).as("control: the target owner 2.0.0 declares GET_ONE")
+                  .isEqualTo(Option.some(V2.asString()));
+        assertThat(ownerOf(h, LIST)).as("the greatest declarer 3.0.0 claims LIST, not 1.0.0")
+                  .isEqualTo(Option.some(V3.asString()));
     }
 
     /// Red when: the fallback arm of `Routes.claimant` (the target owner does not declare the key) names another declarer than the greatest, names
@@ -483,14 +541,17 @@ class RoutesClaimantTest {
         publish(h, version(V3, "attempt-c", LIST), Option.some(blueprintOf("attempt-1", LIST)));
         publish(h, version(V2, "attempt-b", GET_ONE), Option.some(version(V3, "attempt-c", LIST)));
         ticks(h, 2);
-        assertThat(ownerOf(h, GET_ONE)).as("control: the target owner 2.0.0 declares GET_ONE").isEqualTo(Option.some(V2.asString()));
-        assertThat(ownerOf(h, LIST)).as("fallback: the greatest declarer 3.0.0 claims LIST").isEqualTo(Option.some(V3.asString()));
+        assertThat(ownerOf(h, GET_ONE)).as("control: the target owner 2.0.0 declares GET_ONE")
+                  .isEqualTo(Option.some(V2.asString()));
+        assertThat(ownerOf(h, LIST)).as("fallback: the greatest declarer 3.0.0 claims LIST")
+                  .isEqualTo(Option.some(V3.asString()));
         var before = h.submits(SubmitKind.ROUTES).size();
 
         ticks(h, 3);
         assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("no ROUTES write over 3 ticks").isZero();
         assertThat(gate(h)).as("gate open: the target owner's GET_ONE row is committed at its attempt, LIST is not waited for (GET_ONE %s)",
-                               committed(h, GET_ONE)).isTrue();
+                               committed(h, GET_ONE))
+                  .isTrue();
         h.seedRemove(new AppBlueprintKey(V3));
         h.drain();
         ticks(h, 1);
