@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.node.WarnOnce;
 import org.pragmatica.aether.node.health.HierarchyPeerPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -38,6 +39,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -45,6 +47,9 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 /// W-OBS wiring of the replica feed client on a worker: [#replicaClient] builds and starts it. The client follows its community's governor when it
@@ -177,9 +182,12 @@ public sealed interface ReplicaClientAssembly {
     /// Installs the directory this node holds (cached from ClusterSync, F-1) into the consumers whenever it is strictly newer than the one
     /// installed; readiness (f) holds once one with generation > 0 is in. Confined to the client's serial executor.
     final class DirectoryInstaller {
+        private static final Logger log = LoggerFactory.getLogger(DirectoryInstaller.class);
+
         private final Supplier<Option<ClusterDirectory>> held;
         private final DirectoryInstall install;
         private final AtomicReference<DirectoryVersion> installed = new AtomicReference<>(DirectoryVersion.NONE);
+        private final WarnOnce refusals = WarnOnce.warnOnce();
 
         private DirectoryInstaller(Supplier<Option<ClusterDirectory>> held, DirectoryInstall install) {
             this.held = held;
@@ -200,7 +208,18 @@ public sealed interface ReplicaClientAssembly {
         }
 
         private void installNow(ClusterDirectory directory) {
-            install.peers().apply(directory.nodes()).onSuccess(_ -> installRest(directory));
+            install.peers()
+                   .apply(directory.nodes())
+                   .onSuccess(_ -> installRest(directory))
+                   .onFailure(cause -> refusals.failed(cause.message(),
+                                                       () -> reportRefused(directory, cause)));
+        }
+
+        private static void reportRefused(ClusterDirectory directory, Cause cause) {
+            log.warn("Cluster directory of generation {} was not installed on this worker: {}. Every tick retries it (logged once per cause until"
+                    + " one installs); this node keeps the directory it had, and without one it stays not ready",
+                     directory.version().generation(),
+                     cause.message());
         }
 
         private void installRest(ClusterDirectory directory) {
@@ -208,6 +227,7 @@ public sealed interface ReplicaClientAssembly {
             install.dhtReplication().accept(workerReplication(directory.dhtReplication()));
             directory.voters().onPresent(install.voters());
             installed.set(directory.version());
+            refusals.allSucceeded();
         }
 
         boolean isInstalled() {

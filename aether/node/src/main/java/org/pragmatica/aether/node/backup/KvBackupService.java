@@ -136,6 +136,8 @@ public final class KvBackupService {
     private final AtomicBoolean dirty = new AtomicBoolean(false);
     private final AtomicBoolean tickScheduled = new AtomicBoolean(false);
     private final AtomicBoolean stopped = new AtomicBoolean(false);
+    /// Set once the stop-flush marker could not be deleted, so its warning is closed and logged once ([#announceStopFlushRecovery]).
+    private final AtomicBoolean stopFlushMarkerKept = new AtomicBoolean(false);
     private final AtomicLong firstDirtyAt = new AtomicLong();
     private final AtomicLong lastDirtyAt = new AtomicLong();
     private final AtomicReference<Status> status = new AtomicReference<>(Status.CURRENT);
@@ -569,13 +571,34 @@ public final class KvBackupService {
                          .resolveSibling(repository.dir().getFileName() + ".stop-flush-failed");
     }
 
-    /// A flush landed. If the previous stop-time flush of this node had failed (its marker exists), that warning closes now.
+    /// A flush landed. If the previous stop-time flush of this node had failed (its marker exists), that warning closes now. A marker that
+    /// cannot be deleted closes it too, once per process: the backup is current whatever becomes of the marker.
     @Contract
     private void announceStopFlushRecovery() {
         FileOps.deleteIfExists(stopFlushMarker())
                .filter(NO_STOP_FLUSH_MARKER, Boolean::booleanValue)
-               .onSuccessRun(() -> warnings.emit(BackupWarning.backupWarning(Code.BACKUP_STOP_FLUSH_RECOVERED,
-                                                                             "the KV backup was flushed again after a failed stop-time flush")));
+               .onSuccessRun(this::closeStopFlushWarning)
+               .onFailure(this::reportStopFlushMarkerKept);
+    }
+
+    private void closeStopFlushWarning() {
+        if (!stopFlushMarkerKept.getAndSet(false)) {
+            emitStopFlushRecovered();
+        }
+    }
+
+    private void reportStopFlushMarkerKept(Cause cause) {
+        if (cause != NO_STOP_FLUSH_MARKER && stopFlushMarkerKept.compareAndSet(false, true)) {
+            LOG.warn("The KV backup is current again, but the marker of the failed stop-time flush was not deleted: {}. The next start of this"
+                    + " node announces the recovery again; delete the marker by hand",
+                     cause.message());
+            emitStopFlushRecovered();
+        }
+    }
+
+    private void emitStopFlushRecovered() {
+        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_STOP_FLUSH_RECOVERED,
+                                                  "the KV backup was flushed again after a failed stop-time flush"));
     }
 
     /// The flush ran but its state did not reach the backup (head ahead, gated, forked, unreadable, push failed).

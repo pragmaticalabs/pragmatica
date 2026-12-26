@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.metrics.deployment.DeploymentEvent.*;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.aether.metrics.deployment.DeploymentMetrics.DeploymentStatus;
 import org.pragmatica.aether.slice.SliceState;
@@ -87,6 +88,13 @@ class DeploymentMetricsCollectorImpl implements DeploymentMetricsCollector {
     private final ConcurrentHashMap<Artifact, List<DeploymentMetrics>> completed = new ConcurrentHashMap<>();
 
     private final ConcurrentHashMap<Artifact, List<DeploymentMetrics>> remoteMetrics = new ConcurrentHashMap<>();
+
+    private static final int MAX_NAMED_ARTIFACTS = 100;
+    private static final String FURTHER_ARTIFACTS = "(further artifacts)";
+
+    /// Artifact names of peers this node could not read, each logged once: peers repeat their metrics on every ping. Such a name never becomes
+    /// readable, so none leaves the set; it holds at most [#MAX_NAMED_ARTIFACTS], and one last line says that further ones go unnamed.
+    private final Set<String> unreadableArtifacts = ConcurrentHashMap.newKeySet();
 
     DeploymentMetricsCollectorImpl(NodeId self, ClusterNetwork network, int retentionCount) {
         this.self = self;
@@ -301,7 +309,36 @@ class DeploymentMetricsCollectorImpl implements DeploymentMetricsCollector {
     }
 
     private void storeRemoteArtifactMetrics(String artifactStr, List<DeploymentMetricsEntry> entryList) {
-        Artifact.artifact(artifactStr).onSuccess(artifact -> storeFilteredMetrics(artifact, entryList));
+        Artifact.artifact(artifactStr)
+                .onSuccess(artifact -> storeFilteredMetrics(artifact, entryList))
+                .onFailure(cause -> reportUnreadableArtifact(artifactStr, cause));
+    }
+
+    private void reportUnreadableArtifact(String artifactStr, Cause cause) {
+        if (unreadableArtifacts.contains(artifactStr)) {
+            return;
+        }
+
+        if (unreadableArtifacts.size() < MAX_NAMED_ARTIFACTS) {
+            nameUnreadableArtifact(artifactStr, cause);
+        } else {
+            reportFurtherArtifacts();
+        }
+    }
+
+    private void nameUnreadableArtifact(String artifactStr, Cause cause) {
+        if (unreadableArtifacts.add(artifactStr)) {
+            log.warn("Deployment metrics of a peer for artifact '{}' are left out on this node, the name cannot be read (logged once): {}",
+                     artifactStr,
+                     cause.message());
+        }
+    }
+
+    private void reportFurtherArtifacts() {
+        if (unreadableArtifacts.add(FURTHER_ARTIFACTS)) {
+            log.warn("Peers sent more than {} artifact names that cannot be read; the metrics of further ones are left out without being named",
+                     MAX_NAMED_ARTIFACTS);
+        }
     }
 
     private void storeFilteredMetrics(Artifact artifact, List<DeploymentMetricsEntry> entryList) {

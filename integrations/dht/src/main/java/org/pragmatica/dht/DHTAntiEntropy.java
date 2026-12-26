@@ -860,7 +860,8 @@ public final class DHTAntiEntropy {
 
             return;
         }
-
+        // FER: a refusal means the storage is closed (this node is stopping); the tombstones stay, and the next round every co-replica
+        // agrees in collects them, so nothing is lost but time
         node.collectTombstones(partition,
                                node.expiryCutoffMillis(round.startedAtMillis()))
             .onSuccess(collected -> logCollected(partition, collected));

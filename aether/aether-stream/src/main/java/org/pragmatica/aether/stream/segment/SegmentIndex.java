@@ -10,9 +10,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.parse.Number;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MetadataStore;
 
@@ -22,6 +26,11 @@ import static org.pragmatica.lang.Option.option;
 // test seam: not for subclassing -- opened only so a test can spy on the lookups; no production subclass may exist.
 public class SegmentIndex {
     private static final long NOTHING_SEALED = -1L;
+
+    private static final Cause MALFORMED_REF = Causes.cause("the name does not have the parts of a segment or floor ref");
+
+    /// Per process and not per index: the WAL truncation tick builds a new index over the same refs each time.
+    private static final UnreadableRefs UNREADABLE_REFS = UnreadableRefs.unreadableRefs();
 
     private final ConcurrentHashMap<PartitionKey, ConcurrentSkipListMap<Long, SegmentRef>> partitions = new ConcurrentHashMap<>();
 
@@ -542,11 +551,11 @@ public class SegmentIndex {
     }
 
     private void installRef(String refName) {
-        if (refName.startsWith(FLOORS_PREFIX)) {
-            parseFloorRef(refName);
-        } else {
-            parseAndAddRef(refName);
-        }
+        var installed = refName.startsWith(FLOORS_PREFIX)
+                        ? installFloorRef(refName)
+                        : installSegmentRef(refName);
+
+        installed.onFailure(cause -> UNREADABLE_REFS.report(refName, cause));
     }
 
     /// The `<stream>[@<incarnation>]` segment of a `streams/` or `stream-floors/` ref.
@@ -619,18 +628,26 @@ public class SegmentIndex {
 
     /// `stream-floors/<stream>[@<incarnation>]/<partition>/<through>`; a partition may briefly hold two (the new one
     /// is written before the old one is dropped), and the highest wins. Installed only for the life this index serves.
-    private void parseFloorRef(String refName) {
+    private Result<Unit> installFloorRef(String refName) {
         var parts = refName.substring(FLOORS_PREFIX.length()).split("/");
 
-        if (parts.length != 3) {
-            return;
-        }
+        return parts.length == 3
+               ? installFloor(parts[0], parts[1], parts[2])
+               : MALFORMED_REF.result();
+    }
 
-        var streamName = DurableName.parse(parts[0]).streamName();
+    private Result<Unit> installFloor(String durableName, String partitionText, String throughText) {
+        return Result.all(Number.parseInt(partitionText),
+                          Number.parseLong(throughText))
+                     .map((partition, through) -> floorInstalled(durableName, partition, through));
+    }
 
-        Number.parseInt(parts[1]).onSuccess(partition -> Number.parseLong(parts[2]).onSuccess(through -> recordReclaimed(streamName,
-                                                                                                                         partition,
-                                                                                                                         through)));
+    private Unit floorInstalled(String durableName, int partition, long through) {
+        recordReclaimed(DurableName.parse(durableName).streamName(),
+                        partition,
+                        through);
+
+        return Unit.unit();
     }
 
     /// Stop serving `streamName`: its in-memory state and its adopted life are dropped, so nothing of it anchors
@@ -702,29 +719,34 @@ public class SegmentIndex {
         return FLOORS_PREFIX + durableName + "/" + partition + "/";
     }
 
-    private void parseAndAddRef(String refName) {
+    private Result<Unit> installSegmentRef(String refName) {
         var parts = refName.substring(STREAMS_PREFIX.length()).split("/");
 
-        if (parts.length != 3) {
-            return;
-        }
-
-        var streamName = DurableName.parse(parts[0]).streamName();
-
-        Number.parseInt(parts[1]).onSuccess(partition -> parseOffsetRange(streamName, partition, parts[2]));
+        return parts.length == 3
+               ? installSegment(parts[0], parts[1], parts[2].split("-", 2))
+               : MALFORMED_REF.result();
     }
 
-    private void parseOffsetRange(String streamName, int partition, String range) {
-        var dash = range.indexOf('-');
+    private Result<Unit> installSegment(String durableName, String partitionText, String[] range) {
+        return range.length == 2
+               ? installRange(durableName, partitionText, range[0], range[1])
+               : MALFORMED_REF.result();
+    }
 
-        if (dash < 0) {
-            return;
-        }
+    private Result<Unit> installRange(String durableName, String partitionText, String startText, String endText) {
+        return Result.all(Number.parseInt(partitionText),
+                          Number.parseLong(startText),
+                          Number.parseLong(endText))
+                     .map((partition, start, end) -> segmentInstalled(durableName, partition, start, end));
+    }
 
-        Number.parseLong(range.substring(0, dash)).onSuccess(start -> Number.parseLong(range.substring(dash + 1)).onSuccess(end -> addSegment(streamName,
-                                                                                                                                              partition,
-                                                                                                                                              start,
-                                                                                                                                              end)));
+    private Unit segmentInstalled(String durableName, int partition, long start, long end) {
+        addSegment(DurableName.parse(durableName).streamName(),
+                   partition,
+                   start,
+                   end);
+
+        return Unit.unit();
     }
 
     /// The ref of a sealed segment under `durableName` (the stream name for incarnation `0`).
