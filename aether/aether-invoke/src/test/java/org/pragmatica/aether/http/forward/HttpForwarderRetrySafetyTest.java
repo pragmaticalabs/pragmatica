@@ -250,7 +250,7 @@ class HttpForwarderRetrySafetyTest {
 
     @Test
     void taskGroupForward_earlierAttemptMayHaveApplied_exhaustsOutcomeUnknown() {
-        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.ConnectionDead::new);
 
         network.onSend = _ -> network.disconnect(A);
         var result = taskGroupForwarder(network,
