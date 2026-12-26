@@ -9,8 +9,12 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+
+import org.pragmatica.lang.Result;
 
 /// Real git for the backup tests: bare remotes in temp directories, and a direct `git` for assertions.
 final class GitFixtures {
@@ -46,6 +50,19 @@ final class GitFixtures {
         command.addAll(List.of(args));
 
         return run(command);
+    }
+
+    /// A sealed backup document whose only entry line, line 8, is `line`.
+    static String damagedDocument(String line) {
+        var header = "aether-kv-backup/1\nlineage=\nincarnation=0\nrevision=1\nincarnation-id=\nentries=1\n";
+
+        return header + "sha256=" + sha256(header + line + "\n") + "\n" + line + "\n";
+    }
+
+    private static String sha256(String text) {
+        return Result.lift(() -> MessageDigest.getInstance("SHA-256"))
+                     .map(digest -> HexFormat.of().formatHex(digest.digest(text.getBytes(StandardCharsets.UTF_8))))
+                     .unwrap();
     }
 
     private static String run(List<String> command) {

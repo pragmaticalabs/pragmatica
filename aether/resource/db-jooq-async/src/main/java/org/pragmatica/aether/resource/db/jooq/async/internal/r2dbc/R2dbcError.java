@@ -24,6 +24,9 @@ import io.r2dbc.spi.R2dbcDataIntegrityViolationException;
 import io.r2dbc.spi.R2dbcException;
 import io.r2dbc.spi.R2dbcTimeoutException;
 import io.r2dbc.spi.R2dbcTransientException;
+import org.jooq.exception.DataAccessException;
+import org.jooq.exception.DataTypeException;
+import org.jooq.exception.MappingException;
 
 import static org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.R2dbcError.DatabaseFailure.databaseFailure;
 
@@ -140,7 +143,7 @@ public sealed interface R2dbcError extends Cause {
     ///
     /// @return Corresponding R2dbcError
     static R2dbcError fromException(Throwable throwable) {
-        return classify(driverException(throwable), throwable, false);
+        return classify(throwable, false);
     }
 
     /// Maps R2DBC exceptions with context to typed R2dbcError causes.
@@ -151,41 +154,72 @@ public sealed interface R2dbcError extends Cause {
     /// @return Corresponding R2dbcError
     @SuppressWarnings("unused")
     static R2dbcError fromException(Throwable throwable, String ignored) {
-        return classify(driverException(throwable), throwable, true);
+        return classify(throwable, true);
     }
 
-    /// The R2DBC exception a failure carries: the failure itself, or the one a wrapping layer (jOOQ's
-    /// `DataAccessException`) holds as its cause. The SQLSTATE and the transient / constraint classification live
-    /// on that exception, so reading only the outermost one loses them.
+    private static Throwable rootCause(Throwable throwable) {
+        return Option.option(throwable.getCause())
+                     .map(R2dbcError::rootCause)
+                     .or(throwable);
+    }
+
+    /// The exception the driver reported for the statement: the failure itself, or the one jOOQ's `DataAccessException`
+    /// holds as its cause. What fails while jOOQ reads a column is wrapped in an `SQLException` of jOOQ's own, and its
+    /// conversion failures are `DataAccessException`s whatever they are caused by, so neither is a driver report. This
+    /// relies on how jOOQ wraps, and is pinned by tests that fetch from a real database.
+    private static Option<R2dbcException> driverFailure(Throwable throwable) {
+        return switch (throwable) {
+            case R2dbcException e -> Option.some(e);
+            case DataTypeException _, MappingException _ -> Option.none();
+            case DataAccessException e -> Option.option(e.getCause()).flatMap(R2dbcError::driverFailure);
+            default -> Option.none();
+        };
+    }
+
+    /// A failure the driver did not report for the statement. Its text, its causes and its stack trace may quote a stored
+    /// value, so only a class and a SQLSTATE are kept: those of the first [R2dbcException] in the chain, else the class of
+    /// the innermost cause.
+    static R2dbcError withoutText(Throwable throwable) {
+        return driverException(throwable).map(e -> classifyDriver(e,
+                                                                  e.getClass().getSimpleName(),
+                                                                  true))
+                              .or(() -> new QueryFailed(rootCause(throwable).getClass().getSimpleName()));
+    }
+
     private static Option<R2dbcException> driverException(Throwable throwable) {
         return throwable instanceof R2dbcException e
                ? Option.some(e)
                : Option.option(throwable.getCause()).flatMap(R2dbcError::driverException);
     }
 
-    private static R2dbcError classify(Option<R2dbcException> driver, Throwable throwable, boolean queryContext) {
-        return driver.map(e -> classifyDriver(e, queryContext))
-                     .or(() -> databaseFailure(throwable));
+    private static R2dbcError classify(Throwable throwable, boolean queryContext) {
+        return driverFailure(throwable).map(e -> classifyDriver(e,
+                                                                e.getMessage(),
+                                                                queryContext))
+                            .or(() -> withoutText(throwable));
     }
 
-    private static R2dbcError classifyDriver(R2dbcException e, boolean queryContext) {
+    private static R2dbcError classifyDriver(R2dbcException e, String text, boolean queryContext) {
         var sqlState = Option.option(e.getSqlState());
 
         return switch (e) {
-            case R2dbcTimeoutException _ -> new Timeout(e.getMessage());
-            case R2dbcDataIntegrityViolationException _ -> new ConstraintViolation(e.getMessage(), sqlState);
-            case R2dbcTransientException _ -> new ConnectionFailed(e.getMessage(), sqlState);
-            default -> classifyBySqlState(e, sqlState, queryContext);
+            case R2dbcTimeoutException _ -> new Timeout(text);
+            case R2dbcDataIntegrityViolationException _ -> new ConstraintViolation(text, sqlState);
+            case R2dbcTransientException _ -> new ConnectionFailed(text, sqlState);
+            default -> classifyBySqlState(e, text, sqlState, queryContext);
         };
     }
 
-    private static R2dbcError classifyBySqlState(R2dbcException e, Option<String> sqlState, boolean queryContext) {
+    private static R2dbcError classifyBySqlState(R2dbcException e,
+                                                 String text,
+                                                 Option<String> sqlState,
+                                                 boolean queryContext) {
         if (sqlState.filter(SqlStates::isTransient).isPresent()) {
-            return new ConnectionFailed(e.getMessage(), sqlState);
+            return new ConnectionFailed(text, sqlState);
         }
 
         return queryContext
-               ? new QueryFailed(e.getMessage(), sqlState)
+               ? new QueryFailed(text, sqlState)
                : databaseFailure(e);
     }
 }

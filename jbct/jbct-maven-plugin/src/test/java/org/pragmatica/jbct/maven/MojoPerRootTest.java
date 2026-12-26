@@ -315,13 +315,13 @@ class MojoPerRootTest {
     }
 
     @Test
-    void lint_unknownModeInTheTestRootsToml_failsTheGoalNamingTheValue() throws Exception {
+    void lint_unknownModeInTheTestRootsToml_failsTheGoalNamingTheKey() throws Exception {
         Files.writeString(sideModule.resolve("jbct.toml"), "[lint]\nmode = \"strict\"\n");
         var outcome = attempt(lint(true));
 
         assertThat(outcome).isPresent();
         assertThat(outcome.get()).isInstanceOf(MojoExecutionException.class);
-        assertThat(outcome.get().getMessage()).contains("strict");
+        assertThat(outcome.get().getMessage()).contains("lint.mode", "got a string").doesNotContain("strict");
     }
 
     @Test
@@ -331,7 +331,7 @@ class MojoPerRootTest {
 
         assertThat(outcome).isPresent();
         assertThat(outcome.get()).isInstanceOf(MojoExecutionException.class);
-        assertThat(outcome.get().getMessage()).contains("strict");
+        assertThat(outcome.get().getMessage()).contains("lint.mode", "got a string").doesNotContain("strict");
     }
 
     @Test

@@ -315,7 +315,9 @@ public final class TomlParser {
                 }
                 // Check for duplicate key
                 if (isDuplicateKey(sections, arrayTables, arrayTableContext, effectiveSection, effectiveKey)) {
-                    return TomlError.duplicateKey(currentLineNumber, effectiveKey).result();
+                    return TomlError.duplicateKey(currentLineNumber,
+                                                  PrintedKey.printedKey(effectiveSection, effectiveKey))
+                                    .result();
                 }
                 // Check for multiline string start
                 if (rawValue.startsWith("\"\"\"")) {
@@ -396,7 +398,7 @@ public final class TomlParser {
                 continue;
             }
 
-            return TomlError.syntaxError(currentLineNumber, line).result();
+            return TomlError.syntaxError(currentLineNumber, "no '=' in the line").result();
         }
         // Check for unterminated multiline constructs
         if (multiline.isPresent()) {
@@ -449,7 +451,10 @@ public final class TomlParser {
                                        .isPresent();
 
             if (isConflict) {
-                return TomlError.dottedKeyConflict(lineNumber, targetSection, pathStr).result();
+                return TomlError.dottedKeyConflict(lineNumber,
+                                                   PrintedKey.printedKey(currentSection, targetSection),
+                                                   pathStr)
+                                .result();
             }
         }
 
@@ -938,7 +943,7 @@ public final class TomlParser {
         }
         // Check for invalid leading zeros
         if (value.matches("-?0\\d+")) {
-            return TomlError.invalidValue(lineNumber, value, "integer (leading zeros not allowed)").result();
+            return TomlError.invalidValue(lineNumber, "integer (leading zeros not allowed)").result();
         }
         // Unquoted string (identifier-like)
         return Result.success(value);
@@ -959,7 +964,7 @@ public final class TomlParser {
 
             return Result.success(Double.parseDouble(cleaned));
         } catch (NumberFormatException _) {
-            return TomlError.invalidValue(lineNumber, value, "float").result();
+            return TomlError.invalidValue(lineNumber, "float").result();
         }
     }
 
@@ -969,7 +974,7 @@ public final class TomlParser {
 
             return Result.success(Long.parseLong(cleaned));
         } catch (NumberFormatException _) {
-            return TomlError.invalidValue(lineNumber, value, "integer").result();
+            return TomlError.invalidValue(lineNumber, "integer").result();
         }
     }
 
@@ -979,7 +984,7 @@ public final class TomlParser {
 
             return Result.success(Long.parseLong(cleaned, 16));
         } catch (NumberFormatException _) {
-            return TomlError.invalidValue(lineNumber, value, "hexadecimal integer").result();
+            return TomlError.invalidValue(lineNumber, "hexadecimal integer").result();
         }
     }
 
@@ -989,7 +994,7 @@ public final class TomlParser {
 
             return Result.success(Long.parseLong(cleaned, 8));
         } catch (NumberFormatException _) {
-            return TomlError.invalidValue(lineNumber, value, "octal integer").result();
+            return TomlError.invalidValue(lineNumber, "octal integer").result();
         }
     }
 
@@ -999,7 +1004,7 @@ public final class TomlParser {
 
             return Result.success(Long.parseLong(cleaned, 2));
         } catch (NumberFormatException _) {
-            return TomlError.invalidValue(lineNumber, value, "binary integer").result();
+            return TomlError.invalidValue(lineNumber, "binary integer").result();
         }
     }
 
@@ -1155,7 +1160,7 @@ public final class TomlParser {
         int eqIndex = findEqualsInEntry(entry);
 
         if (eqIndex < 0) {
-            return TomlError.syntaxError(lineNumber, "invalid inline table entry: " + entry).result();
+            return TomlError.syntaxError(lineNumber, "inline table entry without '='").result();
         }
 
         var key = unquoteKey(entry.substring(0, eqIndex).trim());
@@ -1209,7 +1214,7 @@ public final class TomlParser {
     /// Process escape sequence and return the result with characters consumed.
     private static Result<EscapeResult> processEscapeSequence(String s, int i, int lineNumber) {
         if (i + 1 >= s.length()) {
-            return TomlError.invalidEscapeSequence(lineNumber, "\\").result();
+            return TomlError.invalidEscapeSequence(lineNumber).result();
         }
 
         char next = s.charAt(i + 1);
@@ -1224,18 +1229,14 @@ public final class TomlParser {
             case 'f' -> Result.success(new EscapeResult("\f", 2));
             case 'u' -> processUnicodeEscape(s, i, 4, lineNumber);
             case 'U' -> processUnicodeEscape(s, i, 8, lineNumber);
-            default -> TomlError.invalidEscapeSequence(lineNumber, String.valueOf(next)).result();
+            default -> TomlError.invalidEscapeSequence(lineNumber).result();
         };
     }
 
     /// Process unicode escape sequences (4 or 8 hex digits).
     private static Result<EscapeResult> processUnicodeEscape(String s, int i, int digits, int lineNumber) {
         if (i + 2 + digits > s.length()) {
-            return TomlError.invalidEscapeSequence(lineNumber,
-                                                   s.substring(i,
-                                                               Math.min(i + 2 + digits,
-                                                                        s.length())))
-                            .result();
+            return TomlError.invalidEscapeSequence(lineNumber).result();
         }
 
         String hex = s.substring(i + 2, i + 2 + digits);
@@ -1244,14 +1245,12 @@ public final class TomlParser {
             int codePoint = Integer.parseInt(hex, 16);
             // Check for invalid surrogates (D800-DFFF)
             if (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
-                return TomlError.invalidSurrogate(lineNumber, hex).result();
+                return TomlError.invalidSurrogate(lineNumber).result();
             }
 
             return Result.success(new EscapeResult(Character.toString(codePoint), 2 + digits));
         } catch (NumberFormatException _) {
-            return TomlError.invalidEscapeSequence(lineNumber,
-                                                   s.substring(i, i + 2 + digits))
-                            .result();
+            return TomlError.invalidEscapeSequence(lineNumber).result();
         }
     }
 

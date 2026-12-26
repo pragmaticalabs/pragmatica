@@ -127,7 +127,7 @@ class MetricsRoutesTest {
         void backfill_rejected_whenDevModeDisabled() {
             var routes = routesWithDevMode(false);
 
-            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0, 10, 1, "constant:1.0"))
+            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0, 10, 1, Option.some("constant:1.0")))
                                 .onSuccess(_ -> fail("Backfill must be rejected when AETHER_INSECURE_DEV_MODE is not set"))
                                 .await();
 
@@ -145,7 +145,7 @@ class MetricsRoutesTest {
         void backfill_missingMetric_returnsFailure() {
             var routes = routesWithDevMode(true);
 
-            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("", 0, 10, 1, "constant:1.0"))
+            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("", 0, 10, 1, Option.some("constant:1.0")))
                                 .onSuccess(_ -> fail("Blank metric must be rejected"))
                                 .await();
 
@@ -158,7 +158,7 @@ class MetricsRoutesTest {
         void backfill_invertedWindow_returnsFailure() {
             var routes = routesWithDevMode(true);
 
-            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 100, 50, 1, "linear"))
+            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 100, 50, 1, Option.some("linear")))
                                 .onSuccess(_ -> fail("Inverted window must be rejected"))
                                 .await();
 
@@ -171,7 +171,7 @@ class MetricsRoutesTest {
         void backfill_zeroInterval_returnsFailure() {
             var routes = routesWithDevMode(true);
 
-            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0, 10, 0, "linear"))
+            var result = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0, 10, 0, Option.some("linear")))
                                 .onSuccess(_ -> fail("Zero interval must be rejected"))
                                 .await();
 
@@ -188,7 +188,7 @@ class MetricsRoutesTest {
         void backfill_writesExpectedSampleCount() {
             var routes = routesWithDevMode(true);
 
-            var response = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0L, 1_000L, 100L, "constant:0.42"))
+            var response = routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0L, 1_000L, 100L, Option.some("constant:0.42")))
                                   .onFailure(cause -> fail("Backfill must succeed: " + cause.message()))
                                   .await()
                                   .or((BackfillMetricsResponse) null);
@@ -211,7 +211,7 @@ class MetricsRoutesTest {
         void backfill_linearGenerator_producesRamp() {
             var routes = routesWithDevMode(true);
 
-            routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0L, 10L, 5L, "linear"))
+            routes.handleBackfillForTest(new BackfillMetricsRequest("cpu.usage", 0L, 10L, 5L, Option.some("linear")))
                   .onFailure(cause -> fail("Backfill must succeed: " + cause.message()))
                   .await();
 

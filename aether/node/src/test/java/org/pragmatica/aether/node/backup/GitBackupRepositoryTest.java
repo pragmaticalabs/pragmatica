@@ -618,6 +618,22 @@ class GitBackupRepositoryTest {
         assertThat(reasonOf(repository.readFile("HEAD", GitBackupRepository.FILE))).contains("stderr: ").contains("fatal");
     }
 
+    /// The remote URL is an argument of the git command that fails: the refusal names the command, not the argument.
+    @Test
+    void aRefusedRemote_namesTheGitCommand_notTheUrl() throws IOException {
+        Files.createDirectories(temp.resolve("local").resolve(".git"));
+
+        var repository = new GitBackupRepository(temp.resolve("local"),
+                                                 Option.some("https://ops:planted-content@backup.example/r.git"),
+                                                 "backup",
+                                                 TIMEOUT,
+                                                 Map.of(),
+                                                 new Scripted(process(128, text(""), text("boom\n"))));
+
+        assertThat(repository.prepare().fold(Cause::message, _ -> "prepared")).startsWith("git remote exited 128")
+                                                                              .doesNotContain("planted-content");
+    }
+
     /// git cannot be spawned (no binary, a stopped repository): unreadable, never absent.
     @Test
     void everyRead_whenGitCannotBeRun_isUnreadable() {

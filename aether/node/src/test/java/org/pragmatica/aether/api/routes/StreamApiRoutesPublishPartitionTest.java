@@ -16,6 +16,7 @@ import org.pragmatica.aether.stream.StreamError;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.forward.StreamForwardError;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.aether.stream.StreamWriteRouter;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
@@ -81,7 +82,7 @@ class StreamApiRoutesPublishPartitionTest {
             manager.createStream(StreamConfig.streamConfig(STREAM_ADDRESS, PARTITIONS, retention(), "latest"))
                    .onFailure(cause -> fail("stream create must succeed: " + cause));
 
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", null))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.none()))
                               .await()
                               .onFailure(cause -> fail("publish with an omitted partition must succeed: " + cause))
                               .onSuccess(response -> assertThat(response.offset()).isEqualTo(0L));
@@ -101,7 +102,7 @@ class StreamApiRoutesPublishPartitionTest {
             manager.createStream(StreamConfig.streamConfig(STREAM_ADDRESS, PARTITIONS, retention(), "latest"))
                    .onFailure(cause -> fail("stream create must succeed: " + cause));
 
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", 2))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.some(2)))
                               .await()
                               .onFailure(cause -> fail("publish to an in-range partition must succeed: " + cause))
                               .onSuccess(response -> assertThat(response.offset()).isEqualTo(0L));
@@ -126,7 +127,7 @@ class StreamApiRoutesPublishPartitionTest {
             manager.createStream(StreamConfig.streamConfig(STREAM_ADDRESS, PARTITIONS, retention(), "latest"))
                    .onFailure(cause -> fail("stream create must succeed: " + cause));
 
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", PARTITIONS))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.some(PARTITIONS)))
                               .await()
                               .onSuccess(response -> fail("an out-of-range partition must fail, not publish at offset "
                                                           + response.offset()))
@@ -156,7 +157,7 @@ class StreamApiRoutesPublishPartitionTest {
     void publish_streamMaterializationFails_reportsStreamUnavailable_neverGuessesPartitionCount() {
         var manager = streamPartitionManager(0);
         try {
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", null))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.none()))
                               .await()
                               .onSuccess(response -> fail("materialization must fail when capacity is exhausted, not "
                                                           + "publish at offset " + response.offset()))
@@ -185,7 +186,7 @@ class StreamApiRoutesPublishPartitionTest {
                                                                                                         registry);
         var manager = streamPartitionManager(Long.MAX_VALUE, (_, _, _) -> org.pragmatica.lang.Result.unitResult(), replication);
         try {
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", null))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.none()))
                               .await()
                               .onSuccess(response -> fail("with no registered peer a CF 2 publish must be refused, got offset "
                                                           + response.offset()))
@@ -227,7 +228,7 @@ class StreamApiRoutesPublishPartitionTest {
                    .onFailure(cause -> fail("stream create must succeed: " + cause));
             var refusal = new StreamError.StreamConfigNotYetVisible(STREAM_ADDRESS);
 
-            var result = refusingPublish(manager, refusal).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", null))
+            var result = refusingPublish(manager, refusal).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.none()))
                                                          .await();
 
             assertThat(result.isFailure()).isTrue();
