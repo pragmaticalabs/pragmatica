@@ -122,10 +122,12 @@ public final class PeerState {
     /// One buffered frame and the instant its caller stops waiting for it.
     public record Buffered(Message.Wired message, Expiry expiry) {}
 
-    /// Where a flush is with one frame: `WAITING` for its turn, still unsent, or `WRITING`, which proves nothing.
+    /// Where a flush is with one frame: `WAITING` for its turn, still unsent; `WRITING`, which proves nothing; or
+    /// `WITHDRAWN` while being written, so not to be buffered again.
     private enum FlushStage {
         WAITING,
-        WRITING
+        WRITING,
+        WITHDRAWN
     }
 
     /// What [#drainOfflineBuffer] found at flush time: frames still worth delivering, and frames whose caller had
@@ -693,9 +695,15 @@ public final class PeerState {
                               .removeIf(entry -> entry.getKey()
                                                       .message() == message && entry.getValue() == FlushStage.WAITING);
 
-        flushing.keySet().removeIf(entry -> entry.message() == message);
+        flushing.replaceAll((entry, stage) -> withdrawnIf(entry.message() == message, stage));
 
         return buffered || waiting;
+    }
+
+    private static FlushStage withdrawnIf(boolean withdrawn, FlushStage stage) {
+        return withdrawn
+               ? FlushStage.WITHDRAWN
+               : stage;
     }
 
     /// The flush is about to write `entry`: `false` when it was withdrawn meanwhile and must not be written.
@@ -712,11 +720,12 @@ public final class PeerState {
     /// As [#offerOutbound(Message.Wired, Expiry)], for a frame whose flush found its link dead: one withdrawn since the
     /// flush claimed it is dropped.
     public synchronized OfferOutcome reofferFlushed(Message.Wired message, Expiry expiry) {
-        return flushing.keySet()
+        return flushing.entrySet()
                        .stream()
-                       .anyMatch(entry -> entry.message() == message)
-               ? offerOutbound(message, expiry)
-               : new OfferOutcome.Dropped();
+                       .anyMatch(entry -> entry.getKey()
+                                               .message() == message && entry.getValue() == FlushStage.WITHDRAWN)
+               ? new OfferOutcome.Dropped()
+               : offerOutbound(message, expiry);
     }
 
     /// Called only from [#offerOutbound], under the per-peer monitor.
