@@ -48,7 +48,8 @@ class TreeConfigTest {
     void partialConfig_refusesAnExcludeThatIsNotAStringList() {
         layer("[lint.tree]\nexclude = \"com.shop.generated.**\"\n").onSuccess(layer -> Assertions.fail("a string is not a list, loaded " + layer))
              .onFailure(cause -> assertThat(cause.message()).contains("exclude")
-                                                           .contains("com.shop.generated.**"));
+                                                           .contains("got a string")
+                                                           .doesNotContain("com.shop.generated.**"));
     }
 
     @Test

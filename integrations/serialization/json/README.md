@@ -377,6 +377,9 @@ SignupJson.encode(signup);                                // {"email":"a@b.c"}
   value unless `failOnDuplicate` is set.
 - `null` is accepted only for an `Option` or a `Patch`; anywhere else (a field, a list element, a map value) it fails with
   `UnexpectedNull` or `Malformed`.
+- A route request body read with Jackson instead (`JsonMapper.requestReading()`, as `JsonCodecAdapter` uses it) follows
+  the same two rules: a `null` or missing component that is not an `Option`, a `Patch` or a primitive is refused, as is a
+  `null` element or value in a list, array or map; a primitive was already refused.
 - Unknown members are skipped (their values are still validated as JSON), unless `failOnUnknown` is set.
 - Objects and arrays may nest at most 1000 deep by default (`JsonReader.MAX_DEPTH`, `maxDepth`), counted per
   container, so hostile input fails with `NestingTooDeep` instead of overflowing the stack.

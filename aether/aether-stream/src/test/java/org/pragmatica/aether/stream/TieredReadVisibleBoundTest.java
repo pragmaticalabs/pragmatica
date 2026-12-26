@@ -42,7 +42,7 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 import static org.pragmatica.aether.stream.replication.ReplicaRegistry.replicaRegistry;
 import static org.pragmatica.aether.stream.replication.ReplicationManager.replicationManager;
 import static org.pragmatica.aether.stream.replication.ReplicationMessage.ReplicateAck.replicateAck;
-import static org.pragmatica.aether.stream.segment.SegmentSealer.segmentSealer;
+import static org.pragmatica.aether.stream.segment.ShortRunAgeSealer.shortRunAgeSealer;
 import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSegmentSink;
 import static org.pragmatica.aether.stream.segment.TieredStreamReader.tieredStreamReader;
 
@@ -93,7 +93,7 @@ class TieredReadVisibleBoundTest {
         registry.registerReplica(STREAM, PARTITION, PEER);
         replication = replicationManager(SELF, registry);
         manager = streamPartitionManager(Long.MAX_VALUE,
-                                         segmentSealer(SealReleaseLag.laggingRelease(storageSegmentSink(storage, index))),
+                                         shortRunAgeSealer(SealReleaseLag.laggingRelease(storageSegmentSink(storage, index))),
                                          replication);
         manager.createStream(config()).onFailure(cause -> fail(cause.message()));
         PartitionedStreamAccess.CursorCheckpointWriter noopWriter = (_, _, _, _) -> Promise.unitPromise();
@@ -198,7 +198,7 @@ class TieredReadVisibleBoundTest {
         index = segmentIndex;
         replication = replicationManager(SELF, registry);
         manager = streamPartitionManager(Long.MAX_VALUE,
-                                         segmentSealer(SealReleaseLag.laggingRelease(storageSegmentSink(restartStorage, segmentIndex))),
+                                         shortRunAgeSealer(SealReleaseLag.laggingRelease(storageSegmentSink(restartStorage, segmentIndex))),
                                          replication,
                                          Option.some(walDir),
                                          segmentIndex::lastSealedOffset);

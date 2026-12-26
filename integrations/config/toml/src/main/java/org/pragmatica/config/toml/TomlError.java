@@ -22,11 +22,12 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
-/// Typed errors for TOML parsing operations.
-///
-/// `message()` quotes the file for the operator who holds it. `clientMessage()` names the line and what was expected there and never
-/// repeats text of the file (a value, a key or a table name), because a configuration file holds secrets in all three places.
+
+/// Typed errors for TOML parsing operations. The factories take names as written and keep their printed form
+/// ([PrintedKey]). `message()` names the line and the reason, never text taken from the document other than such a name;
+/// `clientMessage()` names the line and what was expected there, and leaves the names out as well.
 public sealed interface TomlError extends Cause {
     record SyntaxError(int line, String details) implements TomlError {
         @Override
@@ -40,10 +41,10 @@ public sealed interface TomlError extends Cause {
         }
     }
 
-    record InvalidValue(int line, String value, String expectedType) implements TomlError {
+    record InvalidValue(int line, String expectedType) implements TomlError {
         @Override
         public String message() {
-            return "Invalid value at line " + line + ": expected " + expectedType + ", got '" + value + "'";
+            return "Invalid value at line " + line + ": expected " + expectedType;
         }
 
         @Override
@@ -115,10 +116,10 @@ public sealed interface TomlError extends Cause {
         }
     }
 
-    record InvalidEscapeSequence(int line, String sequence) implements TomlError {
+    record InvalidEscapeSequence(int line) implements TomlError {
         @Override
         public String message() {
-            return "Invalid escape sequence at line " + line + ": '\\" + sequence + "'";
+            return "Invalid escape sequence at line " + line;
         }
 
         @Override
@@ -140,11 +141,11 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError syntaxError(int line, String details) {
-        return new SyntaxError(line, details);
+        return new SyntaxError(line, printedKey(details));
     }
 
-    static TomlError invalidValue(int line, String value, String expectedType) {
-        return new InvalidValue(line, value, expectedType);
+    static TomlError invalidValue(int line, String expectedType) {
+        return new InvalidValue(line, expectedType);
     }
 
     static TomlError unterminatedString(int line) {
@@ -164,15 +165,15 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError duplicateKey(int line, String key) {
-        return new DuplicateKey(line, key);
+        return new DuplicateKey(line, printedKey(key));
     }
 
-    static TomlError invalidEscapeSequence(int line, String sequence) {
-        return new InvalidEscapeSequence(line, sequence);
+    static TomlError invalidEscapeSequence(int line) {
+        return new InvalidEscapeSequence(line);
     }
 
     static TomlError tableTypeMismatch(int line, String name, String existingType) {
-        return new TableTypeMismatch(line, name, existingType);
+        return new TableTypeMismatch(line, printedKey(name), existingType);
     }
 
     record DuplicateSection(int line, String name) implements TomlError {
@@ -188,7 +189,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError duplicateSection(int line, String name) {
-        return new DuplicateSection(line, name);
+        return new DuplicateSection(line, printedKey(name));
     }
 
     record UnsupportedFeature(int line, String feature) implements TomlError {
@@ -202,10 +203,10 @@ public sealed interface TomlError extends Cause {
         return new UnsupportedFeature(line, feature);
     }
 
-    record InvalidSurrogate(int line, String codepoint) implements TomlError {
+    record InvalidSurrogate(int line) implements TomlError {
         @Override
         public String message() {
-            return "Invalid Unicode surrogate at line " + line + ": \\u" + codepoint;
+            return "Invalid Unicode surrogate at line " + line;
         }
 
         @Override
@@ -214,8 +215,8 @@ public sealed interface TomlError extends Cause {
         }
     }
 
-    static TomlError invalidSurrogate(int line, String codepoint) {
-        return new InvalidSurrogate(line, codepoint);
+    static TomlError invalidSurrogate(int line) {
+        return new InvalidSurrogate(line);
     }
 
     record DottedKeyConflict(int line, String key, String existingPath) implements TomlError {
@@ -234,7 +235,7 @@ public sealed interface TomlError extends Cause {
     }
 
     static TomlError dottedKeyConflict(int line, String key, String existingPath) {
-        return new DottedKeyConflict(line, key, existingPath);
+        return new DottedKeyConflict(line, printedKey(key), printedKey(existingPath));
     }
 
     default <T> Result<T> result() {

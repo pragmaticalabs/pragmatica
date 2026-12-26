@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
@@ -40,7 +41,7 @@ class DepartureHeldWriteTest {
         var key = keyOf(LEAVING);
         var node = dhtNode(LEAVING, memoryStorageEngine(gate), ring, CONFIG);
         var rebalancer = dhtRebalancer(node, accepting((target, message) -> notePage(key, target, message)), CONFIG);
-        var writer = Thread.ofPlatform().start(() -> node.putLocalVersioned(key, key, 1L).await());
+        var writer = Thread.ofPlatform().start(() -> node.putLocalVersioned(key, key, writeVersionAt(1L)).await());
         gate.awaitWriteInside();
         var drain = Thread.ofPlatform().start(() -> depart(rebalancer));
 

@@ -164,9 +164,9 @@ class DeployedConfigFacadeTest {
 
         /// #1098 — a PRESENT but UNPARSEABLE value must not read as absent: that is what let the
         /// slice's default apply and `@ConfigUpdate` run with a state nobody configured. It is a
-        /// failure naming the key, the value and the slice.
+        /// failure naming the key and the slice, never the value.
         @Test
-        void optionalReadsRefuseAMalformedValueNamingKeyValueAndSlice() {
+        void optionalReadsRefuseAMalformedValueNamingKeyAndSlice() {
             var config = facade(Map.of(SECTION + ".port", "80x",
                                         SECTION + ".size", "twelve",
                                         SECTION + ".ratio", "half",
@@ -182,13 +182,13 @@ class DeployedConfigFacadeTest {
             assertThat(read.isFailure()).describedAs("%s=\"%s\" must be refused, read %s", key, raw, read)
                                         .isTrue();
             read.onFailure(cause -> assertThat(cause.message()).contains(SECTION + "." + key)
-                                                               .contains(raw)
+                                                               .doesNotContain(raw)
                                                                .contains(SLICE_ID)
                                                                .doesNotContain("not found"));
         }
 
         /// #1098 — the `require*` twin: a malformed value is not a MISSING key, and the refusal has
-        /// to say which it was, with the value, or the operator goes looking for a key that is there.
+        /// to say which it was, or the operator goes looking for a key that is there.
         @Test
         void requiredReadsNameTheMalformedValueRatherThanReportingItMissing() {
             var config = facade(Map.of(SECTION + ".port", "80x",
@@ -196,12 +196,12 @@ class DeployedConfigFacadeTest {
 
             config.requireInt(SECTION, "port")
                   .onSuccess(v -> org.junit.jupiter.api.Assertions.fail("port=\"80x\" bound as " + v))
-                  .onFailure(cause -> assertThat(cause.message()).contains("80x")
+                  .onFailure(cause -> assertThat(cause.message()).doesNotContain("80x")
                                                                  .contains(SECTION + ".port")
                                                                  .doesNotContain("not found"));
             config.requireBoolean(SECTION, "secure")
                   .onSuccess(v -> org.junit.jupiter.api.Assertions.fail("secure=\"yes\" bound as " + v))
-                  .onFailure(cause -> assertThat(cause.message()).contains("yes")
+                  .onFailure(cause -> assertThat(cause.message()).doesNotContain("yes")
                                                                  .contains(SECTION + ".secure")
                                                                  .doesNotContain("not found"));
         }

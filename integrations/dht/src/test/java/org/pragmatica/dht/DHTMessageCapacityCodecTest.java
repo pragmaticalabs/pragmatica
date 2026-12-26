@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
@@ -51,8 +52,8 @@ class DHTMessageCapacityCodecTest {
         var buf = Unpooled.buffer();
 
         try {
-            codec.write(buf, new DHTMessage.PutRequest("req-1", new NodeId("n1"), bytes("k"), bytes("v"), 42L, 0L, 7L, 3L, 9L, true));
-            codec.write(buf, new DHTMessage.PutRequest("req-2", new NodeId("n1"), bytes("k"), bytes("v"), 42L, 0L, 7L, 3L, 9L, false));
+            codec.write(buf, new DHTMessage.PutRequest("req-1", new NodeId("n1"), bytes("k"), bytes("v"), writeVersionAt(42L), 0L, 7L, 3L, 9L, true));
+            codec.write(buf, new DHTMessage.PutRequest("req-2", new NodeId("n1"), bytes("k"), bytes("v"), writeVersionAt(42L), 0L, 7L, 3L, 9L, false));
             DHTMessage.PutRequest repair = codec.read(buf);
             DHTMessage.PutRequest client = codec.read(buf);
 

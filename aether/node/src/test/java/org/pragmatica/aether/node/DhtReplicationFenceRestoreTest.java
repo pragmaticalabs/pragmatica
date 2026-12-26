@@ -11,6 +11,8 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -126,7 +128,7 @@ class DhtReplicationFenceRestoreTest {
                                                         new NodeId("writer"),
                                                         KEY,
                                                         "v".getBytes(StandardCharsets.UTF_8),
-                                                        System.nanoTime(),
+                                                        writeVersionAt(System.nanoTime()),
                                                         0L,
                                                         0L,
                                                         0L,
@@ -183,5 +185,11 @@ class DhtReplicationFenceRestoreTest {
         ring.addNode(SELF);
 
         return ring;
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }

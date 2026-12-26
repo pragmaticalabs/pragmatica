@@ -46,6 +46,8 @@ import io.micrometer.core.instrument.Tags;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 /// Turns the effects the two deployment FSMs emit for the outside world into what the rest of the node already consumes (phase-3 design 4.2,
 /// 5.2): deployment events on the node's router, operator warnings, audit lines, metrics and log lines. It decides nothing: every effect has
@@ -165,7 +167,7 @@ public final class EffectTranslator {
             case NodeFsmEffect.Log line -> logged(line.level(), line.message());
             case NodeFsmEffect.Metric metric -> counted(metric.name(), metric.labels(), metric.delta());
             case NodeFsmEffect.SelfReady _, NodeFsmEffect.Submit _, NodeFsmEffect.Schedule _, NodeFsmEffect.Cancel _, NodeFsmEffect.LocalOp _ -> log.error("The interpreter handed the translator an effect it executes itself: {}",
-                                                                                                                                                           effect);
+                                                                                                                                                           printedKey(effect.toString()));
         }
 
         return Unit.unit();

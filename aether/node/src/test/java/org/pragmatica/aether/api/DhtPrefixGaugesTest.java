@@ -12,6 +12,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.stubbing.Answer;
@@ -76,13 +78,13 @@ class DhtPrefixGaugesTest {
         var self = new NodeId("n1");
 
         ring.addNode(self);
-        storage.putVersioned(bytes("stream-segments/a"), new byte[400], 1L).await();
-        storage.putVersioned(bytes("stream-segments/b"), new byte[700], 2L).await();
-        storage.removeVersioned(bytes("stream-segments/a"), 3L, 0L, 0L, 0L).await();
-        storage.putVersioned(bytes("artifacts/x"), new byte[7], 4L).await();
-        storage.putVersioned(bytes("orders-blocks/y"), new byte[11], 5L).await();
+        storage.putVersioned(bytes("stream-segments/a"), new byte[400], writeVersionAt(1L)).await();
+        storage.putVersioned(bytes("stream-segments/b"), new byte[700], writeVersionAt(2L)).await();
+        storage.removeVersioned(bytes("stream-segments/a"), writeVersionAt(3L), 0L, 0L, 0L).await();
+        storage.putVersioned(bytes("artifacts/x"), new byte[7], writeVersionAt(4L)).await();
+        storage.putVersioned(bytes("orders-blocks/y"), new byte[11], writeVersionAt(5L)).await();
         storage.put(bytes("cache:z"), new byte[13]).await();
-        storage.putVersioned(bytes("stream-segments/c"), new byte[900], 6L).await();
+        storage.putVersioned(bytes("stream-segments/c"), new byte[900], writeVersionAt(6L)).await();
 
         return dhtNode(self, storage, ring, DHTConfig.SINGLE_NODE);
     }
@@ -159,5 +161,11 @@ class DhtPrefixGaugesTest {
         } finally {
             server.stop().await(BOUND);
         }
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }
