@@ -95,13 +95,20 @@ class RefusedUpgradeTest {
     void theNextAcceptedVersion_replacesTheRoute() {
         var h = runningThenRefused();
 
-        publish(h,
-                version(APP, LATER, Map.of(ORDERS_V2, ROUTES), slice(ORDERS_V2, 3, 1, Set.of())),
-                stored(h));
+        publishTheNextVersion(h);
+        assertOnlyTheAcceptedVersionIsLive(h);
+    }
+
+    /// A leader change between the refusal and the accepted version ends in the same state.
+    @Test
+    void theNextAcceptedVersionAfterALeaderChange_replacesTheRoute() {
+        var h = runningThenRefused();
+
+        newLeader(h);
         settleDown(h);
-        assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("2.0.0", "Published at attempt-3"));
-        assertThat(running(h, ORDERS_V2)).as("the instances of the accepted version").hasSize(3);
-        assertThat(running(h, ORDERS)).as("the instances of the earlier version").isEmpty();
+        assertOnlyTheRunningVersionIsLive(h);
+        publishTheNextVersion(h);
+        assertOnlyTheAcceptedVersionIsLive(h);
     }
 
     /// Only a refused blueprint keeps rows its stored version does not declare: an accepted one replaces them before its target commits.
@@ -135,10 +142,39 @@ class RefusedUpgradeTest {
     void theDeletedApplication_leavesNoRouteRow() {
         var h = runningThenRefused();
 
+        deleteTheApplication(h);
+        assertThat(rows(h)).as("the route rows").isEmpty();
+    }
+
+    /// A new leader removes the rows of a deleted application too, the one the refused publish left included.
+    @Test
+    void theDeletedApplicationAfterALeaderChange_leavesNoRouteRow() {
+        var h = runningThenRefused();
+
+        newLeader(h);
+        settleDown(h);
+        assertOnlyTheRunningVersionIsLive(h);
+        deleteTheApplication(h);
+        assertThat(rows(h)).as("the route rows").isEmpty();
+    }
+
+    private static void publishTheNextVersion(FsmHarness h) {
+        publish(h,
+                version(APP, LATER, Map.of(ORDERS_V2, ROUTES), slice(ORDERS_V2, 3, 1, Set.of())),
+                stored(h));
+        settleDown(h);
+    }
+
+    private static void deleteTheApplication(FsmHarness h) {
         h.seedRemove(new AppBlueprintKey(APP));
         h.drain();
         settleDown(h);
-        assertThat(rows(h)).as("the route rows").isEmpty();
+    }
+
+    private static void assertOnlyTheAcceptedVersionIsLive(FsmHarness h) {
+        assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("2.0.0", "Published at attempt-3"));
+        assertThat(running(h, ORDERS_V2)).as("the instances of the accepted version").hasSize(3);
+        assertThat(running(h, ORDERS)).as("the instances of the earlier version").isEmpty();
     }
 
     private static void assertOnlyTheRunningVersionIsLive(FsmHarness h) {
