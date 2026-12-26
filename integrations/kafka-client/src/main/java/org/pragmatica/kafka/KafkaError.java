@@ -31,6 +31,7 @@ public sealed interface KafkaError extends Cause {
     /// so nothing reached the network. A miss here errs toward [OutcomeUnknown], the safe direction.
     String METADATA_FAILED = "Failed to update metadata after";
     String METADATA_MISSING = "Topic";
+    String METADATA_PARTITION_MISSING = "Partition";
     int MAX_CAUSE_DEPTH = 16;
     String FORCED_CLOSE = "Producer is closed forcefully";
     /// A `send` blocked in the metadata wait when the producer closed: it never reached the network.
@@ -161,8 +162,9 @@ public sealed interface KafkaError extends Cause {
 
     private static boolean isMetadataTimeout(TimeoutException failure) {
         var text = String.valueOf(failure.getMessage());
+        var missing = text.startsWith(METADATA_MISSING) || text.startsWith(METADATA_PARTITION_MISSING);
 
-        return text.startsWith(METADATA_FAILED) || text.startsWith(METADATA_MISSING) && text.contains("not present in metadata");
+        return text.startsWith(METADATA_FAILED) || missing && text.contains("not present in metadata");
     }
 
     private static boolean isCloseInduced(Throwable failure) {

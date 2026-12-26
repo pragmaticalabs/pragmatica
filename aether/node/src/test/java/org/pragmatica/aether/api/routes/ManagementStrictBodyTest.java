@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementApiResponses;
+import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.update.CanaryStage;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -165,11 +166,11 @@ class ManagementStrictBodyTest {
     }
 
     private static <T> void assertAccepted(Class<T> type, String body) {
-        var probe = Route.<String> post("/probe/body")
+        var probe = ManagementRoutes.<String> route(ManagementRoute.LOG_LEVEL_SET)
                          .withBody(type)
                          .toResult(_ -> Result.success("accepted"))
                          .asText();
-        var response = post(() -> Stream.of(probe), "/probe/body", body);
+        var response = post(() -> Stream.of(probe), ManagementRoute.LOG_LEVEL_SET.prefix(), body);
 
         assertThat(response.text()).as("%s %s", type.getSimpleName(), body)
                   .isEqualTo("accepted");

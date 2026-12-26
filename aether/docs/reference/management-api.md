@@ -3382,10 +3382,16 @@ Membership diagnostics — the responding node's authoritative `MembershipFsm` l
 > **Why core-absence is on a LOCAL endpoint and not the leader's.** A node approaching its core-absence
 > fence is, by definition, one the core is losing contact with — so a leader-forwarded answer is the one
 > answer nobody can obtain during the incident it describes. Query the suspect node's own management
-> port. The leader's complementary view (which communities the core has stopped counting, on the longer
-> `timeouts.cluster.community_absence` window) is what re-places slices; the two windows are ordered
-> `core_absence < community_absence`, refused at config load otherwise, so a community always stops
-> serving before its work is handed to anyone else.
+> port. The leader's complementary view (which members the core reads as absent, on the longer
+> `timeouts.cluster.community_absence` window) does not time the re-placement of a Dead worker's slices.
+> That window times a silent governor's replacement, and is one term of the longer wait after which the
+> leader records as departed a worker that is absent without a Dead verdict. The slices of a worker declared
+> Dead are placed again once the worker's stop bound (`core_absence` + 2 x `ping_interval` + 5 s, 17 s at
+> the defaults) has passed since the leader took the departure (#3374). The config load refuses a stop bound
+> that is not below `community_absence`, and a `core_absence` + 2 x `ping_interval` of 30 s or more, the
+> time after which a core accepts the connection of a removed node again. A node started from a config file
+> does not use its `[timeouts.cluster]` values yet and runs the defaults. The cases this does not cover are
+> in [known limitations](known-limitations.md).
 
 ### GET /api/v1/ownership/{domain}
 

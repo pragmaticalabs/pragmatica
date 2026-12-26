@@ -3627,6 +3627,7 @@ public interface AetherNode extends ManageableNode {
         var leaderDeactivation = LeaderDeactivation.leaderDeactivation();
         var aetherEntries = collectRouteEntries(kvStore,
                                                 deploymentWiring,
+                                                () -> runtimeReady(clusterNode),
                                                 endpointRegistry,
                                                 topicSubscriptionRegistry,
                                                 streamConsumerRegistry,
@@ -4430,8 +4431,10 @@ public interface AetherNode extends ManageableNode {
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM
         // stuck in Dormant (self-ready/subsystemsReady never fire) so the node reports SYNCING forever.
-        // This tick re-dispatches QuorumEstablished only while still Dormant AND consensus is live —
+        // This tick re-dispatches entry only while still Dormant AND consensus is live —
         // a dropped edge self-heals within one interval; a no-op on every healthy node thereafter.
+        // An observer has its own edge (#2221, `ObserverResumedNotification`); the tick also covers an observer
+        // whose signal arrived before the system was attached or while `runtimeReady` was still false.
         var activationDriver = deploymentWiring.activationDriver(() -> runtimeReady(clusterNode));
 
         periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(activationDriver,
@@ -5436,6 +5439,7 @@ public interface AetherNode extends ManageableNode {
 
     private static List<MessageRouter.Entry<?>> collectRouteEntries(KVStore<AetherKey, AetherValue> kvStore,
                                                                     DeploymentWiring deploymentWiring,
+                                                                    BooleanSupplier consensusReady,
                                                                     EndpointRegistry endpointRegistry,
                                                                     TopicSubscriptionRegistry topicSubscriptionRegistry,
                                                                     StreamConsumerRegistry streamConsumerRegistry,
@@ -5821,7 +5825,7 @@ public interface AetherNode extends ManageableNode {
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class, lbm::onMembershipDecision));
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class, lbm::onMembershipDecision));
         });
-        deploymentWiring.registerEntries(entries);
+        deploymentWiring.registerEntries(entries, consensusReady);
 
         return entries;
     }

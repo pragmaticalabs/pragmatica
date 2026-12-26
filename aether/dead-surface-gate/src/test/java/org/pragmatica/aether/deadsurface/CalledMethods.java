@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,9 @@ final class CalledMethods {
     private final Set<MethodNode> called = new LinkedHashSet<>();
     private final Deque<MethodNode> pending = new ArrayDeque<>();
     private final Set<String> unloadable = new TreeSet<>();
+    /// Signature to the types it was already followed on. The subtypes of a followed type were followed with it, so a
+    /// second call reaches no method the first did not.
+    private final Map<String, Set<String>> followed = new HashMap<>();
 
     /// `unloadable` names the outside types that are not on the test classpath.
     record Called(Set<MethodNode> methods, Set<String> unloadable) {}
@@ -119,7 +123,7 @@ final class CalledMethods {
     }
 
     private void invoke(String owner, String signature) {
-        var seen = new LinkedHashSet<String>();
+        var seen = followed.computeIfAbsent(signature, key -> new HashSet<>());
         Deque<String> types = new ArrayDeque<>(List.of(owner));
 
         while (!types.isEmpty()) {

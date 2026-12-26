@@ -79,6 +79,7 @@ B21.readers.traffic.NodeDepartureKey -> fsm2:ObservedSliceFeed.trafficFeed[Endpo
 B21.readers.traffic.SliceObservedKey -> fsm2:ObservedSliceFeed.trafficFeed[EndpointRegistry$1endpointRegistry]
 B22.AllInstancesFailedDetector.activeInstances -> fsm2:observed
 B3.ActivationDriver -> fsm2:Fsm2System.reconcileActivation
+B3.ObserverResumed -> fsm2:Fsm2System.onObserverResumed
 B4.PassiveClientSwitch -> dropped
 B5.ConfigApplied -> fsm2:NodeFsmInput.ConfigChanged
 B6.SelfReady -> fsm2:SelfReady effect

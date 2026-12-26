@@ -17,6 +17,7 @@ Each entry below is a **deliberate boundary with a rationale**, not an apology. 
 | Hierarchical scale | Multi-community barrier designed, **under validation** | The one barrier Aether has not yet crossed | #367 |
 | Performance numbers | Single-machine / simulated | Multi-node benchmark not yet run | #365 |
 | Transport certificate rotation | Renewal restarts the node's QUIC server on the same port: connections the node accepted drop and their dialers reconnect; connections the node dialed keep the old certificate; a restart that cannot rebind the port leaves the node not accepting inbound connections | Rotation replaces the TLS material by rebuilding the server, not by swapping the TLS context in place | — |
+| Kafka bridge: first records on a new partition | With `acks=ALL`, the first records sent to a partition that was just created can fail while later ones are stored; resending puts them after the later ones | Decided by the broker; see [below](#first-records-on-a-new-kafka-partition-can-fail) | #4690 |
 | State transfer size | A whole-snapshot state transfer must fit one transport frame: 32 MiB less 64 KiB. Above it adding a voter is refused with `STATE_TRANSFER_TOO_LARGE` and a catch-up response is answered with `SyncRejected` after an ERROR log | The cluster transport frames messages with a 32 MiB length-field cap; state transfer is one message | — |
 | Transport offline buffer | A peer that is not connected has its frames held in a memory-only buffer of at most 10,000 frames, each for at most the offline-buffer cap (30 s by default); beyond either bound frames are dropped, oldest first | Bounded memory; the layer above owns end-to-end delivery (see [Guarantees](guarantees.md), row 32) | — |
 | Stream reference holders | A reference is one per-holder key; a crashed holder's slice reference stays until its node is swept after leaving membership; holder-less entry records stay invisible in the store | The departure sweep and the leader's level reconcile bound the first; the second is metadata, one record per stream address ever used | #2160 |
@@ -60,6 +61,14 @@ Certificate renewal (at 40% of remaining validity, about day 2.8 of a 7-day cert
 - Because the cadence is about every 2.8 days per node, the reconnect is routine, not exceptional.
 
 See [TLS Certificate Management](../operators/tls-certificates.md) for the renewal schedule.
+
+## First records on a new Kafka partition can fail
+
+**Limit.** This applies to the Kafka producer bridge (`integrations/kafka-client`) with `acks=ALL`, on a partition that was just created. The first records sent to it can fail while records sent after them are stored. Each failed send is reported with "outcome unknown" once the delivery timeout has passed. Resending a failed record puts it after the later ones.
+
+**What to do.** Create the topic beforehand, and await one send per partition before sending more.
+
+**Why.** The broker decides this. It was measured on single brokers of Apache Kafka 4.1.0 and 4.4.0. Kafka lists a change for 4.5.0 ([KAFKA-15591](https://issues.apache.org/jira/browse/KAFKA-15591)), which has not been tested here.
 
 ## State transfer is bounded by the transport frame (32 MiB)
 

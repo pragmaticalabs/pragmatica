@@ -94,6 +94,39 @@ class ReturnedNodeMembershipTest {
                   .isNotEqualTo(DEAD);
     }
 
+    /// #4648: the same cut and heal after a drain was ordered for the node. The refutation that its peers pass on brings the leader's
+    /// SWIM entry back either way. The record follows only if the node never acknowledged the order: it may not have got it.
+    @ParameterizedTest(name = "returned ticks {0} ms and helper {1} ms after the leader, drain acknowledged: {2}")
+    @MethodSource("tickPhases")
+    void mutualDeathVerdictDuringADrain_reopensTheRecordOnlyWithoutAnAcknowledgement(long returnedPhase, long helperPhase, boolean acknowledged) {
+        var leader = leader();
+        var returned = network.node(RETURNED, RETURNED_WIRE, INCARNATION, SUSPECT_MS, returnedPhase, Map.of(LEADER, LEADER_WIRE, HELPER, HELPER_WIRE));
+
+        network.node(HELPER, HELPER_WIRE, INCARNATION, SUSPECT_MS, helperPhase, Map.of(LEADER, LEADER_WIRE, RETURNED, RETURNED_WIRE));
+        network.run(SETTLE_MS);
+        assertThat(recordOf(RETURNED)).as("precondition: the node starts as a member").isEqualTo(MEMBER);
+        record.onDrainRequested(RETURNED);
+        if (acknowledged) {
+            record.onDrainAcknowledged(RETURNED);
+        }
+
+        cutAllLinks();
+        SwimManualNetwork.reportLinkLost(leader, RETURNED);
+        SwimManualNetwork.reportLinkLost(returned, LEADER);
+        runUntilMutualDeath(leader, returned);
+        assertThat(stateOf(leader, RETURNED)).as("precondition: the leader declared the node dead").isEqualTo("FAULTY");
+        assertThat(recordOf(RETURNED)).as("precondition: the record is dead").isEqualTo(DEAD);
+
+        network.healAll();
+        SwimManualNetwork.reportReconnected(leader, RETURNED, RETURNED_WIRE);
+        SwimManualNetwork.reportReconnected(returned, LEADER, LEADER_WIRE);
+        network.run(WITHIN_RESIDENCY_MS);
+        assertThat(stateOf(leader, RETURNED)).as("control: the refutation reached the leader").isEqualTo("ALIVE");
+        assertThat(DEAD.equals(recordOf(RETURNED))).as("the record stays dead only after an acknowledged drain, it is %s", recordOf(RETURNED))
+                  .isEqualTo(acknowledged);
+        assertThat(record.countedMembers().contains(RETURNED)).as("counted by the leader").isEqualTo(!acknowledged);
+    }
+
     private static Stream<Arguments> tickPhases() {
         return Stream.of(false, true)
                      .flatMap(helperLost -> phases().flatMap(returned -> phases().map(helper -> Arguments.of(returned, helper, helperLost))));

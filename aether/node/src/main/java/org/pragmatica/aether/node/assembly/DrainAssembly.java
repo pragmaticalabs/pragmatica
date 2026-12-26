@@ -409,10 +409,10 @@ public sealed interface DrainAssembly {
     ///   life's ([DrainLedgerWriter#clearPriorLives]).
     /// - into MEMBER: no edge clears. A restarted process never reaches MEMBER under the id it drained under: the real `BootTokens`
     ///   keeps the first token of an id, refuses the restarted process and retires its id, so the drain of that life ends at its
-    ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW refuting or
-    ///   withdrawing the drain (a higher-incarnation `SwimHealthy` from a live SWIM refutation, or the #1054 undelivered-drain
-    ///   withdrawal) while the command is still in flight and the target is still to be told to drain; its entry stays, or the
-    ///   leader stops pinging the DRAIN and the node never leaves.
+    ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW withdrawing
+    ///   the drain (the #1054 undelivered-drain withdrawal, the only way back for an ordered departure: a higher-incarnation
+    ///   `SwimHealthy` does not take it back, #4648) while the command is still in flight and the target is still to be told
+    ///   to drain; its entry stays, or the leader stops pinging the DRAIN and the node never leaves.
     @Contract
     static void clearOperatorDrainOnDeath(DrainLedgerWriter writer, MembershipTransitionRecord record) {
         if ("Dead".equals(record.toState())) {
