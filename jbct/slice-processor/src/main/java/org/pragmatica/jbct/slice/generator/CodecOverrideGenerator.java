@@ -13,6 +13,7 @@ import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.NoType;
 import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
@@ -34,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -68,19 +70,15 @@ final class CodecOverrideGenerator {
     /// The refusal of such a type shows only the first [#MAX_REPORTED_STEPS] of them.
     private static final int MAX_CLOSURE_DEPTH = 64;
     private static final int MAX_REPORTED_STEPS = 5;
-    /// How deep type arguments nest before the variants of a sealed type count as expanding without end, and before a
-    /// message walk leaves any type unfollowed. The second is the larger, so that the sealed type is found first.
-    private static final int MAX_SEALED_NESTING = 12;
-    private static final int MAX_TYPE_NESTING = 24;
-    /// How many types the spelling of a sealed type holds before its variants count as expanding: a variant can repeat an
-    /// argument (`Chain<Pair<K, K>>`), and the spelling then multiplies with each step while the nesting only adds.
-    private static final int MAX_SEALED_SIZE = 1000;
+    /// How many types one walk of a message type spends on the spellings of the sealed types it follows as used. A type
+    /// that expands without end spells another at each step (`Link<K>(Chain<List<K>> next) implements Chain<K>`), so
+    /// this is what ends the walk on it.
+    private static final int SPELLING_BUDGET = 1000;
     private static final String STEP_SEPARATOR = " -> ";
     private static final String ANY_CLASS = "a value of any class can be there";
     private static final String NO_GENERATED_CODEC = "no codec is generated for it";
     private static final String RAW_TYPE = "it is used without type arguments";
-    private static final String EXPANDING_VARIANTS = "its variants expand without end or it nests too deeply";
-    private static final String EXPANDING_TYPE = "the type expands without end or nests too deeply";
+    private static final String EXPANDING = "the type expands without end or is too large to follow";
     private static final String CAUSE_OF_FAILURE = "the cause of a failure is written by its own class";
 
     /// The registered types that write a `Cause`, which their type argument does not name.
@@ -415,7 +413,7 @@ final class CodecOverrideGenerator {
     }
 
     /// Walks again each time a sealed type turned out to expand without end, so that the lines name its variants as
-    /// declared from the first use on.
+    /// declared from the first use on. Each repeat adds one sealed type, so there are at most as many as sealed types.
     private Walk followMessage(TypeMirror type, Walk closure, Set<Element> expanding) {
         var known = expanding.size();
         var walk = closure.forMessage(expanding);
@@ -468,7 +466,8 @@ final class CodecOverrideGenerator {
     /// State of one closure walk: the slice, the plan being filled (shared with the collectors of the named types),
     /// the parameterizations already followed, which is what ends the walk on a self-referencing type, the types
     /// already warned about, whether an endlessly expanding type has already been refused, and, in a walk of one message
-    /// type, the sealed types found to expand without end.
+    /// type, the sealed types found to expand without end, the spellings of sealed types paid for and what is left of
+    /// [#SPELLING_BUDGET].
     ///
     /// Only a walk of a message type names what is written, so only it follows a variant with the arguments of its use.
     /// The codec of a type does not depend on its arguments: the walk that generates the codecs follows variants as
@@ -481,6 +480,8 @@ final class CodecOverrideGenerator {
                         Set<String> warned,
                         AtomicBoolean endless,
                         Option<Set<Element>> expanding,
+                        Set<String> paid,
+                        AtomicInteger budget,
                         FormatRecord format) {
         static Walk walk(SliceModel model,
                          Set<TypeRef> seen,
@@ -494,6 +495,8 @@ final class CodecOverrideGenerator {
                             new HashSet<>(),
                             new AtomicBoolean(),
                             Option.none(),
+                            new HashSet<>(),
+                            new AtomicInteger(SPELLING_BUDGET),
                             FormatRecord.formatRecord());
         }
 
@@ -508,7 +511,19 @@ final class CodecOverrideGenerator {
                             warned,
                             endless,
                             Option.some(expandingTypes),
+                            new HashSet<>(),
+                            new AtomicInteger(SPELLING_BUDGET),
                             FormatRecord.formatRecord());
+        }
+
+        /// Pays the types of a spelling the first time it is followed. False when it does not fit in what is left.
+        boolean pay(DeclaredType spelling) {
+            return !paid.add(spelling.toString()) || budget.addAndGet(-size(spelling)) >= 0;
+        }
+
+        /// A spelling did not fit: this walk is done with, the next one reads its sealed type as declared.
+        boolean isOverspent() {
+            return budget.get() < 0;
         }
     }
 
@@ -659,17 +674,11 @@ final class CodecOverrideGenerator {
     /// `void` need neither. A type variable has no class to register, and a record with a bare `T` component gets no
     /// codec, see [#followRecord].
     private void follow(Reach reach, Walk walk) {
-        if (walk.endless().get()) {
+        if (walk.endless().get() || walk.isOverspent()) {
             return;
         }
 
-        if (walk.expanding().isPresent()) {
-            if (nesting(reach.type()) > MAX_TYPE_NESTING) {
-                walk.format().leaveUnchecked(reach, EXPANDING_TYPE);
-
-                return;
-            }
-        } else if (reach.depth() > MAX_CLOSURE_DEPTH) {
+        if (walk.expanding().isEmpty() && reach.depth() > MAX_CLOSURE_DEPTH) {
             refuseEndless(reach, walk);
 
             return;
@@ -683,26 +692,14 @@ final class CodecOverrideGenerator {
         }
     }
 
-    /// How deep the type arguments of a type nest, those of its enclosing type included (`Outer<List<K>>.Inner`). A walk
-    /// that does not end reaches types of any depth, because a slice has finitely many types to nest; a long walk over
-    /// many types does not.
-    private static int nesting(TypeMirror type) {
-        return switch (type) {
-            case ArrayType array -> 1 + nesting(array.getComponentType());
-            case DeclaredType declared -> Math.max(nesting(declared.getEnclosingType()),
-                                                   declared.getTypeArguments().stream().mapToInt(argument -> 1 + nesting(argument)).max().orElse(0));
-            case WildcardType wildcard -> Math.max(Option.option(wildcard.getExtendsBound()).map(CodecOverrideGenerator::nesting).or(0),
-                                                   Option.option(wildcard.getSuperBound()).map(CodecOverrideGenerator::nesting).or(0));
-            default -> 0;
-        };
-    }
-
-    /// How many types the spelling of a type holds, over the same parts as [#nesting].
+    /// How many types the spelling of a type holds: itself, its type arguments, those of its enclosing type
+    /// (`Outer<List<K>>.Inner`), array components and wildcard bounds.
     private static int size(TypeMirror type) {
         return switch (type) {
             case ArrayType array -> 1 + size(array.getComponentType());
             case DeclaredType declared -> 1 + size(declared.getEnclosingType()) + declared.getTypeArguments().stream().mapToInt(CodecOverrideGenerator::size).sum();
             case WildcardType wildcard -> Option.option(wildcard.getExtendsBound()).map(CodecOverrideGenerator::size).or(0) + Option.option(wildcard.getSuperBound()).map(CodecOverrideGenerator::size).or(0);
+            case NoType _ -> 0;
             default -> 1;
         };
     }
@@ -955,7 +952,7 @@ final class CodecOverrideGenerator {
         }
 
         if (isExpanding(type, te, walk)) {
-            walk.format().leaveUnchecked(reach, EXPANDING_VARIANTS);
+            walk.format().leaveUnchecked(reach, EXPANDING);
 
             return declared;
         }
@@ -968,7 +965,7 @@ final class CodecOverrideGenerator {
     private static boolean isExpanding(DeclaredType type, TypeElement te, Walk walk) {
         var expanding = walk.expanding().or(Set.of());
 
-        if (nesting(type) > MAX_SEALED_NESTING || size(type) > MAX_SEALED_SIZE) {
+        if (!expanding.contains(te) && !walk.pay(type)) {
             expanding.add(te);
         }
 

@@ -185,7 +185,7 @@ class MessageFormatManifestTest {
         var compilation = compile(order, chain, LEAF);
 
         CompilationSubject.assertThat(compilation).succeeded();
-        assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: its variants expand without end or it nests too deeply.");
+        assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: the type expands without end or is too large to follow.");
         assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Chain<java.lang.String> sample.Chain.Link<?>",
                                                                                        "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<?>>>)",
                                                                                        "SHAPE sample.Leaf (amount:int)");
@@ -200,7 +200,7 @@ class MessageFormatManifestTest {
         var compilation = compile(order, chain, outer);
 
         CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "its variants expand without end or it nests too deeply.");
+        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
     }
 
     /// Each step repeats the argument eight times, so the spelling multiplies long before it nests deeply.
@@ -212,7 +212,7 @@ class MessageFormatManifestTest {
         var compilation = compile(order, chain, many);
 
         CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "its variants expand without end or it nests too deeply.");
+        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
     }
 
     /// Every variant reorders the six arguments, so no spelling is longer than the last, but there are 720 of them. The
@@ -220,12 +220,10 @@ class MessageFormatManifestTest {
     @Test
     void build_warnsAboutSealedTypeThatPermutesItsArguments() throws IOException {
         var order = "public record Order(Chain<String, Integer, Long, Boolean, Character, Short> chain, Shape<String> shape) {}";
-        var chain = """
-            public sealed interface Chain<A, B, C, D, E, F> {
-                record Swap<A, B, C, D, E, F>(Chain<B, A, C, D, E, F> next) implements Chain<A, B, C, D, E, F> {}
-                record Rot<A, B, C, D, E, F>(Chain<B, C, D, E, F, A> next) implements Chain<A, B, C, D, E, F> {}
-                record End<A, B, C, D, E, F>() implements Chain<A, B, C, D, E, F> {}
-            }""";
+        var chain = "public sealed interface Chain<A, B, C, D, E, F> {"
+                    + " record Swap<A, B, C, D, E, F>(Chain<B, A, C, D, E, F> next) implements Chain<A, B, C, D, E, F> {}"
+                    + " record Rot<A, B, C, D, E, F>(Chain<B, C, D, E, F, A> next) implements Chain<A, B, C, D, E, F> {}"
+                    + " record End<A, B, C, D, E, F>() implements Chain<A, B, C, D, E, F> {} }";
         var shape = "public sealed interface Shape<T> { record Boxed<T>(java.util.List<T> items) implements Shape<T> {} }";
         var compilation = compile(order, chain, shape);
 
@@ -247,14 +245,15 @@ class MessageFormatManifestTest {
         assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
     }
 
-    /// Past the limit the rest of the type is not followed, so the build has to say that it was not.
+    /// A type that is deep but finite is followed to its end: the walk limits only what it spends on sealed types.
     @Test
-    void build_warnsAboutTypeThatNestsTooDeeply() {
+    void build_followsFiniteTypeThatNestsDeeply() throws IOException {
         var order = "public record Order(" + "java.util.List<".repeat(26) + "Leaf" + ">".repeat(26) + " deep) {}";
         var compilation = compile(order, LEAF);
 
         CompilationSubject.assertThat(compilation).succeeded();
-        assertWarnedOnTopicAndStream(compilation, "the type expands without end or nests too deeply.");
+        assertThat(warnings(compilation)).isEmpty();
+        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("SHAPE sample.Leaf (amount:int)");
     }
 
     /// A long chain of types is not an endless one: every variant here leads back to `Node`.
