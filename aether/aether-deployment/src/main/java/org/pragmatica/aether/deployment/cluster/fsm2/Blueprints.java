@@ -389,9 +389,17 @@ public sealed interface Blueprints {
             return Indexer.indexBlueprint(m, id, value);
         }
 
-        return keepsSlices(m, id)
+        return keepsSlices(m, id) && !heldSlicesLost(m, id)
                ? noteRefusedPublish(m, id, value)
                : Indexer.indexRefused(m, id, value);
+    }
+
+    /// The version the mirror holds is itself refused by now: another application took one of its slices, so it has nothing to keep. A read of
+    /// the committed state can find that; the notification of a rejected publish leaves it to this read.
+    private static boolean heldSlicesLost(ClusterModel m, BlueprintId id) {
+        return m.blueprints.get(id)
+                           .map(held -> refused(m, held))
+                           .or(false);
     }
 
     private static boolean refusalCommitted(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
