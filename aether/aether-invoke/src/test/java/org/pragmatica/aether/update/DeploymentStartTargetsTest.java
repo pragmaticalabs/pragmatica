@@ -18,7 +18,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
@@ -449,7 +448,7 @@ class DeploymentStartTargetsTest {
 
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint, publishedAt))));
+                                                                                                 RolloutFixture.recordUsingNothingDurable(blueprint, publishedAt))));
     }
 
     private static KVStore<AetherKey, AetherValue> storeRunning(Artifact first, Artifact second) {
@@ -468,7 +467,7 @@ class DeploymentStartTargetsTest {
 
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
+                                                                                                 RolloutFixture.recordUsingNothingDurable(blueprint, 1L)),
                                                        runningTarget(BLUEPRINT, first, firstRunning),
                                                        runningTarget(BLUEPRINT, second, secondRunning)));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);

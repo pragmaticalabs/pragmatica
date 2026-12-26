@@ -23,7 +23,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
@@ -238,7 +237,7 @@ class SliceTargetWriterOrderingTest {
             var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V2), 3, false).unwrap();
 
             commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
-                                                             AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
+                                                             RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OWNER,
                                                                                                                                      List.of(first,
                                                                                                                                              second)), 1L)));
             commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3, OWNER)));
@@ -352,7 +351,7 @@ class SliceTargetWriterOrderingTest {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 2, false).unwrap();
 
         commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
-                                                         AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
+                                                         RolloutFixture.recordUsingNothingDurable(ExpandedBlueprint.expandedBlueprint(OWNER,
                                                                                                                                  List.of(slice)), 1L)));
         commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY,
                                                          committedTarget().unwrap()
