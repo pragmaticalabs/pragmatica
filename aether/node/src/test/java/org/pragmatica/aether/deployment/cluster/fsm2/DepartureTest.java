@@ -352,6 +352,8 @@ class DepartureTest {
         w.directive(worker, Fixtures.worker("resubmit"));
         w.record(worker, DepartureState.DEPARTED, 1L, TOKEN_2, DepartureCause.WORKER_LEAVE);
         w.c17bLost().activate();
+        // An unknown process is admitted only after the hold of the recorded departure (#4678).
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
         admissionCommitsBeforeTheDeparture(w,
                                            new ClusterInput.WorkerJoin(worker, w.admissionOf(worker)),
                                            new ClusterInput.WorkerLeave(worker));
