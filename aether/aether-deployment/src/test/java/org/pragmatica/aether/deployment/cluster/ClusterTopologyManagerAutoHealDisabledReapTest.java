@@ -525,9 +525,10 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
         record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
-        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
+        time.until(() -> !autoHealEnabled.get(), PATIENCE);
         settle();
-        assertThat(terminates.get()).isZero();
+        assertThat(terminates.get()).as("disabled while the listing was in flight").isZero();
+        assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).as("the hold is announced").isTrue();
         assertThat(record.marks().read(LOST).warningOpen()).as("the warning stands while held").isTrue();
     }
 

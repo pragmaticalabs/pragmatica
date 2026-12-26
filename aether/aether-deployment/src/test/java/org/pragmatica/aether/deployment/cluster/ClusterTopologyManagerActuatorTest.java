@@ -2781,6 +2781,7 @@ class ClusterTopologyManagerActuatorTest {
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("terminated once voted out, and only once").containsExactly(DEAD);
             assertThat(warningOpen(manager)).as("the warning is closed").isFalse();
+            assertThat(clusterStore.marks()).as("the committed mark is deleted").isEmpty();
             assertThat(warnings.delivered()).as("the recovery is announced once")
                                             .filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)
                                             .hasSize(1);
@@ -2863,8 +2864,8 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of());
             settleFor(RECHECKS);
 
-            assertThat(lifecycleManager.reapListings.get()).as("arming: one re-check listed, the later ones were stopped before it").isEqualTo(1);
             assertThat(lifecycleManager.terminatedNodeIds()).as("the verdict changed while the listing was in flight").isEmpty();
+            assertThat(lifecycleManager.reapListings.get()).as("arming: one re-check listed, the later ones were stopped before it").isEqualTo(1);
             assertThat(warningOpen(manager)).as("the warning stands").isTrue();
             assertThat(unconfirmedWarnings(warnings)).as("the stopped re-check does not warn again").hasSize(1);
 
@@ -2884,10 +2885,11 @@ class ClusterTopologyManagerActuatorTest {
                        : Option.none();
             });
             manager.setOperatorWarningSink(warnings.sink());
+            manager.setUnconfirmedMarks(clusterStore::marks);
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            time.until(() -> !unconfirmedWarnings(warnings).isEmpty(), timeSpan(10).seconds());
+            time.until(() -> !unconfirmedWarnings(warnings).isEmpty() && clusterStore.marks().containsKey(DEAD), timeSpan(10).seconds());
 
             return manager;
         }
@@ -3066,6 +3068,13 @@ class ClusterTopologyManagerActuatorTest {
         private final AtomicReference<Option<ClusterConfigValue>> current = new AtomicReference<>(Option.none());
         private final AtomicReference<Option<AutoHealStateValue>> autoHealState = new AtomicReference<>(Option.none());
         private final ConcurrentHashMap<ProvisioningSlotKey, ProvisioningSlotValue> slotKv = new ConcurrentHashMap<>();
+        /// The committed unconfirmed-termination marks. A stored mark the reader does not list counts as cleared and is not re-checked (#4363), so a
+        /// test of the re-check wires [#marks] as the reader.
+        private final ConcurrentHashMap<NodeId, AetherValue.UnconfirmedTerminationValue> marks = new ConcurrentHashMap<>();
+
+        Map<NodeId, AetherValue.UnconfirmedTerminationValue> marks() {
+            return Map.copyOf(marks);
+        }
 
         void seed(int coreCount) {
             current.set(Option.some(new ClusterConfigValue(Option.none(), "", "1.0.0", coreTopology(coreCount), 3, 9, "test",
@@ -3101,7 +3110,7 @@ class ClusterTopologyManagerActuatorTest {
             for (var command : commands) {
                 if (command instanceof KVCommand.LeaderTransaction<?, ?> transaction) {
                     transaction.mutations().forEach(mutation -> mutation.replacement().onPresent(value ->
-                        applyOne(new KVCommand.Put<>((AetherKey) mutation.key(), value))));
+                        applyOne(new KVCommand.Put<>((AetherKey) mutation.key(), value))).onEmpty(() -> removeMark(mutation.key())));
                     outcomes.add(new KVCommand.TransactionResult(transaction.transactionId(), true));
                 } else { applyOne(command); }
             }
@@ -3123,11 +3132,18 @@ class ClusterTopologyManagerActuatorTest {
                 current.set(Option.some(cv));
             } else if (put.key() instanceof AutoHealStateKey && put.value() instanceof AutoHealStateValue ahv) {
                 autoHealState.set(Option.some(ahv));
+            } else if (put.key() instanceof AetherKey.UnconfirmedTerminationKey utk && put.value() instanceof AetherValue.UnconfirmedTerminationValue mark) {
+                marks.put(utk.nodeId(), mark);
             }
+        }
+
+        private void removeMark(Object key) {
+            if (key instanceof AetherKey.UnconfirmedTerminationKey utk) {marks.remove(utk.nodeId());}
         }
 
         private void applyRemove(KVCommand.Remove<AetherKey> remove) {
             if (remove.key() instanceof ProvisioningSlotKey psk) {slotKv.remove(psk);}
+            removeMark(remove.key());
         }
     }
 
