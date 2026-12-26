@@ -126,7 +126,7 @@ org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:bla
 org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
 org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
 
-# root org.pragmatica.aether.update.DeploymentError (15 leaves)
+# root org.pragmatica.aether.update.DeploymentError (19 leaves)
 org.pragmatica.aether.update.DeploymentError$BlueprintApplyOpen=urn:pragmatica:problem:deployment-error.blueprint-apply-open
 org.pragmatica.aether.update.DeploymentError$BlueprintInRollout=urn:pragmatica:problem:deployment-error.blueprint-in-rollout
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
@@ -137,6 +137,8 @@ org.pragmatica.aether.update.DeploymentError$DeploymentAlreadyExists=urn:pragmat
 org.pragmatica.aether.update.DeploymentError$DeploymentChanged=urn:pragmatica:problem:deployment-error.deployment-changed
 org.pragmatica.aether.update.DeploymentError$DeploymentNotFound=urn:pragmatica:problem:deployment-error.deployment-not-found
 org.pragmatica.aether.update.DeploymentError$DeploymentUnreadable=urn:pragmatica:problem:deployment-error.deployment-unreadable
+org.pragmatica.aether.update.DeploymentError$DurableResourceInRollout=urn:pragmatica:problem:deployment-error.durable-resource-in-rollout
+org.pragmatica.aether.update.DeploymentError$DurableUseUnknown=urn:pragmatica:problem:deployment-error.durable-use-unknown
 org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:deployment-error.general
 org.pragmatica.aether.update.DeploymentError$InvalidTransition=urn:pragmatica:problem:deployment-error.invalid-transition
 org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version

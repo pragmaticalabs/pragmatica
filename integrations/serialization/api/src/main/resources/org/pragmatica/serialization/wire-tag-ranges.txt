@@ -79,3 +79,4 @@
 3350..3369 r01batch 2026-12-24 #4459 JDK value types (UUID .. Currency 3350..3363); spare 3364..3369, #4446 may take from them
 3370..3379 money-3010 2026-12-25 #3010 core money value types: Currency 3370, Money 3371 (3372..3379 spare)
 3380..3389 dht-4617 2026-12-25 #4617 DHT write version: WriteVersion 3380, WriteVersion.Reading 3381 (3382..3389 spare)
+3390..3399 r3919 2026-12-26 #3919 durable-resource record: DurableResource 3390 (3391..3399 spare)
