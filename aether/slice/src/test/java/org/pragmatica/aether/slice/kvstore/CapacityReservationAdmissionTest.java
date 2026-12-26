@@ -7,13 +7,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CapacityReservationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
@@ -103,19 +102,29 @@ class CapacityReservationAdmissionTest {
         return first.withAdmission(state);
     }
 
+    private void inEveryState(Consumer<AdmissionState> check) {
+        for (var state : AdmissionState.values()) {
+            setUp();
+            check.accept(state);
+        }
+    }
+
     private AdmissionState admission() {
         return ((CapacityReservationValue) store.get(KEY).unwrap()).admission();
     }
 
-    @ParameterizedTest
-    @EnumSource(AdmissionState.class)
-    void theStoreAcceptsExactlyTheStepsOfTheTable(AdmissionState from) {
+    @Test
+    void theStoreAcceptsExactlyTheStepsOfTheTable() {
+        inEveryState(this::assertAcceptedSteps);
+    }
+
+    private void assertAcceptedSteps(AdmissionState from) {
         var accepted = Arrays.stream(AdmissionState.values())
                              .filter(next -> next != from)
                              .filter(next -> acceptedFrom(from, next))
                              .collect(Collectors.toSet());
 
-        assertThat(accepted).isEqualTo(STEPS.get(from));
+        assertThat(accepted).as("steps from %s", from).isEqualTo(STEPS.get(from));
     }
 
     private boolean acceptedFrom(AdmissionState from, AdmissionState next) {
@@ -124,9 +133,12 @@ class CapacityReservationAdmissionTest {
         return step(OLD_LEADER, committed(from), next).isEmpty();
     }
 
-    @ParameterizedTest
-    @EnumSource(AdmissionState.class)
-    void aRewriteThatKeepsTheAdmission_isAccepted(AdmissionState state) {
+    @Test
+    void aRewriteThatKeepsTheAdmission_isAccepted() {
+        inEveryState(this::assertRewriteAccepted);
+    }
+
+    private void assertRewriteAccepted(AdmissionState state) {
         var before = committed(state);
         var after = before.withPhase(CapacityReservationPhase.OBSERVED).withInstanceId("i-1");
 
@@ -219,9 +231,12 @@ class CapacityReservationAdmissionTest {
         assertThat(unrecorded.admission().takesWork()).isTrue();
     }
 
-    @ParameterizedTest
-    @EnumSource(AdmissionState.class)
-    void aReservationIsRemovedInAnyAdmission(AdmissionState state) {
+    @Test
+    void aReservationIsRemovedInAnyAdmission() {
+        inEveryState(this::assertRemovable);
+    }
+
+    private void assertRemovable(AdmissionState state) {
         assertThat(propose(OLD_LEADER, Option.some(committed(state)), Option.none())).isEqualTo(Option.none());
         assertThat(store.get(KEY).isEmpty()).isTrue();
     }
