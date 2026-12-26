@@ -909,7 +909,8 @@ class DrainProcedureTest {
                                                           _ -> Promise.success(DepartureOutcome.COMPLETED),
                                                           exits::incrementAndGet,
                                                           () -> HoldAnswer.NOT_HELD,
-                                                          _ -> settled.incrementAndGet());
+                                                          _ -> settled.incrementAndGet(),
+                                                          _ -> {});
 
             procedure.awaitSettledReport(wait);
 
