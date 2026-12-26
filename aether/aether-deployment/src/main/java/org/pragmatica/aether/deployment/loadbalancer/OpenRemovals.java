@@ -34,7 +34,6 @@ import static org.pragmatica.lang.Unit.unit;
 /// is not recalled; its order against the later add is the provider's.
 final class OpenRemovals {
     static final int TIMED_RETRIES = 8;
-
     private static final Logger log = LoggerFactory.getLogger(OpenRemovals.class);
     private static final int WARN_AT = 2;
     private static final long RETRY_BASE_SECONDS = 10L;
@@ -67,8 +66,9 @@ final class OpenRemovals {
 
     /// The route or node is in service again, so nothing is left to remove.
     Unit served(String subject) {
-        Option.option(open.remove(subject)).filter(Attempt::warned)
-                     .onPresent(_ -> raiseSettled(subject, "it is in service again"));
+        Option.option(open.remove(subject))
+              .filter(Attempt::warned)
+              .onPresent(_ -> raiseSettled(subject, "it is in service again"));
 
         return unit();
     }
@@ -90,14 +90,15 @@ final class OpenRemovals {
 
     @Contract
     private void closeOne(String subject) {
-        Option.option(open.remove(subject)).filter(Attempt::warned)
-                     .onPresent(_ -> raiseSettled(subject, "this node no longer manages the balancer, the next leader reconciles it"));
+        Option.option(open.remove(subject))
+              .filter(Attempt::warned)
+              .onPresent(_ -> raiseSettled(subject,
+                                           "this node no longer manages the balancer, the next leader reconciles it"));
     }
 
     @Contract
     private void retry(String subject) {
-        Option.option(open.get(subject)).filter(Attempt::waiting)
-                     .onPresent(waiting -> restart(subject, waiting));
+        Option.option(open.get(subject)).filter(Attempt::waiting).onPresent(waiting -> restart(subject, waiting));
     }
 
     @Contract
@@ -112,9 +113,10 @@ final class OpenRemovals {
     @Contract
     private void run(String subject, Attempt attempt) {
         if (open.get(subject) == attempt) {
-            attempt.removal().get()
-                             .onSuccess(_ -> removed(subject, attempt))
-                             .onFailure(cause -> failed(subject, attempt, cause));
+            attempt.removal()
+                   .get()
+                   .onSuccess(_ -> removed(subject, attempt))
+                   .onFailure(cause -> failed(subject, attempt, cause));
         }
     }
 
@@ -175,8 +177,9 @@ final class OpenRemovals {
     }
 
     private static int failuresOf(Attempt prior) {
-        return Option.option(prior).map(Attempt::failures)
-                            .or(0);
+        return Option.option(prior)
+                     .map(Attempt::failures)
+                     .or(0);
     }
 
     /// One attempt at one removal; `identity` tells a new attempt from an earlier one of the same subject.

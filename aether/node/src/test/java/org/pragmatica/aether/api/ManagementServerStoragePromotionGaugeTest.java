@@ -6,6 +6,7 @@
 package org.pragmatica.aether.api;
 
 import java.lang.reflect.Modifier;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.stubbing.Answer;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
+import org.pragmatica.aether.config.AlertConfig;
+import org.pragmatica.aether.config.AlertConfig.EventConfig;
+import org.pragmatica.aether.config.AlertConfig.WebhookConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.http.security.SecurityValidator;
@@ -23,7 +27,10 @@ import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.invoke.SliceInvoker;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.resource.entity.EntityCheckpointDriver;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.stream.StreamPartitionManager;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.node.StorageFactory.StorageSetup;
 import org.pragmatica.lang.io.TimeSpan;
@@ -111,6 +118,32 @@ class ManagementServerStoragePromotionGaugeTest {
         assertThat(gauge("aether.storage.disk.degraded", "content")).isZero();
     }
 
+    /// #3678. Red with `registerAlertWebhookMetrics()` removed from `onServerStarted`: the gauge is then absent.
+    @Test
+    @Timeout(60)
+    @SuppressWarnings("unchecked")
+    void startedServer_exposesTheWebhookSendsGivenUp_readingTheBoundForwarder() {
+        var alerts = AlertManager.readOnly((KVStore<AetherKey, AetherValue>) mock(KVStore.class));
+        var webhook = WebhookConfig.webhookConfig(true, List.of("not a url", "not a url either"), 0, START_BOUND).unwrap();
+        var config = AlertConfig.alertConfig(true, webhook, EventConfig.eventConfig(true).unwrap(), 0.05).unwrap();
+        var forwarder = AlertForwarder.alertForwarder(config);
+
+        alerts.bindAlertForwarder(forwarder);
+        server = managementServer(Map.of(), alerts);
+
+        var started = server.start().await(START_BOUND);
+
+        assertThat(started.isSuccess()).as("control: the server started: %s", started).isTrue();
+
+        var gauge = server.meterRegistry().find("aether.alerts.webhook.failed").gauge();
+
+        assertThat(gauge).as("the started server registered the webhook gauge").isNotNull();
+        assertThat(gauge.value()).isZero();
+        forwarder.forward(AlertEvent.AlertResolved.resolved("a-1", "test")).await(START_BOUND);
+        assertThat(gauge.value()).as("one alert, two webhooks given up").isEqualTo(2.0);
+        forwarder.close();
+    }
+
     private static StorageSetup setupReporting(String name, DegradeReporter degrade) {
         return new StorageSetup(name, null, null, null, null, null, null, Option.none(), Option.none(), PromotionManager.NOOP, PrefetchManager.NOOP, degrade);
     }
@@ -128,6 +161,10 @@ class ManagementServerStoragePromotionGaugeTest {
     }
 
     private static ManagementServer managementServer(Map<String, StorageSetup> setups) {
+        return managementServer(setups, mock(AlertManager.class, NONE_OR_MOCK));
+    }
+
+    private static ManagementServer managementServer(Map<String, StorageSetup> setups, AlertManager alerts) {
         var node = mock(ManageableNode.class, NONE_OR_MOCK);
 
         when(node.storageSetups()).thenReturn(setups);
@@ -137,7 +174,7 @@ class ManagementServerStoragePromotionGaugeTest {
         return ManagementServer.managementServer(0,
                                                  () -> node,
                                                  mock(EntityCheckpointDriver.class, NONE_OR_MOCK),
-                                                 mock(AlertManager.class, NONE_OR_MOCK),
+                                                 alerts,
                                                  mock(ObservabilityConfigRegistry.class, NONE_OR_MOCK),
                                                  mock(InvocationTraceStore.class, NONE_OR_MOCK),
                                                  mock(LogLevelRegistry.class, NONE_OR_MOCK),

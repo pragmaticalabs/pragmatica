@@ -55,6 +55,7 @@ public class AlertForwarder implements AsyncCloseable {
     private static final Logger log = LoggerFactory.getLogger(AlertForwarder.class);
     private static final long RETRY_BASE_MS = 200L;
     private static final long RETRY_CAP_MS = 30_000L;
+
     private static final Cause UNUSABLE_WEBHOOK_URL = Causes.cause("no request can be built from the configured webhook URL");
 
     private final WebhookConfig config;
@@ -128,19 +129,19 @@ public class AlertForwarder implements AsyncCloseable {
                   config.urls().size(),
                   event.alertId());
 
-        return Promise.allOf(config.urls().stream().map(url -> sendToWebhook(url, payload)).toList())
-                      .flatMap(results -> outcome(event, results));
+        return Promise.allOf(config.urls().stream().map(url -> sendToWebhook(url, payload)).toList()).flatMap(results -> outcome(event,
+                                                                                                                                 results));
     }
 
     /// A stop is a failure whatever the other webhooks answered. Every webhook given up is a failure naming them; some given up
     /// is a success, because the alert left the cluster, with one WARN naming the ones that did not get it (#3678).
     private Promise<Unit> outcome(AlertEvent event, List<Result<Unit>> results) {
-        var stopped = Option.from(results.stream().flatMap(result -> result.fold(AlertForwarder::stoppedCause,
-                                                                                 _ -> Stream.<Cause> empty()))
+        var stopped = Option.from(results.stream()
+                                         .flatMap(result -> result.fold(AlertForwarder::stoppedCause,
+                                                                        _ -> Stream.<Cause> empty()))
                                          .findFirst());
 
-        return stopped.fold(() -> givenUpOutcome(event, results.size(), failedHosts(results)),
-                            Cause::promise);
+        return stopped.fold(() -> givenUpOutcome(event, results.size(), failedHosts(results)), Cause::promise);
     }
 
     private static Stream<Cause> stoppedCause(Cause cause) {
@@ -169,15 +170,18 @@ public class AlertForwarder implements AsyncCloseable {
 
     /// `Promise.allOf` keeps the order of its inputs, so result `i` belongs to URL `i`.
     private List<String> failedHosts(List<Result<Unit>> results) {
-        return IntStream.range(0, results.size())
-                        .filter(index -> results.get(index).isFailure())
+        return IntStream.range(0,
+                               results.size())
+                        .filter(index -> results.get(index)
+                                                .isFailure())
                         .mapToObj(index -> hostOf(config.urls().get(index)))
                         .toList();
     }
 
     /// What a log line or a cause may say about a webhook: its path and query can hold a token.
     private static String hostOf(String url) {
-        return Result.lift(() -> URI.create(url)).option()
+        return Result.lift(() -> URI.create(url))
+                     .option()
                      .flatMap(uri -> Option.option(uri.getHost()))
                      .or("(URL without a readable host)");
     }
@@ -235,7 +239,8 @@ public class AlertForwarder implements AsyncCloseable {
     /// A URL that does not parse is a failed delivery, not a throw: `forward` runs on the membership DEAD edge, which
     /// must go on to publish its event (#4061). The exception's text is left out on purpose: it repeats the whole URL.
     private Promise<Integer> doSend(HttpOperations ops, String url, String payload) {
-        return Result.lift(UNUSABLE_WEBHOOK_URL, () -> webhookRequest(url, payload))
+        return Result.lift(UNUSABLE_WEBHOOK_URL,
+                           () -> webhookRequest(url, payload))
                      .fold(cause -> cause.<HttpResult<String>> promise(),
                            ops::sendString)
                      .map(HttpResult::statusCode);

@@ -55,7 +55,6 @@ public interface LoadBalancerManager {
     Promise<Unit> activate();
     Promise<Unit> deactivate();
     boolean isActive();
-
     /// Binds this node's warning sink, which is built after the manager. Until then a warning is only logged.
     Unit operatorWarnings(OperatorWarningSink sink);
 
@@ -273,6 +272,8 @@ public interface LoadBalancerManager {
             /// call is a reaction behind the engine-alive gate, on the manager's one executor (FIFO keeps route order).
             private void handleRouteRemoval(String httpMethod, String pathPrefix) {
                 log.info("Route removed: {} {}", httpMethod, pathPrefix);
+                // Before the new removal, so that its own refusal waits for the timer or the next change
+                openRemovals.retryAll();
                 routeChange(httpMethod,
                             pathPrefix,
                             Set.of()).onSuccess(change -> react.react("NodeRoutes route removal",
@@ -283,7 +284,6 @@ public interface LoadBalancerManager {
                                                          httpMethod,
                                                          pathPrefix,
                                                          cause.message()));
-                openRemovals.retryAll();
             }
 
             private void handleRouteChange(String httpMethod, String pathPrefix, Set<NodeId> nodeIds) {
@@ -339,8 +339,9 @@ public interface LoadBalancerManager {
             private void removeNodeIp(String ip) {
                 if (trackedNodeIps.remove(ip)) {
                     log.info("Node departed, removing IP {} from load balancer", ip);
-                    openRemovals.begin(nodeSubject(ip), () -> provider.onNodeRemoved(ip)).run();
+                    // Before the new removal, so that its own refusal waits for the timer or the next change
                     openRemovals.retryAll();
+                    openRemovals.begin(nodeSubject(ip), () -> provider.onNodeRemoved(ip)).run();
                 }
             }
 
