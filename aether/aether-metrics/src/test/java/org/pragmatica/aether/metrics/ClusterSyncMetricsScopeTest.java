@@ -16,6 +16,7 @@ import org.pragmatica.aether.metrics.fsm.ClusterSyncState;
 import org.pragmatica.aether.metrics.observation.PeerObservationStore;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
+import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.aether.worker.metrics.CommunityMetricsSnapshot;
 import org.pragmatica.aether.worker.metrics.SourceMetricsBatch;
@@ -75,6 +76,57 @@ class ClusterSyncMetricsScopeTest {
         context.broadcastPing(Epoch.epoch(0L, 1, 0), 1);
         assertThat(network.pingsTo(WORKER)).isEmpty();
         assertThat(network.pingsTo(CORE)).isNotEmpty().noneMatch(ClusterSyncPing::isObservationProbe);
+    }
+
+    /// #4715 with #4678: the leader learns the end of a drain only from an answer to its ping, so the departure record of a worker that is still
+    /// draining does not silence the leader before that answer. The control departs without a drain.
+    @Test
+    void departedWorkerThatStillDrains_isPingedUntilItAnsweredSettled() {
+        var network = new RecordingNetwork();
+        var leader = ClusterSyncCollector.clusterSyncCollector(SELF, network);
+        var context = context(network, leader);
+        var workerNetwork = new RecordingNetwork();
+        var worker = ClusterSyncCollector.clusterSyncCollector(WORKER, workerNetwork);
+        var state = new AtomicReference<>(NodeReportedState.READY);
+
+        worker.setNodeReportedStateSupplier(state::get);
+        exchange(context, network, worker, workerNetwork, leader);
+        leader.setDepartedWorkers(WORKER::equals);
+        assertThat(context.pingRecipients()).as("control: departed, no drain acknowledged").containsExactly(CORE);
+
+        leader.setDepartedWorkers(_ -> false);
+        state.set(NodeReportedState.DRAINING);
+        exchange(context, network, worker, workerNetwork, leader);
+        leader.setDepartedWorkers(WORKER::equals);
+        assertThat(context.pingRecipients()).as("departed, still draining").containsExactlyInAnyOrder(CORE, WORKER);
+
+        exchange(context, network, worker, workerNetwork, leader);
+        assertThat(leader.reportedSettled(WORKER)).isFalse();
+        assertThat(context.pingRecipients()).as("an answer that is not the end of the drain").contains(WORKER);
+
+        state.set(NodeReportedState.SETTLED);
+        exchange(context, network, worker, workerNetwork, leader);
+        assertThat(leader.reportedSettled(WORKER)).isTrue();
+        assertThat(context.pingRecipients()).as("the end of the drain is known").containsExactly(CORE);
+
+        var pings = network.pingsTo(WORKER).size();
+
+        context.broadcastPing(Epoch.epoch(0L, 1, 0), 1);
+        assertThat(network.pingsTo(WORKER)).hasSize(pings);
+    }
+
+    /// One ping round of the leader, with the worker's answer to it.
+    private static void exchange(ClusterSyncContext context,
+                                 RecordingNetwork network,
+                                 ClusterSyncCollector worker,
+                                 RecordingNetwork workerNetwork,
+                                 ClusterSyncCollector leader) {
+        var pings = network.pingsTo(WORKER).size();
+
+        context.broadcastPing(Epoch.epoch(0L, 1, 0), 1);
+        assertThat(network.pingsTo(WORKER)).hasSizeGreaterThan(pings);
+        worker.onClusterSyncPing(network.pingsTo(WORKER).getLast());
+        leader.onClusterSyncPong((ClusterSyncPong) workerNetwork.sent.getLast().message());
     }
 
     private void verifyCoverage(int producerCount) {
