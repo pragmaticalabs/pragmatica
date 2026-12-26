@@ -371,7 +371,7 @@ public final class RetentionEnforcer implements AutoCloseable {
     }
 
     private void reportFailedPass(Cause cause) {
-        if (passFailing.compareAndSet(false, true)) {
+        if (!closed.get() && passFailing.compareAndSet(false, true)) {
             log.warn("Retention pass failed: {}. Expired stream segments may stay on disk and disk pressure is not reported until a pass"
                     + " succeeds; the next tick tries again (logged once)",
                      cause.message());

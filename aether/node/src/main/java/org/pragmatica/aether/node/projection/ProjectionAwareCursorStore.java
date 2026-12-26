@@ -228,19 +228,22 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
         return "status of " + registration.key();
     }
 
+    /// The status is slice code and may throw: lifted, so that it is said here and the projections after it are still followed in this tick.
     @Contract
     private void followRebuilding(Registration registration, String group, CommittedCursorRead reader) {
-        registration.handle()
-                    .replayStatus()
-                    .onFailure(cause -> unfollowed.failed(statusKey(registration),
-                                                          () -> warnUnfollowed(registration, cause)))
-                    .onSuccess(_ -> unfollowed.succeeded(statusKey(registration)))
-                    .onSuccess(status -> status.rebuilding()
-                                               .keySet()
-                                               .forEach(partition -> followPartition(StreamCursorCheckpointKey.streamCursorCheckpointKey(registration.topicStream(),
-                                                                                                                                         partition,
-                                                                                                                                         group),
-                                                                                     reader)));
+        Result.lift(() -> registration.handle()
+                                      .replayStatus())
+              .async()
+              .flatMap(promise -> promise)
+              .onFailure(cause -> unfollowed.failed(statusKey(registration),
+                                                    () -> warnUnfollowed(registration, cause)))
+              .onSuccess(_ -> unfollowed.succeeded(statusKey(registration)))
+              .onSuccess(status -> status.rebuilding()
+                                         .keySet()
+                                         .forEach(partition -> followPartition(StreamCursorCheckpointKey.streamCursorCheckpointKey(registration.topicStream(),
+                                                                                                                                   partition,
+                                                                                                                                   group),
+                                                                               reader)));
     }
 
     @Contract
