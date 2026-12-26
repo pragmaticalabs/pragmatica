@@ -338,12 +338,12 @@ class CompositeValueMappingReadTest {
 
         @Test
         void rejectedStrictValue_namesTheField() throws Exception {
-            assertFailureMentions(decode(RECORD, QUERY, spans(2, 1, null, null)), "span is reversed");
+            assertRejected(decode(RECORD, QUERY, spans(2, 1, null, null)), "span", "span is reversed");
         }
 
         @Test
         void rejectedOptionalValue_namesTheField() throws Exception {
-            assertFailureMentions(decode(RECORD, QUERY, spans(1, 2, 4, 3)), "'other': span is reversed");
+            assertRejected(decode(RECORD, QUERY, spans(1, 2, 4, 3)), "other", "span is reversed");
         }
 
         @Test
@@ -502,6 +502,19 @@ class CompositeValueMappingReadTest {
     private static void assertRowDecode(Result<?> result, String column) {
         assertThat(causeOf(result)).isInstanceOfSatisfying(RowDecodeError.RowDecode.class,
                                                            decode -> assertThat(decode.column()).isEqualTo(column));
+    }
+
+    /// One component of a record row is rejected: the rejection is the decode failure's cause, not its message.
+    private static void assertRejected(Result<?> result, String field, String rejection) {
+        assertThat(causeOf(result).stream()).singleElement()
+                                            .isInstanceOfSatisfying(RowDecodeError.RowDecode.class,
+                                                                    decode -> assertRejected(decode, field, rejection));
+    }
+
+    private static void assertRejected(RowDecodeError.RowDecode decode, String field, String rejection) {
+        assertThat(decode.column()).isEqualTo(field);
+        assertThat(decode.cause().message()).contains(rejection);
+        assertThat(decode.message()).doesNotContain(rejection);
     }
 
     private static void assertFailureMentions(Result<?> result, String fragment) {

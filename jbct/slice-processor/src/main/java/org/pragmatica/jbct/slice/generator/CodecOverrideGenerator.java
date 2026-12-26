@@ -9,28 +9,36 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.Name;
+import javax.lang.model.element.Parameterizable;
 import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
 import java.io.PrintWriter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -42,6 +50,8 @@ import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.lang.Option;
+import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
 
@@ -57,12 +67,29 @@ final class CodecOverrideGenerator {
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
     private final Types types;
+    private final Set<String> reportedUnchecked = new HashSet<>();
+    private final Map<Element, Option<TypeMirror>> registeredSupertypes = new HashMap<>();
 
     /// Past this many steps from a signature a type is taken to expand without end (`Node<List<T>>`).
     /// The refusal of such a type shows only the first [#MAX_REPORTED_STEPS] of them.
     private static final int MAX_CLOSURE_DEPTH = 64;
     private static final int MAX_REPORTED_STEPS = 5;
     private static final String STEP_SEPARATOR = " -> ";
+    private static final String ANY_CLASS = "a value of any class can be there";
+    private static final String NO_GENERATED_CODEC = "no codec is generated for it";
+    private static final String RAW_TYPE = "it is used without type arguments";
+    private static final String CAUSE_OF_FAILURE = "the cause of a failure is written by its own class";
+
+    /// The registered types that write a `Cause`, which their type argument does not name.
+    private static final Set<String> CARRY_CAUSE = Set.of("org.pragmatica.lang.Result",
+                                                          "org.pragmatica.lang.Result.Failure");
+
+    /// The registered types outside the platform that write nothing their type argument does not name.
+    private static final Set<String> NAMED_BY_ARGUMENT = Set.of("org.pragmatica.lang.Option",
+                                                                "org.pragmatica.lang.Option.Some",
+                                                                "org.pragmatica.lang.Option.None",
+                                                                "org.pragmatica.lang.Result.Success");
+
     private static final String PATCH = "org.pragmatica.lang.Patch";
     private static final String OBJECT = "java.lang.Object";
     private static final String OWN_PACKAGES = "org.pragmatica.";
@@ -716,8 +743,28 @@ final class CodecOverrideGenerator {
         }
     }
 
-    /// A type above `type` that the runtime registers a codec for, if there is one.
+    /// A type above `type` that the runtime registers a codec for, if there is one. Whether there is one depends on the
+    /// declaration alone, so it is searched once per declaration: interfaces that meet again above a type would double
+    /// the search at each level.
     private Option<TypeMirror> registeredSupertype(TypeMirror type) {
+        return Option.option(types.asElement(type))
+                     .flatMap(this::registeredAbove)
+                     .flatMap(_ -> firstRegisteredAbove(type));
+    }
+
+    private Option<TypeMirror> registeredAbove(Element declaration) {
+        return Option.option(registeredSupertypes.get(declaration)).or(() -> searchAbove(declaration));
+    }
+
+    private Option<TypeMirror> searchAbove(Element declaration) {
+        var found = firstRegisteredAbove(declaration.asType());
+
+        registeredSupertypes.put(declaration, found);
+
+        return found;
+    }
+
+    private Option<TypeMirror> firstRegisteredAbove(TypeMirror type) {
         for (var supertype : types.directSupertypes(type)) {
             var found = RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype)))
                         ? Option.<TypeMirror> some(supertype)
@@ -831,6 +878,473 @@ final class CodecOverrideGenerator {
                                                                                                                                              .simpleName(),
                                                                                                                                          types.erasure(reach.type()),
                                                                                                                                          reach.shortPath()));
+    }
+
+    /// The format of a message type of `address` (`topic 'orders'`): the type as its use spells it, and every declaration
+    /// reachable from it, once, as written. The instantiations of a generic type can be without end, its declarations
+    /// are not, so nothing here is instantiated and the walk ends on every type. A binding that names no message type (a
+    /// raw `Publisher`) carries messages of any class, like `Publisher<?>`.
+    ///
+    /// Every way out of the walk names the content in a line or leaves it unchecked with a reason, which is a warning: a
+    /// change in it leaves the fingerprint as it is.
+    MessageFormat messageFormat(SliceModel model, String address, Option<TypeMirror> messageType) {
+        var type = messageType.or(this::anyType);
+        var root = Reach.root(type, rootPath(type));
+        var walk = FormatWalk.formatWalk(model.packageName());
+
+        walk.lines().add(MessageFormat.rootLine(formatName(type)));
+        if (namesVariable(type, _ -> true)) {
+            walk.leaveUnchecked(root, ANY_CLASS);
+        }
+
+        useType(root, walk);
+        while (!walk.pending().isEmpty()) {
+            describe(walk.pending().removeFirst(),
+                     walk);
+        }
+
+        walk.leaveNestedUnchecked();
+        walk.unchecked().forEach((path, reasons) -> warnUnchecked(model, address, path, reasons));
+
+        return MessageFormat.messageFormat(walk.lines());
+    }
+
+    private TypeMirror anyType() {
+        return types.getWildcardType(null, null);
+    }
+
+    private static String rootPath(TypeMirror type) {
+        return type instanceof WildcardType || type instanceof TypeVariable
+               ? "the message type"
+               : formatName(type);
+    }
+
+    private void warnUnchecked(SliceModel model, String address, String path, Set<String> reasons) {
+        reasons.forEach(reason -> warnUnchecked(model, address, path, reason));
+    }
+
+    private void warnUnchecked(SliceModel model, String address, String path, String reason) {
+        var message = "Slice %s: %s: a change in %s is not detected: %s.".formatted(model.simpleName(),
+                                                                                    address,
+                                                                                    path,
+                                                                                    reason);
+
+        if (reportedUnchecked.add(message)) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, message);
+        }
+    }
+
+    /// A declaration to describe and where it was first used.
+    private record Declaration(TypeElement element, Reach reach) {}
+
+    /// State of the walk of one message type: the lines, the paths whose content it cannot see, each with every reason,
+    /// the declarations met so far and those of them still to describe. `nested` is where a variant holds a type variable
+    /// that its parent names only inside an argument, `subtypeArgument` whether an argument `? extends X` was met.
+    private record FormatWalk(String packageName,
+                              Set<String> lines,
+                              Map<String, Set<String>> unchecked,
+                              List<Reach> nested,
+                              AtomicBoolean subtypeArgument,
+                              Set<TypeElement> met,
+                              Deque<Declaration> pending) {
+        static FormatWalk formatWalk(String packageName) {
+            return new FormatWalk(packageName,
+                                  new HashSet<>(),
+                                  new LinkedHashMap<>(),
+                                  new ArrayList<>(),
+                                  new AtomicBoolean(),
+                                  new HashSet<>(),
+                                  new ArrayDeque<>());
+        }
+
+        /// The argument `? extends X` can be any subtype of `X`, so it does not determine a variable nested in it. The
+        /// wildcard and the variant can be met in either order, so this is decided when both are known.
+        void leaveNestedUnchecked() {
+            if (subtypeArgument.get()) {
+                nested.forEach(reach -> leaveUnchecked(reach, ANY_CLASS));
+            }
+        }
+
+        void leaveUnchecked(Reach reach, String reason) {
+            unchecked.computeIfAbsent(reach.location(), _ -> new LinkedHashSet<>()).add(reason);
+        }
+
+        void declare(TypeElement element, Reach reach) {
+            if (met.add(element)) {
+                pending.add(new Declaration(element, reach));
+            }
+        }
+    }
+
+    /// A type as one use writes it. A type variable is silent: what it stands for is written where its owner is used, and
+    /// [#leaveUnbound] reports the variable that no use determines.
+    private void useType(Reach reach, FormatWalk walk) {
+        switch (reach.type()) {
+            case ArrayType array -> useArray(reach, array, walk);
+            case DeclaredType declared when declared.asElement() instanceof TypeElement te -> useDeclared(reach,
+                                                                                                          declared,
+                                                                                                          te,
+                                                                                                          walk);
+            case WildcardType wildcard -> useBounds(reach, wildcard, walk);
+            default -> {}
+        }
+    }
+
+    private void useArray(Reach reach, ArrayType array, FormatWalk walk) {
+        if (isProvidedByRuntime(TypeRef.of(types.erasure(array)))) {
+            return;
+        }
+
+        walk.leaveUnchecked(reach, NO_GENERATED_CODEC);
+        useType(reach.step(array.getComponentType(), "array element"),
+                walk);
+    }
+
+    private void useBounds(Reach reach, WildcardType wildcard, FormatWalk walk) {
+        Option.option(wildcard.getExtendsBound())
+              .onPresent(bound -> useType(reach.narrowed(bound),
+                                          walk))
+              .onEmpty(() -> walk.leaveUnchecked(reach, ANY_CLASS));
+        Option.option(wildcard.getSuperBound()).onPresent(bound -> useType(reach.narrowed(bound), walk));
+    }
+
+    private void useDeclared(Reach reach, DeclaredType type, TypeElement te, FormatWalk walk) {
+        var provided = isProvidedByRuntime(qualifiedTypeOf(type));
+        var unseen = provided
+                     ? unnamedContent(te)
+                     : unseenContent(te, walk);
+
+        if (isRaw(type)) {
+            walk.leaveUnchecked(reach, RAW_TYPE);
+        }
+
+        unseen.onPresent(reason -> walk.leaveUnchecked(reach, reason));
+        useArguments(reach, type, walk);
+        if (!provided) {
+            walk.declare(te, reach);
+        }
+    }
+
+    /// The arguments of a type and those of its enclosing type (`Outer<Leaf>.Inner`).
+    private void useArguments(Reach reach, DeclaredType type, FormatWalk walk) {
+        var container = type.asElement().getSimpleName().toString();
+
+        if (hasSubtypeArgument(type) && !isProvidedByRuntime(qualifiedTypeOf(type))) {
+            walk.subtypeArgument().set(true);
+        }
+
+        type.getTypeArguments().forEach(argument -> useType(reach.step(argument, container + " element"), walk));
+        if (type.getEnclosingType() instanceof DeclaredType enclosing) {
+            useArguments(reach, enclosing, walk);
+        }
+    }
+
+    private static boolean hasSubtypeArgument(DeclaredType type) {
+        return type.getTypeArguments()
+                   .stream()
+                   .anyMatch(argument -> argument instanceof WildcardType wildcard && Option.option(wildcard.getExtendsBound()).isPresent());
+    }
+
+    private static boolean isRaw(DeclaredType type) {
+        return type.asElement() instanceof TypeElement te && type.getTypeArguments()
+                                                                 .size() < te.getTypeParameters()
+                                                                             .size() || type.getEnclosingType() instanceof DeclaredType enclosing && isRaw(enclosing);
+    }
+
+    /// Why the name of a type the runtime encodes does not tell its content, if it does not. Platform values have a fixed
+    /// encoding, and what a container holds is named by its type arguments.
+    private static Option<String> unnamedContent(TypeElement te) {
+        var fqn = te.getQualifiedName().toString();
+
+        if (CARRY_CAUSE.contains(fqn)) {
+            return Option.some(CAUSE_OF_FAILURE);
+        }
+
+        return PlatformTypes.isPlatformClass(fqn) || NAMED_BY_ARGUMENT.contains(fqn)
+               ? Option.none()
+               : Option.some(fqn + " is written by the runtime's own codec");
+    }
+
+    /// Why the declaration of a type the runtime does not encode leaves its content out, if it does.
+    private Option<String> unseenContent(TypeElement te, FormatWalk walk) {
+        return switch (te.getKind()) {
+            case RECORD -> hasRecordCodec(te, walk.packageName())
+                           ? Option.none()
+                           : Option.some(NO_GENERATED_CODEC);
+            case ENUM -> isVisibleFrom(te, walk.packageName())
+                         ? Option.none()
+                         : Option.some(NO_GENERATED_CODEC);
+            default -> unseenClassContent(te);
+        };
+    }
+
+    private boolean hasRecordCodec(TypeElement te, String packageName) {
+        return isVisibleFrom(te, packageName)
+               && canNameComponents(te, packageName)
+               && !hasBareTypeVariableComponent(te);
+    }
+
+    /// An open type can hold any class. A concrete class has a codec of its own only if somebody writes it, unless it is
+    /// written by the codec of a supertype.
+    private Option<String> unseenClassContent(TypeElement te) {
+        if (isSealed(te)
+            ? isAbstract(te)
+            : registeredSupertype(te.asType()).isPresent()) {
+            return Option.none();
+        }
+
+        return Option.some(isAbstract(te) || OBJECT.equals(te.getQualifiedName().toString())
+                           ? ANY_CLASS
+                           : "the codec of " + te.getQualifiedName() + " is written by hand");
+    }
+
+    private static boolean isSealed(TypeElement te) {
+        return ! te.getPermittedSubclasses()
+                   .isEmpty() && !PlatformTypes.isPlatformClass(te.getQualifiedName().toString());
+    }
+
+    private void describe(Declaration declaration, FormatWalk walk) {
+        switch (declaration.element().getKind()) {
+            case RECORD -> describeRecord(declaration.element(), declaration.reach(), walk);
+            case ENUM -> describeEnum(declaration.element(), walk);
+            default -> describeClass(declaration.element(), declaration.reach(), walk);
+        }
+    }
+
+    private void describeRecord(TypeElement te, Reach reach, FormatWalk walk) {
+        describeTag(te, walk);
+        walk.lines().add(MessageFormat.shapeLine(formatDeclaration(te), formatComponents(te)));
+        te.getRecordComponents().forEach(component -> useType(componentReach(reach, te, component), walk));
+    }
+
+    private static Reach componentReach(Reach reach, TypeElement te, RecordComponentElement component) {
+        return reach.member(component.asType(), te, component.getSimpleName());
+    }
+
+    private static void describeEnum(TypeElement te, FormatWalk walk) {
+        describeTag(te, walk);
+        walk.lines().add(MessageFormat.enumLine(te.getQualifiedName().toString(),
+                                                constantNames(te)));
+    }
+
+    private static void describeTag(TypeElement te, FormatWalk walk) {
+        var name = te.getQualifiedName().toString();
+
+        walk.lines().add(MessageFormat.tagLine(name, SliceCodec.deterministicTag(name)));
+    }
+
+    private void describeClass(TypeElement te, Reach reach, FormatWalk walk) {
+        if (isSealed(te)) {
+            describeVariants(te, reach, walk);
+        }
+
+        var supertypes = types.directSupertypes(te.asType()).stream().filter(this::isWrittenByCodec).toList();
+
+        if (!supertypes.isEmpty()) {
+            describeSupertypes(te, supertypes, reach, walk);
+        }
+    }
+
+    private void describeVariants(TypeElement te, Reach reach, FormatWalk walk) {
+        var variants = te.getPermittedSubclasses().stream().map(types::asElement).map(TypeElement.class::cast).toList();
+
+        walk.lines()
+            .add(MessageFormat.variantsLine(formatDeclaration(te),
+                                            variants.stream().map(variant -> formatVariant(variant, te)).toList()));
+        variants.forEach(variant -> useVariant(variant,
+                                               parentOf(variant, te),
+                                               reach.step(variant.asType(), "variant of " + te.getSimpleName()),
+                                               walk));
+    }
+
+    /// `sealed` as `variant` extends or implements it: `S<List<K>>` for `P<K> implements S<List<K>>`.
+    private TypeMirror parentOf(TypeElement variant, TypeElement sealed) {
+        return types.directSupertypes(variant.asType())
+                    .stream()
+                    .filter(supertype -> sealed.equals(types.asElement(supertype)))
+                    .<TypeMirror> map(supertype -> supertype)
+                    .findFirst()
+                    .orElseGet(() -> types.erasure(sealed.asType()));
+    }
+
+    /// Which argument of the sealed type each type variable of the variant stands for is part of what is written, so a
+    /// variant of a generic type is named with its parent.
+    private String formatVariant(TypeElement variant, TypeElement sealed) {
+        return variant.getQualifiedName() + (sealed.getTypeParameters()
+                                                   .isEmpty()
+                                             ? ""
+                                             : "=" + formatName(parentOf(variant, sealed)));
+    }
+
+    private void useVariant(TypeElement variant, TypeMirror parent, Reach reach, FormatWalk walk) {
+        leaveUnbound(variant, parent, reach, walk);
+        if (parent instanceof DeclaredType declared) {
+            useArguments(reach, declared, walk);
+        }
+
+        useType(reach, walk);
+    }
+
+    /// A type variable of the variant that its parent does not name can stand for any class. One that the parent names only
+    /// inside an argument is decided by [FormatWalk#leaveNestedUnchecked].
+    private void leaveUnbound(TypeElement variant, TypeMirror parent, Reach reach, FormatWalk walk) {
+        placesNaming(variant, reach, variable -> !namesVariable(parent, variable::equals)).forEach(place -> walk.leaveUnchecked(place,
+                                                                                                                                ANY_CLASS));
+        placesNaming(variant, reach, variable -> !isArgument(parent, variable)).forEach(walk.nested()::add);
+    }
+
+    /// Where the variant holds a wanted type variable: in a record each component that names it.
+    private static Stream<Reach> placesNaming(TypeElement variant, Reach reach, Predicate<Element> wanted) {
+        if (variant.getKind() == ElementKind.RECORD) {
+            return variant.getRecordComponents()
+                          .stream()
+                          .filter(component -> namesVariable(component.asType(),
+                                                             wanted))
+                          .map(component -> componentReach(reach, variant, component));
+        }
+
+        return Stream.of(reach).filter(_ -> namesVariable(variant.asType(), wanted));
+    }
+
+    /// Whether the variable itself is an argument of the type or of its enclosing type.
+    private static boolean isArgument(TypeMirror type, Element variable) {
+        return type instanceof DeclaredType declared && (declared.getTypeArguments()
+                                                                 .stream()
+                                                                 .anyMatch(argument -> isVariable(argument, variable)) || isArgument(declared.getEnclosingType(),
+                                                                                                                                     variable));
+    }
+
+    private static boolean isVariable(TypeMirror type, Element variable) {
+        return type instanceof TypeVariable named && variable.equals(named.asElement());
+    }
+
+    private static boolean namesVariable(TypeMirror type, Predicate<Element> wanted) {
+        return switch (type) {
+            case ArrayType array -> namesVariable(array.getComponentType(), wanted);
+            case DeclaredType declared -> namesVariable(declared.getEnclosingType(), wanted) || declared.getTypeArguments().stream().anyMatch(argument -> namesVariable(argument,
+                                                                                                                                                                        wanted));
+            case WildcardType wildcard -> Stream.of(Option.option(wildcard.getExtendsBound()),
+                                                    Option.option(wildcard.getSuperBound())).flatMap(Option::stream).anyMatch(bound -> namesVariable(bound,
+                                                                                                                                                     wanted));
+            case TypeVariable variable -> wanted.test(variable.asElement());
+            default -> false;
+        };
+    }
+
+    /// A subtype of a registered type (`class Items extends ArrayList<Leaf>`) is written by that type's codec, so what it
+    /// holds is named by the supertypes that lead there. Any other supertype hides nothing.
+    private void describeSupertypes(TypeElement te,
+                                    List<? extends TypeMirror> supertypes,
+                                    Reach reach,
+                                    FormatWalk walk) {
+        walk.lines()
+            .add(MessageFormat.writtenAsLine(formatDeclaration(te),
+                                             supertypes.stream()
+                                                       .map(this::declaredOrRegistered)
+                                                       .map(CodecOverrideGenerator::formatName)
+                                                       .distinct()
+                                                       .collect(Collectors.joining(","))));
+        supertypes.forEach(supertype -> useSupertype(reach, supertype, walk));
+    }
+
+    private void useSupertype(Reach reach, TypeMirror supertype, FormatWalk walk) {
+        if (supertype instanceof DeclaredType declared && isRaw(declared)) {
+            walk.leaveUnchecked(reach, "its supertype " + declared.asElement() + " is used without type arguments");
+        }
+
+        if (declaredOrRegistered(supertype) instanceof DeclaredType named && named.asElement() instanceof TypeElement te) {
+            useArguments(reach, named, walk);
+            if (!isRegistered(named)) {
+                walk.declare(te, reach);
+            }
+        }
+    }
+
+    /// A supertype of the application is a declaration of its own. One of the platform (`ArrayList<Leaf>`) is fixed, so
+    /// only the registered type above it counts.
+    private TypeMirror declaredOrRegistered(TypeMirror supertype) {
+        return isRegistered(supertype) || !PlatformTypes.isPlatformClass(types.erasure(supertype).toString())
+               ? supertype
+               : registeredSupertype(supertype).or(supertype);
+    }
+
+    private boolean isWrittenByCodec(TypeMirror supertype) {
+        return isRegistered(supertype) || registeredSupertype(supertype).isPresent();
+    }
+
+    private boolean isRegistered(TypeMirror type) {
+        return RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(type)));
+    }
+
+    private static List<String> formatComponents(TypeElement te) {
+        return te.getRecordComponents()
+                 .stream()
+                 .map(component -> MessageFormat.component(component.getSimpleName().toString(),
+                                                           formatName(component.asType())))
+                 .toList();
+    }
+
+    /// The head of a declaration: its name and, for each type variable, `?` with the bounds as written.
+    private static String formatDeclaration(TypeElement te) {
+        var scope = te.asType() instanceof DeclaredType type && type.getEnclosingType() instanceof DeclaredType enclosing && enclosing.asElement() instanceof TypeElement outer
+                    ? formatDeclaration(outer) + "." + te.getSimpleName()
+                    : te.getQualifiedName().toString();
+
+        return scope + formatList(te.getTypeParameters().stream().map(CodecOverrideGenerator::formatParameter));
+    }
+
+    private static String formatParameter(TypeParameterElement parameter) {
+        var bounds = parameter.getBounds()
+                              .stream()
+                              .map(CodecOverrideGenerator::formatName)
+                              .collect(Collectors.joining("&"));
+
+        return OBJECT.equals(bounds)
+               ? "?"
+               : "?+" + bounds;
+    }
+
+    /// A type as the format lines name it: canonical, with its type arguments and those of its enclosing type, without
+    /// annotations.
+    private static String formatName(TypeMirror type) {
+        return switch (type) {
+            case ArrayType array -> formatName(array.getComponentType()) + "[]";
+            case DeclaredType declared -> formatScope(declared) + formatList(declared.getTypeArguments().stream().map(CodecOverrideGenerator::formatName));
+            case WildcardType wildcard -> "?" + formatBound("+", wildcard.getExtendsBound()) + formatBound("-",
+                                                                                                           wildcard.getSuperBound());
+            case TypeVariable variable -> formatVariable(variable);
+            default -> type.getKind().name().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static String formatScope(DeclaredType type) {
+        return type.getEnclosingType() instanceof DeclaredType enclosing
+               ? formatName(enclosing) + "." + type.asElement()
+                                                   .getSimpleName()
+               : type.asElement()
+                     .toString();
+    }
+
+    /// A type variable by its position in its owner (`Pair#0`): renaming it changes nothing, exchanging two of them does.
+    private static String formatVariable(TypeVariable variable) {
+        return variable.asElement() instanceof TypeParameterElement parameter && parameter.getGenericElement() instanceof Parameterizable owner
+               ? owner.getSimpleName() + "#" + owner.getTypeParameters()
+                                                    .indexOf(parameter)
+               : "?";
+    }
+
+    private static String formatBound(String direction, TypeMirror bound) {
+        return Option.option(bound)
+                     .map(type -> direction + formatName(type))
+                     .or("");
+    }
+
+    private static String formatList(Stream<String> names) {
+        var list = names.collect(Collectors.joining(","));
+
+        return list.isEmpty()
+               ? ""
+               : "<" + list + ">";
     }
 
     /// Collect codec entries for the type arguments of resource-qualified factory parameters.
@@ -1120,12 +1634,7 @@ final class CodecOverrideGenerator {
     /// To make it mandatory for slice enums too, turn the warning below into a
     /// `Diagnostic.Kind.ERROR` — the generator already emits the correct call for both shapes.
     private boolean declaresUnknownSentinel(TypeElement te) {
-        var constants = te.getEnclosedElements()
-                          .stream()
-                          .filter(enclosed -> enclosed.getKind() == ElementKind.ENUM_CONSTANT)
-                          .map(enclosed -> enclosed.getSimpleName()
-                                                   .toString())
-                          .toList();
+        var constants = constantNames(te);
 
         if (!constants.isEmpty() && "UNKNOWN".equals(constants.getLast())) {
             return true;
@@ -1142,6 +1651,15 @@ final class CodecOverrideGenerator {
                                    te);
 
         return false;
+    }
+
+    private static List<String> constantNames(TypeElement te) {
+        return te.getEnclosedElements()
+                 .stream()
+                 .filter(enclosed -> enclosed.getKind() == ElementKind.ENUM_CONSTANT)
+                 .map(enclosed -> enclosed.getSimpleName()
+                                          .toString())
+                 .toList();
     }
 
     private CodecTypeEntry buildCodecEntryFromElement(TypeElement te, TypeRef qualifiedName) {

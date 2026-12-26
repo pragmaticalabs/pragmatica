@@ -28,8 +28,11 @@ import org.pragmatica.consensus.NodeId;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #4797: a node is cut off briefly, some peers suspect it, the links are whole again. It must hear of the suspicion and
-/// refute it (raise its incarnation), and no node may declare it dead. Production ratio: period 1, suspicion window 10.
-/// Simulated time only. 50 and 100 nodes behave the same but take minutes, so they are not part of the build.
+/// refute it (raise its incarnation); in the 20-node case no node may declare it dead either, the one-link case does not
+/// check that. Period 1 to suspicion window 10 is the production ratio, but the fixed 3 s window after a lost link is
+/// 15 periods here and 3 in production, so the one-link case does not cover that window.
+/// Simulated time only. 50 and 100 nodes were green in 6 rounds and 1 round; they take minutes, so they are not part of
+/// the build.
 class SwimSuspectIsToldTest {
     private static final long SUSPECT_MS = 10 * SwimManualNetwork.PERIOD_MS;
     private static final long CUT_MS = 5 * SwimManualNetwork.PERIOD_MS / 2;

@@ -554,6 +554,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// `targetId` is the relayed-probe target — the only `from` an Ack answering this relay
     /// may legitimately carry (Wave-6 Ack.from() check, [#forwardAckIfFromTarget]).
     private record RelayInfo(long originalSequence,
+                             NodeId requesterId,
                              InetSocketAddress requesterAddress,
                              NodeId targetId,
                              long createdAt) {}
@@ -1276,7 +1277,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// is absorbed at debug level because the next round retries another peer.
     private void sendIsolationPing(SwimMember target) {
         requireConfined("sendIsolationPing");
-        var ping = Ping.ping(selfId, sequenceCounter.incrementAndGet(), ackPiggyback());
+        var ping = Ping.ping(selfId, sequenceCounter.incrementAndGet(), ackPiggyback(0));
 
         lastProbedAt.put(target.nodeId(), probeOrdinal.incrementAndGet());
         transport.send(target.address(),
@@ -1418,10 +1419,12 @@ public final class SwimProtocol implements SwimMessageHandler {
     private void probeTarget(SwimMember target, OwnerLifetime lt) {
         requireConfined("probeTarget");
         var seq = sequenceCounter.incrementAndGet();
-        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes);
+        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(),
+                                                 piggybackBudgetBytes,
+                                                 reservedBytes(target.nodeId(), Option.none()));
         var ping = Ping.ping(selfId,
                              seq,
-                             tellingSuspicion(target.nodeId(), gossip, 0, Option.none()));
+                             tellingSuspicion(target.nodeId(), gossip, 0, Option.none(), piggybackBudgetBytes));
 
         lastProbedAt.put(target.nodeId(), probeOrdinal.incrementAndGet());
         pendingProbes.put(seq,
@@ -2336,6 +2339,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// counted as alive-evidence (and does not consume the pending relay). On a match
     /// the relayer itself pinged the target directly, so the ack is direct
     /// alive-evidence for the relayer too (pre-fix behavior, now verified).
+    /// The requester is told of its own suspicion, if this node holds one ([#tellingSuspicion]). The forwarded Ack
+    /// names the target as its sender, so the byte budget is that of the target's id.
     private void forwardAckIfFromTarget(Ack ack, RelayInfo relay) {
         requireConfined("forwardAckIfFromTarget");
         if (!relay.targetId().equals(ack.from())) {
@@ -2350,7 +2355,12 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         pendingRelays.remove(ack.sequence());
         acceptAliveEvidence(ack.from());
-        var forwardAck = Ack.ack(ack.from(), relay.originalSequence(), ack.piggyback());
+        var piggyback = tellingSuspicion(relay.requesterId(),
+                                         ack.piggyback(),
+                                         leadingIdentityCount(ack.piggyback(), ack.from()),
+                                         Option.none(),
+                                         PiggybackBuffer.piggybackBudgetFor(ack.from()));
+        var forwardAck = Ack.ack(ack.from(), relay.originalSequence(), piggyback);
 
         transport.send(relay.requesterAddress(), forwardAck);
     }
@@ -2428,25 +2438,19 @@ public final class SwimProtocol implements SwimMessageHandler {
                                                            selfLabels));
     }
 
-    /// The gossip of an Ack, with this node's own identity first. The buffered gossip often carries a self-ALIVE
-    /// already; that one is moved to the front instead of sending the identity twice, which would not fit a
-    /// datagram for a node with a long id. Gossip is peeked exactly as before; the identity is the one thing that is
-    /// never dropped, so trailing gossip is left for a later round when the datagram budget is short.
-    private List<MembershipUpdate> ackPiggyback() {
-        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes);
-        var own = gossip.stream()
-                        .filter(this::isOwnIdentity)
-                        .max(Comparator.comparingLong(MembershipUpdate::incarnation))
-                        .stream()
-                        .toList();
-        var identity = own.isEmpty()
-                       ? selfIdentity()
-                       : own;
+    /// The gossip of an Ack, with this node's own identity first. The identity is the current one, not the buffered
+    /// self-ALIVE: a refutation is added at the end of the buffer, so an older entry may be peeked before it. A
+    /// buffered self-ALIVE is left out, since the identity twice would not fit a datagram for a node with a long id.
+    /// The identity is the one thing that is never dropped; its bytes and `reservedBytes` are kept free of gossip.
+    private List<MembershipUpdate> ackPiggyback(int reservedBytes) {
+        var identity = selfIdentity();
+        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(),
+                                                 piggybackBudgetBytes,
+                                                 reservedBytes + estimatedBytesOf(identity));
         var ordered = new ArrayList<>(identity);
-        var identityLeads = !identity.isEmpty();
 
-        gossip.stream().filter(update -> !identityLeads || !update.nodeId()
-                                                                  .equals(selfId)).forEach(ordered::add);
+        gossip.stream().filter(update -> identity.isEmpty() || !update.nodeId()
+                                                                      .equals(selfId)).forEach(ordered::add);
         while (ordered.size() > Math.max(1, identity.size()) && estimatedBytesOf(ordered) > piggybackBudgetBytes || ordered.size() > config.maxPiggyback()) {
             ordered.removeLast();
         }
@@ -2459,9 +2463,20 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// identity. So the notice never evicts the identity and survives `maxPiggyback = 1`. A suspicion of the
     /// `receiver` itself is told as well ([#tellingSuspicion]).
     private List<MembershipUpdate> ackPiggybackWith(NodeId receiver, Option<MembershipUpdate> notice) {
-        var piggyback = ackPiggyback();
+        var piggyback = ackPiggyback(reservedBytes(receiver, notice));
 
-        return tellingSuspicion(receiver, piggyback, leadingIdentityCount(piggyback), notice);
+        return tellingSuspicion(receiver,
+                                piggyback,
+                                leadingIdentityCount(piggyback, selfId),
+                                notice,
+                                piggybackBudgetBytes);
+    }
+
+    /// The bytes [#tellingSuspicion] adds to a message to `receiver`; gossip peeked without them would be cut unsent.
+    private int reservedBytes(NodeId receiver, Option<MembershipUpdate> extra) {
+        return suspicionOf(receiver).map(PiggybackBuffer::estimatedBytes)
+                          .or(0) + extra.map(PiggybackBuffer::estimatedBytes)
+                                        .or(0);
     }
 
     /// `entries` plus `extra`, plus the suspicion this node holds of the `receiver`, if any (#4797): only the receiver
@@ -2472,12 +2487,14 @@ public final class SwimProtocol implements SwimMessageHandler {
     private List<MembershipUpdate> tellingSuspicion(NodeId receiver,
                                                     List<MembershipUpdate> entries,
                                                     int floor,
-                                                    Option<MembershipUpdate> extra) {
+                                                    Option<MembershipUpdate> extra,
+                                                    int budgetBytes) {
         var suspicion = suspicionOf(receiver);
         int reservedBytes = suspicion.map(PiggybackBuffer::estimatedBytes).or(0);
-        var withExtra = extra.map(entry -> appendBeyondCap(entries, floor, reservedBytes, entry)).or(entries);
+        var withExtra = extra.map(entry -> appendBeyondCap(entries, floor, budgetBytes - reservedBytes, entry))
+                             .or(entries);
 
-        return suspicion.map(entry -> appendBeyondCap(withExtra, floor, 0, entry))
+        return suspicion.map(entry -> appendBeyondCap(withExtra, floor, budgetBytes, entry))
                         .or(withExtra);
     }
 
@@ -2486,24 +2503,24 @@ public final class SwimProtocol implements SwimMessageHandler {
                      .map(this::snapshotUpdate);
     }
 
-    private int leadingIdentityCount(List<MembershipUpdate> piggyback) {
+    private static int leadingIdentityCount(List<MembershipUpdate> piggyback, NodeId sender) {
         return piggyback.isEmpty() || !piggyback.getFirst()
                                                 .nodeId()
-                                                .equals(selfId)
+                                                .equals(sender)
                ? 0
                : 1;
     }
 
     /// Append `extra` past the `maxPiggyback` count: entries after the first `floor` are trimmed from the tail while
-    /// the list with `extra` and `reservedBytes` exceeds the datagram byte budget; `extra` itself is always sent.
-    private List<MembershipUpdate> appendBeyondCap(List<MembershipUpdate> entries,
-                                                   int floor,
-                                                   int reservedBytes,
-                                                   MembershipUpdate extra) {
+    /// the list with `extra` exceeds `budgetBytes`; `extra` itself is always sent.
+    private static List<MembershipUpdate> appendBeyondCap(List<MembershipUpdate> entries,
+                                                          int floor,
+                                                          int budgetBytes,
+                                                          MembershipUpdate extra) {
         var ordered = new ArrayList<>(entries);
-        var extraBytes = PiggybackBuffer.estimatedBytes(extra) + reservedBytes;
+        var extraBytes = PiggybackBuffer.estimatedBytes(extra);
 
-        while (ordered.size() > floor && estimatedBytesOf(ordered) + extraBytes > piggybackBudgetBytes) {
+        while (ordered.size() > floor && estimatedBytesOf(ordered) + extraBytes > budgetBytes) {
             ordered.removeLast();
         }
 
@@ -2550,13 +2567,6 @@ public final class SwimProtocol implements SwimMessageHandler {
         return updates.stream()
                       .mapToInt(PiggybackBuffer::estimatedBytes)
                       .sum();
-    }
-
-    private boolean isOwnIdentity(MembershipUpdate update) {
-        return update.nodeId()
-                     .equals(selfId)
-               && update.bootToken() != 0L
-               && update.bootToken() == selfBootToken.get();
     }
 
     private static boolean provesToken(Ack ack, Announce announce) {
@@ -3330,9 +3340,12 @@ public final class SwimProtocol implements SwimMessageHandler {
         var relaySeq = sequenceCounter.incrementAndGet();
 
         pendingRelays.put(relaySeq,
-                          new RelayInfo(pingReq.sequence(), requesterAddress, target.nodeId(), nowMs()));
-        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes);
-        var piggyback = tellingSuspicion(target.nodeId(), gossip, 0, requesterIdentity(pingReq.from()));
+                          new RelayInfo(pingReq.sequence(), pingReq.from(), requesterAddress, target.nodeId(), nowMs()));
+        var requester = requesterIdentity(pingReq.from());
+        var gossip = piggybackBuffer.peekUpdates(config.maxPiggyback(),
+                                                 piggybackBudgetBytes,
+                                                 reservedBytes(target.nodeId(), requester));
+        var piggyback = tellingSuspicion(target.nodeId(), gossip, 0, requester, piggybackBudgetBytes);
         var ping = Ping.relayedPing(selfId, relaySeq, piggyback, pingReq.from());
 
         transport.send(target.address(), ping);

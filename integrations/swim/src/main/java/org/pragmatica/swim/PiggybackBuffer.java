@@ -93,6 +93,13 @@ public final class PiggybackBuffer {
     /// skipped: an oversized datagram is dropped by every receiver and, sitting at the front, would block
     /// the queue behind it; the state, incarnation and address it carries still propagate.
     public synchronized List<MembershipUpdate> peekUpdates(int max, int budgetBytes) {
+        return peekUpdates(max, budgetBytes, 0);
+    }
+
+    /// As [#peekUpdates(int,int)], with `reservedBytes` of the budget taken by entries the caller adds itself. An
+    /// update that does not fit beside them stays at the front and does not count as sent, the first one included: the
+    /// message is not empty without it, and a message with nothing reserved takes it.
+    public synchronized List<MembershipUpdate> peekUpdates(int max, int budgetBytes, int reservedBytes) {
         var result = new ArrayList<MembershipUpdate>(Math.min(max, buffer.size()));
         var toRequeue = new ArrayList<TrackedUpdate>();
         var usedBytes = 0;
@@ -107,7 +114,7 @@ public final class PiggybackBuffer {
             var candidate = item.update();
             var itemBytes = estimatedBytes(candidate);
 
-            if (!result.isEmpty() && usedBytes + itemBytes > budgetBytes) {
+            if ((reservedBytes > 0 || !result.isEmpty()) && reservedBytes + usedBytes + itemBytes > budgetBytes) {
                 buffer.addFirst(item);
                 break;
             }

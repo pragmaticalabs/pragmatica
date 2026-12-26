@@ -64,8 +64,9 @@ final class R2dbcAdapterException extends R2dbcException {
         };
     }
 
-    /// A value the driver cannot convert to the requested type: the message names the column, its PostgreSQL type and the
-    /// target, never null. A column type the driver has no conversion for is a limit of the driver, not of the query.
+    /// A value the driver cannot convert to the requested type: the message names the column, its PostgreSQL type, the
+    /// target and the class of the failure. The failure's text may quote the stored value, so it stays on the cause only.
+    /// A column type the driver has no conversion for is a limit of the driver, not of the query.
     static R2dbcAdapterException conversionFailed(String column,
                                                   String pgType,
                                                   Class<?> target,
@@ -73,15 +74,10 @@ final class R2dbcAdapterException extends R2dbcException {
         return new R2dbcAdapterException("Cannot read column '" + column
                                         + "' of PostgreSQL type " + pgType
                                         + " as " + target.getName()
-                                        + ": " + describe(failure),
+                                        + ": " + failure.getClass()
+                                                        .getSimpleName(),
                                          null,
                                          failure);
-    }
-
-    private static String describe(RuntimeException failure) {
-        return failure.getMessage() == null
-               ? failure.toString()
-               : failure.getMessage();
     }
 
     private static Option<String> sqlState(Cause cause) {
