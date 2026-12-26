@@ -117,9 +117,7 @@ public sealed interface DurableRolloutCheck {
         var newSide = use(store,
                           blueprint,
                           base.withVersion(versions.newVersion()));
-        var oldSide = replacedOwner(store, blueprint, base).map(owner -> use(store,
-                                                                             owner,
-                                                                             base.withVersion(versions.oldVersion())));
+        var oldSide = replaced(store, blueprint, base).map(running -> use(store, running.owner(), running.artifact()));
         var unchanged = !versions.isChanged() && oldSide.filter(old -> old.isSameAs(newSide)).isPresent();
 
         return unchanged
@@ -127,15 +125,17 @@ public sealed interface DurableRolloutCheck {
                : Stream.concat(oldSide.stream(), Stream.of(newSide));
     }
 
-    /// The blueprint version whose slice the rollout replaces: the owner of the target. A target the rollout itself created, or none, replaces
-    /// nothing: the slice is declared by the new blueprint only.
-    private static Option<BlueprintId> replacedOwner(KVStore<AetherKey, AetherValue> store,
-                                                     BlueprintId blueprint,
-                                                     ArtifactBase base) {
+    /// The slice the rollout replaces: the version the target names, as the blueprint that owns the target declares it. A publish can move a
+    /// slice on while a rollout of it is open, so that version is read from the target, not from the rollout. A target the rollout itself
+    /// created, or none, replaces nothing: the slice is declared by the new blueprint only.
+    private static Option<RunningSlice> replaced(KVStore<AetherKey, AetherValue> store,
+                                                 BlueprintId blueprint,
+                                                 ArtifactBase base) {
         return SliceTargetFence.committedTarget(store,
                                                 SliceTargetKey.sliceTargetKey(base))
-                               .map(SliceTargetValue::owningBlueprint)
-                               .filter(owner -> !owner.equals(blueprint));
+                               .filter(target -> !target.owningBlueprint()
+                                                        .equals(blueprint))
+                               .map(target -> RunningSlice.runningSlice(base, target));
     }
 
     /// The slices a version of the blueprint runs and the new one does not declare.
