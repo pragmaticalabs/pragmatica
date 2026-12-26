@@ -58,6 +58,10 @@ public final class SwimManualNetwork {
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
 
+    private final Set<NodeId> indirectProbesLost = ConcurrentHashMap.newKeySet();
+    private final Set<NodeId> accusationsHidden = ConcurrentHashMap.newKeySet();
+    private final List<Probe> probes = new CopyOnWriteArrayList<>();
+
     private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
     private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
     private final List<Event> history = new CopyOnWriteArrayList<>();
@@ -65,6 +69,9 @@ public final class SwimManualNetwork {
 
     /// What one node told another about `subject`, whatever message carried it.
     private record Claim(NodeId speaker, NodeId listener, NodeId subject, MemberState state, long incarnation) {}
+
+    /// A direct ping of `target` that `prober` sent on its own behalf, whether or not it arrived.
+    private record Probe(NodeId prober, NodeId target) {}
 
     private record View(NodeId observer, NodeId peer) {}
 
@@ -125,6 +132,32 @@ public final class SwimManualNetwork {
 
     public void healAll() {
         cuts.clear();
+    }
+
+    /// Every request to probe `target` for somebody else is lost, until [#passIndirectProbesOf].
+    public void loseIndirectProbesOf(NodeId target) {
+        indirectProbesLost.add(target);
+    }
+
+    public void passIndirectProbesOf(NodeId target) {
+        indirectProbesLost.remove(target);
+    }
+
+    /// `subject` hears nothing that others say about it, so it has no reason to raise its incarnation, until
+    /// [#showAccusationsTo].
+    public void hideAccusationsFrom(NodeId subject) {
+        accusationsHidden.add(subject);
+    }
+
+    public void showAccusationsTo(NodeId subject) {
+        accusationsHidden.remove(subject);
+    }
+
+    /// How many direct pings `prober` has sent to `target` on its own behalf, the lost ones included.
+    public long probesSent(NodeId prober, NodeId target) {
+        return probes.stream()
+                     .filter(new Probe(prober, target)::equals)
+                     .count();
     }
 
     /// The transport of `observer` reports its link to `peer` as lost.
@@ -197,12 +230,51 @@ public final class SwimManualNetwork {
     }
 
     private void deliver(Datagram datagram) {
-        if (!isLinked(datagram.from(), datagram.to())) {
+        noteProbe(datagram);
+
+        if (!isLinked(datagram.from(), datagram.to()) || isLostIndirectProbe(datagram.message())) {
             return;
         }
 
         Option.option(nodes.get(datagram.to()))
-              .onPresent(node -> handOver(node, datagram));
+              .onPresent(node -> handOver(node, withoutHiddenAccusations(datagram)));
+    }
+
+    private void noteProbe(Datagram datagram) {
+        if (datagram.message() instanceof SwimMessage.Ping ping && ping.onBehalfOf().isEmpty() && names.containsKey(datagram.to())) {
+            probes.add(new Probe(ping.from(), names.get(datagram.to())));
+        }
+    }
+
+    private boolean isLostIndirectProbe(SwimMessage message) {
+        return message instanceof SwimMessage.PingReq request && indirectProbesLost.contains(request.target());
+    }
+
+    private Datagram withoutHiddenAccusations(Datagram datagram) {
+        return Option.option(names.get(datagram.to()))
+                     .filter(accusationsHidden::contains)
+                     .map(subject -> new Datagram(datagram.from(), datagram.to(), withoutClaimsAbout(subject, datagram.message())))
+                     .or(datagram);
+    }
+
+    private static SwimMessage withoutClaimsAbout(NodeId subject, SwimMessage message) {
+        return switch (message) {
+            case SwimMessage.Ping ping -> withClaims(ping, claimsNotAbout(subject, ping.piggyback()));
+            case SwimMessage.Ack ack -> SwimMessage.Ack.ack(ack.from(), ack.sequence(), claimsNotAbout(subject, ack.piggyback()));
+            default -> message;
+        };
+    }
+
+    private static SwimMessage withClaims(SwimMessage.Ping ping, List<MembershipUpdate> claims) {
+        return ping.onBehalfOf()
+                   .map(requester -> SwimMessage.Ping.relayedPing(ping.from(), ping.sequence(), claims, requester))
+                   .or(SwimMessage.Ping.ping(ping.from(), ping.sequence(), claims));
+    }
+
+    private static List<MembershipUpdate> claimsNotAbout(NodeId subject, List<MembershipUpdate> claims) {
+        return claims.stream()
+                     .filter(claim -> !claim.nodeId().equals(subject))
+                     .toList();
     }
 
     private void handOver(SwimProtocol node, Datagram datagram) {
