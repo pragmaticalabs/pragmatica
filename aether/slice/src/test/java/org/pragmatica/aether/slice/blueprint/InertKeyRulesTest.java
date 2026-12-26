@@ -123,7 +123,7 @@ class InertKeyRulesTest {
     /// Item 1 design assertion, beside the tripwire: once S2a3 / S2b wire the tables they leave INERT_DECLARATION_TABLES and
     /// a declared `[retention]` / `[hot]` is accepted. Enable when `INERT_DECLARATION_TABLES` is empty.
     @Test
-    @Disabled("S2a3 wires [retention] and S2b wires [hot]: enable and delete the tripwire above")
+    @Disabled("#3334: enable when the [retention] and [hot] keys are wired, and delete the tripwire above")
     void retentionAndHotDeclarationKeys_areAccepted_onceWired() {
         assertThat(InertKeyRules.inertDeclarationKeys(section("[streams.orders.retention]\nmax_age = \"1h\"\n[streams.orders.hot]\nmax_count = 100\n"))).isEmpty();
     }

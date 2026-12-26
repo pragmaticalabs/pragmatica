@@ -104,8 +104,7 @@ class OfflineBufferTripwireTest {
             .isEqualTo(TIME_FRAMES);
     }
 
-    @Disabled("C-03: enable when expired frames are purged without an attach (purge-on-tick). "
-              + "Today red: 50 expired frames remain buffered for an absent member.")
+    @Disabled("#4777: enable when expired frames are dropped without an attach")
     @Test
     void offlineBuffer_dropsExpiredFrames_withoutAnAttach() {
         assertThat(bufferedAfterTheCapElapsed()).as("frames still held after the cap elapsed").isZero();
@@ -120,8 +119,7 @@ class OfflineBufferTripwireTest {
             .isEqualTo((long) FRAMES_OFFERED * NOMINAL_FRAME_BYTES);
     }
 
-    @Disabled("C-03: enable when the offline buffer has a byte bound. [guess] the cap is at most 256 MiB nominal. "
-              + "Today red: 300 MiB nominal held (count bound 10,000 frames is the only bound).")
+    @Disabled("#4777: enable when the offline buffer has a byte limit")
     @Test
     void offlineBuffer_boundsNominalBytes_forOneAbsentMember() {
         assertThat(nominalBytesHeldAfterOffering()).as("nominal bytes held for one absent member")

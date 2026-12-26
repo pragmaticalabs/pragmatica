@@ -56,14 +56,13 @@ class HierarchyPeerPolicyDualInitiatorTripwireTest {
             .isTrue();
     }
 
-    @Disabled("M-02: enable when the installed initiator rule is a pure function of the pair (single initiator per pair), "
-              + "or delete the pair if the overhaul keeps dual dial and arbitrates it. Today red: both ends initiate.")
+    @Disabled("#4784: enable when only one end of a pair initiates the connection")
     @Test
     void connectionInitiator_isTrueAtMostAtOneEnd_overApplicationDependencies() {
         assertThat(bothEndsInitiateOverAnApplicationDependency()).as("both ends of the pair initiate").isFalse();
     }
 
-    @Disabled("M-02: enable with the initiator rule fix (see the application-dependency twin). Today red: both ends initiate.")
+    @Disabled("#4784: enable when only one end of a pair initiates the connection")
     @Test
     void connectionInitiator_isTrueAtMostAtOneEnd_whenBothCoresBootstrap() {
         assertThat(bothEndsInitiateWhileBootstrappingTowardEachOther()).as("both ends of the pair initiate").isFalse();

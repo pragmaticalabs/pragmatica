@@ -229,7 +229,7 @@ class StreamConfigParserClampTest {
 
     /// T-153 (`@Disabled` beside the tripwire above): once the footprint step reads the key, `<size>/s` parses to bytes per second
     /// and a size without `/s`, zero and a negative rate are refused naming the key.
-    @Disabled("the footprint step (S5) reads expected_ingress: enable this, delete the tripwire above")
+    @Disabled("#4785: enable when expected_ingress is read, and delete the tripwire above")
     @Test
     void expectedIngress_parsesBytesPerSecond_andRefusesTheMalformed() {
         assertThat(declared("expected_ingress = \"2MiB/s\"\n").config()

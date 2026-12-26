@@ -53,6 +53,7 @@ import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.CommittedDeadVoters;
@@ -201,6 +202,7 @@ public sealed interface TopologyAssembly {
                                  Supplier<Set<NodeId>> stableCdmReadyNodesSupplier,
                                  NodeReplacementIndex nodeReplacements,
                                  ClusterSyncCollector metricsCollector,
+                                 DrainCommandRegistry drainCommandRegistry,
                                  BooleanSupplier isLeaderSupplier,
                                  DrainLedgerWriter drainLedgerWriter,
                                  Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
@@ -217,7 +219,8 @@ public sealed interface TopologyAssembly {
                                   ClusterTopologyManager clusterTopologyManager,
                                   CoreAdmission coreAdmission,
                                   StuckSyncingVoters stuckSyncingVoters,
-                                  CoreMembershipSource coreMembership) {}
+                                  CoreMembershipSource coreMembership,
+                                  ClusterTopologyManager.OrderedDrains orderedDrains) {}
 
     /// The cluster phase view, the topology manager with its setters, core admission, the core voter reconciler and the phase watcher, all deferred until start.
     static TopologyManagerOutputs topologyManager(TopologyManagerInputs in) {
@@ -314,6 +317,12 @@ public sealed interface TopologyAssembly {
                                                                               readyCoreCandidates(stableCdmReadyNodesSupplier.get(),
                                                                                                   membershipFsmRef::get),
                                                                               node));
+        var orderedDrains = RegistryOrderedDrains.registryOrderedDrains(in.drainCommandRegistry(),
+                                                                        in.metricsCollector()::reportedSettled,
+                                                                        drainLedgerWriter::queuedTargets,
+                                                                        ctmLiveness::demonstrablyLive);
+
+        clusterTopologyManager.setOrderedDrains(orderedDrains);
         wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
         // #1526: configured cores are bootstrap identities and keep core admission intent after a fresh
         // genesis that did not include them (a cold restart forms genesis from the cores present), so a
@@ -390,7 +399,8 @@ public sealed interface TopologyAssembly {
                                           clusterTopologyManager,
                                           coreAdmission,
                                           stuckSyncingVoters,
-                                          coreMembership);
+                                          coreMembership,
+                                          orderedDrains);
     }
 
     /// E4 and E5 (#3413 P14c): the manager reads the ledger the node's writer reads, submits through that writer, and asks the membership liveness bound
@@ -570,6 +580,7 @@ public sealed interface TopologyAssembly {
                                   NodeReplacementIndex nodeReplacements,
                                   UpgradeRunIndex upgradeRuns,
                                   ClusterSyncCollector metricsCollector,
+                                  ClusterTopologyManager.OrderedDrains orderedDrains,
                                   BooleanSupplier isLeaderSupplier,
                                   ClusterSyncScheduler metricsScheduler,
                                   AtomicReference<LeaderReconciler> leaderReconcilerRef,
@@ -590,6 +601,49 @@ public sealed interface TopologyAssembly {
     record LeaderReconcilerOutputs(LeaderReconciler leaderReconciler,
                                    NodeReplacementWiring.Wiring replacementWiring,
                                    UpgradeRunWiring.Wiring upgradeWiring) {}
+
+    /// #4761: the order alone, not the node's state at the leader: a node that lost the leader's view still finishes its
+    /// drain. A crash after the order waits the bound out as well.
+    record RegistryOrderedDrains(DrainCommandRegistry registry,
+                                 Predicate<NodeId> settled,
+                                 Supplier<Set<NodeId>> queued,
+                                 Predicate<NodeId> alive) implements ClusterTopologyManager.OrderedDrains {
+        private static final TimeSpan DRAIN_BOUND = TimeSpan.timeSpan(NodeReplacementWiring.DRAIN_BOUND_MS).millis();
+
+        public static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry,
+                                                                  Predicate<NodeId> settled,
+                                                                  Supplier<Set<NodeId>> queued,
+                                                                  Predicate<NodeId> alive) {
+            return new RegistryOrderedDrains(registry, settled, queued, alive);
+        }
+
+        /// A commanded drain may run for the drain bound, counted from the command. A drain still waiting in the queue has no
+        /// command yet: it holds as long as its node is alive, and a node that dies in the queue is a crash. The queue is asked
+        /// whatever old time an earlier drain of the id left; a commanded drain is no longer waiting, even while its entry is open.
+        @Override
+        public boolean mayStillRun(NodeId node) {
+            return ! settled.test(node) && (registry.commandedWithin(node, DRAIN_BOUND) || waitsAlive(node));
+        }
+
+        private boolean waitsAlive(NodeId node) {
+            return ! registry.isDrainRequested(node)
+                   && queued.get()
+                            .contains(node)
+                   && alive.test(node);
+        }
+
+        @Override
+        @Contract
+        public void forget(NodeId node) {
+            registry.forgetOrder(node);
+        }
+
+        @Override
+        @Contract
+        public void leftUnfinished(NodeId node) {
+            registry.commandedUnseen(node);
+        }
+    }
 
     /// The leader reconciler with its suppliers, the replacement and upgrade-run wiring and their deferred ticks.
     static LeaderReconcilerOutputs leaderReconciler(LeaderReconcilerInputs in) {
@@ -686,6 +740,7 @@ public sealed interface TopologyAssembly {
                                                                                             id -> managementServerRef.get()
                                                                                                                      .map(server -> server.replacementDrainUnderWay(id))
                                                                                                                      .or(false),
+                                                                                            in.orderedDrains(),
                                                                                             in.clusterNameSupplier(),
                                                                                             id -> dhtNode.ring()
                                                                                                          .nodes()

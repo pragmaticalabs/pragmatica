@@ -681,6 +681,18 @@ public final class QuicPeerConnection {
         var _ = connection.close();
     }
 
+    /// #4716: the application close code of a link the acceptor does not keep (tombstoned peer, lost arbitration). The dialer
+    /// tells this refusal from every other close by the code alone.
+    static final int REFUSED_CLOSE_CODE = 0x4716;
+
+    /// #4716: close a link whose Hello was never answered, with [#REFUSED_CLOSE_CODE]. The streams are not closed first: a
+    /// stream end that reached the dialer ahead of the code would fail its dial as an unidentified close.
+    @Contract
+    void closeRefused() {
+        Option.option(activityKick).onPresent(QuicActivityKick::stop);
+        var _ = connection.close(true, REFUSED_CLOSE_CODE, Unpooled.EMPTY_BUFFER);
+    }
+
     /// Close all streams and the underlying connection.
     public Promise<Unit> close() {
         return Promise.lift(cause -> QuicTransportError.ConnectionCloseFailed.FACTORY.apply(Causes.fromThrowable(cause)),
