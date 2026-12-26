@@ -40,7 +40,7 @@ public final class ClusterTestTls {
     /// derives a fresh `SecureRandom` secret per instance rather than sharing one literal, so this
     /// fixed string cannot collide with one — and from any deployment secret, so a stray in-JVM
     /// node from another suite cannot accidentally authenticate into a test cluster.
-    private static final String DEFAULT_TEST_SECRET = "consensus-test-cluster-secret";
+    static final String DEFAULT_TEST_SECRET = "consensus-test-cluster-secret";
 
     private ClusterTestTls() {}
 
