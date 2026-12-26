@@ -1235,6 +1235,7 @@ public interface HttpForwarder {
                                      retriesRemaining - 1,
                                      pipeline,
                                      deadline,
+                                     budgetShares,
                                      deliveredSoFar);
                 } else {
                     log.error("All retries exhausted for [{}]", requestId);
