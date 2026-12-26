@@ -58,6 +58,7 @@ import org.pragmatica.aether.node.journal.TransitionJournal;
 import org.pragmatica.aether.node.prefetch.StoragePrefetchChannel;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.generation.Epoch;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
@@ -715,6 +716,10 @@ public sealed interface MembershipAssembly {
                                                                      clusterNode,
                                                                      membershipFsm,
                                                                      swimHealthDetector);
+        // #4757: only a core keeps every member record, so only a core can tell a removed node that it was removed.
+        if (!configuredWorker(config)) {
+            swimHealthDetector.setDepartedRecords(departedByRecord(kvStore));
+        }
 
         refreshHierarchy.run();
         metricsScheduler.setPingTargetEligibility(peer -> hierarchyPeerPolicy.shouldPing(peer) || drainCommandRegistry.isDrainRequested(peer) || (!configuredWorker(config) && (workerAdmission.isPending(peer) || candidateHealth.isPending(peer))));
@@ -1363,6 +1368,15 @@ public sealed interface MembershipAssembly {
                                                info -> info,
                                                (membership, _) -> membership))
                      .values();
+    }
+
+    /// Whether the committed member record of a node says it departed (#4757). Read from the store per call. It never reads
+    /// `NodeDepartureKey`: a departure can be withdrawn, a departed member record cannot, and a yes here stops the node.
+    static Predicate<NodeId> departedByRecord(KVStore<AetherKey, AetherValue> kvStore) {
+        return node -> kvStore.getTyped(AetherKey.NodeRecordKey.nodeRecordKey(node),
+                                        AetherValue.NodeRecordValue.class)
+                              .filter(MembershipSlice::hasDeparted)
+                              .isPresent();
     }
 
     private static void refreshHierarchyPeerPolicy(org.pragmatica.aether.node.health.HierarchyPeerPolicy policy,

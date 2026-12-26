@@ -230,7 +230,7 @@ public record MembershipSlice(MembershipState state,
     }
 
     /// The one reading of a committed record's phase as departed. An unknown phase is not one.
-    static boolean hasDeparted(NodeRecordValue record) {
+    public static boolean hasDeparted(NodeRecordValue record) {
         return phaseOf(record.phase()).option()
                       .filter(NodeRecordApplier::isDeparted)
                       .isPresent();

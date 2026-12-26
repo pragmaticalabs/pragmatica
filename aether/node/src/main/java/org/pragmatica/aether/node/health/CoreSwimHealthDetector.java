@@ -78,6 +78,7 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     private final SwimHealthContext context;
     private final SwimConfig swimConfig;
     private volatile Predicate<NodeId> membershipEligibility = _ -> true;
+    private volatile Predicate<NodeId> departedRecords = _ -> false;
     private volatile Option<BootTokens> bootTokens = Option.none();
     private volatile Option<OperatorWarningSink> operatorWarningSink = Option.none();
     private volatile List<NodeInfo> peerDirectory = List.of();
@@ -125,6 +126,14 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     public Unit setMembershipEligibility(Predicate<NodeId> eligibility) {
         membershipEligibility = eligibility;
         protocol().onPresent(protocol -> protocol.setMembershipEligibility(eligibility));
+
+        return Unit.unit();
+    }
+
+    /// Bind the reading of the committed member records (#4757), kept for a SWIM protocol that starts later.
+    public Unit setDepartedRecords(Predicate<NodeId> departed) {
+        departedRecords = departed;
+        protocol().onPresent(protocol -> protocol.setDepartedRecords(departed));
 
         return Unit.unit();
     }
@@ -845,6 +854,7 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
         // from the static seed set, having missed peers' live ANNOUNCE window) then never populated its
         // dial set and, being the higher NodeId that must initiate, never dialed — wedging cold-start.
         protocol.setMembershipEligibility(membershipEligibility);
+        protocol.setDepartedRecords(departedRecords);
         bootTokens.onPresent(protocol::setBootTokens);
         operatorWarningSink.onPresent(protocol::setOperatorWarningSink);
         pendingObservationListeners.forEach(protocol::addObservationListener);

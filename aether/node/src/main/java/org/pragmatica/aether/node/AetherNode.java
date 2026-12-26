@@ -3776,6 +3776,7 @@ public interface AetherNode extends ManageableNode {
                                                                                             deserializer,
                                                                                             jvmExit,
                                                                                             identityRefusedExit,
+                                                                                            () -> drainProcedure.state() != DrainProcedure.DrainState.INACTIVE,
                                                                                             gossipKeyDivergedExit,
                                                                                             bootToken,
                                                                                             bootTokens,

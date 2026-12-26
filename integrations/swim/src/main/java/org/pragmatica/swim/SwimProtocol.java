@@ -173,6 +173,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// while every entry point dispatches; a test asserts it after exercising each entry point.
     private final AtomicLong offExecutorMutations = new AtomicLong();
     private volatile Predicate<NodeId> membershipEligibility = _ -> true;
+    /// Whether the committed store records a node as departed (#4757). Says no until the node assembly of a core binds its store.
+    private volatile Predicate<NodeId> departedRecords = _ -> false;
     /// Where operator warnings go beyond the log (#1574). It is log-only until the node assembly binds
     /// it to its own node's cluster event aggregator.
     private volatile OperatorWarningSink operatorWarningSink = OperatorWarningSink.logOnly();
@@ -180,6 +182,14 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// Restrict retained gossip state. Scope removal is not a death verdict and emits no departure.
     public org.pragmatica.lang.Unit setMembershipEligibility(Predicate<NodeId> eligibility) {
         stateExecutor.execute(() -> applyMembershipEligibility(eligibility));
+
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// Bind the reading of the committed member records (#4757): a sender out of scope is answered with `IdentityRefused` only when
+    /// `departed` says its committed record is departed ([#refuseDeparted]).
+    public org.pragmatica.lang.Unit setDepartedRecords(Predicate<NodeId> departed) {
+        departedRecords = departed;
 
         return org.pragmatica.lang.Unit.unit();
     }
@@ -2145,6 +2155,10 @@ public final class SwimProtocol implements SwimMessageHandler {
     // -- Message handlers --
     private void handlePing(InetSocketAddress sender, Ping ping) {
         recordInboundReachability();
+        if (!inMembershipScope(ping.from())) {
+            refuseDeparted(sender, ping.from());
+        }
+
         processPiggyback(ping.piggyback(), ping.from(), Option.none());
         var ack = Ack.ack(selfId, ping.sequence(), ackPiggybackWith(pingDeathNotice(ping)));
 
@@ -2308,6 +2322,9 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     private void handleAnnounce(InetSocketAddress sender, Announce announce) {
         if (!inMembershipScope(announce.nodeInfo().id())) {
+            refuseDeparted(sender,
+                           announce.nodeInfo().id());
+
             return;
         }
 
@@ -3066,16 +3083,28 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
         // Write-ahead (#2429): the refusal is answered only once the retirement is durable in this node's ledger.
-        bootTokens.retirementDurable(refused).onSuccess(_ -> sendIdentityRefused(sender, refused));
+        bootTokens.retirementDurable(refused)
+                  .onSuccess(_ -> sendIdentityRefused(sender, refused, "belongs to a retired process"));
+    }
+
+    /// Tell a sender out of scope that the cluster removed it (#4757): after a healed split nothing else reaches it, since its log
+    /// requests are refused too. Only a committed departed record is a reason, and it is final: a departed NodeId never returns. A
+    /// peer that is merely Dead, or out of this node's scope, gets no answer, because telling it would stop a healthy node. The
+    /// sender repeats its pings and announces, so a lost answer is given again.
+    private void refuseDeparted(InetSocketAddress sender, NodeId peer) {
+        if (departedRecords.test(peer)) {
+            sendIdentityRefused(sender, peer, "was removed from the cluster");
+        }
     }
 
     @Contract
-    private void sendIdentityRefused(InetSocketAddress sender, NodeId refused) {
+    private void sendIdentityRefused(InetSocketAddress sender, NodeId refused, String why) {
         transport.send(sender,
                        IdentityRefused.identityRefused(selfId,
                                                        refused,
                                                        "NodeId " + refused.id()
-                                                      + " belongs to a retired process; start with a fresh identity"));
+                                                      + " " + why
+                                                      + "; start with a fresh identity"));
     }
 
     private boolean refuseRetired(NodeId peer, long token) {

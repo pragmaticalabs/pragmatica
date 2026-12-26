@@ -82,6 +82,7 @@ public sealed interface SwimAssembly {
                               Deserializer deserializer,
                               Runnable jvmExit,
                               Runnable identityRefusedExit,
+                              BooleanSupplier draining,
                               Runnable gossipKeyDivergedExit,
                               long bootToken,
                               BootTokens bootTokens,
@@ -209,7 +210,7 @@ public sealed interface SwimAssembly {
         swimHealthDetector.setOperatorWarningSink(operatorWarningSink);
         clusterNode.network().setBootTokens(bootTokens);
         clusterNode.network().setOfflineBufferCap(config.timeouts().cluster().offlineBufferCap());
-        bootTokens.onSelfRefused(reason -> exitRefusedIdentity(config.self(), reason, identityRefusedExit));
+        bootTokens.onSelfRefused(reason -> exitRefusedIdentity(config.self(), reason, in.draining(), identityRefusedExit));
         // Process evidence carries the per-process random boot token (equality only); SWIM keeps its
         // independent refutation counter, seeded from wall-clock time, and also carries the token.
         var bootIncarnation = System.currentTimeMillis();
@@ -283,7 +284,20 @@ public sealed interface SwimAssembly {
     /// through the identity-refused exit hook (production: `halt(EXIT_IDENTITY_REFUSED)` = 78, distinct from
     /// a drain's [#EXIT_DRAINED], so orchestration/CTM can tell the two apart; Ember: stop and remove the node). Runs off the transport thread that delivered the
     /// refusal, so stopping the node cannot block on its own event loop.
-    private static Unit exitRefusedIdentity(NodeId self, String reason, Runnable identityRefusedExit) {
+    /// A node whose drain already runs keeps the drain's own exit (#4757): it is leaving as planned, its hand-over is not cut
+    /// short, and the drain's grace deadline bounds it.
+    static Unit exitRefusedIdentity(NodeId self,
+                                    String reason,
+                                    BooleanSupplier draining,
+                                    Runnable identityRefusedExit) {
+        if (draining.getAsBoolean()) {
+            LOG.warn("Node {} was refused by the cluster while draining ({}); the drain exits the node",
+                     self.id(),
+                     reason);
+
+            return Unit.unit();
+        }
+
         LOG.error("FATAL: this node's identity {} was refused by the cluster: {}. This NodeId belongs to a retired"
                  + " process; start with a fresh identity. Exiting.",
                   self.id(),
