@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.lang.Option;
 
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
+import static org.pragmatica.aether.deployment.cluster.fsm2.SlFixtures.goalOf;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -217,27 +219,43 @@ class TargetRedriveTest {
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused batch, the failed re-send, the re-drive").hasSize(3);
     }
 
-    /// #4395 with #2141. Red when: a refusal reindex that reads the rejected republish of a blueprint drops the slices the mirror holds for it, so
-    /// the put in flight is forgotten without a word and never sent again.
+    /// #4395 with #2141 and #4534. The republish of a running blueprint is refused by the engine, and the rollback of it is refused once because the
+    /// count of orders moved. Red when: a refusal reindex that reads the rejected republish drops the slices the mirror holds for the blueprint, so
+    /// orders is unloaded while the rollback is still to commit.
     @Test
-    void aRejectedRepublishReadFromARefusal_keepsThePutInFlight() {
+    void aRejectedRepublishReadFromARefusal_keepsTheCommittedTarget() {
         var h = active();
         var holder = "org.example:holder:1.0.0";
+        var first = blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()));
+        var again = blueprint(APP, false, "attempt-2", slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of()));
 
+        publish(h, first);
+        node(h, CORE_1, 11).follows(ORDERS);
+        h.drain();
+        node(h, CORE_1, 11).follows(ORDERS);
+        h.drain();
+        assertThat(goalOf(h, CORE_1, ORDERS)).as("control: orders runs").isEqualTo(Option.some(SliceGoal.ACTIVE));
         publish(h, blueprint(holder, false, "holder", slice(BILLING, 1, 1, Set.of())));
-        h.clearLog();
-        h.policy = FsmHarness.SettlePolicy.HOLD;
-        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
-        var first = h.submits(SubmitKind.TARGETS).getFirst();
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        publish(h, again, Option.some(first));
+        var refused = h.submits(SubmitKind.ROLLBACK).getLast();
 
-        h.held.clear();
-        h.policy = FsmHarness.SettlePolicy.APPLY;
-        publish(h, blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
-        h.settleHeld(first, h.refused(first));
-        h.clearLog();
-        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+        h.seed(new SliceTargetKey(ORDERS.base()), scaled(ORDERS, APP, 2));
+        h.held.remove(refused.correlationId());
+        h.settleHeld(refused, h.refused(refused));
+        h.advance(h.settings.timing().tick() * 3);
+        assertThat(goalOf(h, CORE_1, ORDERS)).as("orders while the rollback is in flight").isEqualTo(Option.some(SliceGoal.ACTIVE));
+        var rollback = h.submits(SubmitKind.ROLLBACK).getLast();
 
-        assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent once the bound has passed").hasSize(1);
+        h.settleHeld(rollback, h.applyHeld(rollback.correlationId()));
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(APP))).map(AppBlueprintValue.class::cast).map(AppBlueprintValue::blueprint))
+                  .as("the version that ran is back").isEqualTo(Option.some(first.blueprint()));
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).map(SliceTargetValue.class::cast).map(TargetRedriveTest::ownerAndCount))
+                  .as("target of orders").isEqualTo(Option.some(APP + " x2"));
+    }
+
+    private static String ownerAndCount(SliceTargetValue target) {
+        return target.owningBlueprint().asString() + " x" + target.targetInstances();
     }
 
     private static void refuseTheFirstBatch(FsmHarness h, AppBlueprintValue value) {

@@ -31,6 +31,7 @@ import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
@@ -332,6 +333,22 @@ class SecondPublishTest {
         assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
         assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
         assertThat(ownerOf(BILLING)).as("owner of billing").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// 3.0.0 runs the very orders of 1.0.0, and they fail for good under it. The version that comes back is 2.0.0, which does not declare orders.
+    /// Red when: the mark of 3.0.0 stays on the slice given back to 1.0.0, so it is never placed again, or goes in a later write than the rollback.
+    @Test
+    void failedVersion_whoseFailedSliceGoesBackToAnOlderOwner_takesItsMarkAlong() {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        publish(SHOP_V3, ORDERS, BILLING, STOCK);
+        assertOpen(SHOP_V3);
+        fail(ORDERS);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK).getLast().transaction().mutations()).as("the rollback removes the mark")
+                  .anyMatch(mutation -> mutation.key().equals(new ArtifactJudgmentKey(ORDERS)) && mutation.replacement().isEmpty());
+        assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS))).as("mark of orders").isEqualTo(Option.none());
     }
 
     /// The same under a leader that never saw the publish. Red when: a new leader does not have the record of the open deployment.
