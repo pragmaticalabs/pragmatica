@@ -251,6 +251,30 @@ class PresenceSamplerTest {
             assertThat(crossings).containsExactly(A);
         }
 
+        /// #4508: a peer dropped once and then seen too briefly to be admitted again is absent anew, so its
+        /// second absence is reported like the first.
+        @Test
+        void advanceOne_droppedPeerSeenBrieflyThenAbsent_firesSecondDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            assertThat(crossings).containsExactly(A);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP - 1); // seen, but not admitted again
+            absent(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            assertThat(crossings).containsExactly(A);
+
+            sampleTimes(sampler, 1);
+
+            assertThat(crossings).containsExactly(A, A);
+        }
+
         @Test
         void advanceOne_presentSampleInsideWindow_resetsRefireCadence() {
             var crossings = new ArrayList<NodeId>();
@@ -459,6 +483,50 @@ class PresenceSamplerTest {
             sampler.onQuicDisconnect(A);
             sampler.onQuicDisconnect(A);
             sampleTimes(sampler, K_DOWN);
+
+            assertThat(crossings).containsExactly(A);
+        }
+
+        /// #4508 with a link that opens and closes inside one sample: the second absence is counted in full
+        /// from that sample, not from the first absence, so the peer is not reported early.
+        @Test
+        void onQuicDisconnect_droppedPeerReconnectedWithinOneSample_firesAfterFullDownWindow() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN * 2 - 1); // reported once; one sample before a multiple of K_DOWN
+            assertThat(crossings).containsExactly(A);
+
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            assertThat(crossings).containsExactly(A);
+
+            sampleTimes(sampler, 1);
+
+            assertThat(crossings).containsExactly(A, A);
+        }
+
+        /// A stable member that is already absent keeps its removal time: such a link neither delays nor
+        /// hastens it.
+        @Test
+        void onQuicDisconnect_absentStableMemberReconnectedWithinOneSample_keepsRemovalTime() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN - 2);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, 1);
+            assertThat(crossings).isEmpty();
+
+            sampleTimes(sampler, 1); // K_DOWN-th absent sample
 
             assertThat(crossings).containsExactly(A);
         }
