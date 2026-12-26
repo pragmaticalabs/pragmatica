@@ -238,7 +238,7 @@ class UsageErrorsTest {
     void unknownWordOfAnArgumentFile_isPlacedAtTheFile() throws IOException {
         var file = fileOf(0, List.of("node-a"));
 
-        assertThat(run("", "--connect", "node-a", "status", file).output()).contains(at(4));
+        assertThat(run("", "--connect", "node-a", "status", "first", file).output()).contains(at(5));
     }
 
     @Test
