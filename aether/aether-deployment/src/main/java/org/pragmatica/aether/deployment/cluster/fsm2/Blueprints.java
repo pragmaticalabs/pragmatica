@@ -144,6 +144,28 @@ public sealed interface Blueprints {
                              .toList();
     }
 
+    /// The judgments of the slices [#rollbackTargets] gives back, also to an owner whose row the rollback does not write. They go in the same
+    /// transaction: a permanent mark left behind stops the placement of the slice, and no open apply is left that would remove it.
+    static List<KVCommand.Mutation<AetherKey, AetherValue>> rollbackJudgments(ClusterModel m,
+                                                                              DeploymentApplyValue apply,
+                                                                              AppBlueprintValue previous) {
+        return recordedSlices(apply).filter(recorded -> heldByAnother(m,
+                                                                      previous,
+                                                                      recorded.getKey()).isEmpty())
+                             .flatMap(recorded -> rollbackJudgment(m, apply, previous, recorded).stream())
+                             .toList();
+    }
+
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> rollbackJudgment(ClusterModel m,
+                                                                                       DeploymentApplyValue apply,
+                                                                                       AppBlueprintValue previous,
+                                                                                       Map.Entry<ArtifactBase, Option<SliceTargetValue>> recorded) {
+        return Option.all(recorded.getValue(),
+                          recordedOwnerRow(m, apply, previous, recorded))
+                     .flatMap((target, _) -> judgmentRemoval(m,
+                                                             recorded.getKey().withVersion(target.currentVersion())));
+    }
+
     /// What `rollbackTargets` decided from and does not write, at the values it saw: the holder of a slice it left, the row of an owner the
     /// rollback does not put back, and the absence of a target. Each of them refuses the rollback when it moves first.
     static List<KVCommand.ReadWitness<AetherKey>> rollbackWitnesses(ClusterModel m,

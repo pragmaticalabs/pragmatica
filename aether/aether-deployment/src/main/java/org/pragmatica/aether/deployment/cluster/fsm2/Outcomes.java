@@ -355,6 +355,7 @@ public sealed interface Outcomes {
         // The targets go first: the notifications follow the order of the mutations, and the removal of the rolled-back version reads the owner a
         // target names.
         mutations.addAll(restoredTargets(m, ctx, apply, previous));
+        mutations.addAll(restoredJudgments(m, apply, previous));
         mutations.addAll(restoration(m, id, blueprint, previous, attempt));
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
@@ -406,6 +407,14 @@ public sealed interface Outcomes {
                                                                                     Option<AppBlueprintValue> previous) {
         return Option.all(apply, previous)
                      .map((open, restored) -> Blueprints.rollbackTargets(m, ctx, open, restored))
+                     .or(List.of());
+    }
+
+    private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredJudgments(ClusterModel m,
+                                                                                      Option<DeploymentApplyValue> apply,
+                                                                                      Option<AppBlueprintValue> previous) {
+        return Option.all(apply, previous)
+                     .map((open, restored) -> Blueprints.rollbackJudgments(m, open, restored))
                      .or(List.of());
     }
 
