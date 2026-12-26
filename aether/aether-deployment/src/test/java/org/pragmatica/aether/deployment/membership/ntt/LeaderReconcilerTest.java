@@ -3289,6 +3289,41 @@ class LeaderReconcilerTest {
                 .containsExactly(firstVictim);
         }
 
+        /// Two drains are asked for and one of them only waits (#4457): the waiting node is still an ordinary member, and by the second pass it owns a
+        /// slice, so another member ranks before it. Red when: the reconciler counts the waiting node as one that stays and drains a third.
+        @Test
+        void surplusOfTwo_oneDrainStillWaiting_andTheOrderChanged_drainsExactlyTwo() {
+            configuredCoreCount.set(2);
+            seedClusterWithPeers(seed1, seed2, seed3);
+            runActivationPass();
+            assertThat(ctm.drainNodeCalls()).as("instrument: the surplus of two is drained").containsExactlyInAnyOrder(seed3, seed2);
+
+            ctm.queueDrainsOf(seed3, seed2);
+            drainThroughFsmAsProductionSinkDoes(seed3);
+            host(slice("slice-s", 2, 1), seed2, SELF);
+            wireKvSliceSources();
+            triggerAndFireReconcile();
+
+            assertThat(ctm.drainNodeCalls()).as("the waiting drain already takes the second place").containsExactlyInAnyOrder(seed3, seed2);
+        }
+
+        /// A node whose drain waits is no capacity for a slice (#4457): with it gone, ctm2 is the last host of slice S, and seed1 solely holds
+        /// another. Red when: the waiting node counts as a host that stays, or is selected a second time.
+        @Test
+        void surplusDrain_aWaitingDrainTarget_isNoCapacityForItsSlices() {
+            configuredCoreCount.set(2);
+            seedClusterWithPeers(seed1, ctm1, ctm2);
+            host(slice("slice-s", 2, 1), ctm1, ctm2);
+            host(slice("slice-y", 1, 1), seed1);
+            host(slice("slice-x", 1, 1), SELF);
+            wireKvSliceSources();
+            ctm.queueDrainsOf(ctm1);
+
+            runActivationPass();
+
+            assertThat(ctm.drainNodeCalls()).as("no other member can leave").isEmpty();
+        }
+
         /// Pass 1 of the ghost scenario: SELF + seed1 + ctm1, surplus 1, every member an owner. Slice S
         /// (instances 3, minAvailable 2) is ACTIVE on ctm1, seed1 and a node that is not a member. SELF
         /// solely holds a 1/1 slice, so the leader is never a victim.
@@ -6102,6 +6137,16 @@ class LeaderReconcilerTest {
 
         List<NodeId> refusedDrainCalls() {
             return List.copyOf(refusedDrainCalls);
+        }
+
+        private volatile Set<NodeId> queuedDrainTargets = Set.of();
+
+        void queueDrainsOf(NodeId... targets) {
+            queuedDrainTargets = Set.of(targets);
+        }
+
+        @Override public Set<NodeId> queuedDrainTargets() {
+            return queuedDrainTargets;
         }
 
         @Override public Option<Cause> drainRefusal(NodeId targetNodeId, DrainReason reason) {

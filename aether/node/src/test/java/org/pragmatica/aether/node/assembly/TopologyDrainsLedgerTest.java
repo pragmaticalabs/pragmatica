@@ -7,10 +7,12 @@ package org.pragmatica.aether.node.assembly;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
@@ -53,6 +55,31 @@ class TopologyDrainsLedgerTest {
         topology.clear(A);
         assertThat(queueTargets(h.ledger())).as("END CLEARED removed the entry").isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("the registry mirror follows the ledger").isFalse();
+    }
+
+    /// #4457: one departure runs at a time, so membership is told of a drain when the drain is commanded, never while it waits: a waiting node is an
+    /// ordinary member. Red when: membership is told of a drain once the ledger accepted it.
+    @Test
+    void drainsOfTwoNodes_membershipIsToldOfEachOnlyWhenItIsCommanded() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+        var told = new CopyOnWriteArrayList<NodeId>();
+        var sink = topology.sink(told::add);
+
+        asWorker(h, WORKER_1);
+        asWorker(h, WORKER_2);
+        sink.activated(sink.activating());
+        assertThat(sink.request(WORKER_1, DrainGate.always()).await(BOUND).isSuccess()).as("instrument: the first ACCEPT committed").isTrue();
+        assertThat(sink.request(WORKER_2, DrainGate.always()).await(BOUND).isSuccess()).as("instrument: the second ACCEPT committed").isTrue();
+        assertThat(sink.queue().targets()).as("both drains are asked for").containsExactlyInAnyOrder(WORKER_1, WORKER_2);
+        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+             .untilAsserted(() -> assertThat(told).as("only the commanded drain is told").containsExactly(WORKER_1));
+
+        topology.clear(WORKER_1);
+
+        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+             .untilAsserted(() -> assertThat(told).as("the second drain is told once it is commanded").containsExactly(WORKER_1, WORKER_2));
+        assertThat(sink.queue().targets()).as("the ended drain is no longer asked for").containsExactly(WORKER_2);
     }
 
     /// w17 (#3413 G44): the ACCEPT the manager's request commits carries the life of the target the membership view holds, not 0 ("unknown").

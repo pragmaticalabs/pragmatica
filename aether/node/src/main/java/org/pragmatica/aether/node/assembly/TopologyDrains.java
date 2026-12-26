@@ -4,10 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.DrainQueue;
 import org.pragmatica.aether.deployment.cluster.DrainQueue.WaitEnd;
@@ -146,7 +149,19 @@ final class TopologyDrains {
             public TimeSpan drainWindow() {
                 return roster.drainWindow();
             }
+
+            @Override
+            public Set<NodeId> targets() {
+                return openTargets();
+            }
         };
+    }
+
+    /// The targets of the ledger's open entries and of the attempts whose ACCEPT the ledger has not answered yet.
+    private Set<NodeId> openTargets() {
+        return Stream.concat(writer.queuedTargets().stream(),
+                             held.values().stream().filter(entry -> !entry.committed()).map(Held::target))
+                     .collect(Collectors.toUnmodifiableSet());
     }
 
     /// The registry was projected with `head` pinned: the wait of its attempt ends commanded, and the wait of every attempt whose committed entry has

@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.util.Set;
 import java.util.function.Consumer;
 
 import org.pragmatica.consensus.NodeId;
@@ -35,6 +36,11 @@ public interface DrainQueue {
     /// The least time after a command in which the commanded node may still be draining: its drain grace plus a margin for the command to reach it.
     TimeSpan drainWindow();
 
+    /// The nodes with a drain asked for and not yet ended, the commanded one and every one that waits behind it. A node whose drain only waits is
+    /// an ordinary member for everybody else, so whoever counts the nodes that stay subtracts these. A drain whose request the ledger has not answered
+    /// yet is among them.
+    Set<NodeId> targets();
+
     /// The queue of a sink that has none: a drain is commanded as soon as it is requested.
     static DrainQueue unqueued() {
         return new DrainQueue() {
@@ -47,6 +53,11 @@ public interface DrainQueue {
             @Override
             public TimeSpan drainWindow() {
                 return TimeSpan.timeSpan(0).nanos();
+            }
+
+            @Override
+            public Set<NodeId> targets() {
+                return Set.of();
             }
         };
     }

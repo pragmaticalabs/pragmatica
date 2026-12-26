@@ -2638,6 +2638,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return drainRefusalIn(tenure.current(), targetNodeId, reason);
     }
 
+    @Override
+    public Set<NodeId> queuedDrainTargets() {
+        return drainSink.queue().targets();
+    }
+
     /// [#drainRefusal] on the tenure `e` its decision captured: `e == 0` is the manager not being active.
     private Option<Cause> drainRefusalIn(long e, NodeId targetNodeId, DrainReason reason) {
         if (e == 0 || retirementRefusal.get().apply(targetNodeId).isPresent()) {
