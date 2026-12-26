@@ -33,7 +33,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SwimSuspectIsToldTest {
     private static final long SUSPECT_MS = 10 * SwimManualNetwork.PERIOD_MS;
     private static final long CUT_MS = 5 * SwimManualNetwork.PERIOD_MS / 2;
-    private static final int BASE_PORT = 9000;
 
     private record Round(long seed, boolean suspected, boolean told, boolean raised, boolean dead) {}
 
@@ -64,7 +63,7 @@ class SwimSuspectIsToldTest {
             var before = suspect.selfIncarnation();
             var since = network.passedMs();
 
-            network.cut(BASE_PORT, BASE_PORT + 1);
+            network.cut(wire(0), wire(1));
             SwimManualNetwork.reportLinkLost(nodes.get(id(0)), id(1));
             network.run(17 * SwimManualNetwork.PERIOD_MS);
 
@@ -107,7 +106,7 @@ class SwimSuspectIsToldTest {
         var before = protocol.selfIncarnation();
         var since = network.passedMs();
 
-        others(size, victim).forEach(other -> network.cut(BASE_PORT + victim, BASE_PORT + other));
+        others(size, victim).forEach(other -> network.cut(wire(victim), wire(other)));
         network.run(CUT_MS);
         network.healAll();
         network.run(4 * SUSPECT_MS);
@@ -126,7 +125,7 @@ class SwimSuspectIsToldTest {
         var nodes = new HashMap<NodeId, SwimProtocol>();
 
         for (int i = 0; i < size; i++) {
-            ports.put(id(i), BASE_PORT + i);
+            ports.put(id(i), wire(i));
         }
 
         for (int i = 0; i < size; i++) {
@@ -134,7 +133,7 @@ class SwimSuspectIsToldTest {
 
             peers.remove(id(i));
             nodes.put(id(i),
-                      network.node(id(i), BASE_PORT + i, 1, SUSPECT_MS, random.nextInt(size * (int) SwimManualNetwork.PERIOD_MS), peers));
+                      network.node(id(i), wire(i), 1, SUSPECT_MS, random.nextInt(size * (int) SwimManualNetwork.PERIOD_MS), peers));
         }
 
         return nodes;
@@ -142,6 +141,11 @@ class SwimSuspectIsToldTest {
 
     private static List<Integer> others(int size, int victim) {
         return IntStream.range(0, size).filter(i -> i != victim).boxed().toList();
+    }
+
+    /// The node's number on the simulated wire; no socket is ever bound.
+    private static int wire(int index) {
+        return index + 1;
     }
 
     private static NodeId id(int index) {

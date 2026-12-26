@@ -40,7 +40,8 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 
 /// #4797: a ping, a relayed ping and an ack sent to a node the sender holds SUSPECT carry that suspicion beyond
 /// `maxPiggyback` and inside the byte budget, where another entry gives way. The suspicion is put into the member map
-/// only, never into the gossip buffer, as at a holder that learned it by gossip. The protocol is not started.
+/// only, never into the gossip buffer, as at a holder that learned it by gossip. The protocol is not started,
+/// and its probe timeout is an hour: a probe that timed out inside a test would make the target a suspect by itself.
 class SwimSuspicionCarriedTest {
     private static final int MAX_PIGGYBACK = 8;
     private static final NodeId SELF_ID = new NodeId("node-self");
@@ -57,12 +58,12 @@ class SwimSuspicionCarriedTest {
     @BeforeEach
     void setUp() {
         transport = new RecordingTransport();
-        protocol = SwimTestProtocols.swimProtocol(swimConfig(timeSpan(20).millis(),
-                                                             timeSpan(20).millis(),
+        protocol = SwimTestProtocols.swimProtocol(swimConfig(timeSpan(2).hours(),
+                                                             timeSpan(1).hours(),
                                                              3,
-                                                             timeSpan(100).millis(),
+                                                             timeSpan(10).hours(),
                                                              MAX_PIGGYBACK,
-                                                             timeSpan(20).millis()),
+                                                             timeSpan(2).hours()),
                                                   transport,
                                                   new RecordingListener(),
                                                   SELF_ID,
