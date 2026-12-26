@@ -399,12 +399,14 @@ public final class RetentionEnforcer implements AutoCloseable {
     private Promise<Integer> runPass(Promise<Integer> mine) {
         return learnUnknownAges().flatMap(_ -> reclaimExpired(System.currentTimeMillis()))
                                .map(this::relieveUnderPressure)
-                               .fold(result -> finishPass(mine, noted(result)));
+                               .fold(result -> finishPass(mine,
+                                                          noted(result)));
     }
 
     /// Runs once per pass and before its callers resume, however many joined it.
     private Result<Integer> noted(Result<Integer> result) {
-        return result.onSuccess(_ -> passFailing.set(false)).onFailure(this::reportFailedPass);
+        return result.onSuccess(_ -> passFailing.set(false))
+                     .onFailure(this::reportFailedPass);
     }
 
     /// The slot is freed BEFORE the joined callers are resumed, so a call made after the pass resolved starts
