@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
@@ -59,6 +60,11 @@ class WorkerDepartureRetirementTest {
                      .mutations()
                      .stream()
                      .anyMatch(mutation -> mutation.key().equals(key) && mutation.replacement().isEmpty() && mutation.expected().isPresent());
+    }
+
+    private static void assertRemovesWhat(KVCommand.Mutation<AetherKey, AetherValue> removal, KVCommand.Mutation<AetherKey, AetherValue> written) {
+        assertThat(removal.key()).isEqualTo(written.key());
+        assertThat(removal.expected()).isEqualTo(written.replacement());
     }
 
     private long directiveRemovals(MbWorld w) {
@@ -126,7 +132,7 @@ class WorkerDepartureRetirementTest {
 
         w.h.loseKinds = Set.of(SubmitKind.DIRECTIVE_REMOVAL);
         w.h.deliver(new ClusterInput.WorkerLeave(worker));
-        w.h.drain();
+        settle(w);
 
         assertThat(w.present(new ActivationDirectiveKey(worker))).isFalse();
         assertThat(w.recordOf(worker).isPresent()).as("no window: the record went with the directive, no R-4.3.3 needed").isFalse();
@@ -175,7 +181,7 @@ class WorkerDepartureRetirementTest {
     }
 
     // v3227a p4 — Red when: a duplicate WorkerLeave submits a second directive removal, or a WorkerLeave of an unknown node submits a
-    // directive mutation or a record removal.
+    // directive mutation, or a record removal other than the one that retires the record this leave wrote (#3374: C17b, once, at its value).
     @Test
     void duplicateAndUnknownDeparture_retireNothingTwice() {
         var w = world();
@@ -196,10 +202,21 @@ class WorkerDepartureRetirementTest {
         assertThat(w.h.submits()
                       .stream()
                       .flatMap(submit -> submit.transaction().mutations().stream())
-                      .anyMatch(mutation -> mutation.key() instanceof ActivationDirectiveKey
-                                            || mutation.key() instanceof NodeDepartureKey && mutation.replacement().isEmpty()))
-                  .as("no directive mutation and no record removal for an unknown node")
+                      .anyMatch(mutation -> mutation.key() instanceof ActivationDirectiveKey))
+                  .as("no directive mutation for an unknown node")
                   .isFalse();
+        var written = w.h.submits(SubmitKind.DEPARTURE).getFirst().transaction().mutations().getFirst();
+
+        assertThat(written.key()).as("control: the leave wrote the unknown node's record").isEqualTo(new NodeDepartureKey(ghost));
+        assertThat(w.h.submits()
+                      .stream()
+                      .flatMap(submit -> submit.transaction().mutations().stream())
+                      .filter(mutation -> mutation.key() instanceof NodeDepartureKey && mutation.replacement().isEmpty())
+                      .toList())
+                  .as("one record removal: the unknown node's, at the value the leave wrote")
+                  .singleElement()
+                  .satisfies(removal -> assertRemovesWhat(removal, written));
+        assertThat(w.recordOf(ghost).isPresent()).as("the unknown node leaves no record behind").isFalse();
     }
 
     // Red when: a departed core loses its directive (the removal is not limited to WORKER directives).

@@ -111,6 +111,59 @@ class ClusterTimeoutsAbsenceOrderingTest {
                                                                       .contains("timeouts.cluster.community_absence"));
     }
 
+    /// #3374: the bound the fence keeps and the leader waits for: core absence 10 s, one ping, one detector tick, drain grace 5 s.
+    @Test
+    void workerStopBound_defaults_is17Seconds() {
+        assertThat(ClusterTimeouts.clusterTimeouts().workerStopBound()).isEqualTo(timeSpan(17).seconds());
+    }
+
+    /// #3374: ordered windows are not enough. With a core absence of 14 s the worker may run for 21 s, longer than the 20 s after which
+    /// the core re-places its slices; 12 s leaves 19 s and is accepted.
+    @Test
+    void validate_coreAbsenceBelowButStopBoundAboveCommunityAbsence_fails() {
+        ConfigValidator.validate(configWith(windows(timeSpan(14).seconds(), timeSpan(20).seconds())))
+                       .onSuccessRun(Assertions::fail)
+                       .onFailure(cause -> assertThat(cause.message()).contains("worker stop bound"));
+        ConfigValidator.validate(configWith(windows(timeSpan(12).seconds(), timeSpan(20).seconds())))
+                       .onFailureRun(Assertions::fail);
+    }
+
+    /// A stop bound equal to the community absence is refused: the two deadlines would race.
+    @Test
+    void validate_stopBoundEqualToCommunityAbsence_fails() {
+        ConfigValidator.validate(configWith(windows(timeSpan(13).seconds(), timeSpan(20).seconds())))
+                       .onSuccessRun(Assertions::fail);
+    }
+
+    /// #3374: a core accepts the connection of a node it removed again 30 s after the removal. A worker that has not fenced itself by then
+    /// (`core_absence` + 2 x `ping_interval`) hears a core again and is never stopped. 30 s exactly is refused: the two would race. The
+    /// community absence of 60 s keeps the stop bound rule out of the way.
+    @Test
+    void validate_fenceAtTheReadmissionOfARemovedNode_failsNamingKeysValuesAndLimit() {
+        ConfigValidator.validate(configWith(windows(timeSpan(28).seconds(), timeSpan(1).seconds(), timeSpan(60).seconds())))
+                       .onSuccessRun(Assertions::fail)
+                       .onFailure(cause -> assertThat(cause.message()).contains("timeouts.cluster.core_absence (28s)")
+                                                                      .contains("timeouts.cluster.ping_interval (1s)")
+                                                                      .contains("less than 30s")
+                                                                      .doesNotContain("worker stop bound"));
+    }
+
+    @Test
+    void validate_fenceJustBeforeTheReadmissionOfARemovedNode_succeeds() {
+        ConfigValidator.validate(configWith(windows(timeSpan(27_999).millis(), timeSpan(1).seconds(), timeSpan(60).seconds())))
+                       .onFailure(cause -> Assertions.fail(cause.message()));
+    }
+
+    /// Both pings count: 10 s + 2 x 10 s reaches the limit, 10 s + 2 x 9.999 s does not.
+    @Test
+    void validate_pingIntervalCountsTwiceTowardsTheReadmissionLimit() {
+        ConfigValidator.validate(configWith(windows(timeSpan(10).seconds(), timeSpan(10).seconds(), timeSpan(60).seconds())))
+                       .onSuccessRun(Assertions::fail)
+                       .onFailure(cause -> assertThat(cause.message()).contains("timeouts.cluster.ping_interval (10s)"));
+        ConfigValidator.validate(configWith(windows(timeSpan(10).seconds(), timeSpan(9_999).millis(), timeSpan(60).seconds())))
+                       .onFailure(cause -> Assertions.fail(cause.message()));
+    }
+
     @Test
     void validate_equalAbsenceWindows_fails() {
         ConfigValidator.validate(configWith(windows(timeSpan(20).seconds(), timeSpan(20).seconds())))
@@ -126,11 +179,15 @@ class ClusterTimeoutsAbsenceOrderingTest {
     }
 
     private static ClusterTimeouts windows(TimeSpan coreAbsence, TimeSpan communityAbsence) {
+        return windows(coreAbsence, ClusterTimeouts.clusterTimeouts().pingInterval(), communityAbsence);
+    }
+
+    private static ClusterTimeouts windows(TimeSpan coreAbsence, TimeSpan pingInterval, TimeSpan communityAbsence) {
         var defaults = ClusterTimeouts.clusterTimeouts();
 
         return new ClusterTimeouts(defaults.hello(),
                                    defaults.reconciliationInterval(),
-                                   defaults.pingInterval(),
+                                   pingInterval,
                                    defaults.channelProtection(),
                                    coreAbsence,
                                    communityAbsence,

@@ -35,6 +35,7 @@ import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.invoke.SliceInvoker;
+import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.resource.entity.EntityCheckpointDriver;
 import org.pragmatica.aether.slice.stream.StreamNamespacesService;
@@ -296,8 +297,8 @@ class ManagementServerSecurityCouplingTest {
     }
 
     /// #3796: a route table refused for a duplicate name never serves, even the probe route it also carries (control: the same probe
-    /// answers on the unrefused assemblies above). Local path: the request is unmatched, `404`. Red if a refused table still dispatches
-    /// or reports the request as handled.
+    /// answers on the unrefused assemblies above). Local path: nothing handles the request, and the path is a declared one, so the
+    /// unhandled answer is `405`. Red if a refused table still dispatches or reports the request as handled.
     @Test
     void refusedRouteTable_localPath_servesNothing() {
         var probe = GrantedRouteProbe.answering();
@@ -305,7 +306,7 @@ class ManagementServerSecurityCouplingTest {
 
         server(offValidator(), false, probeRequest(), refusedWith(probe)).handleRequest(GrantRequest.adminGet(GrantedRouteProbe.PATH), writer);
 
-        assertThat(writer.status()).isEqualTo(404);
+        assertThat(writer.status()).isEqualTo(405);
         assertThat(probe.received().toOptional()).as("the refused table never ran the route").isEmpty();
     }
 
@@ -434,7 +435,7 @@ class ManagementServerSecurityCouplingTest {
     void securityDisabled_sequentialRequests_eachRouteHoldsItsOwnLiveGrant() {
         var grants = new ArrayList<AdminGrant>();
         var liveInRoute = new ArrayList<Boolean>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             grants.add(auth.liveGrant().unwrap().unwrap());
             liveInRoute.add(liveGrant(auth));
             return Promise.success("\"x\"");
@@ -456,7 +457,7 @@ class ManagementServerSecurityCouplingTest {
     void securityDisabled_routeSeesAnEmptyContext_andNothingIsBoundToTheHolder() {
         var context = new AtomicReference<SecurityContext>();
         var held = new AtomicReference<Option<SecurityContext>>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             context.set(auth.context());
             held.set(SecurityContextHolder.currentContext());
             return Promise.success("\"x\"");
@@ -522,8 +523,10 @@ class ManagementServerSecurityCouplingTest {
                                                                           ApiKeyEntry.apiKeyEntry("admin-b", Set.of("service"), "ADMIN"),
                                                                           KEY_VIEWER,
                                                                           ApiKeyEntry.apiKeyEntry("viewer-c", Set.of("service"), "VIEWER"));
-    private static final String PATH_A = "/api/v1/test/grant-a";
-    private static final String PATH_B = "/api/v1/test/grant-b";
+    private static final ManagementRoute ROUTE_A = ManagementRoute.CLUSTER_MEMBERSHIP_GET;
+    private static final ManagementRoute ROUTE_B = ManagementRoute.VERSIONS;
+    private static final String PATH_A = ROUTE_A.prefix();
+    private static final String PATH_B = ROUTE_B.prefix();
 
     /// Request B dispatched inside request A's route on the same thread: A's grant is dead inside B and B's is live; after B
     /// returns A's is live again and B's is dead. Red if a grant is live under any open scope instead of its own (the identity
@@ -538,13 +541,13 @@ class ManagementServerSecurityCouplingTest {
         var aLiveAfterB = new AtomicReference<Boolean>();
         var bLiveAfterB = new AtomicReference<Boolean>();
         var writerB = new RecordingResponseWriter();
-        var routeB = GrantedBodyRoute.grantedBodyRoute(PATH_B, (_, auth) -> {
+        var routeB = GrantedBodyRoute.grantedBodyRoute(ROUTE_B, (_, auth) -> {
             bAuth.set(auth);
             aLiveInB.set(liveGrant(aAuth.get()));
             bLiveInB.set(liveGrant(auth));
             return Promise.success("\"b\"");
         });
-        var routeA = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var routeA = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             aAuth.set(auth);
             serverRef.get().handleRequest(new KeyedRequest(PATH_B, Option.some(KEY_B)), writerB);
             aLiveAfterB.set(liveGrant(auth));
@@ -577,7 +580,7 @@ class ManagementServerSecurityCouplingTest {
         var bSeesA = new AtomicReference<Boolean>();
         var aOwn = new AtomicReference<Boolean>();
         var bOwn = new AtomicReference<Boolean>();
-        var routeA = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var routeA = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             aAuth.set(auth);
             published.countDown();
             await(published);
@@ -587,7 +590,7 @@ class ManagementServerSecurityCouplingTest {
             await(checked);
             return Promise.success("\"a\"");
         });
-        var routeB = GrantedBodyRoute.grantedBodyRoute(PATH_B, (_, auth) -> {
+        var routeB = GrantedBodyRoute.grantedBodyRoute(ROUTE_B, (_, auth) -> {
             bAuth.set(auth);
             published.countDown();
             await(published);
@@ -617,7 +620,7 @@ class ManagementServerSecurityCouplingTest {
     @Test
     void mint_unauthenticatedIsRefused_viewerRunsUngranted() {
         var received = new AtomicReference<Authenticated>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             received.set(auth);
             return Promise.success("\"x\"");
         });
@@ -642,7 +645,7 @@ class ManagementServerSecurityCouplingTest {
     @Test
     void forwardedPath_viewerKey_routeSeesTheViewerPrincipalUngranted() {
         var received = new AtomicReference<Authenticated>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             received.set(auth);
             return Promise.success("\"x\"");
         });
@@ -658,7 +661,7 @@ class ManagementServerSecurityCouplingTest {
     @Test
     void forwardedPath_noKey_isRefusedBeforeTheRoute() {
         var received = new AtomicReference<Authenticated>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             received.set(auth);
             return Promise.success("\"x\"");
         });
@@ -676,7 +679,7 @@ class ManagementServerSecurityCouplingTest {
     void localPath_securedDispatch_bindsTheValidatedContext() {
         var inRoute = new AtomicReference<SecurityContext>();
         var received = new AtomicReference<Authenticated>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             received.set(auth);
             inRoute.set(SecurityContextHolder.currentContext().or(SecurityContext.securityContext()));
             return Promise.success("\"x\"");
@@ -694,7 +697,7 @@ class ManagementServerSecurityCouplingTest {
         var received = new AtomicReference<Authenticated>();
         var live = new AtomicBoolean();
         var held = new AtomicReference<Option<SecurityContext>>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             received.set(auth);
             live.set(liveGrant(auth));
             held.set(SecurityContextHolder.currentContext());
@@ -730,7 +733,7 @@ class ManagementServerSecurityCouplingTest {
 
     private void assertUnsupportedMethodRefused(RecordingValidator validator, boolean securityEnabled, Map<String, List<String>> headers) {
         var received = new AtomicReference<Authenticated>();
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, auth) -> {
             received.set(auth);
             return Promise.success("\"x\"");
         });
@@ -751,7 +754,7 @@ class ManagementServerSecurityCouplingTest {
     /// The management access-log line carries the validated principal, not "anonymous".
     @Test
     void localPath_securedDispatch_accessLogCarriesTheValidatedPrincipal() {
-        var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, _) -> Promise.success("\"x\""));
+        var route = GrantedBodyRoute.grantedBodyRoute(ROUTE_A, (_, _) -> Promise.success("\"x\""));
 
         try (var audit = LogCapture.capture("org.pragmatica.aether.audit", Level.ALL, false)) {
             isolationServer(route).handleRequest(new KeyedRequest(PATH_A, Option.some(KEY_A)), new RecordingResponseWriter());

@@ -20,7 +20,8 @@ public interface Watched<T> {
     /// Registers `callback`. On SUCCESS the registration delivery has run: `callback` was invoked once, on
     /// the calling thread, with the section's value at registration, and its Promise has resolved. Failure =
     /// the value could not be bound, OR the registration callback threw / failed / timed out: nothing is
-    /// registered (the caller - slice creation - fails with that cause).
+    /// registered (the caller - slice creation - fails with that cause). While configuration writes keep overlapping
+    /// the read of the value, the call waits, for a few seconds at most, and then fails the same way.
     ///
     /// Deliveries after registration are serial per subscription and continue from creation until slice UNLOAD,
     /// including while the slice is deactivated or suspended: a callback must tolerate delivery after `stop()`,

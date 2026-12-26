@@ -13,11 +13,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// #1455: `nodes = "5x"` used to read as absent and take `DEFAULT_NODES`; the load refuses it by name.
 class EmberConfigMalformedValueTest {
     @Test
-    void loadFromString_malformedNodes_refusesNamingKeyAndValue() {
+    void loadFromString_malformedNodes_refusesNamingTheKeyOnly() {
         EmberConfig.loadFromString("[cluster]\nnodes = \"5x\"\n")
                    .onSuccess(config -> fail("nodes = \"5x\" must refuse the load, loaded " + config))
                    .onFailure(cause -> assertThat(cause.message()).contains("cluster.nodes")
-                                                                  .contains("5x"));
+                                                                  .doesNotContain("5x"));
     }
 
     @Test

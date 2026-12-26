@@ -1073,6 +1073,9 @@ public interface SystemTags {
         // #3010: core money value types, inside the 3370..3379 reservation of wire-tag-ranges.txt.
         pin(table, 3370, "org.pragmatica.lang.vo.Currency");
         pin(table, 3371, "org.pragmatica.lang.vo.Money");
+        // #4617: the version of one DHT write and its HLC reading, inside the 3380..3389 reservation of wire-tag-ranges.txt.
+        pin(table, 3380, "org.pragmatica.dht.version.WriteVersion");
+        pin(table, 3381, "org.pragmatica.dht.version.WriteVersion.Reading");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

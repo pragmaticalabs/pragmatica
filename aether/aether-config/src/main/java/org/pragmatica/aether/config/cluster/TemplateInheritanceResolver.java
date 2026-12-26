@@ -15,6 +15,7 @@ import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Result.success;
 
 
@@ -191,7 +192,7 @@ public final class TemplateInheritanceResolver {
                                                               int depth) {
         if (depth >= MAX_DEPTH) {
             return new ClusterConfigError.ParseFailed("Template inheritance depth exceeded " + MAX_DEPTH
-                                                     + " for section '" + sectionName
+                                                     + " for section '" + printedKey(sectionName)
                                                      + "' (REQ-5.3.2)",
                                                       "Template inheritance depth exceeded " + MAX_DEPTH
                                                      + " (REQ-5.3.2)").result();
@@ -220,7 +221,7 @@ public final class TemplateInheritanceResolver {
 
         if (!doc.hasSection(templateSection)) {
             return new ClusterConfigError.ParseFailed("Template '" + templateName
-                                                     + "' not found for section '" + sectionName
+                                                     + "' not found for section '" + printedKey(sectionName)
                                                      + "' (REQ-5.3.3)",
                                                       inheritKeyOf(sectionName)
                                                      + " names a template that is not defined (REQ-5.3.3)").result();
@@ -228,7 +229,7 @@ public final class TemplateInheritanceResolver {
 
         if (!visited.add(templateName)) {
             return new ClusterConfigError.ParseFailed("Cyclic template inheritance detected: '" + templateName
-                                                     + "' in chain for '" + sectionName
+                                                     + "' in chain for '" + printedKey(sectionName)
                                                      + "' (REQ-5.3.1)",
                                                       inheritKeyOf(sectionName)
                                                      + " is part of a template inheritance cycle (REQ-5.3.1)").result();
@@ -240,7 +241,7 @@ public final class TemplateInheritanceResolver {
 
     /// `section.inherit` for a client text; the name of an API key section is the key itself, so it is left out.
     private static String inheritKeyOf(String section) {
-        return ClusterBootstrapConfigValidator.withoutApiKey(section) + "." + INHERIT_KEY;
+        return printedKey(section) + "." + INHERIT_KEY;
     }
 
     private static Result<Map<String, Object>> resolveTemplateChain(String templateSection,
@@ -249,7 +250,7 @@ public final class TemplateInheritanceResolver {
                                                                     int depth) {
         if (depth >= MAX_DEPTH) {
             return new ClusterConfigError.ParseFailed("Template inheritance depth exceeded " + MAX_DEPTH
-                                                     + " for template '" + templateSection
+                                                     + " for template '" + printedKey(templateSection)
                                                      + "' (REQ-5.3.2)",
                                                       "Template inheritance depth exceeded " + MAX_DEPTH
                                                      + " (REQ-5.3.2)").result();
@@ -266,7 +267,7 @@ public final class TemplateInheritanceResolver {
 
         if (!doc.hasSection(parentSection)) {
             return new ClusterConfigError.ParseFailed("Template '" + parentName
-                                                     + "' not found for template '" + templateSection
+                                                     + "' not found for template '" + printedKey(templateSection)
                                                      + "' (REQ-5.3.3)",
                                                       inheritKeyOf(templateSection)
                                                      + " names a template that is not defined (REQ-5.3.3)").result();
@@ -274,7 +275,7 @@ public final class TemplateInheritanceResolver {
 
         if (!visited.add(parentName)) {
             return new ClusterConfigError.ParseFailed("Cyclic template inheritance detected: '" + parentName
-                                                     + "' in chain for '" + templateSection
+                                                     + "' in chain for '" + printedKey(templateSection)
                                                      + "' (REQ-5.3.1)",
                                                       inheritKeyOf(templateSection)
                                                      + " is part of a template inheritance cycle (REQ-5.3.1)").result();

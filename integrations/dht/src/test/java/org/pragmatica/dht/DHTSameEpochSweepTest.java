@@ -1,12 +1,15 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.OwnerEpochGate;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.testing.ControlledTime;
 
@@ -29,6 +32,14 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// advanced); RF3 / W2; both writers stamp the OLD epoch. R writes X, then A writes W (a put, or a remove). The four
 /// remote requests are held, then delivered in EVERY order, with R's advance inserted at EVERY position (24 x 5 = 120
 /// schedules). Invariant: an acknowledged X is held — X or anything newer — by at least W = 2 replicas.
+///
+/// The equal-clock schedules run the same sweep with X and W stamped by the SAME clock reading, so only the writer id
+/// orders them, and run it with each of the two writer ids greater. There the order is (reading, writer id), computed by
+/// this test from the version's parts, never by asking the version. Invariant: every acknowledged write, X or W, is held
+/// — itself or anything newer — by at least 2 replicas; and once every replica has been offered every other replica's
+/// copy (anti-entropy), all three hold the same entry. Only the 10 ms sweeps test that last part: some of their schedules
+/// reach the exchange with two different entries. In the 70 ms sweeps no schedule does, so those only check that
+/// acknowledged writes are held.
 class DHTSameEpochSweepTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, timeSpan(500).millis());
     /// The pause after issuing and after each delivery. Against the fixture's evidence bound (operationTimeout / 10 = 50 ms):
@@ -41,7 +52,9 @@ class DHTSameEpochSweepTest {
     private static final NodeId A = new NodeId("a-deposed");
     private static final NodeId R = new NodeId("r-advancing");
     private static final NodeId N = new NodeId("n-new");
-    private static final List<NodeId> ALL = List.of(A, R, N);
+    /// The deposed writer of the equal-clock schedules whose id is greater than R's; [#A] is the one that is smaller.
+    private static final NodeId Z = new NodeId("z-deposed");
+    private static final long STAMP_GAP_MS = 3L;
     private static final byte[] KEY = "sweep-1818".getBytes(StandardCharsets.UTF_8);
 
     /// The pauses, the evidence bound and the operation timeout run on this clock: a pause moves time and returns once
@@ -67,6 +80,26 @@ class DHTSameEpochSweepTest {
     @Test
     void remove_everySchedule_silenceLongerThanTheEvidenceWait() {
         sweep(true, SLOW_STEP_MS);
+    }
+
+    @Test
+    void equalClockPut_everySchedule_deliveriesInsideTheEvidenceWait() {
+        equalClockSweep(false, FAST_STEP_MS);
+    }
+
+    @Test
+    void equalClockPut_everySchedule_silenceLongerThanTheEvidenceWait() {
+        equalClockSweep(false, SLOW_STEP_MS);
+    }
+
+    @Test
+    void equalClockRemove_everySchedule_deliveriesInsideTheEvidenceWait() {
+        equalClockSweep(true, FAST_STEP_MS);
+    }
+
+    @Test
+    void equalClockRemove_everySchedule_silenceLongerThanTheEvidenceWait() {
+        equalClockSweep(true, SLOW_STEP_MS);
     }
 
     private void sweep(boolean removeMode, long stepMs) {
@@ -106,8 +139,38 @@ class DHTSameEpochSweepTest {
 
     private record Outcome(boolean xAcked, String violation, long xMs, long wMs, boolean anyTimeout) {}
 
+    /// The writer of W, and how far the held clock moves between the stamping of X and of W.
+    private record Writers(NodeId deposed, long gapMs) {}
+
+    /// One finished schedule: the cluster it left, the four requests by role (0 = X->A, 1 = X->N, 2 = W->R, 3 = W->N), and
+    /// both outcomes with the time each took (-1 when it did not resolve).
+    private record Race(Cluster cluster, List<ProtocolMessage> requests, Result<?> x, Result<?> w, long xMs, long wMs) {}
+
     private Outcome runOnce(boolean removeMode, long stepMs, List<Integer> order, int advanceAt) {
-        var cluster = new Cluster();
+        var race = race(removeMode, stepMs, order, advanceAt, new Writers(A, STAMP_GAP_MS));
+        var cluster = race.cluster();
+        boolean anyTimeout = race.x().fold(c -> c.message().contains("imeout"), _ -> false)
+                             || race.w().fold(c -> c.message().contains("imeout"), _ -> false)
+                             || race.xMs() < 0 || race.wMs() < 0;
+
+        if (race.x().isFailure()) {
+            return new Outcome(false, null, race.xMs(), race.wMs(), anyTimeout);
+        }
+
+        // X's version is its write stamp, read from the held request: X may be superseded (legitimately) everywhere
+        var xVersion = readingOf(((DHTMessage.PutRequest) race.requests().get(0)).version());
+
+        var atOrAbove = cluster.ids.stream().filter(id -> cluster.entryOf(id).map(e -> readingOf(e.version()) >= xVersion).orElse(false)).count();
+
+        return new Outcome(true, atOrAbove >= 2
+                                 ? null
+                                 : "order=" + order + " advanceAt=" + advanceAt + " xVersion=" + xVersion + " atOrAboveX=" + atOrAbove + " "
+                                   + cluster.dump(), race.xMs(), race.wMs(), anyTimeout);
+    }
+
+    private Race race(boolean removeMode, long stepMs, List<Integer> order, int advanceAt, Writers writers) {
+        var deposed = writers.deposed();
+        var cluster = new Cluster(deposed);
 
         cluster.holding = true;
         var started = Time.nanos();
@@ -115,10 +178,12 @@ class DHTSameEpochSweepTest {
         var wDone = new java.util.concurrent.atomic.AtomicLong(-1);
         var x = cluster.clients.get(R).put(KEY, "X".getBytes(StandardCharsets.UTF_8));
         x.onResult(_ -> xDone.set((Time.nanos() - started) / 1_000_000L));
-        time.advance(timeSpan(3).millis());
+        if (writers.gapMs() > 0) {
+            time.advance(timeSpan(writers.gapMs()).millis());
+        }
         Promise<?> w = removeMode
-                       ? cluster.clients.get(A).remove(KEY)
-                       : cluster.clients.get(A).put(KEY, "W".getBytes(StandardCharsets.UTF_8));
+                       ? cluster.clients.get(deposed).remove(KEY)
+                       : cluster.clients.get(deposed).put(KEY, "W".getBytes(StandardCharsets.UTF_8));
         w.onResult(_ -> wDone.set((Time.nanos() - started) / 1_000_000L));
         cluster.holding = false;
         time.advance(timeSpan(stepMs).millis());
@@ -127,7 +192,7 @@ class DHTSameEpochSweepTest {
         var byRole = new ArrayList<ProtocolMessage>();
         var byTarget = new ArrayList<NodeId>();
 
-        for (var role : List.of(new Object[]{R, A}, new Object[]{R, N}, new Object[]{A, R}, new Object[]{A, N})) {
+        for (var role : List.of(new Object[]{R, deposed}, new Object[]{R, N}, new Object[]{deposed, R}, new Object[]{deposed, N})) {
             var sender = (NodeId) role[0];
             var target = (NodeId) role[1];
             var found = cluster.held.stream()
@@ -156,23 +221,107 @@ class DHTSameEpochSweepTest {
         var xOutcome = x.await(timeSpan(2).seconds());
         var wOutcome = w.await(timeSpan(2).seconds());
         time.advance(timeSpan(stepMs).millis());
-        boolean anyTimeout = xOutcome.fold(c -> c.message().contains("imeout"), _ -> false)
-                             || wOutcome.fold(c -> c.message().contains("imeout"), _ -> false)
-                             || xDone.get() < 0 || wDone.get() < 0;
 
-        if (xOutcome.isFailure()) {
-            return new Outcome(false, null, xDone.get(), wDone.get(), anyTimeout);
+        return new Race(cluster, byRole, xOutcome, wOutcome, xDone.get(), wDone.get());
+    }
+
+    /// The order of two writes: the clock reading, then the writer id.
+    private record Stamp(long reading, String writer) implements Comparable<Stamp> {
+        static Stamp stamp(WriteVersion version) {
+            return new Stamp(readingOf(version), version.writer().id());
         }
 
-        // X's version is its write stamp, read from the held request: X may be superseded (legitimately) everywhere
-        var xVersion = ((DHTMessage.PutRequest) byRole.get(0)).version();
+        @Override
+        public int compareTo(Stamp other) {
+            var byReading = Long.compare(reading, other.reading);
 
-        var atOrAbove = ALL.stream().filter(id -> cluster.entryOf(id).map(e -> e.version() >= xVersion).orElse(false)).count();
+            return byReading != 0 ? byReading : writer.compareTo(other.writer);
+        }
+    }
 
-        return new Outcome(true, atOrAbove >= 2
-                                 ? null
-                                 : "order=" + order + " advanceAt=" + advanceAt + " xVersion=" + xVersion + " atOrAboveX=" + atOrAbove + " "
-                                   + cluster.dump(), xDone.get(), wDone.get(), anyTimeout);
+    private void equalClockSweep(boolean removeMode, long stepMs) {
+        var violations = new ArrayList<String>();
+
+        for (var deposed : List.of(A, Z)) {
+            var xAcked = 0;
+            var wAcked = 0;
+            var differing = 0;
+
+            for (var order : permutations(List.of(0, 1, 2, 3))) {
+                for (int advanceAt = 0; advanceAt <= 4; advanceAt++) {
+                    var race = race(removeMode, stepMs, order, advanceAt, new Writers(deposed, 0L));
+                    var x = Stamp.stamp(versionOf(race.requests().get(0)));
+                    var w = Stamp.stamp(versionOf(race.requests().get(2)));
+                    var schedule = "deposed=" + deposed.id() + " order=" + order + " advanceAt=" + advanceAt;
+
+                    assertThat(w.reading()).as("arming: equal clock readings, %s", schedule).isEqualTo(x.reading());
+                    if (race.x().isSuccess()) {
+                        xAcked++;
+                        checkHeld(race.cluster(), "X", x, schedule, violations);
+                    }
+                    if (race.w().isSuccess()) {
+                        wAcked++;
+                        checkHeld(race.cluster(), "W", w, schedule, violations);
+                    }
+                    if (holdsDifferentEntries(race.cluster())) {
+                        differing++;
+                    }
+                    checkConverged(race.cluster(), schedule, violations);
+                }
+            }
+
+            System.out.println("SWEEP equalClock mode=" + (removeMode ? "remove" : "put") + " stepMs=" + stepMs + " deposed="
+                               + deposed.id() + " xAcked=" + xAcked + " wAcked=" + wAcked + " violations=" + violations.size());
+            assertThat(xAcked).as("arming: some schedules acknowledge X, deposed=%s", deposed.id()).isGreaterThan(0);
+            assertThat(wAcked).as("arming: some schedules acknowledge W, deposed=%s", deposed.id()).isGreaterThan(0);
+            if (stepMs == FAST_STEP_MS) {
+                assertThat(differing).as("arming: some schedules reach the exchange with two different entries, deposed=%s",
+                                         deposed.id())
+                                     .isGreaterThan(0);
+            }
+        }
+
+        violations.stream().limit(5).forEach(v -> System.out.println("SWEEP   " + v));
+        assertThat(violations).as("schedules where an acknowledged write is lost or undone, or the replicas do not converge").isEmpty();
+    }
+
+    private static void checkHeld(Cluster cluster, String name, Stamp acked, String schedule, List<String> violations) {
+        var atOrAbove = cluster.ids.stream()
+                                   .filter(id -> cluster.entryOf(id).map(e -> Stamp.stamp(e.version()).compareTo(acked) >= 0).orElse(false))
+                                   .count();
+
+        if (atOrAbove < 2) {
+            violations.add(schedule + " acknowledged " + name + "@" + acked + " atOrAbove=" + atOrAbove + " " + cluster.dump());
+        }
+    }
+
+    /// Two replicas hold entries that are not the same; a replica holding nothing does not count.
+    private static boolean holdsDifferentEntries(Cluster cluster) {
+        return cluster.ids.stream()
+                          .flatMap(id -> cluster.entryOf(id).stream())
+                          .map(Cluster::render)
+                          .distinct()
+                          .count() > 1;
+    }
+
+    /// Offers every replica every replica's copy through the replica-copy apply that migration and repair use.
+    private static void checkConverged(Cluster cluster, String schedule, List<String> violations) {
+        var copies = cluster.ids.stream().flatMap(id -> cluster.entryOf(id).stream()).toList();
+
+        cluster.ids.forEach(id -> assertThat(cluster.nodes.get(id).applyMigrationData(copies).await(timeSpan(2).seconds()).or(false))
+            .as("arming: %s applied the copies, %s", id.id(), schedule)
+            .isTrue());
+        if (cluster.ids.stream().map(id -> cluster.entryOf(id).map(Cluster::render).orElse("absent")).distinct().count() > 1) {
+            violations.add(schedule + " replicas differ after the exchange " + cluster.dump());
+        }
+    }
+
+    private static WriteVersion versionOf(ProtocolMessage message) {
+        return switch (message) {
+            case DHTMessage.PutRequest request -> request.version();
+            case DHTMessage.RemoveRequest request -> request.version();
+            default -> throw new AssertionError("arming: not a write request " + message);
+        };
     }
 
     private static NodeId senderOf(ProtocolMessage message) {
@@ -238,12 +387,14 @@ class DHTSameEpochSweepTest {
         final Map<NodeId, DistributedDHTClient> clients = new LinkedHashMap<>();
         final List<Map.Entry<NodeId, ProtocolMessage>> held = new java.util.concurrent.CopyOnWriteArrayList<>();
         volatile boolean holding;
+        final List<NodeId> ids;
 
-        Cluster() {
-            ALL.forEach(id -> {
+        Cluster(NodeId deposed) {
+            ids = List.of(deposed, R, N);
+            ids.forEach(id -> {
                 var ring = ConsistentHashRing.<NodeId>consistentHashRing();
 
-                ALL.forEach(ring::addNode);
+                ids.forEach(ring::addNode);
                 var gate = new Gate(id.equals(N) ? NEW_EPOCH : OLD_EPOCH);
                 // Write stamps come from the held clock: X and W are stamped by different nodes, and only the pause
                 // between them orders the two stamps.
@@ -262,11 +413,13 @@ class DHTSameEpochSweepTest {
                         .findFirst();
         }
 
+        static String render(DHTMessage.KeyValue entry) {
+            return (entry.tombstone() ? "TOMBSTONE" : new String(entry.value(), StandardCharsets.UTF_8)) + "@" + entry.version();
+        }
+
         String dump() {
-            return ALL.stream()
-                      .map(id -> id.id() + "=" + entryOf(id).map(e -> (e.tombstone() ? "TOMBSTONE" : new String(e.value(), StandardCharsets.UTF_8))
-                                                                      + "@" + e.version())
-                                                            .orElse("absent"))
+            return ids.stream()
+                      .map(id -> id.id() + "=" + entryOf(id).map(Cluster::render).orElse("absent"))
                       .toList()
                       .toString();
         }

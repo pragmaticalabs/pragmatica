@@ -33,6 +33,11 @@ import org.apache.kafka.clients.producer.RecordMetadata;
 /// because the producer retries internally and an earlier attempt may have been appended;
 /// [KafkaError.General#CLOSED] = the client was closing and the record was not sent;
 /// [KafkaError.Fatal] = repeating cannot help.
+///
+/// Limit, a partition that was just created (`ALL`): the first records sent to it can fail while later ones are stored.
+/// Each failed send is reported as [KafkaError.OutcomeUnknown] after the delivery timeout, and resending it puts it after
+/// the later ones. Create the topic beforehand and await one send per partition before sending more. The broker decides
+/// this: measured on Apache Kafka 4.1.0 and 4.4.0; Kafka lists a change for 4.5.0 (KAFKA-15591), not tested here.
 public final class KafkaProducerClient {
     private final Producer<byte[], byte[]> producer;
     private final Duration closeTimeout;

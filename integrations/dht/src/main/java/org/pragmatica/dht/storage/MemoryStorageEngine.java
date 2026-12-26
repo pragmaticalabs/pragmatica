@@ -30,7 +30,7 @@ import org.pragmatica.dht.ConsistentHashRing;
 import org.pragmatica.dht.DHTError;
 import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.dht.Partition;
-import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
@@ -49,7 +49,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     /// so it supersedes every older copy and loses to every newer write. `valueCrc` is the value's CRC32, computed
     /// once when the entry is created, so a repair digest reads stamps and never values (A6).
     private record VersionedEntry(byte[] value,
-                                  long version,
+                                  WriteVersion version,
                                   long epochIncarnation,
                                   long epochTerm,
                                   long epochCounter,
@@ -61,7 +61,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     }
 
     private static VersionedEntry versionedEntry(byte[] value,
-                                                 long version,
+                                                 WriteVersion version,
                                                  long epochIncarnation,
                                                  long epochTerm,
                                                  long epochCounter,
@@ -123,7 +123,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Unit> put(byte[] key, byte[] value) {
         var bkey = new ByteArrayKey(key);
-        var incoming = versionedEntry(value.clone(), 0L, 0L, 0L, 0L, false);
+        var incoming = versionedEntry(value.clone(), WriteVersion.UNSTAMPED, 0L, 0L, 0L, false);
         var refused = new AtomicLong();
 
         return concluded(refused, whileOpen(() -> storeUnversioned(bkey, incoming, refused)).async());
@@ -141,7 +141,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Boolean> putVersioned(byte[] key,
                                          byte[] value,
-                                         long version,
+                                         WriteVersion version,
                                          long epochIncarnation,
                                          long epochTerm,
                                          long epochCounter) {
@@ -151,7 +151,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Boolean> putVersioned(byte[] key,
                                          byte[] value,
-                                         long version,
+                                         WriteVersion version,
                                          long epochIncarnation,
                                          long epochTerm,
                                          long epochCounter,
@@ -181,7 +181,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Displaced> putVersionedDisplacing(byte[] key,
                                                      byte[] value,
-                                                     long version,
+                                                     WriteVersion version,
                                                      long epochIncarnation,
                                                      long epochTerm,
                                                      long epochCounter) {
@@ -191,7 +191,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Displaced> putVersionedDisplacing(byte[] key,
                                                      byte[] value,
-                                                     long version,
+                                                     WriteVersion version,
                                                      long epochIncarnation,
                                                      long epochTerm,
                                                      long epochCounter,
@@ -203,7 +203,7 @@ public final class MemoryStorageEngine implements StorageEngine {
 
     @Override
     public Promise<Displaced> removeVersionedDisplacing(byte[] key,
-                                                        long version,
+                                                        WriteVersion version,
                                                         long epochIncarnation,
                                                         long epochTerm,
                                                         long epochCounter) {
@@ -237,7 +237,7 @@ public final class MemoryStorageEngine implements StorageEngine {
 
     @Override
     public Promise<Boolean> removeVersioned(byte[] key,
-                                            long version,
+                                            WriteVersion version,
                                             long epochIncarnation,
                                             long epochTerm,
                                             long epochCounter) {
@@ -261,7 +261,7 @@ public final class MemoryStorageEngine implements StorageEngine {
     @Override
     public Promise<Boolean> putReplica(byte[] key,
                                        byte[] value,
-                                       long version,
+                                       WriteVersion version,
                                        long epochIncarnation,
                                        long epochTerm,
                                        long epochCounter) {
@@ -333,7 +333,9 @@ public final class MemoryStorageEngine implements StorageEngine {
         data.entrySet()
             .stream()
             .filter(e -> e.getValue()
-                          .tombstone() && HlcTimestamp.physicalMillis(e.getValue().version()) <= expiredAtOrBeforeMillis)
+                          .tombstone() && e.getValue()
+                                           .version()
+                                           .writtenAtOrBefore(expiredAtOrBeforeMillis))
             .filter(e -> inPartition(ring,
                                      e.getKey(),
                                      partition))
@@ -376,7 +378,7 @@ public final class MemoryStorageEngine implements StorageEngine {
 
     @Override
     public Promise<Boolean> removeIfExactly(byte[] key,
-                                            long version,
+                                            WriteVersion version,
                                             long epochIncarnation,
                                             long epochTerm,
                                             long epochCounter) {
@@ -398,7 +400,7 @@ public final class MemoryStorageEngine implements StorageEngine {
 
     @Override
     public Promise<Boolean> restoreIfExactly(byte[] key,
-                                             long version,
+                                             WriteVersion version,
                                              long epochIncarnation,
                                              long epochTerm,
                                              long epochCounter,
@@ -425,13 +427,13 @@ public final class MemoryStorageEngine implements StorageEngine {
     /// fresh write.
     @NullReturn
     private static VersionedEntry restoreUnlessSuperseded(VersionedEntry existing,
-                                                          long version,
+                                                          WriteVersion version,
                                                           long epochIncarnation,
                                                           long epochTerm,
                                                           long epochCounter,
                                                           Option<DHTMessage.KeyValue> prior,
                                                           AtomicBoolean restored) {
-        if (existing.version() != version || existing.epochIncarnation() != epochIncarnation || existing.epochTerm() != epochTerm || existing.epochCounter() != epochCounter) {
+        if (!existing.version().equals(version) || existing.epochIncarnation() != epochIncarnation || existing.epochTerm() != epochTerm || existing.epochCounter() != epochCounter) {
             return existing;
         }
 
@@ -456,12 +458,12 @@ public final class MemoryStorageEngine implements StorageEngine {
     /// The `computeIfPresent` remapping for [#removeIfExactly]: `null` removes the entry, per the JDK contract.
     @NullReturn
     private static VersionedEntry keepUnlessExactly(VersionedEntry existing,
-                                                    long version,
+                                                    WriteVersion version,
                                                     long epochIncarnation,
                                                     long epochTerm,
                                                     long epochCounter,
                                                     AtomicBoolean removed) {
-        if (existing.version() != version || existing.epochIncarnation() != epochIncarnation || existing.epochTerm() != epochTerm || existing.epochCounter() != epochCounter) {
+        if (!existing.version().equals(version) || existing.epochIncarnation() != epochIncarnation || existing.epochTerm() != epochTerm || existing.epochCounter() != epochCounter) {
             return existing;
         }
 
@@ -691,7 +693,7 @@ public final class MemoryStorageEngine implements StorageEngine {
             }
         }
 
-        if (existing.version() >= incoming.version()) {
+        if (existing.version().compareTo(incoming.version()) >= 0) {
             written.set(false);
 
             return existing;
