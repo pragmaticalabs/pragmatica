@@ -53,7 +53,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// frames the client hands the transport. Reported: the first-10 s burst and the sustained 60 s window, each against pre-F1. Asserted, as ruled: the
 /// sustained window does not rise (one frame of slack per probed peer for the window edge), and the burst stays within the
 /// ruled "slightly above" (sends at about 0, 0.25, 0.75, 1.75, 3.75, 7.75 s against one per 2 s: at most 1.5x + 1).
-/// Control: the pre-F1 arm sends about one frame per peer and timeout, so held time did run the timeouts it is compared by.
+/// Controls: the pre-F1 arm sends one frame per peer and timeout, so held time did run the timeouts it is compared by; the
+/// refusing arm sends no less than its longest holds allow, so a hold that never ends in held time is not taken for a low rate.
 @Timeout(value = 180, unit = TimeUnit.SECONDS)
 class ForwardRefusalPressureTest {
     private static final NodeId SELF = new NodeId("self");
@@ -139,8 +140,12 @@ class ForwardRefusalPressureTest {
                               refusing.burst(),
                               silent.sustained(),
                               refusing.sustained());
+            // Three runs of this test on real time: silent 30 per peer in every run, refusing 17 to 19 per peer.
             assertThat(silent.sustained()).as("%s: CONTROL, pre-F1 sends one frame per peer and 2 s timeout", names.get(index))
-                                          .isBetween(28 * slack, 30 * slack);
+                                          .isEqualTo(30 * slack);
+            // 16 is what the longest holds (+20%) leave: sends at 0, 0.3, 0.9, 2.1, 4.5 s and then every 4.8 s.
+            assertThat(refusing.sustained()).as("%s: CONTROL, the refusing arm sends again after each hold", names.get(index))
+                                            .isGreaterThanOrEqualTo(16 * slack);
             assertThat(refusing.sustained()).as("%s: sustained 60 s, refusing vs pre-F1", names.get(index))
                                             .isLessThanOrEqualTo(silent.sustained() + slack);
             assertThat((double) refusing.burst()).as("%s: first 10 s, refusing vs pre-F1", names.get(index))
