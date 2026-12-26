@@ -41,7 +41,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #1678: a forward for one sibling route goes ONLY to nodes serving that sibling -- initial selection and every
 /// retry. Two slices share the base `/orders/`: A serves `GET /orders/{id}`, B serves `GET /orders/{id}/admin`.
-/// B and D serve the admin sibling. The link ends on every attempt, so the forwarder retries through its re-queried
+/// B and D serve the admin sibling. Every attempt times out, so the forwarder retries through its re-queried
 /// candidates; each must still be B or D.
 class HttpForwarderSiblingShapeTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
@@ -118,7 +118,7 @@ class HttpForwarderSiblingShapeTest {
 
         @Override public synchronized <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             sendTargets.add(nodeId);
-            return Promise.success(new WriteOutcome.ConnectionDead(nodeId));
+            return Promise.success(new WriteOutcome.Sent(nodeId));
         }
 
         @Override

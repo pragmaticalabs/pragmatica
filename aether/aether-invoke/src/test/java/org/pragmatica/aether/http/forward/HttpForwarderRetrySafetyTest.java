@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.http.forward;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -115,13 +116,11 @@ class HttpForwarderRetrySafetyTest {
     @Test
     void forward_postWhoseWriteReportsConnectionDead_isNotResent() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.ConnectionDead::new);
-        var result = appForwarder(network, "POST", LONG_HOP).forward(context("POST", PATH),
-                                                                     "POST",
-                                                                     PREFIX,
-                                                                     "post-dead")
+        network.onSend = _ -> network.linkReturns();
+        var result = appForwarder(network, "POST").forward(context("POST", PATH), "POST", PREFIX, "post-dead")
                                  .await(timeSpan(5).seconds());
 
-        assertThat(network.requests()).as("a ConnectionDead frame may still be delivered from the offline buffer")
+        assertThat(network.requests()).as("the link came back and took the frame, so it may have been delivered")
                   .hasSize(1);
         assertThat(failureOf(result)).isInstanceOf(ForwardError.NotRetried.class);
     }
@@ -180,6 +179,78 @@ class HttpForwarderRetrySafetyTest {
 
         assertThat(result.isSuccess()).as("the next node answered: " + failureOf(result)).isTrue();
         assertThat(network.targets()).containsExactlyInAnyOrder(A, B);
+        assertThat(network.linkReturns()).as("the abandoned frame never goes out").isEmpty();
+    }
+
+    /// An unsent frame waits five seconds for its link, then is taken back: nothing was delivered, so a PUT moves too,
+    /// and the old write cannot arrive after a newer one.
+    @Test
+    void forward_putWhoseLinkStaysAway_movesAfterTheUnsentWindow_andTheOldFrameNeverGoesOut() {
+        var network = linkEndsOnFirstSend(Set.of(A, B));
+        var forwarder = appForwarder(network, "PUT", LONG_HOP);
+
+        network.onSend = sent -> replyToSecond(forwarder, network, sent);
+        var started = System.nanoTime();
+        var result = forwarder.forward(context("PUT", PATH), "PUT", PREFIX, "put-away").await(timeSpan(10).seconds());
+
+        assertThat(result.isSuccess()).as("the next node answered: " + failureOf(result)).isTrue();
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).as("the frame had its five seconds")
+                  .isGreaterThanOrEqualTo(Duration.ofMillis(4_900));
+        assertThat(network.requests()).hasSize(2);
+
+        forwarder.forward(context("PUT", PATH), "PUT", PREFIX, "put-newer");
+        assertThat(network.linkReturns()).extracting(HttpForwardRequest::requestId).doesNotContain("put-away");
+    }
+
+    @Test
+    void forward_postWhoseLinkReturnsInsideTheUnsentWindow_staysOnItsNode() {
+        var network = linkEndsOnFirstSend(Set.of(A, B));
+        var forwarder = appForwarder(network, "POST", LONG_HOP);
+
+        network.onSend = sent -> Promise.<Unit> promise()
+                                        .timeout(timeSpan(500).millis())
+                                        .onResult(_ -> network.linkReturns()
+                                                              .forEach(frame -> replyLater(forwarder,
+                                                                                           frame,
+                                                                                           timeSpan(5).seconds())));
+        var result = forwarder.forward(context("POST", PATH), "POST", PREFIX, "post-back").await(timeSpan(10).seconds());
+
+        assertThat(result.isSuccess()).as("the first node answered: " + failureOf(result)).isTrue();
+        assertThat(network.requests()).hasSize(1);
+    }
+
+    /// A write that fails after `Sent` puts the frame back into the offline buffer: the window covers it as well.
+    @Test
+    void forward_postReportedSentButStillHeld_movesAfterTheUnsentWindow() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "POST", LONG_HOP);
+
+        network.onSend = sent -> holdFirstReplyToSecond(forwarder, network, sent);
+        var result = forwarder.forward(context("POST", PATH), "POST", PREFIX, "post-held").await(timeSpan(10).seconds());
+
+        assertThat(result.isSuccess()).as("the next node answered: " + failureOf(result)).isTrue();
+        assertThat(network.linkReturns()).isEmpty();
+    }
+
+    /// Management keeps the earlier path (#4766): an ended link does not end the hop.
+    @Test
+    void management_getWhoseLinkEnds_doesNotMoveOnAtOnce() {
+        var network = linkEndsOnFirstSend(Set.of(A, B));
+
+        appForwarder(network, "GET", LONG_HOP).forwardManagement(context("GET", PATH), "get-link");
+        Promise.<Unit> promise().timeout(timeSpan(500).millis()).await();
+
+        assertThat(network.requests()).hasSize(1);
+    }
+
+    private static void holdFirstReplyToSecond(HttpForwarder forwarder,
+                                               ScriptedClusterNetwork network,
+                                               HttpForwardRequest sent) {
+        if (network.requests().size() == 1) {
+            network.hold(sent);
+        } else {
+            replyToSecond(forwarder, network, sent);
+        }
     }
 
     /// The wait is the whole remaining budget, not a share per candidate: with four candidates a share would end at a
@@ -233,11 +304,11 @@ class HttpForwarderRetrySafetyTest {
     // --- F8 ---
     @Test
     void taskGroupForward_budgetExhausted_answersTheRuling503() {
-        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.ConnectionDead::new);
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
         var result = Deadline.runWith(Deadline.fromWireMillis(600),
                                       () -> taskGroupForwarder(network,
                                                                timeSpan(100).millis(),
-                                                               500).forwardManagement(context("GET",
+                                                               50).forwardManagement(context("GET",
                                                                                              taskGroupGetPath()),
                                                                                      "tg-budget"))
                              .await(timeSpan(10).seconds());
@@ -250,7 +321,7 @@ class HttpForwarderRetrySafetyTest {
 
     @Test
     void taskGroupForward_earlierAttemptMayHaveApplied_exhaustsOutcomeUnknown() {
-        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.ConnectionDead::new);
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
 
         network.onSend = _ -> network.disconnect(A);
         var result = taskGroupForwarder(network,
@@ -265,36 +336,26 @@ class HttpForwarderRetrySafetyTest {
         assertThat(failureOf(result)).isInstanceOf(ForwardError.OutcomeUnknown.class);
     }
 
-    /// The outer loop's memory, not just the last attempt's: the first attempt's link ended (may have applied), the
+    /// The outer loop's memory, not just the last attempt's: the first attempt timed out (may have applied), the
     /// second was refused before write. The answer stays "outcome unknown", never "nothing was applied".
     @Test
-    void taskGroupForward_linkEndedThenRefusal_exhaustsOutcomeUnknown() {
+    void taskGroupForward_timeoutThenRefusal_exhaustsOutcomeUnknown() {
         var calls = new AtomicInteger();
         var network = new ScriptedClusterNetwork(Set.of(A),
                                                  _ -> calls.incrementAndGet() == 1
-                                                      ? WriteOutcome.ConnectionDead::new
+                                                      ? WriteOutcome.Sent::new
                                                       : WriteOutcome.BackpressureRefused::new);
         var result = taskGroupForwarder(network,
-                                        LONG_HOP,
+                                        timeSpan(100).millis(),
                                         1).forwardManagement(context("GET",
                                                                      taskGroupGetPath()),
-                                                             "tg-dead-refused")
+                                                             "tg-timeout-refused")
                                        .await(timeSpan(10).seconds());
 
         assertThat(network.requests()).hasSize(2);
         assertThat(failureOf(result)).isInstanceOf(ForwardError.OutcomeUnknown.class);
     }
 
-    /// A timeout ends the outer loop too: the owner may still be at work.
-    @Test
-    void managementTaskGroup_getWhoseReplyIsLost_isSentOnce() {
-        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
-
-        assertSentOnceWithUnknownOutcome(network,
-                                         taskGroupForwarder(network, timeSpan(100).millis(), 3),
-                                         "GET",
-                                         taskGroupGetPath());
-    }
 
     @Test
     void managementTaskGroup_getWhoseOwnerDeparts_isAnsweredByTheNextAttempt() {
@@ -384,10 +445,11 @@ class HttpForwarderRetrySafetyTest {
     }
 
     @Test
-    void management_getWhoseReplyIsLost_isSentOnce() {
+    void management_getWhoseReplyIsLost_isStillResent() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
 
-        assertSentOnceWithUnknownOutcome(network, managementForwarder(network), "GET", PATH);
+        managementForwarder(network).forwardManagement(context("GET", PATH), "get-lost").await(timeSpan(5).seconds());
+        assertThat(network.requests()).hasSize(2);
     }
 
     /// #4353: GET is still resent once its receiver is gone.
@@ -412,7 +474,7 @@ class HttpForwarderRetrySafetyTest {
 
             var linkEnds = linkEndsOnFirstSend(Set.of(A, B));
 
-            assertSentOnceWithUnknownOutcome(linkEnds, appForwarder(linkEnds, method, LONG_HOP), method, PATH);
+            assertSentOnceWithUnknownOutcome(linkEnds, appForwarder(linkEnds, method), method, PATH);
         }
     }
 
@@ -711,6 +773,27 @@ class HttpForwarderRetrySafetyTest {
         /// The n-th `connectedPeers()` call answers empty; 0 hides nothing.
         private volatile int hiddenPeerQuery;
 
+        /// Frames the transport still holds unsent, as its offline buffer does for an ended link.
+        private final List<HttpForwardRequest> unsent = new CopyOnWriteArrayList<>();
+
+        void hold(HttpForwardRequest request) {
+            unsent.add(request);
+        }
+
+        /// The link is back: what is still held goes out now.
+        List<HttpForwardRequest> linkReturns() {
+            var flushed = List.copyOf(unsent);
+
+            unsent.clear();
+
+            return flushed;
+        }
+
+        @Override
+        public <M extends ProtocolMessage> boolean withdraw(NodeId nodeId, M message) {
+            return unsent.remove(message);
+        }
+
         ScriptedClusterNetwork(Set<NodeId> connected, Fn1<Fn1<WriteOutcome, NodeId>, NodeId> outcomes) {
             this.connected.addAll(connected);
             this.outcomes = outcomes;
@@ -735,6 +818,10 @@ class HttpForwarderRetrySafetyTest {
             targets.add(nodeId);
             requests.add(request);
             var outcome = outcomes.apply(nodeId).apply(nodeId);
+
+            if (outcome instanceof WriteOutcome.ConnectionDead) {
+                hold(request);
+            }
 
             onSend.accept(request);
 
