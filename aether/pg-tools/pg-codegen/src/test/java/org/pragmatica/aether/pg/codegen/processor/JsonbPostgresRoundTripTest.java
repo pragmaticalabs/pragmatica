@@ -12,6 +12,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.JsonText;
 import org.pragmatica.aether.resource.db.PgSqlConnector;
+import org.pragmatica.aether.resource.db.RowDecodeError;
 import org.pragmatica.aether.resource.db.async.PgSqlConnectorFactory;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
@@ -243,7 +244,11 @@ class JsonbPostgresRoundTripTest {
 
         assertThat(result.isFailure()).as("a document the codec refuses fails the row").isTrue();
         result.onFailure(cause -> assertThat(cause.message()).contains("Failed to decode column 'profile'")
-                                                             .contains("Malformed JSON"));
+                                                             .doesNotContain("Malformed JSON"));
+        result.onFailure(cause -> assertThat(cause.stream()).singleElement()
+                                                            .isInstanceOfSatisfying(RowDecodeError.RowDecode.class,
+                                                                                    decode -> assertThat(decode.cause()
+                                                                                                               .message()).contains("Malformed JSON")));
     }
 
     /// Each probe uses SQL text no other call uses: the driver caches a prepared statement by SQL text alone, so a
