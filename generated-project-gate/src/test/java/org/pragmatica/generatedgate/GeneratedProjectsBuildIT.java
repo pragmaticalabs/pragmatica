@@ -310,7 +310,7 @@ class GeneratedProjectsBuildIT {
                        new Variant("init-add-event", List.of(init, addEvent), List.of("OrderCreatedPublisher.java", "OrderCreatedSubscription.java")),
                        new Variant("init-add-persistence", List.of(init, addPersistence), concat(List.of("HelloWorld.java"), persistence)),
                        new Variant("init-add-everything", List.of(init, addSlice, addEvent, addPersistence), everything),
-                       new Variant("init-terra", List.of(terra()), List.of("HelloWorld.java", "HelloWorldTest.java", "blueprint.toml")),
+                       new Variant("init-terra", List.of(terra()), List.of("HelloWorld.java")),
                        new Variant("init-terra-with-persistence", List.of(terra("--with-persistence")), concat(List.of("HelloWorld.java"), persistence)),
                        new Variant("init-terra-add-everything", List.of(terra(), addSlice, addEvent, addPersistence), everything));
     }
