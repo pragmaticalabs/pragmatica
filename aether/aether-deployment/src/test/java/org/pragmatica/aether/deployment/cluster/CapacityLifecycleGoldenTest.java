@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.MachineDeleteRefusal;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.InstanceId;
@@ -17,6 +18,7 @@ import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityAdmissionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
@@ -233,6 +235,8 @@ class CapacityLifecycleGoldenTest {
         readOnly();
         listings();
         delegations();
+        admissions();
+        machineDelete();
         var ids = new TreeSet<String>();
         for (var row : rows) {
             assertThat(ids.add(row.substring(0, row.indexOf(" | ")))).as("duplicate row id in %s", row).isTrue();
@@ -696,6 +700,37 @@ class CapacityLifecycleGoldenTest {
         }
     }
 
+    private void machineDelete() {
+        for (var lead : LEADING) {
+            for (var start : ALL) {
+                for (var answer : List.of(Answer.EMPTY, Answer.FOUND)) {
+                    run("deleteMachine/" + answer + "/" + start, lead, r -> {
+                        r.boundInstances = true;
+                        r.answer = answer;
+                        r.start(start);
+                        r.step("deleteMachine(node,allowed)", () -> r.lc.deleteMachine(X, () -> Promise.success(Unit.unit())));
+                        r.step("deleteMachine(node,allowed)-repeat", () -> r.lc.deleteMachine(X, () -> Promise.success(Unit.unit())));
+                    });
+                }
+            }
+            run("deleteMachine/OBSERVED+refused", lead, r -> {
+                r.boundInstances = true;
+                r.answer = Answer.FOUND;
+                r.start(Start.OBSERVED);
+                r.step("deleteMachine(node,refused)",
+                       () -> r.lc.deleteMachine(X,
+                                                () -> MachineDeleteRefusal.Refused.refused(X, MachineDeleteRefusal.Reason.LIVE).promise()));
+            });
+            run("deleteMachine/OBSERVED+commit-rejected", lead, r -> {
+                r.boundInstances = true;
+                r.answer = Answer.FOUND;
+                r.start(Start.OBSERVED);
+                r.rejectFrom = 1;
+                r.step("deleteMachine(node,allowed)", () -> r.lc.deleteMachine(X, () -> Promise.success(Unit.unit())));
+            });
+        }
+    }
+
     private void externalRelease() {
         for (var lead : LEADING) {
             for (var start : List.of(Start.ABSENT, Start.EXT_EMPTY, Start.EXT_UNCOUNTED, Start.OBSERVED)) {
@@ -819,6 +854,27 @@ class CapacityLifecycleGoldenTest {
         });
     }
 
+    /// The admission state is not printed in the transition table; the command digests pin what is committed.
+    private void admissions() {
+        for (var lead : LEADING) {
+            run("admit/ABSENT", lead, r -> {
+                r.start(Start.ABSENT);
+                r.step("admit(node)", () -> r.lc.admit(X));
+            });
+            for (var state : AdmissionState.values()) {
+                run("admit/OBSERVED-" + state, lead, r -> {
+                    r.startObserved(state);
+                    r.step("admit(node)", () -> r.lc.admit(X));
+                });
+            }
+            run("admit/OBSERVED-NOT_ADMITTED+commit-rejected", lead, r -> {
+                r.startObserved(AdmissionState.NOT_ADMITTED);
+                r.rejectFrom = 1;
+                r.step("admit(node)", () -> r.lc.admit(X));
+            });
+        }
+    }
+
     private void run(String id, boolean lead, Consumer<Rig> body) {
         var rig = new Rig(id + (lead ? "@leader" : "@follower"), lead);
 
@@ -852,6 +908,8 @@ class CapacityLifecycleGoldenTest {
         final AtomicInteger stepNo = new AtomicInteger();
         Create create = Create.AMBIGUOUS;
         Answer answer = Answer.EMPTY;
+        /// Opt-in: the operator delete rows resolve and terminate by instance id; the other rows keep the interface defaults.
+        boolean boundInstances;
         List<String> listed = List.of();
         boolean listFails;
         int limit = 10;
@@ -1005,6 +1063,15 @@ class CapacityLifecycleGoldenTest {
                 case OBSERVED_OTHER_BINDING -> counted(reservation("east", "other-binding", "worker", CapacityReservationPhase.OBSERVED));
                 case OBSERVED_NOROLE -> counted(reservation("east", "binding", "", CapacityReservationPhase.OBSERVED));
             }
+        }
+
+        /// Reaches `state` by steps the store accepts: the first write is NOT_ADMITTED, or a reservation whose admission is not recorded.
+        void startObserved(AdmissionState state) {
+            startPhase = Start.OBSERVED;
+            if (state != AdmissionState.NOT_ADMITTED) {
+                put(new AetherKey.CapacityReservationKey(X), observed());
+            }
+            counted(observed().withAdmission(state));
         }
 
         private void counted(CapacityReservationValue value) {
@@ -1161,6 +1228,17 @@ class CapacityLifecycleGoldenTest {
                 @Override public Promise<List<InstanceInfo>> instancesForNode(NodeId node) {
                     calls.add("lookup(" + node.id() + ")");
                     return lookup(node);
+                }
+                @Override public Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName source, String binding) {
+                    return boundInstances ? instancesForNode(node, source)
+                                          : NodeLifecycleManager.super.ownInstancesOf(node, source, binding);
+                }
+                @Override public Promise<Unit> terminateInstance(InstanceId instanceId, SourceName source, String binding) {
+                    if (!boundInstances) {
+                        return NodeLifecycleManager.super.terminateInstance(instanceId, source, binding);
+                    }
+                    calls.add("terminateInstance(" + instanceId.value() + ")");
+                    return Promise.unitPromise();
                 }
                 @Override public Promise<Unit> terminateNode(NodeId node, SourceName source, String binding) { return terminateNode(node); }
                 @Override public Promise<Unit> terminateNode(NodeId node) {

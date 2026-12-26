@@ -221,7 +221,7 @@ public final class NodeReplacementWiring {
                                                                                  ? ""
                                                                                  : UNCOUNTED,
                                                                                  role.toLowerCase(java.util.Locale.ROOT),
-                                                                                 AetherValue.CapacityReservationPhase.DISPATCHED));
+                                                                                 AetherValue.CapacityReservationPhase.DISPATCHED).withAdmission(AetherValue.AdmissionState.NOT_ADMITTED));
         var counted = countable.<KVCommand.Mutation<AetherKey, AetherValue>> map(current -> WRITES.ledgerChange(Option.some(current),
                                                                                                                 new AetherValue.CapacityLedgerValue(current.allocated() + 1,
                                                                                                                                                     current.version() + 1,

@@ -143,6 +143,7 @@ class ManagementStrictBodyTest {
         assertAccepted(ApiKeyRoutes.RevokeKeyRequest.class,
                        "{\"immediate\":false,\"gracePeriodMs\":1,\"operatorHint\":\"o\"}");
         assertAccepted(UnconfirmedMarkRoutes.ClearRequest.class, "{\"instance\":\"i\",\"force\":true}");
+        assertAccepted(MachineDeleteRoutes.DeleteRequest.class, "{\"confirmDataLoss\":true}");
         assertAccepted(CommunityPlacementRoutes.ClearRequest.class, "{\"reason\":\"r\"}");
         assertAccepted(ManagementApiResponses.ApplyConfigRequest.class,
                        "{\"tomlContent\":\"x = 1\",\"expectedVersion\":1}");

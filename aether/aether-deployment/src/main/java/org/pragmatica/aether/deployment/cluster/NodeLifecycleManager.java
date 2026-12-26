@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.environment.ClusterName;
@@ -156,7 +157,7 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
     /// A node that joins again while its EXTERNAL reservation is present is a new incarnation: its admission marker is bumped, so a [#releaseExternal] of
     /// the previous incarnation that read the marker earlier cannot commit and delete what the new incarnation holds. If that release committed first, the
     /// reservation is gone and the node is admitted again, as a new admission (an expected-absent reservation and, when counted, its slot); a node the
-    /// ledger cannot count again fails with [ReadmissionRefused]. A node with no EXTERNAL reservation succeeds. Never a provider call.
+    /// ledger cannot count again, or whose released reservation was DRAINED or DELETING, fails with [ReadmissionRefused]. A node with no EXTERNAL reservation succeeds. Never a provider call.
     default Promise<Unit> readmitExternal(NodeId nodeId) {
         return Promise.unitPromise();
     }
@@ -192,7 +193,7 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         }
     }
 
-    /// The re-admission of a node that joined again was refused (the ledger cannot count its slot): the node is not admitted and is to be evicted.
+    /// The re-admission of a node that joined again was refused (the ledger cannot count its slot, or its record is final): the node is not admitted and is to be evicted.
     record ReadmissionRefused(String message) implements org.pragmatica.lang.Cause {}
 
     default Result<String> sourceBinding(SourceName source) {
@@ -219,6 +220,13 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
     /// and incarnation are still the gate's. Only the capacity boundary serves it; transitional default until P1c moves every caller onto it.
     default Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
         return EnvironmentError.operationNotSupported("Gated termination unavailable").promise();
+    }
+
+    /// The operator's delete of the machine of `nodeId`: the reservation is committed DELETING, then the provider is asked, and an empty listing with a proof of
+    /// absence closes the reservation. `allowed` is asked before that commit and once more right before the provider call; its refusal ends the delete with
+    /// no provider call. Only the capacity boundary serves it.
+    default Promise<Unit> deleteMachine(NodeId nodeId, Supplier<Promise<Unit>> allowed) {
+        return EnvironmentError.operationNotSupported("Machine delete unavailable").promise();
     }
 
     default Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source) {

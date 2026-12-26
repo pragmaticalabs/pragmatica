@@ -48,6 +48,7 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.statemachine.FsmObserver;
 import org.pragmatica.testlogging.LogCapture;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -634,6 +635,22 @@ class ClusterTopologyManagerActuatorTest {
                                   .filter(warning -> warning.code() == org.pragmatica.utility.warning.OperatorWarningCode.EXTERNAL_REJOIN_UNRECONCILED)
                                   .count() == 2, PATIENCE);
         assertThat(drainCommandSinkCalls).as("the peer is evicted, the leader's own id is not").containsExactly(PEER_D);
+    }
+
+    /// The join reaches the real lifecycle here: its refusal, not a stubbed one, evicts the node.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"DRAINED", "DELETING"})
+    void aNodeReleasedInAFinalState_thatJoins_isEvicted(AetherValue.AdmissionState released) {
+        var raised = new RecordedWarnings();
+        ctm.setOperatorWarningSink(raised.sink());
+        lifecycleManager.readmitThrough(new CapacityControlledLifecycleTest().afterReleaseOf(PEER_D.id(), released));
+        ctm.activate();
+
+        ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(PEER_D, "worker", HLC));
+
+        time.until(() -> raised.delivered().stream()
+                                  .anyMatch(warning -> warning.code() == OperatorWarningCode.EXTERNAL_REJOIN_UNRECONCILED), PATIENCE);
+        assertThat(drainCommandSinkCalls).containsExactly(PEER_D);
     }
 
     @Test
@@ -3134,7 +3151,19 @@ class ClusterTopologyManagerActuatorTest {
             readmissionFailure.set(Option.some(cause));
         }
 
+        private final AtomicReference<Option<NodeLifecycleManager>> readmission = new AtomicReference<>(Option.none());
+
+        void readmitThrough(NodeLifecycleManager lifecycle) {
+            readmission.set(Option.some(lifecycle));
+        }
+
         @Override public Promise<Unit> readmitExternal(NodeId nodeId) {
+            return readmission.get()
+                              .fold(this::stubbedReadmission,
+                                    lifecycle -> lifecycle.readmitExternal(nodeId));
+        }
+
+        private Promise<Unit> stubbedReadmission() {
             return readmissionFailure.get()
                                      .map(cause -> cause.<Unit>promise())
                                      .or(Promise::unitPromise);

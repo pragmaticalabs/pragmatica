@@ -11,8 +11,12 @@ import java.util.Map;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityAdmissionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
@@ -169,5 +173,44 @@ class CapacityViewTest {
         assertThat(building.ledgerChange(Option.some(LEDGER), LEDGER)).isEqualTo(writes.ledgerChange(Option.some(LEDGER), LEDGER));
         populate();
         assertThat(building.holds(LIVE)).as("a builder over no store sees nothing").isFalse();
+    }
+
+    /// Without a reservation the marker of the last release decides: a node released in a final state takes no work, any other one does.
+    @ParameterizedTest
+    @EnumSource(AdmissionState.class)
+    void aReleasedNode_takesWork_unlessItsLastStateIsFinal(AdmissionState released) {
+        remember(ABSENT, Option.some(OBSERVED.withAdmission(released)));
+
+        var expected = released != AdmissionState.DRAINED && released != AdmissionState.DELETING;
+
+        assertThat(CapacityView.overStore(store).takesWork(ABSENT)).as("the store view").isEqualTo(expected);
+        assertThat(CapacityView.overSnapshot(store.snapshot()).takesWork(ABSENT)).as("the snapshot view").isEqualTo(expected);
+    }
+
+    @Test
+    void aNodeWithNothingRecorded_takesWork() {
+        assertThat(CapacityView.overStore(store).takesWork(ABSENT)).isTrue();
+    }
+
+    @Test
+    void aNodeWhoseMarkerRemembersNoRelease_takesWork() {
+        remember(ABSENT, Option.none());
+
+        assertThat(CapacityView.overStore(store).takesWork(ABSENT)).isTrue();
+    }
+
+    /// The reservation at hand decides, not what an earlier release remembered.
+    @Test
+    void aPresentReservation_decidesOverTheMarker() {
+        remember(LIVE, Option.some(OBSERVED.withAdmission(AdmissionState.DRAINED)));
+        commit(List.of(writes.create(LIVE, OBSERVED.withAdmission(AdmissionState.ADMITTED))));
+
+        assertThat(CapacityView.overStore(store).takesWork(LIVE)).isTrue();
+    }
+
+    private void remember(NodeId node, Option<CapacityReservationValue> released) {
+        commit(List.of(new KVCommand.Mutation<>(new AetherKey.CapacityAdmissionKey(node),
+                                                Option.none(),
+                                                Option.some(new CapacityAdmissionValue(1, released)))));
     }
 }

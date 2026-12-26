@@ -3290,6 +3290,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final TimeSpan WORKER_STEP_WAIT = TimeSpan.timeSpan(30).seconds();
     private static final String ABSENCE_CHAIN = "absence check of";
     private static final String CLEAR_CHAIN = "operator clear of";
+    private static final String DELETE_CHAIN = "machine delete of";
 
     /// #4138: the one fence of a continuation that follows an async step (a provider call, a KV write or commit, a timer) of the chain `chain` of
     /// `subject` (a node, or for the worker placement record its topology entry). The tenure `epoch` the chain began under is asked AFTER
@@ -4468,6 +4469,102 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                                                known,
                                                                                                                cause),
                                                                                                    seen));
+    }
+
+    /// The check ([#deletable]) runs here, before the DELETING commit and right before the provider call, each time against the state of that moment.
+    @Override
+    public Promise<MachineDeletion> deleteMachine(NodeId nodeId, String operator) {
+        var epoch = tenure.current();
+
+        if (epoch == 0) {
+            return MachineDeleteRefusal.General.NOT_ACTIVE.promise();
+        }
+
+        if (!lifecycleManager.holdsReservation(nodeId)) {
+            return MachineDeleteRefusal.NotReserved.notReserved(nodeId).promise();
+        }
+
+        var generation = incarnation(nodeId);
+
+        return deletable(epoch, nodeId, generation).flatMap(_ -> deleteChecked(epoch, nodeId, generation, operator))
+                        .onFailure(cause -> log.warn("CTM: the machine delete of {} asked by operator {} did not finish: {}",
+                                                     nodeId.id(),
+                                                     operator,
+                                                     cause.message()));
+    }
+
+    private Promise<MachineDeletion> deleteChecked(long epoch, NodeId nodeId, long generation, String operator) {
+        var carried = asked(nodeId, epoch);
+
+        return lifecycleManager.deleteMachine(nodeId,
+                                              () -> deletable(epoch, nodeId, generation))
+                               .flatMap(_ -> whileCurrent(epoch,
+                                                          DELETE_CHAIN,
+                                                          nodeId,
+                                                          MachineDeleteRefusal.General.NOT_ACTIVE::promise,
+                                                          () -> machineDeleteAnswered(nodeId, carried, operator)));
+    }
+
+    private Promise<Unit> deletable(long epoch, NodeId nodeId, long generation) {
+        return tenure.holds(epoch)
+               ? deleteRefusal(nodeId, generation).fold(Promise::unitPromise,
+                                                        reason -> MachineDeleteRefusal.Refused.refused(nodeId, reason).promise())
+               : MachineDeleteRefusal.General.NOT_ACTIVE.promise();
+    }
+
+    private Option<MachineDeleteRefusal.Reason> deleteRefusal(NodeId nodeId, long generation) {
+        if (isMember(nodeId)) {
+            return Option.some(MachineDeleteRefusal.Reason.MEMBER);
+        }
+
+        if (liveness.demonstrablyLive(nodeId) || !sameIncarnation(nodeId, generation)) {
+            return Option.some(MachineDeleteRefusal.Reason.LIVE);
+        }
+
+        if (openEntryOf(nodeId).isPresent()) {
+            return Option.some(MachineDeleteRefusal.Reason.DRAIN_OPEN);
+        }
+
+        return lifecycleManager.externalNode(nodeId)
+               ? Option.some(MachineDeleteRefusal.Reason.NOT_PROVISIONED)
+               : Option.none();
+    }
+
+    /// A voter that membership no longer tracks is still a member here: the retirement refusal reads the settled voters.
+    private boolean isMember(NodeId nodeId) {
+        return liveness.trackedMembers()
+                       .get()
+                       .contains(nodeId) || liveness.coreCountedMembers()
+                                                    .get()
+                                                    .contains(nodeId) || retirementRefusal.get()
+                                                                                          .apply(nodeId)
+                                                                                          .isPresent();
+    }
+
+    /// The reservation is released only on a proof that the machine is gone, so a reservation still held means the provider does not show that yet.
+    private Promise<MachineDeletion> machineDeleteAnswered(NodeId nodeId, Attempt carried, String operator) {
+        var state = lifecycleManager.holdsReservation(nodeId)
+                    ? MachineDeletion.DELETING
+                    : MachineDeletion.DELETED;
+
+        if (state == MachineDeletion.DELETED) {
+            reapConfirmed(nodeId, carried);
+        }
+
+        auditMachineDelete(nodeId, operator, state);
+
+        return Promise.success(state);
+    }
+
+    private Unit auditMachineDelete(NodeId nodeId, String operator, MachineDeletion state) {
+        return OperatorWarnings.raise(log,
+                                      warningSink.get(),
+                                      OperatorWarningCode.NODE_MACHINE_DELETE,
+                                      nodeId.id(),
+                                      "Operator {} deleted the machine of node {}: {}",
+                                      operator,
+                                      nodeId.id(),
+                                      state);
     }
 
     /// What a clear dropped by a replaced tenure answers, and what it had done by then (C-CTM4138-1.am2, shape B): the idempotent durable effects (the capacity

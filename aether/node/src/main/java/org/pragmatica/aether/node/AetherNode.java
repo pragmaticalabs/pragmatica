@@ -51,6 +51,7 @@ import org.pragmatica.aether.controller.RollbackManager;
 import org.pragmatica.aether.controller.ScalingEvent;
 import org.pragmatica.aether.deployment.config.DefaultConfigChangeFeed;
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.cluster.CapacityView;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.config.ConfigNotificationManager;
@@ -3255,8 +3256,20 @@ public interface AetherNode extends ManageableNode {
         // peers + self) instead of a KV lifecycle atom. Late-bound — the pong fan + self-state holder are
         // constructed further below; this ref mirrors the late-bound supplier pattern.
         var cdmReadyNodesRef = new AtomicReference<Supplier<Set<NodeId>>>(Set::of);
-        Supplier<Set<NodeId>> stableCdmReadyNodesSupplier = () -> cdmReadyNodesRef.get()
-                                                                                  .get();
+        // #4778: the ready nodes that may be given work. Every reader of readiness that picks voters or placement goes through this record.
+        var nodeAdmission = NodeAdmission.nodeAdmission(() -> cdmReadyNodesRef.get()
+                                                                              .get(),
+                                                        () -> Option.option(membershipFsmRef.get())
+                                                                    .map(MembershipFsm::countedMembers)
+                                                                    .or(Set.of()),
+                                                        CapacityView.overStore(kvStore),
+                                                        () -> clusterNode.leaderManager()
+                                                                         .isLeader() && clusterNode.isActive(),
+                                                        lifecycleManager::admit);
+        Supplier<Set<NodeId>> stableCdmReadyNodesSupplier = nodeAdmission::ready;
+
+        periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitSeen,
+                                                                      TimeSpan.timeSpan(1).seconds()));
         var retirementIndexesOut = TopologyAssembly.retirementIndexes(new TopologyAssembly.RetirementIndexesInputs(kvStore,
                                                                                                                    clusterNode));
         var communityRetirements = retirementIndexesOut.communityRetirements();
@@ -3858,6 +3871,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                         forwardingClusterNode,
                                                                                                                         cdmReadyNodesRef,
                                                                                                                         workerAdmissionJoin,
+                                                                                                                        lifecycleManager::admit,
                                                                                                                         metricsCollector,
                                                                                                                         workerProjectionFreshRef,
                                                                                                                         nodeReportedStateHolder,
@@ -4421,7 +4435,7 @@ public interface AetherNode extends ManageableNode {
                                                                                    new SeamPoller.Sources(cdmCoreCountedMembersSupplier,
                                                                                                           () -> readyView(metricsCollector.reportedStates(),
                                                                                                                           nodeReportedStateHolder,
-                                                                                                                          config.self()),
+                                                                                                                          config.self()).map(nodeAdmission::candidates),
                                                                                                           stableCdmDrainingNodesSupplier,
                                                                                                           () -> Option.option(membershipFsmRef.get()).map(MembershipFsm::coreMembers),
                                                                                                           () -> Option.some(communityHealthRuntime.aliveNodes(membershipFsm.dhtRoutableMembers())),

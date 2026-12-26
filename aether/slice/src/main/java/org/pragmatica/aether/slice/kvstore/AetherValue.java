@@ -4461,12 +4461,25 @@ public sealed interface AetherValue {
     /// The capacity one node holds. `instanceId` is the provider's id of the machine observed for the node (#2146), present from the first
     /// observation on: an OBSERVED reservation is released only when the provider's read of that id says the machine is gone. Absent while
     /// the create is unconfirmed, and for a node the operator started.
+    ///
+    /// `admission` says whether the node was ever admitted to work. [TransitionFenced]: the store judges every replacement against the COMMITTED
+    /// value by [AdmissionState#canBecome], so ADMITTED and DELETING exclude each other whichever leader proposes them.
     record CapacityReservationValue(String sourceName,
                                     String sourceBinding,
                                     String intendedRole,
                                     CapacityReservationPhase phase,
-                                    Option<String> instanceId) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {
-        /// A reservation with no observed instance.
+                                    Option<String> instanceId,
+                                    AdmissionState admission) implements AetherValue, LeaderAuthorized, TransitionFenced {
+        /// A reservation whose admission is not recorded.
+        public CapacityReservationValue(String sourceName,
+                                        String sourceBinding,
+                                        String intendedRole,
+                                        CapacityReservationPhase phase,
+                                        Option<String> instanceId) {
+            this(sourceName, sourceBinding, intendedRole, phase, instanceId, AdmissionState.UNKNOWN);
+        }
+
+        /// A reservation with no observed instance, whose admission is not recorded.
         public CapacityReservationValue(String sourceName,
                                         String sourceBinding,
                                         String intendedRole,
@@ -4474,14 +4487,95 @@ public sealed interface AetherValue {
             this(sourceName, sourceBinding, intendedRole, phase, Option.none());
         }
 
-        /// The same reservation in another phase; the recorded instance is kept.
+        /// The same reservation in another phase; the recorded instance and admission are kept.
         public CapacityReservationValue withPhase(CapacityReservationPhase next) {
-            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, next, instanceId);
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, next, instanceId, admission);
         }
 
         /// The same reservation with the provider's instance recorded.
         public CapacityReservationValue withInstanceId(String id) {
-            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, phase, Option.some(id));
+            return new CapacityReservationValue(sourceName,
+                                                sourceBinding,
+                                                intendedRole,
+                                                phase,
+                                                Option.some(id),
+                                                admission);
+        }
+
+        /// The same reservation with another admission. Whether the step is legal is decided where it is committed ([#admitsFrom]).
+        public CapacityReservationValue withAdmission(AdmissionState next) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, phase, instanceId, next);
+        }
+
+        /// This reservation as the one of a machine being deleted; none when `requester` may not delete it. The requester is not part of the value, so
+        /// the store cannot tell the two apart: a mutation built from this one expects the value it was read from, which makes the answer hold at commit.
+        public Option<CapacityReservationValue> deleting(DeletionRequester requester) {
+            return Option.some(withAdmission(AdmissionState.DELETING)).filter(_ -> admission.isDeletableBy(requester));
+        }
+
+        /// A first write records a node that is not admitted, is admitted, or whose admission is not known; every other state is reached by a step.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return committed.fold(admission::isFirst, this::follows);
+        }
+
+        private boolean follows(Object committed) {
+            return committed instanceof CapacityReservationValue before && before.admission.canBecome(admission);
+        }
+
+        /// Always: a reservation is released when its machine is gone, whatever its admission.
+        @Override
+        public boolean admitsRemoval() {
+            return true;
+        }
+
+        /// None: every admission is a state a committed reservation can be in, UNKNOWN included.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return Option.none();
+        }
+    }
+
+    /// Whether the node of a capacity reservation was admitted to work, and what became of it.
+    @Codec
+    enum AdmissionState {
+        /// The machine was asked for; the node was never given work or a vote.
+        NOT_ADMITTED,
+        /// The leader saw the node and let it take work.
+        ADMITTED,
+        /// The node was admitted and its drain completed.
+        DRAINED,
+        /// The machine stays until an operator decides.
+        KEPT,
+        /// The machine is being deleted. Final.
+        DELETING,
+        /// Not recorded: a reservation built from the provider's inventory, and the wire sentinel required of every `@Codec` enum. Never read as
+        /// NOT_ADMITTED. Must stay LAST.
+        UNKNOWN;
+        /// Whether a reservation in this state may be replaced by one in `next`. No state is entered from DELETING, and NOT_ADMITTED and UNKNOWN are
+        /// entered from no other state.
+        public boolean canBecome(AdmissionState next) {
+            return next == this || switch (next) {
+                case ADMITTED -> this == NOT_ADMITTED || this == UNKNOWN;
+                case DRAINED -> this == ADMITTED || this == UNKNOWN;
+                case KEPT, DELETING -> this != DELETING;
+                case NOT_ADMITTED, UNKNOWN -> false;
+            };
+        }
+        /// Whether a node whose reservation is in this state may be given work or a vote. A completed drain is final: the machine takes work again only
+        /// under a new node id.
+        public boolean takesWork() {
+            return this == ADMITTED || this == UNKNOWN;
+        }
+        /// An operator may delete in any state; the leader on its own only a machine that never worked or finished its drain.
+        public boolean isDeletableBy(DeletionRequester requester) {
+            return switch (requester) {
+                case OPERATOR -> true;
+                case AUTOMATIC -> this == NOT_ADMITTED || this == DRAINED;
+            };
+        }
+        private boolean isFirst() {
+            return this == NOT_ADMITTED || this == ADMITTED || this == UNKNOWN;
         }
     }
 

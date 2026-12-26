@@ -86,6 +86,7 @@ import org.pragmatica.dht.DHTNode;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -286,6 +287,7 @@ public sealed interface WorkerHierarchyAssembly {
                                 ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
                                 AtomicReference<Supplier<Set<NodeId>>> cdmReadyNodesRef,
                                 Consumer<WorkerJoinDecision> workerAdmissionJoin,
+                                Function<NodeId, Promise<Unit>> admitNode,
                                 ClusterSyncCollector metricsCollector,
                                 AtomicReference<BooleanSupplier> workerProjectionFreshRef,
                                 NodeReportedStateHolder nodeReportedStateHolder,
@@ -328,6 +330,7 @@ public sealed interface WorkerHierarchyAssembly {
         var forwardingClusterNode = in.forwardingClusterNode();
         var cdmReadyNodesRef = in.cdmReadyNodesRef();
         var workerAdmissionJoin = in.workerAdmissionJoin();
+        var admitNode = in.admitNode();
         var metricsCollector = in.metricsCollector();
         var workerProjectionFreshRef = in.workerProjectionFreshRef();
         var nodeReportedStateHolder = in.nodeReportedStateHolder();
@@ -581,18 +584,12 @@ public sealed interface WorkerHierarchyAssembly {
                                                                                                                                     config),
                                                                                                   peer -> sendObservationProbe(clusterNode,
                                                                                                                                peer),
-                                                                                                  (peer, incarnation) -> membershipFsm.memberDescriptor(peer)
-                                                                                                                                      .onPresent(descriptor -> {
-                                                                                                                                                     membershipFsm.onWorkerAdmissionHealthy(peer,
-                                                                                                                                                                                            incarnation,
-                                                                                                                                                                                            descriptor);
-                                                                                                                                                     if (membershipFsm.countedMembers()
-                                                                                                                                                                      .contains(peer)) {
-                                                                                                                                                         workerAdmissionJoin.accept(WorkerJoinDecision.workerJoinDecision(peer,
-                                                                                                                                                                                                                          descriptor.role(),
-                                                                                                                                                                                                                          hlcClock.now()));
-                                                                                                                                                     }
-                                                                                                                                                 }),
+                                                                                                  (peer, incarnation) -> admitWorker(peer,
+                                                                                                                                     incarnation,
+                                                                                                                                     admitNode,
+                                                                                                                                     membershipFsm,
+                                                                                                                                     workerAdmissionJoin,
+                                                                                                                                     hlcClock),
                                                                                                   System::nanoTime,
                                                                                                   config.timeouts()
                                                                                                         .cluster()
@@ -1089,6 +1086,40 @@ public sealed interface WorkerHierarchyAssembly {
         return worker
                ? AetherValue.ActivationDirectiveValue.WORKER.equals(role)
                : AetherValue.ActivationDirectiveValue.CORE.equals(role);
+    }
+
+    /// The worker answered the probe: its admission is committed, and only then does it become a member. FER: a refused commit leaves it
+    /// unadmitted, and it is probed again when the accepted observation expires (`WorkerAdmission`).
+    static Promise<Unit> admitWorker(NodeId peer,
+                                     long incarnation,
+                                     Function<NodeId, Promise<Unit>> admitNode,
+                                     MembershipFsm membership,
+                                     Consumer<WorkerJoinDecision> join,
+                                     HlcClock clock) {
+        return admitNode.apply(peer)
+                        .withSuccess(_ -> membership.memberDescriptor(peer)
+                                                    .onPresent(descriptor -> joinWorker(peer,
+                                                                                        incarnation,
+                                                                                        descriptor,
+                                                                                        membership,
+                                                                                        join,
+                                                                                        clock)))
+                        .withFailure(cause -> LOG.warn("Worker {} is not admitted: {}",
+                                                       peer.id(),
+                                                       cause.message()));
+    }
+
+    @Contract
+    private static void joinWorker(NodeId peer,
+                                   long incarnation,
+                                   MemberDescriptor descriptor,
+                                   MembershipFsm membership,
+                                   Consumer<WorkerJoinDecision> join,
+                                   HlcClock clock) {
+        membership.onWorkerAdmissionHealthy(peer, incarnation, descriptor);
+        if (membership.countedMembers().contains(peer)) {
+            join.accept(WorkerJoinDecision.workerJoinDecision(peer, descriptor.role(), clock.now()));
+        }
     }
 
     static boolean workerAdmissionAllowed(NodeId peer,

@@ -8,11 +8,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityAdmissionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -33,6 +36,8 @@ public interface CapacityView {
     Option<CapacityReservationValue> reservation(NodeId node);
     /// Whether ANY value is committed under the reservation of `node` (presence, not type).
     boolean holds(NodeId node);
+    /// The reservation the last release of `node` deleted, when the admission marker of `node` remembers one.
+    Option<CapacityReservationValue> lastReleased(NodeId node);
     /// Every committed reservation, by node.
     Map<NodeId, CapacityReservationValue> reservations();
     /// Every node that has a reservation key, whatever sits under it.
@@ -57,6 +62,34 @@ public interface CapacityView {
     /// A reservation is committed for `node` and has not been freed.
     default boolean isLive(NodeId node) {
         return holds(node) && !isFreed(node);
+    }
+
+    /// Whether `node` may be given work or a vote, as its committed reservation says. A node without a reservation may, unless the last release of it
+    /// deleted a reservation that was DRAINED or DELETING: both are final for the node id.
+    default boolean takesWork(NodeId node) {
+        return reservation(node).fold(() -> !isReleasedForGood(node),
+                                      reservation -> reservation.admission()
+                                                                .takesWork());
+    }
+
+    private boolean isReleasedForGood(NodeId node) {
+        return lastReleased(node).map(CapacityReservationValue::admission)
+                           .filter(CapacityView::isFinalOnRelease)
+                           .isPresent();
+    }
+
+    private static boolean isFinalOnRelease(AdmissionState released) {
+        return switch (released) {
+            case DRAINED, DELETING -> true;
+            case NOT_ADMITTED, ADMITTED, KEPT, UNKNOWN -> false;
+        };
+    }
+
+    /// Those of `nodes` that may be given work or a vote ([#takesWork]).
+    default Set<NodeId> takingWork(Set<NodeId> nodes) {
+        return nodes.stream()
+                    .filter(this::takesWork)
+                    .collect(Collectors.toUnmodifiableSet());
     }
 
     /// The view over the live store: every call reads it afresh.
@@ -96,6 +129,13 @@ public interface CapacityView {
             @Override
             public boolean holds(NodeId node) {
                 return Option.option(read.apply(new AetherKey.CapacityReservationKey(node))).isPresent();
+            }
+
+            @Override
+            public Option<CapacityReservationValue> lastReleased(NodeId node) {
+                return typed.read(new AetherKey.CapacityAdmissionKey(node),
+                                  CapacityAdmissionValue.class)
+                            .flatMap(CapacityAdmissionValue::released);
             }
 
             @Override
