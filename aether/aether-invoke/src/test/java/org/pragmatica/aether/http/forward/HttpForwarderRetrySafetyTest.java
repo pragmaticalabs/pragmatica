@@ -42,6 +42,7 @@ import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.net.tcp.Server;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.Test;
 
@@ -277,8 +278,9 @@ class HttpForwarderRetrySafetyTest {
         network.requests().forEach(sent -> forwarder.onHttpForwardResponse(replyTo(sent)));
         forwards.forEach(forward -> assertThat(forward.await(timeSpan(10).seconds()).isSuccess()).isTrue());
 
-        assertThat(PendingTimeouts.fallsTo(armedBefore, timeSpan(3).seconds())).as("sooner than the 5 s timer ends by itself")
-                                                                              .isTrue();
+        // Sooner than the 5 s timer ends by itself.
+        PollUntil.pollUntil(PendingTimeouts::count, armed -> armed <= armedBefore, Duration.ofSeconds(3))
+                 .assertMet("no timer outlives its forward");
     }
 
     /// The link is reported dead at the write: the hop ends at once, and the frame with it.
