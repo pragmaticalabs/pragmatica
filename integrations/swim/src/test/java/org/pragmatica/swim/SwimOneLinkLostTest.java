@@ -22,12 +22,15 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.ToLongFunction;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.consensus.NodeId;
 
@@ -40,9 +43,10 @@ class SwimOneLinkLostTest {
     private static final List<String> TRACES = new ArrayList<>();
     private static final long PERIOD = SwimManualNetwork.PERIOD_MS;
     private static final long SUSPECT_MS = 10 * PERIOD;
-    private static final int BASE_PORT = 9000;
     private static final int ROUNDS = 30;
     private static final long WATCHED_MS = 60 * PERIOD;
+    private static final long OWN_WATCHED_MS = 180 * PERIOD;
+    private static final long STEP_MS = 50;
 
     /// When node 0 declared node 1 dead, when another node first accused node 1 to it (-1: never), and what was said.
     private record Round(long declaredAt, long accusedAt, String history) {
@@ -59,6 +63,24 @@ class SwimOneLinkLostTest {
 
             return toldAt >= 0 && (accusedAt < 0 || accusedAt > toldAt);
         }
+
+        /// Without the history: thirty of them in one failure message push the table out of the kept log.
+        @Override
+        public String toString() {
+            return "declared at " + declaredAt + ", accused at " + accusedAt;
+        }
+    }
+
+    /// Node 0 is the one cut off: when it held each peer FAULTY (in the order of time), when itself and the peers it
+    /// holds neither FAULTY nor gone became less than a majority, and when it called itself isolated (-1: never).
+    private record OwnRound(List<Long> faultyAt, long minorityAt, long isolatedAt, boolean allSuspectAtEnd) {
+        boolean allHeldSuspect() {
+            return faultyAt.isEmpty() && allSuspectAtEnd;
+        }
+
+        long faultyAt(int rank) {
+            return rank < faultyAt.size() ? faultyAt.get(rank) : -1;
+        }
     }
 
     @AfterAll
@@ -74,15 +96,16 @@ class SwimOneLinkLostTest {
         assertThat(rounds).filteredOn(Round::dropped).isEmpty();
     }
 
-    /// The other nodes miss node 1 for less than two periods: one relayed probe may fail, no node completes an own cycle twice.
+    /// The other nodes miss node 1 for less than two periods. The own probe of a second node may fail in that time as well:
+    /// then two nodes accuse, and a drop is allowed. The rule promises only that one accuser gives no verdict; how
+    /// often two do is recorded, without a limit.
     @ParameterizedTest
     @ValueSource(ints = {3, 4, 5, 7})
-    void oneLinkLost_shortSilenceToAll_isNotDeclaredDead(int size) {
+    void oneLinkLost_shortSilenceToAll_isNeverDeclaredDeadByOneAccuser(int size) {
         var rounds = play("silence 1.7 s", size, SwimOneLinkLostTest::cutLeader, 1_700);
 
         assertThat(rounds).filteredOn(Round::droppedAlone).isEmpty();
         assertThat(rounds).filteredOn(Round::gossipedAlone).isEmpty();
-        assertThat(rounds).filteredOn(Round::dropped).isEmpty();
     }
 
     /// Four seconds without a word are longer than the short window: a drop is allowed, but only with a second accuser.
@@ -103,12 +126,17 @@ class SwimOneLinkLostTest {
         assertThat(rounds).allMatch(Round::dropped);
     }
 
+    /// Node 1 hangs while its links stay open. The transports of the others drop such a silent link after 8 to 13 s and
+    /// say LINK_LOST; without that hint the scene does not exist in production. The times count from the hang.
     @ParameterizedTest
-    @ValueSource(ints = {3, 4, 5, 7})
-    void linksOpen_hungNode_isDeclaredDead(int size) {
-        var rounds = play("gone, links open", size, scene -> scene.network().hang(BASE_PORT + 1), 0);
+    @CsvSource({"3, 8", "4, 8", "5, 8", "7, 8", "3, 13", "4, 13", "5, 13", "7, 13"})
+    void linksOpen_hungNode_isDeclaredDead(int size, int hintAfterSeconds) {
+        var rounds = play("hung, links lost at " + hintAfterSeconds + " s",
+                          size,
+                          scene -> hangThenLoseLinks(scene, hintAfterSeconds * 1_000L),
+                          0);
 
-        assertThat(rounds).allMatch(Round::dropped);
+        assertThat(rounds).allMatch(round -> round.dropped() && round.declaredAt() <= WATCHED_MS);
     }
 
     @Test
@@ -125,9 +153,70 @@ class SwimOneLinkLostTest {
         assertThat(rounds).allMatch(Round::dropped);
     }
 
+    /// The links of node 0 are gone and its transport says so: it must find out by itself, nobody can tell it.
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3, 4, 5, 7})
+    void ownLinksLost_nodeCutOff_findsItselfInMinority(int size) {
+        var rounds = playOwn("self, links lost", size, Scene::loseOwnLinks, 0);
+
+        assertThat(rounds).allMatch(round -> round.minorityAt() >= 0);
+    }
+
+    /// Only the SWIM port of node 0 is blocked: its links work and its transport has nothing to say against anybody. Its
+    /// own failed probes are one accuser, so it keeps every peer SUSPECT and calls none FAULTY.
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3, 4, 5, 7})
+    void onlySwimBlocked_linksWork_keepsEveryPeerSuspect(int size) {
+        var rounds = playOwn("self, only SWIM blocked", size, scene -> scene.network().silence(wire(0)), 0);
+
+        assertThat(rounds).allMatch(OwnRound::allHeldSuspect);
+    }
+
+    /// The links are open but silent: a real transport drops such a link after 8 to 13 s and only then gives the hint.
+    /// The times are recorded; no limit is asserted, the rule for the node that is cut off itself is not built yet.
+    @ParameterizedTest
+    @CsvSource({"2, 8", "3, 8", "4, 8", "5, 8", "7, 8", "2, 13", "3, 13", "4, 13", "5, 13", "7, 13"})
+    void linksOpenButSilent_lateHint_findsItselfInMinority(int size, int hintAfterSeconds) {
+        var rounds = playOwn("self, links silent, hint at " + hintAfterSeconds + " s",
+                             size,
+                             scene -> scene.network().silence(wire(0)),
+                             hintAfterSeconds * 1_000L);
+
+        assertThat(rounds).allMatch(round -> round.minorityAt() >= 0);
+    }
+
     private record Scene(SwimManualNetwork network, Map<NodeId, SwimProtocol> nodes) {
+        void loseOwnLinks() {
+            peersOfCutNode().forEach(i -> network.cut(wire(0), wire(i)));
+            peersOfCutNode().forEach(i -> SwimManualNetwork.reportLinkLost(nodes.get(id(0)), id(i)));
+        }
+
+        void reportAllUnresponsive() {
+            peersOfCutNode().forEach(i -> SwimManualNetwork.reportUnresponsive(nodes.get(id(0)), id(i)));
+        }
+
+        boolean holdsFaulty(int peer) {
+            return "FAULTY".equals(SwimManualNetwork.stateOf(nodes.get(id(0)), id(peer)));
+        }
+
+        boolean holdsAllSuspect() {
+            return peersOfCutNode().allMatch(i -> "SUSPECT".equals(SwimManualNetwork.stateOf(nodes.get(id(0)), id(i))));
+        }
+
+        boolean isMinority() {
+            var counted = 1 + peersOfCutNode().filter(i -> !holdsFaulty(i))
+                                              .filter(i -> !"ABSENT".equals(SwimManualNetwork.stateOf(nodes.get(id(0)), id(i))))
+                                              .count();
+
+            return counted <= nodes.size() / 2;
+        }
+
+        IntStream peersOfCutNode() {
+            return IntStream.range(1, nodes.size());
+        }
+
         void loseAllLinks() {
-            others().forEach(i -> network.cut(BASE_PORT + 1, BASE_PORT + i));
+            others().forEach(i -> network.cut(wire(1), wire(i)));
             others().forEach(i -> SwimManualNetwork.reportLinkLost(nodes.get(id(i)), id(1)));
         }
 
@@ -137,8 +226,14 @@ class SwimOneLinkLostTest {
     }
 
     private static void cutLeader(Scene scene) {
-        scene.network().cut(BASE_PORT, BASE_PORT + 1);
+        scene.network().cut(wire(0), wire(1));
         SwimManualNetwork.reportLinkLost(scene.nodes().get(id(0)), id(1));
+    }
+
+    private static void hangThenLoseLinks(Scene scene, long hintAfterMs) {
+        scene.network().hang(wire(1));
+        scene.network().run(hintAfterMs);
+        scene.loseAllLinks();
     }
 
     private static List<Round> play(String name, int size, Consumer<Scene> cut, long silenceMs) {
@@ -150,6 +245,61 @@ class SwimOneLinkLostTest {
                            + (times.isEmpty() ? "" : " min=" + times.getFirst() + " median=" + times.get(times.size() / 2) + " max=" + times.getLast()));
 
         return rounds;
+    }
+
+    private static List<OwnRound> playOwn(String name, int size, Consumer<Scene> cut, long hintAfterMs) {
+        var rounds = LongStream.range(0, ROUNDS).mapToObj(seed -> ownRound(size, cut, hintAfterMs, seed)).toList();
+
+        var perPeer = IntStream.range(0, size - 1)
+                               .mapToObj(rank -> " faulty" + (rank + 1) + spread(rounds, round -> round.faultyAt(rank)))
+                               .collect(Collectors.joining());
+
+        TRACES.add("TRACE " + name + " size=" + size + perPeer
+                           + " minority" + spread(rounds, OwnRound::minorityAt)
+                           + " isolated" + spread(rounds, OwnRound::isolatedAt));
+
+        return rounds;
+    }
+
+    private static String spread(List<OwnRound> rounds, ToLongFunction<OwnRound> moment) {
+        var times = rounds.stream().mapToLong(moment).filter(at -> at >= 0).sorted().toArray();
+
+        return "=" + times.length + "/" + ROUNDS
+               + (times.length == 0 ? "" : " (" + times[0] + ", " + times[times.length / 2] + ", " + times[times.length - 1] + ")");
+    }
+
+    /// `hintAfterMs`: when the transport of node 0 reports every peer as unresponsive (0: never).
+    private static OwnRound ownRound(int size, Consumer<Scene> cut, long hintAfterMs, long seed) {
+        var random = new Random(seed);
+        var network = new SwimManualNetwork();
+        var scene = new Scene(network, start(network, size, random));
+
+        network.run(2L * size * PERIOD + 2_000 + random.nextInt((int) PERIOD));
+        cut.accept(scene);
+
+        var faultyAt = new HashMap<Integer, Long>();
+        long minorityAt = -1;
+        long isolatedAt = -1;
+
+        for (long passed = STEP_MS; passed <= OWN_WATCHED_MS; passed += STEP_MS) {
+            network.run(STEP_MS);
+
+            if (passed == hintAfterMs) {
+                scene.reportAllUnresponsive();
+            }
+
+            var now = passed;
+
+            scene.peersOfCutNode().filter(scene::holdsFaulty).forEach(i -> faultyAt.putIfAbsent(i, now));
+            minorityAt = firstMoment(minorityAt, scene.isMinority(), now);
+            isolatedAt = firstMoment(isolatedAt, scene.nodes().get(id(0)).selfIsolatedForTest(), now);
+        }
+
+        return new OwnRound(faultyAt.values().stream().sorted().toList(), minorityAt, isolatedAt, scene.holdsAllSuspect());
+    }
+
+    private static long firstMoment(long known, boolean now, long at) {
+        return known < 0 && now ? at : known;
     }
 
     /// `silenceMs`: how long node 1 is cut from everyone; negative: after it the link of node 0 is back as well.
@@ -169,7 +319,7 @@ class SwimOneLinkLostTest {
         });
 
         if (silenceMs != 0) {
-            scene.others().forEach(i -> network.cut(BASE_PORT + 1, BASE_PORT + i));
+            scene.others().forEach(i -> network.cut(wire(1), wire(i)));
         }
 
         cut.accept(scene);
@@ -180,7 +330,7 @@ class SwimOneLinkLostTest {
         }
 
         if (silenceMs > 0) {
-            network.cut(BASE_PORT, BASE_PORT + 1);
+            network.cut(wire(0), wire(1));
         }
 
         network.run(WATCHED_MS);
@@ -203,16 +353,21 @@ class SwimOneLinkLostTest {
         var ports = new HashMap<NodeId, Integer>();
         var nodes = new HashMap<NodeId, SwimProtocol>();
 
-        IntStream.range(0, size).forEach(i -> ports.put(id(i), BASE_PORT + i));
+        IntStream.range(0, size).forEach(i -> ports.put(id(i), wire(i)));
 
         for (int i = 0; i < size; i++) {
             var peers = new HashMap<>(ports);
 
             peers.remove(id(i));
-            nodes.put(id(i), network.node(id(i), BASE_PORT + i, 1, SUSPECT_MS, random.nextInt(size * (int) PERIOD), peers));
+            nodes.put(id(i), network.node(id(i), wire(i), 1, SUSPECT_MS, random.nextInt(size * (int) PERIOD), peers));
         }
 
         return nodes;
+    }
+
+    /// The node's number on the simulated wire; no socket is ever bound.
+    private static int wire(int index) {
+        return index + 1;
     }
 
     private static NodeId id(int index) {

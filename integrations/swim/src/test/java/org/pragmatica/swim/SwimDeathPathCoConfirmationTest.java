@@ -282,15 +282,17 @@ class SwimDeathPathCoConfirmationTest {
             protocol.addObservationListener(observations);
         }
 
+        /// The hint and this node's own probe are ONE observer (#4798): the hint shortens nothing for it, and once the
+        /// link is back the lone accusation is no verdict at all.
         @Test
-        void linkLostHint_thenLinkReconnected_loneFirstHandFaultyHeldAtDefaultWindow() {
+        void linkLostHint_thenLinkReconnected_loneAccuserKeepsItSuspect() {
             seenHealthy(protocol, NODE_A, ADDR_A);
-            // Eviction: link down, QUIC onPeerLeft -> LINK_LOST hint initiates SUSPECT under the floor.
+            // Eviction: link down, QUIC onPeerLeft -> LINK_LOST hint initiates SUSPECT.
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
             assertThat(stateOf(NODE_A)).isEqualTo(MemberState.SUSPECT);
             assertThat(windowOf(NODE_A))
-                .as("While the evicted link is down the LINK_LOST hint floors the window")
-                .isEqualTo(FLOOR_MS);
+                .as("The LINK_LOST hint alone does not shorten the window")
+                .isEqualTo(SUSPECT_TIMEOUT_MS);
 
             // Re-dial completes: the link is CONNECTED again and QUIC onPeerReconnected -> PeerReachable.
             liveTransport.add(NODE_A);
@@ -299,30 +301,14 @@ class SwimDeathPathCoConfirmationTest {
                 .as("After the reconnect the suspicion runs on the default window, not the 3s floor")
                 .isEqualTo(SUSPECT_TIMEOUT_MS);
 
-            protocol.start();
-            try {
-                time.never(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true)), timeSpan(3_800).millis());
-                time.until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
-                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
-            } finally {
-                protocol.stop();
-            }
-
-            assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
-                .as("A reconnected link's LINK_LOST hint must not corroborate a lone first-hand FAULTY — no DepartedObserved")
-                .isEmpty();
-            assertThat(forPeer(SwimObservation.FaultyObserved.class, NODE_A))
-                .as("The under-confirmed first-hand verdict is held by the #336 kill-gate")
-                .isEmpty();
-            assertThat(forPeer(SwimObservation.UnknownObserved.class, NODE_A))
-                .as("The held verdict surfaces as UNKNOWN")
-                .isNotEmpty();
+            assertHeldSuspectPastTheFullWindow();
         }
 
         @Test
-        void linkLostHint_linkConnectedBeforeReachableEvent_floorAndVetoWithheld() {
+        void linkLostHint_linkConnectedBeforeReachableEvent_floorWithheld() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
+            accusedByTwoOthers();
             assertThat(windowOf(NODE_A)).isEqualTo(FLOOR_MS);
 
             // Out-of-order delivery: the new link is already CONNECTED but PeerReachable has not been
@@ -332,26 +318,24 @@ class SwimDeathPathCoConfirmationTest {
                 .as("A recorded LINK_LOST hint does not floor the window while the link is CONNECTED")
                 .isEqualTo(SUSPECT_TIMEOUT_MS);
 
-            protocol.start();
-            try {
-                time.never(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true)), timeSpan(3_800).millis());
-                time.until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
-                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
-            } finally {
-                protocol.stop();
-            }
-
-            assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
-                .as("A recorded LINK_LOST hint does not veto the kill-gate while the link is CONNECTED")
-                .isEmpty();
-            assertThat(forPeer(SwimObservation.UnknownObserved.class, NODE_A)).isNotEmpty();
+            assertDeclaredDeadOnlyAfterTheFullWindow();
         }
 
         @Test
-        void linkLostHint_linkStillDown_floorsAndVetoes() {
+        void linkLostHint_linkConnectedBeforeReachableEvent_loneAccuserKeepsItSuspect() {
+            seenHealthy(protocol, NODE_A, ADDR_A);
+            protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
+            liveTransport.add(NODE_A);
+
+            assertHeldSuspectPastTheFullWindow();
+        }
+
+        @Test
+        void linkLostHint_linkStillDown_floorsVerdictOfTwoAccusers() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
             var hintedAt = Time.millis();
+            accusedByTwoOthers();
             assertThat(windowOf(NODE_A)).isEqualTo(FLOOR_MS);
 
             protocol.start();
@@ -365,17 +349,29 @@ class SwimDeathPathCoConfirmationTest {
                 .as("A link that is still down keeps the 3s floor — real transport-confirmed death is not slowed")
                 .isLessThan(SUSPECT_TIMEOUT_MS);
             assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
-                .as("A current LINK_LOST hint still corroborates the lone first-hand FAULTY")
+                .as("One death verdict")
                 .hasSize(1);
         }
 
+        /// The last two nodes, or a node that is cut off itself, have no second accuser: the verdict of one still comes,
+        /// but not before the full window (#4798).
         @Test
-        void peerUnresponsiveHint_linkConnected_floorsAndVetoesThroughReachable() {
+        void linkLostHint_linkStillDown_loneAccuserDeclaresAfterTheFullWindow() {
+            seenHealthy(protocol, NODE_A, ADDR_A);
+            protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
+            assertThat(windowOf(NODE_A)).isEqualTo(SUSPECT_TIMEOUT_MS);
+
+            assertDeclaredDeadOnlyAfterTheFullWindow();
+        }
+
+        @Test
+        void peerUnresponsiveHint_linkConnected_floorsThroughReachable() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             // Hung peer: the QUIC link stays CONNECTED throughout, but the peer misses pongs.
             liveTransport.add(NODE_A);
             protocol.recordTransportHint(NODE_A, peerUnresponsive(NODE_A));
             var hintedAt = Time.millis();
+            accusedByTwoOthers();
             assertThat(stateOf(NODE_A)).isEqualTo(MemberState.SUSPECT);
             // A reachable event (catch-up or reconnect) says nothing about a connected-but-silent peer.
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
@@ -392,7 +388,7 @@ class SwimDeathPathCoConfirmationTest {
 
             assertThat(Time.millis() - hintedAt).isLessThan(SUSPECT_TIMEOUT_MS);
             assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
-                .as("A PEER_UNRESPONSIVE hint still corroborates the lone first-hand FAULTY with the link CONNECTED")
+                .as("One death verdict with the link CONNECTED")
                 .hasSize(1);
         }
 
@@ -402,6 +398,7 @@ class SwimDeathPathCoConfirmationTest {
             // A hung peer is reported by missed pongs AND its stalled link is evicted: both origins land.
             protocol.recordTransportHint(NODE_A, peerUnresponsive(NODE_A));
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
+            accusedByTwoOthers();
             assertThat(windowOf(NODE_A)).isEqualTo(FLOOR_MS);
 
             // The re-dial succeeds: that disproves the link loss, not the missed pongs.
@@ -417,6 +414,7 @@ class SwimDeathPathCoConfirmationTest {
         void linkLostHint_retractedWhileConnected_staysRetractedWhenLinkDropsBeforeNextLoss() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
+            accusedByTwoOthers();
             assertThat(windowOf(NODE_A)).isEqualTo(FLOOR_MS);
 
             liveTransport.add(NODE_A);
@@ -435,12 +433,13 @@ class SwimDeathPathCoConfirmationTest {
         }
 
         @Test
-        void lateReachable_whileLinkDown_keepsLinkLostFloorAndVeto() {
+        void lateReachable_whileLinkDown_keepsLinkLostFloor() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             // Eviction #2 of the replacement link is delivered, then the delayed PeerReachable of
             // reconnect #1 arrives while the link is DOWN (#1061 R-d, review S2).
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
             var hintedAt = Time.millis();
+            accusedByTwoOthers();
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
             assertThat(windowOf(NODE_A))
                 .as("A late PeerReachable must not erase a current link-loss hint")
@@ -455,15 +454,16 @@ class SwimDeathPathCoConfirmationTest {
 
             assertThat(Time.millis() - hintedAt).isLessThan(SUSPECT_TIMEOUT_MS);
             assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
-                .as("The link is down: the current link loss still corroborates the lone first-hand FAULTY")
+                .as("One death verdict")
                 .hasSize(1);
         }
 
         @Test
-        void peerUnresponsiveHint_thenPeerResponsive_retractsFloorAndVeto() {
+        void peerUnresponsiveHint_thenPeerResponsive_retractsFloor() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             liveTransport.add(NODE_A);
             protocol.recordTransportHint(NODE_A, peerUnresponsive(NODE_A));
+            accusedByTwoOthers();
             assertThat(windowOf(NODE_A)).isEqualTo(FLOOR_MS);
 
             // A ClusterSync pong arrives: contrary evidence of the same kind (#1061 R-b).
@@ -475,19 +475,17 @@ class SwimDeathPathCoConfirmationTest {
                 .as("After the pong the suspicion runs on the default window")
                 .isEqualTo(SUSPECT_TIMEOUT_MS);
 
-            protocol.start();
-            try {
-                time.never(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true)), timeSpan(3_800).millis());
-                time.until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
-                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
-            } finally {
-                protocol.stop();
-            }
+            assertDeclaredDeadOnlyAfterTheFullWindow();
+        }
 
-            assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
-                .as("A retracted PEER_UNRESPONSIVE hint corroborates nothing — the lone first-hand FAULTY is held")
-                .isEmpty();
-            assertThat(forPeer(SwimObservation.UnknownObserved.class, NODE_A)).isNotEmpty();
+        @Test
+        void peerUnresponsiveHint_thenPeerResponsive_loneAccuserKeepsItSuspect() {
+            seenHealthy(protocol, NODE_A, ADDR_A);
+            liveTransport.add(NODE_A);
+            protocol.recordTransportHint(NODE_A, peerUnresponsive(NODE_A));
+            protocol.recordTransportHint(NODE_A, new TransportObservation.PeerResponsive(NODE_A));
+
+            assertHeldSuspectPastTheFullWindow();
         }
 
         @Test
@@ -495,6 +493,7 @@ class SwimDeathPathCoConfirmationTest {
             seenHealthy(protocol, NODE_A, ADDR_A);
             protocol.recordTransportHint(NODE_A, peerUnresponsive(NODE_A));
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
+            accusedByTwoOthers();
 
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerResponsive(NODE_A));
 
@@ -545,9 +544,19 @@ class SwimDeathPathCoConfirmationTest {
                 seenHealthy(protocol, NODE_B, ADDR_B);
                 protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
 
+                var enforcedAtStart = windowOf(NODE_A);
+
+                assertThat(enforcedAtStart)
+                    .as("Fixture check: the enforced window differs from the base timeout")
+                    .isGreaterThan(SUSPECT_TIMEOUT_MS);
                 assertThat(capture.messages())
-                    .as("The suspicion-start line prints the window the expiry check enforces (3s floor), not the dogpile window")
-                    .anyMatch(line -> line.contains("suspect node-a accused by node-self; effective window " + FLOOR_MS + "ms"));
+                    .as("The suspicion-start line names no accuser for a hint and prints the window the expiry check enforces")
+                    .anyMatch(line -> line.contains("suspect node-a accused by the transport only; effective window " + enforcedAtStart + "ms"));
+
+                accusedByTwoOthers();
+                assertThat(windowOf(NODE_A))
+                    .as("Fixture check: the retraction below ends a floored window")
+                    .isEqualTo(FLOOR_MS);
 
                 liveTransport.add(NODE_A);
                 protocol.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
@@ -605,8 +614,51 @@ class SwimDeathPathCoConfirmationTest {
                                   .orElseThrow();
 
             assertThat(warning.code()).isEqualTo(OperatorWarningCode.SWIM_KILL_GATE_HELD);
-            assertThat(warning.message()).startsWith("SWIM co-confirmation kill-gate (#336): holding terminal DepartedObserved "
-                                                     + "for ever-HEALTHY peer node-a");
+            assertThat(warning.message()).startsWith("SWIM co-confirmation kill-gate (#336): peer node-a stays SUSPECT past its window");
+            assertThat(held.members().get(NODE_A).state()).isEqualTo(MemberState.SUSPECT);
+        }
+
+        /// Nothing answers here, so this node's own probe fails as well.
+        private void accusedByTwoOthers() {
+            accusedBy(protocol, NODE_B, ADDR_B);
+            accusedBy(protocol, NODE_C, ADDR_C);
+        }
+
+        private void assertHeldSuspectPastTheFullWindow() {
+            try (var capture = LogCapture.capture(SWIM_LOGGER, Level.WARN, true)) {
+                protocol.start();
+                try {
+                    time.never(() -> isReportedHeld(capture), timeSpan(3_800).millis());
+                    time.until(() -> isReportedHeld(capture), timeSpan(15).seconds());
+                    time.never(() -> stateOf(NODE_A) != MemberState.SUSPECT, timeSpan(2 * SUSPECT_TIMEOUT_MS).millis());
+                } finally {
+                    protocol.stop();
+                }
+            }
+
+            assertThat(listener.faultyCalls).as("One accuser is no verdict").isEmpty();
+            assertThat(protocol.piggybackFaultyCountForTest()).as("Nothing final is gossiped").isZero();
+            assertThat(forPeer(SwimObservation.FaultyObserved.class, NODE_A)).isEmpty();
+            assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A)).isEmpty();
+        }
+
+        private boolean isReportedHeld(LogCapture capture) {
+            return capture.messages().stream().anyMatch(line -> line.contains("peer node-a stays SUSPECT past its window"));
+        }
+
+        private void assertDeclaredDeadOnlyAfterTheFullWindow() {
+            var suspectedAt = Time.millis();
+
+            protocol.start();
+            try {
+                time.until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
+            } finally {
+                protocol.stop();
+            }
+
+            assertThat(Time.millis() - suspectedAt)
+                .as("The full window, then the verdict")
+                .isBetween(SUSPECT_TIMEOUT_MS, SUSPECT_TIMEOUT_MS + 1_000L);
         }
 
         private boolean isAliveAfterAckingLatestProbe(NodeId peer, InetSocketAddress addr) {
@@ -671,6 +723,9 @@ class SwimDeathPathCoConfirmationTest {
                                                 List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.ALIVE, 0, ADDR_A),
                                                         MembershipUpdate.membershipUpdate(NODE_B, MemberState.ALIVE, 0, ADDR_B))));
 
+            // This node is cut off: its transport loses every link. Without that its lone accusations would decide nothing.
+            SwimManualNetwork.reportLinkLost(protocol, NODE_A);
+            SwimManualNetwork.reportLinkLost(protocol, NODE_B);
             protocol.start();
             try {
                 // Isolation: every peer's own probe cycle times out → first-hand FAULTY for ALL peers.
@@ -732,6 +787,7 @@ class SwimDeathPathCoConfirmationTest {
             // Wire the protocol as the transport's handler (what `CoreSwimHealthDetector` does; the
             // protocol's own `start` does not) so the transport can hand NODE_B's acks back.
             transport.start(SELF_ADDR.getPort(), protocol);
+            SwimManualNetwork.reportLinkLost(protocol, NODE_A);
             protocol.start();
             try {
                 // NODE_A is never acked and goes FAULTY; NODE_B's probes are answered by the transport.
@@ -787,6 +843,11 @@ class SwimDeathPathCoConfirmationTest {
     }
 
     // -- Test infrastructure --
+
+    /// The own probe of `accuser` failed, and it says so: another accuser of NODE_A beside this node (#4798).
+    private static void accusedBy(SwimProtocol target, NodeId accuser, InetSocketAddress from) {
+        target.onMessage(from, new Ping(accuser, 7L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 0, ADDR_A))));
+    }
 
     record SentMessage(InetSocketAddress target, SwimMessage message) {}
 

@@ -127,10 +127,12 @@ class SwimLinkLostLivePeerTest {
 
     /// The #1061 faster-death guard and this harness's positive control: the same leader answers
     /// its first probe and is then dead. The LINK_LOST floor still drives the death verdict, no
-    /// later than the first tick after the floor. Green at rc5; must stay green with the fix.
+    /// later than the first tick after the floor. A second node accuses the leader as well: since #4798 the hint
+    /// shortens only a verdict two nodes share.
     @Test
-    void linkLostHint_peerSilentAfterEviction_stillDiesAtTheFloor() {
+    void linkLostHint_peerSilentAfterEviction_twoAccusers_stillDiesAtTheFloor() {
         startWith(Map.of(LEADER, false, NODE_B, true, NODE_C, true, NODE_D, true));
+        accuseLeaderAfterTheHint();
         time.until(() -> !forLeader(SwimObservation.DepartedObserved.class).isEmpty(), timeSpan(8).seconds());
         var diedAfter = Time.millis() - transport.hintedAt.get();
 
@@ -175,6 +177,7 @@ class SwimLinkLostLivePeerTest {
     @Test
     void peerUnresponsiveHint_peerAlreadyFaulty_notProbed() {
         startWith(Map.of(LEADER, false, NODE_B, true, NODE_C, true, NODE_D, true));
+        accuseLeaderAfterTheHint();
         time.until(() -> !forLeader(SwimObservation.DepartedObserved.class).isEmpty(), timeSpan(8).seconds());
         time.advance(timeSpan(3 * 200L).millis());
         var pingsBefore = transport.pingsTo(ADDR_A);
@@ -277,6 +280,11 @@ class SwimLinkLostLivePeerTest {
                            new Ping(NODE_B,
                                     1L,
                                     List.of(MembershipUpdate.membershipUpdate(nodeId, MemberState.ALIVE, 0, addr))));
+    }
+
+    private void accuseLeaderAfterTheHint() {
+        time.until(() -> transport.hintedAt.get() > 0, timeSpan(5).seconds());
+        gossipAboutLeader(MemberState.SUSPECT, 0);
     }
 
     private void gossipAboutLeader(MemberState state, long incarnation) {

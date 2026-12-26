@@ -474,11 +474,13 @@ class SwimObservationStreamTest {
         }
 
         @Test
-        void unreachableHint_initiatedSuspect_expiresToFaultyWithinFlooredWindow() {
+        void unreachableHint_initiatedSuspect_twoAccusers_expiresToFaultyWithinFlooredWindow() {
             var protocol = protocolWith(tightConfig);
             seenHealthy(protocol, NODE_A, ADDR_A);
 
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerUnreachable(NODE_A, TestCause.NETWORK_LOST, TransportObservation.HintOrigin.LINK_LOST));
+            // Another node accuses it too: the hint shortens only a verdict two nodes share (#4798).
+            protocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 0, ADDR_A))));
             assertThat(protocol.members().get(NODE_A).state()).isEqualTo(MemberState.SUSPECT);
 
             protocol.start();

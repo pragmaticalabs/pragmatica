@@ -58,6 +58,7 @@ public final class SwimManualNetwork {
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
     private final Set<InetSocketAddress> hung = ConcurrentHashMap.newKeySet();
+    private final Set<InetSocketAddress> silenced = ConcurrentHashMap.newKeySet();
 
     private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
     private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
@@ -129,6 +130,11 @@ public final class SwimManualNetwork {
         hung.add(addressOf(port));
     }
 
+    /// Nothing from or to the node at `port` arrives any more, while every link to it stays connected.
+    public void silence(int port) {
+        silenced.add(addressOf(port));
+    }
+
     public void healAll() {
         cuts.clear();
     }
@@ -139,6 +145,14 @@ public final class SwimManualNetwork {
                                      new TransportObservation.PeerUnreachable(peer,
                                                                               Causes.cause("link lost"),
                                                                               TransportObservation.HintOrigin.LINK_LOST));
+    }
+
+    /// `observer` missed the pongs of `peer` over a link that is still connected.
+    public static void reportUnresponsive(SwimProtocol observer, NodeId peer) {
+        observer.recordTransportHint(peer,
+                                     new TransportObservation.PeerUnreachable(peer,
+                                                                              Causes.cause("missed pongs"),
+                                                                              TransportObservation.HintOrigin.PEER_UNRESPONSIVE));
     }
 
     /// The transport of `observer` reconnected to `peer`: the retraction and the re-seed production performs then.
@@ -203,12 +217,16 @@ public final class SwimManualNetwork {
     }
 
     private void deliver(Datagram datagram) {
-        if (!isLinked(datagram.from(), datagram.to()) || hung.contains(datagram.to())) {
+        if (!isLinked(datagram.from(), datagram.to()) || hung.contains(datagram.to()) || isSilenced(datagram)) {
             return;
         }
 
         Option.option(nodes.get(datagram.to()))
               .onPresent(node -> handOver(node, datagram));
+    }
+
+    private boolean isSilenced(Datagram datagram) {
+        return silenced.contains(datagram.from()) || silenced.contains(datagram.to());
     }
 
     private void handOver(SwimProtocol node, Datagram datagram) {
