@@ -368,7 +368,9 @@ public class AetherCli implements Runnable {
 
     @Contract
     void readConfigFromPath(Path path) {
-        ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
+        ConfigLoader.load(path)
+                    .onSuccess(this::setAddressFromConfig)
+                    .onFailure(cause -> onConfigLoadFailure(path, cause));
     }
 
     private void setAddressFromConfig(AetherConfig config) {
@@ -377,9 +379,15 @@ public class AetherCli implements Runnable {
         useAddress(EndpointSource.CONFIG, "localhost:" + port);
     }
 
-    private void onConfigLoadFailure(Cause cause) {
-        System.err.println(configLoadWarning(cause));
+    private void onConfigLoadFailure(Path path, Cause cause) {
+        System.err.println(configLoadWarning(unreadableOr(path, cause)));
         useAddress(EndpointSource.CONFIG, DEFAULT_ADDRESS);
+    }
+
+    /// A config file that cannot be read at all is reported by its path and why, not by the loader's text.
+    private static Cause unreadableOr(Path path, Cause loaded) {
+        return Result.lift(failure -> UnreadableFile.unreadableFile(path, failure), () -> Files.readAllBytes(path))
+                     .fold(unreadable -> unreadable, _ -> loaded);
     }
 
     /// The CLI keeps going on its default address when a config file fails to load (it is a client, not a node), but the warning carries the
@@ -415,7 +423,7 @@ public class AetherCli implements Runnable {
     }
 
     private void runRepl(CommandLine cmd) {
-        System.out.println("Aether v" + BuildInfo.current().displayString() + " - Connected to " + nodeAddress);
+        System.out.println("Aether v" + BuildInfo.current().displayString() + " - Connected to " + DeferredHttpOperations.withoutUserInfo(nodeAddress));
         System.out.println("Type 'help' for available commands, 'exit' to quit.");
         System.out.println();
         try (var reader = new BufferedReader(new InputStreamReader(System.in))) {
@@ -553,7 +561,7 @@ public class AetherCli implements Runnable {
     /// that stdout stays parseable under `--format json`.
     @Contract
     public void announceEndpoint() {
-        System.err.println("Endpoint: " + resolveEndpointUrl() + " (from " + endpointSource.label() + ")");
+        System.err.println("Endpoint: " + DeferredHttpOperations.withoutUserInfo(resolveEndpointUrl()) + " (from " + endpointSource.label() + ")");
     }
 
     @Contract
@@ -1600,7 +1608,7 @@ public class AetherCli implements Runnable {
 
                     return reportDeployResult(response, coordinates, content.length);
                 } catch (IOException e) {
-                    System.err.println("Error reading file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(jarPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2238,7 +2246,7 @@ public class AetherCli implements Runnable {
 
                     return OutputFormatter.printQuery(response, blueprintParent.parent.outputOptions());
                 } catch (IOException e) {
-                    System.err.println("Error reading blueprint file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2389,7 +2397,7 @@ public class AetherCli implements Runnable {
 
                     return OutputFormatter.printQuery(response, blueprintParent.parent.outputOptions());
                 } catch (IOException e) {
-                    System.err.println("Error reading blueprint file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2696,7 +2704,7 @@ public class AetherCli implements Runnable {
                                                        blueprintParent.parent.outputOptions(),
                                                        "Uploaded and deployed " + coordinates);
                 } catch (IOException e) {
-                    System.err.println("Error reading file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintJarPath, e).message());
 
                     return ExitCode.ERROR;
                 }

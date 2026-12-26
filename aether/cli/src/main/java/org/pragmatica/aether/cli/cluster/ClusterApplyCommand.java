@@ -12,6 +12,7 @@ import java.util.stream.Collectors;
 import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
+import org.pragmatica.aether.cli.UnreadableFile;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -62,7 +63,7 @@ class ClusterApplyCommand implements Callable<Integer> {
     }
 
     private Result<String> readConfigFile() {
-        return Result.lift(() -> Files.readString(configFile)).flatMap(raw -> withClusterNameOverride(raw,
+        return Result.lift(failure -> UnreadableFile.unreadableFile(configFile, failure), () -> Files.readString(configFile)).flatMap(raw -> withClusterNameOverride(raw,
                                                                                                       option(clusterTarget.clusterName())));
     }
 

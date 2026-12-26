@@ -70,11 +70,11 @@ public sealed interface ClusterHttpClient {
             sslContext.init(null, trustAll, new SecureRandom());
             var client = HttpClient.newBuilder().sslContext(sslContext).build();
 
-            return JdkHttpOperations.jdkHttpOperations(client);
+            return DeferredHttpOperations.deferredHttpOperations(() -> JdkHttpOperations.jdkHttpOperations(client));
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
             System.err.println("Warning: failed to enable TLS skip-verify: " + e.getMessage());
 
-            return JdkHttpOperations.jdkHttpOperations();
+            return DeferredHttpOperations.deferredHttpOperations(JdkHttpOperations::jdkHttpOperations);
         }
     }
 
@@ -98,7 +98,7 @@ public sealed interface ClusterHttpClient {
     private static void installSslContext(SSLContext sslContext) {
         var client = HttpClient.newBuilder().sslContext(sslContext).build();
 
-        HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations(client));
+        HTTP_OPS_REF.set(DeferredHttpOperations.deferredHttpOperations(() -> JdkHttpOperations.jdkHttpOperations(client)));
     }
 
     /// Extended, because the JDK wraps a plain [javax.net.ssl.X509TrustManager] in one that still matches the certificate's

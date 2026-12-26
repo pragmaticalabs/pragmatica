@@ -14,7 +14,7 @@ import static org.pragmatica.lang.Result.success;
 /// A management API key that can be sent. Every request takes its key as this type, so a key from any source has
 /// passed the one check here before it reaches a header.
 public record ApiKey(String value) {
-    private static final String HEADER = "X-API-Key";
+    public static final String HEADER = "X-API-Key";
 
     /// `source` names the option, the environment variable or the setting the key came from, never the key.
     public static Result<ApiKey> apiKey(String source, String value) {
