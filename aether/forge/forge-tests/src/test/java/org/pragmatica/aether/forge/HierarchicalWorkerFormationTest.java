@@ -101,8 +101,16 @@ class HierarchicalWorkerFormationTest {
              .until(() -> announcement(community).filter(value -> value.communityTerm() > previous.communityTerm() && survivors.contains(value.governorId()))
                                       .isPresent());
         // #4408: a dead governor is replaced because it left the roster; recovery after the absence window replaces a rostered one.
-        assertThat(directive(previous.governorId()).isEmpty()).as("the dead governor left the roster before it was replaced")
-                  .isTrue();
+        assertThat(announcement(community).unwrap()
+                               .members()).as("the dead governor left the roster before it was replaced")
+                  .doesNotContain(previous.governorId());
+        // #3374: the directive of a worker declared Dead stays until the worker's stop bound has passed.
+        await().atMost(workerStopBound().plus(BUDGET)
+                                      .millis(),
+                       TimeUnit.MILLISECONDS)
+             .untilAsserted(() -> assertThat(directive(previous.governorId()).isEmpty()).as("the directive of the dead governor is removed: %s",
+                                                                                            diagnostics(community, workers))
+                                            .isTrue());
         await().atMost(BUDGET.millis(),
                        TimeUnit.MILLISECONDS)
              .until(() -> leader().membershipFsm()
@@ -134,6 +142,14 @@ class HierarchicalWorkerFormationTest {
     private AetherNode leader() {
         return cluster.currentLeader()
                       .flatMap(cluster::getNode)
+                      .unwrap();
+    }
+
+    private TimeSpan workerStopBound() {
+        return cluster.timeoutsOf(leader().self()
+                                        .id())
+                      .map(timeouts -> timeouts.cluster()
+                                               .workerStopBound())
                       .unwrap();
     }
 

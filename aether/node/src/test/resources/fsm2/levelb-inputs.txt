@@ -7,6 +7,10 @@
 # Amended 2026-10-15 (first boot run, PR C): the assertion is `result="applied" > 0` by default; a line marked `any` asserts the input REACHED the
 # FSM under any result label (applied or dropped*), because in this scenario it can only arrive in a state that drops it. `any` still proves the wire.
 #
+# Amended 2026-12-26 (#4844): since #4509 the first sample of an activation arrives inside a core's answer, so `CoreAnswered` is required in place of
+# `SeamsRefreshed`. The poller records that sample as delivered and sends a `SeamsRefreshed` only when a later sample differs, which a clean boot need
+# not produce.
+#
 # Format: <fsm> <input> [any]   # reason
 
 node QuorumEstablished     # genuine ACTIVE -> consumer snapshot -> entry (NI-1)
@@ -21,7 +25,7 @@ cluster Rebuild            # the first input after Activate (R-3.1.6)
 cluster KvPut              # blueprint, target, desired, observed, outcome rows (CI-2..12)
 cluster LeaderObserved any # genesis commits the LeaderValue before Activate (measured result=dropped_dormant); the only source of viewSequence (CI-16)
 cluster NodeJoined any     # genesis admissions precede Activate (measured result=dropped_dormant); core admission with admission(n) (CI-8)
-cluster SeamsRefreshed     # SeamPoller sample incl. coreView (CI-15)
+cluster CoreAnswered       # a core's answer to the leader's ping, with the SeamPoller sample incl. coreView (CI-15d)
 cluster Timer              # POST_ACTIVATION, TICK, RECONCILE (CI-13)
 cluster WriteSettled       # the leader's transaction settlement (CI-14)
 cluster Reconcile          # coalesced reconcile pass
@@ -32,4 +36,4 @@ cluster Flush              # end of drain: the intents become transactions
 #       QuorumDisappeared (no quorum loss), RoutingPut/RoutingRemove/TargetRemove (no rolling update, no undeploy),
 #       DesiredRemove, ObservedRemove (no removal), ConfigChanged (no config section registered), ReconcileActivation (only while Dormant)
 # cluster: Deactivate (until stop), WorkerJoin, WorkerLeave (cores only), NodeRemoved, NodeDraining, ProcessKnown (tokens known at first sample),
-#          WitnessStale (no leader change mid-write), KvRemove
+#          WitnessStale (no leader change mid-write), KvRemove, SeamsRefreshed (only when a sample differs from the one a core's answer carried)
