@@ -539,8 +539,8 @@ public final class DeploymentWiring {
         }
     }
 
-    /// B3, the edge beside the level-heal (#2221): an observer publishes no `ACTIVE` quorum edge, so its own signal asks for entry. A worker's
-    /// engine is a passive client and never publishes it.
+    /// B3, the edge beside the level-heal (#2221): an observer publishes no `ACTIVE` quorum edge, so its own signal asks for entry. A worker
+    /// has no engine and never publishes it.
     private void registerObserverEdge(List<MessageRouter.Entry<?>> entries, BooleanSupplier consensusReady) {
         entries.add(MessageRouter.Entry.route(ObserverResumedNotification.class,
                                               _ -> system.onPresent(fsm2 -> fsm2.onObserverResumed(consensusReady))));

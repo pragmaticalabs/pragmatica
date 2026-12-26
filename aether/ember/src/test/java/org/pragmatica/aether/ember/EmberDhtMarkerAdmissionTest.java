@@ -171,8 +171,8 @@ class EmberDhtMarkerAdmissionTest {
                                 .currentState() == NodeState.ACTIVE);
     }
 
-    /// ENC-A.am1 worker row: a keyless worker writes its plaintext marker FORWARDED to a core (CTO 12-22, never the passive
-    /// engine's own `apply`, which answers NodeInactive on every attempt), re-reads, and opens on the committed `false`.
+    /// ENC-A.am1 worker row: a keyless worker writes its plaintext marker FORWARDED to a core (CTO 12-22, never through the
+    /// worker node's own `apply`, which refuses every write), re-reads, and opens on the committed `false`.
     @Test
     @Timeout(600)
     void w1_worker_withoutKeyring_writesThroughItsForwardingNode_opensItsDhtTier_andBecomesReady() {

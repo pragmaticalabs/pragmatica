@@ -19,13 +19,13 @@ import org.pragmatica.lang.io.TimeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 
-/// #2543. A worker runs consensus as a passive client: it applies no §4 command and does no sync, so its installed electorate stayed the
+/// #2543. A worker runs no consensus engine: it applies no §4 command and does no sync, so its installed electorate stayed the
 /// genesis one for its whole life, while every worker-side reader of it (the quorum-loss detector first among them) counted against
 /// cores that had long been replaced. The leader's installed electorate now rides the cluster directory and the worker installs it
 /// when its epoch is newer.
 ///
 /// Red before the fix: the worker keeps the genesis epoch and roster after a core replacement. Mutations: drop the leader's `voters` from
-/// the directory (`DirectoryProducer`), drop the install call of `DirectoryInstaller`, or drop the engine's epoch guard.
+/// the directory (`DirectoryProducer`), drop the install call of `DirectoryInstaller`, or drop the worker node's epoch guard.
 @PortBudget
 class EmberWorkerVoterRosterTest {
     private static final int CORES = 5;

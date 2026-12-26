@@ -25,7 +25,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
@@ -716,13 +716,13 @@ class EmberNodeReplacementTest {
         return runtime(node).voterConfiguration().map(configuration -> Set.copyOf(configuration.members())).or(Set.of());
     }
 
-    static RabiaNode<?> runtime(AetherNode node) {
+    static MemberNode<?> runtime(AetherNode node) {
         return Result.lift(() -> {
             var accessor = node.getClass().getDeclaredMethod("clusterNode");
 
             accessor.setAccessible(true);
 
-            return (RabiaNode<?>) accessor.invoke(node);
+            return (MemberNode<?>) accessor.invoke(node);
         }).unwrap();
     }
 
