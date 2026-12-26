@@ -1,6 +1,5 @@
 package org.pragmatica.jbct.init;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -72,14 +71,10 @@ public record TerraProjectInitializer(Path projectDir,
 
         return Files.exists(target)
                ? Result.success(target)
-               : Result.lift(cause -> Causes.cause("Failed to create " + target + ": " + cause.getMessage()),
-                             () -> writeWithParents(target, substituteVariables(template)));
-    }
-
-    private static Path writeWithParents(Path target, String content) throws IOException {
-        Files.createDirectories(target.getParent());
-
-        return Files.writeString(target, content);
+               : Result.lift(() -> Files.createDirectories(target.getParent()))
+                       .flatMap(_ -> Result.lift(() -> Files.writeString(target,
+                                                                         substituteVariables(template))))
+                       .mapError(cause -> Causes.cause("Failed to create " + target + ": " + cause.message()));
     }
 
     private String substituteVariables(String template) {

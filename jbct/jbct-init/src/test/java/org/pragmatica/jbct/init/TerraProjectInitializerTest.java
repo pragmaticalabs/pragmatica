@@ -2,10 +2,13 @@ package org.pragmatica.jbct.init;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -21,15 +24,17 @@ class TerraProjectInitializerTest {
     Path tempDir;
 
     private Path project;
+    private List<Path> created;
 
     @BeforeEach
     void createProject() {
         project = tempDir.resolve("my-shop");
         initializer().flatMap(TerraProjectInitializer::initialize)
-                     .onFailure(cause -> fail(cause.message()));
+                     .onFailure(cause -> fail(cause.message()))
+                     .onSuccess(files -> created = files);
     }
 
-    private org.pragmatica.lang.Result<TerraProjectInitializer> initializer() {
+    private Result<TerraProjectInitializer> initializer() {
         return TerraProjectInitializer.terraProjectInitializer(project, "org.example", "my-shop", "OrderDesk", JBCT, CORE, AETHER);
     }
 
@@ -47,10 +52,10 @@ class TerraProjectInitializerTest {
 
     @Test
     void initialize_leavesNoPlaceholderInAnyFile() throws Exception {
-        try (var files = Files.walk(project)) {
-            for (var file : files.filter(Files::isRegularFile).toList()) {
-                assertThat(Files.readString(file)).as("%s", file).doesNotContain("{{");
-            }
+        assertThat(created).hasSize(9);
+
+        for (var file : created) {
+            assertThat(Files.readString(file)).as("%s", file).doesNotContain("{{");
         }
     }
 
