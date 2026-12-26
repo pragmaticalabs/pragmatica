@@ -5,15 +5,14 @@
 package org.pragmatica.aether.ember;
 
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
-import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.node.AetherNode;
@@ -161,9 +160,10 @@ class SilentNodeTimeToDeadTest {
     void cutOffNode_keepsItsLinksLost_andGoesPassiveLate() {
         var view = cutOneOfFive();
 
-        assertThat(returned(view.linksOfVictim().values())).as("links that came back to the cut-off node: %s", view.linksOfVictim())
-                  .isEmpty();
-        assertThat(view.linksOfVictim().lastEntry().getValue()).as("the victim has no link left").isEmpty();
+        assertThat(view.linksOfVictim().firstEntry().getValue()).as("links of the victim at the cut").isEqualTo(CUT_CORES - 1);
+        assertThat(view.linksOfVictim().values()).as("links of the cut-off node, never up again: %s", view.linksOfVictim())
+                  .isSortedAccordingTo(Comparator.reverseOrder());
+        assertThat(view.linksOfVictim().lastEntry().getValue()).as("links the victim has left").isZero();
         assertThat(view.deadAt()).as("every other node declares the victim gone").hasSize(CUT_CORES - 1);
         assertThat(view.passiveAt()).as("ms until the cut-off node goes PASSIVE; when this is at most %d, enable cutOffNode_goesPassiveWithin17s and drop this assertion",
                                         CUT_PASSIVE_MAX_MS)
@@ -247,26 +247,13 @@ class SilentNodeTimeToDeadTest {
                           + " victimExit=" + cluster.exitCodeOf(victimId.id()));
     }
 
-    /// In ms after the cut: every change of the victim's set of linked peers and of the voters it counts, when its consensus engine
-    /// left the active state (-1: never), and per other node when it lost its link to the victim and declared the victim gone.
-    private record CutView(TreeMap<Long, Set<String>> linksOfVictim,
+    /// In ms after the cut: every change of the victim's number of CONNECTED links (`connectedPeerIds` also lists evicted ones) and of
+    /// the voters it counts, when its consensus engine left the active state (-1: never), and per other node when it declared the
+    /// victim gone.
+    private record CutView(TreeMap<Long, Integer> linksOfVictim,
                            TreeMap<Long, Integer> votersOfVictim,
                            long passiveAt,
-                           Map<String, Long> lostAt,
                            Map<String, Long> deadAt) {}
-
-    /// The peers that appear in a later set after an earlier one lacked them.
-    private static Set<String> returned(Iterable<Set<String>> linkSets) {
-        var returned = new TreeSet<String>();
-        var before = Option.<Set<String>>none();
-
-        for (var linked : linkSets) {
-            before.onPresent(earlier -> linked.stream().filter(id -> !earlier.contains(id)).forEach(returned::add));
-            before = Option.some(linked);
-        }
-
-        return returned;
-    }
 
     private CutView cutOneOfFive() {
         var victimId = NodeId.nodeId("cut-" + CUT_CORES).unwrap();
@@ -292,18 +279,17 @@ class SilentNodeTimeToDeadTest {
     }
 
     private static CutView observeCut(AetherNode victim, List<AetherNode> others, long zero) {
-        var links = new TreeMap<Long, Set<String>>();
+        var links = new TreeMap<Long, Integer>();
         var voters = new TreeMap<Long, Integer>();
-        var lostAt = new TreeMap<String, Long>();
         var deadAt = new TreeMap<String, Long>();
         var passiveAt = -1L;
 
         while (System.currentTimeMillis() < zero + CUT_WATCHED_MS) {
             var now = System.currentTimeMillis() - zero;
-            Set<String> linked = victim.connectedPeerIds().stream().map(NodeId::id).collect(Collectors.toCollection(TreeSet::new));
+            var linked = victim.connectedNodeCount();
             var counted = victim.membershipFsm().coreObservedMembers(victim.self()).size();
 
-            if (links.isEmpty() || !links.lastEntry().getValue().equals(linked)) {
+            if (links.isEmpty() || links.lastEntry().getValue() != linked) {
                 links.put(now, linked);
             }
 
@@ -316,10 +302,6 @@ class SilentNodeTimeToDeadTest {
             }
 
             for (var node : others) {
-                if (!connected(node, victim.self())) {
-                    lostAt.putIfAbsent(node.self().id(), now);
-                }
-
                 if (!alive(node, victim.self())) {
                     deadAt.putIfAbsent(node.self().id(), now);
                 }
@@ -328,7 +310,7 @@ class SilentNodeTimeToDeadTest {
             pause(Duration.ofMillis(SAMPLE_MS));
         }
 
-        return new CutView(links, voters, passiveAt, lostAt, deadAt);
+        return new CutView(links, voters, passiveAt, deadAt);
     }
 
     /// The victim's id is fixed before the start (its config differs), so a cluster it happens to lead is stopped and started again.
