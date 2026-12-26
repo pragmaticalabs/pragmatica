@@ -89,9 +89,12 @@ class V1866R2ProbeTest {
 
         createStream(x, NEW_LIFE);
         var info = x.partitionInfo(STREAM, PARTITION).onFailure(cause -> fail(cause.message())).unwrap();
+        // An empty ring reports head -1 whatever offset it was seeded at; the appended head shows the seed, until the close.
+        var appendedHead = x.appendedHead(STREAM, PARTITION);
         x.close();
 
         assertThat(info.headOffset()).as("X's new life starts from nothing").isEqualTo(-1L);
+        assertThat(appendedHead).as("X's ring is not seeded at the old life's sealed offset").isEqualTo(-1L);
     }
 
     /// The destroy's reclamation did not happen (here: no footprint at all, standing for a crash or a failed drop):
