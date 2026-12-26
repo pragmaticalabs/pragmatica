@@ -16,6 +16,9 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.parse.Number;
 
+import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Result.success;
+
 
 /// One `[cloud.*]` section as a provider factory reads it (#4548). A blank value counts as not set, and the caller keeps its default.
 /// A value that is set and cannot be read is a failure naming the key and the expected form. The parse failure behind it is
@@ -40,7 +43,7 @@ public record CloudSection(String name, Map<String, String> values) {
     }
 
     public Option<String> text(String key) {
-        return Option.option(values.get(key)).filter(Verify.Is::present);
+        return option(values.get(key)).filter(Verify.Is::present);
     }
 
     public Result<Option<Integer>> intValue(String key) {
@@ -76,7 +79,7 @@ public record CloudSection(String name, Map<String, String> values) {
     }
 
     private <T> Result<Option<T>> optional(String key, Fn1<Result<T>, String> parser, String expected) {
-        return text(key).fold(() -> Result.success(Option.<T> none()),
+        return text(key).fold(() -> success(Option.<T> none()),
                               raw -> readable(key, parser.apply(raw), expected).map(Option::some));
     }
 
