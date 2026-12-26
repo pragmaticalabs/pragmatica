@@ -254,7 +254,9 @@ class ClusterInitCommand implements Callable<Integer> {
 
         if (p == CloudProviderName.HETZNER) {
             return given.size() == 1
-                   ? InputValidators.validateEnvVarName("--credential-env", given.getFirst()).map(name -> Map.of("api_token", name))
+                   ? InputValidators.validateEnvVarName("--credential-env",
+                                                        given.getFirst())
+                                    .map(name -> Map.of("api_token", name))
                    : new ClusterInitError.MissingField("--credential-env").result();
         }
 
@@ -270,7 +272,8 @@ class ClusterInitCommand implements Callable<Integer> {
                                                               "use <key>=<ENV_VAR> with a key from " + envVars.keySet()).result();
             }
 
-            var validated = InputValidators.validateEnvVarName("--credential-env " + key, entry.substring(eq + 1).trim());
+            var validated = InputValidators.validateEnvVarName("--credential-env " + key,
+                                                               entry.substring(eq + 1).trim());
 
             if (validated.isFailure()) return validated.map(_ -> envVars);
 
@@ -381,7 +384,8 @@ class ClusterInitCommand implements Callable<Integer> {
 
         if (dbPasswordEnv == null) return new ClusterInitError.MissingField("--db-password-env (--db-host given)").result();
 
-        return InputValidators.validateHostnameOrIp(dbHost).flatMap(host -> InputValidators.validateEnvVarName("--db-password-env", dbPasswordEnv).map(envVar -> org.pragmatica.lang.Option.some(new DatabaseAnswers(host,
+        return InputValidators.validateHostnameOrIp(dbHost).flatMap(host -> InputValidators.validateEnvVarName("--db-password-env",
+                                                                                                               dbPasswordEnv).map(envVar -> org.pragmatica.lang.Option.some(new DatabaseAnswers(host,
                                                                                                                                                                                                 dbPort,
                                                                                                                                                                                                 dbName,
                                                                                                                                                                                                 dbUser,
@@ -478,8 +482,9 @@ class ClusterInitCommand implements Callable<Integer> {
             return new ClusterInitError.MissingField("--tls-key-env (--tls=env)").result();
         }
 
-        return InputValidators.validateEnvVarName("--tls-cert-env", tlsCertEnv).flatMap(certOk -> InputValidators.validateEnvVarName("--tls-key-env", tlsKeyEnv).map(keyOk -> new TlsAnswers.Manual(certOk,
-                                                                                                                                                                 keyOk)));
+        return InputValidators.validateEnvVarName("--tls-cert-env", tlsCertEnv).flatMap(certOk -> InputValidators.validateEnvVarName("--tls-key-env",
+                                                                                                                                     tlsKeyEnv).map(keyOk -> new TlsAnswers.Manual(certOk,
+                                                                                                                                                                                   keyOk)));
     }
 
     private Result<SecretAnswers> buildSecret(SourceType t) {

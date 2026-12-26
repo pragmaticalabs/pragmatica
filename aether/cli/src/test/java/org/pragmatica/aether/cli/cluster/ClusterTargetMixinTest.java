@@ -176,7 +176,7 @@ class ClusterTargetMixinTest {
                  .onFailure(c -> fail("Expected success, got: " + c.message()));
 
             assertEquals("https://k:5150", ClusterHttpClient.ENDPOINT_OVERRIDE.get());
-            assertEquals("secret-token-xyz", ClusterHttpClient.API_KEY_OVERRIDE.get());
+            assertEquals("secret-token-xyz", ClusterHttpClient.API_KEY_OVERRIDE.get().value());
         }
 
         @Test
@@ -218,7 +218,7 @@ class ClusterTargetMixinTest {
 
             assertEquals("saved-key",
                          ClusterTargetMixin.apiKeyOf(new ClusterRegistry.ClusterEntry("saved-cluster", "https://s:5150", none()))
-                                           .map(key -> key.or("no key"))
+                                           .map(key -> key.map(ApiKey::value).or("no key"))
                                            .or("refused"));
         }
 
@@ -228,7 +228,7 @@ class ClusterTargetMixinTest {
 
             assertEquals("no key",
                          ClusterTargetMixin.apiKeyOf(new ClusterRegistry.ClusterEntry("Not_A_Cluster", "https://p:5150", none()))
-                                           .map(key -> key.or("no key"))
+                                           .map(key -> key.map(ApiKey::value).or("no key"))
                                            .or("refused"));
         }
     }

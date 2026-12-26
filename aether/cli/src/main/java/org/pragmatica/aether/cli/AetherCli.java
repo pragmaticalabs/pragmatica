@@ -54,7 +54,6 @@ import picocli.CommandLine.Parameters;
 import static org.pragmatica.aether.management.route.ManagementRoute.*;
 import static org.pragmatica.lang.Option.empty;
 import static org.pragmatica.lang.Option.option;
-import static org.pragmatica.lang.Option.some;
 
 
 @Command(name = "aether", versionProvider = AetherVersionProvider.class, description = "Command-line interface for Aether cluster management", subcommands = {AetherCli.StatusCommand.class, AetherCli.NodesCommand.class, AetherCli.SlicesCommand.class, AetherCli.MetricsCommand.class, AetherCli.HealthCommand.class, AetherCli.ScaleCommand.class, AetherCli.BlueprintCommand.class, AetherCli.ArtifactCommand.class, AetherCli.InvocationMetricsCommand.class, AetherCli.ControllerCommand.class, AetherCli.AlertsCommand.class, AetherCli.ThresholdsCommand.class, AetherCli.TracesCommand.class, AetherCli.ObservabilityCommand.class, AetherCli.LoggingCommand.class, AetherCli.ConfigCommand.class, AetherCli.ScheduledTasksCommand.class, AetherCli.EventsCommand.class, AetherCli.WorkersCommand.class, AetherCli.SchemaCommand.class, AetherCli.TopicsCommand.class, org.pragmatica.aether.cli.stream.StreamCommand.class, AetherCli.CertCommand.class, AetherCli.RoutesCommand.class, AetherCli.VersionsCommand.class, AetherCli.DhtCommand.class, AetherCli.EntityCommand.class, org.pragmatica.aether.cli.deploy.DeployCommand.class, org.pragmatica.aether.cli.cluster.ClusterCommand.class, org.pragmatica.aether.cli.backup.BackupCommand.class, org.pragmatica.aether.cli.storage.StorageCommand.class, org.pragmatica.aether.cli.whoami.WhoamiCommand.class, org.pragmatica.aether.cli.warnings.WarningsCommand.class, GenerateCompletionCommand.class})
@@ -63,6 +62,10 @@ public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
     private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
+    /// Where a key was given, as its refusal names it.
+    private static final String KEY_OPTION = "--api-key";
+    private static final String SESSION_KEY = "the session's --api-key";
+    private static final String KEY_VARIABLE = "AETHER_API_KEY";
 
     /// The options a REPL session is started with, by their shortest names.
     private static final Set<String> SESSION_OPTIONS = Set.of("-c",
@@ -99,11 +102,6 @@ public class AetherCli implements Runnable {
     /// The `--api-key` a session was started with. It stays out of a REPL line's arguments, where picocli would read a
     /// value such as `-k...` as an option (#4734).
     private Option<String> sessionKey = Option.empty();
-
-    /// Where a key was given, as its refusal names it.
-    private static final String KEY_OPTION = "--api-key";
-    private static final String SESSION_KEY = "the session's --api-key";
-    private static final String KEY_VARIABLE = "AETHER_API_KEY";
 
     /// The explicit default is what `-k` is the opposite of. Without it picocli takes the field's value at its first parse,
     /// which [#start] has already set to `true`, so `-k` would turn TLS off and send the key over plain http (#2745).
@@ -777,8 +775,10 @@ public class AetherCli implements Runnable {
     /// `ClusterHttpClient.resolveApiKey` makes, so a context-routed top-level command carries the
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
     private Result<Option<ApiKey>> resolveApiKey() {
-        return givenKey(KEY_OPTION, option(apiKey)).orElse(() -> givenKey(SESSION_KEY, sessionKey))
-                       .orElse(() -> givenKey(KEY_VARIABLE, variableKey()))
+        return givenKey(KEY_OPTION,
+                        option(apiKey)).orElse(() -> givenKey(SESSION_KEY, sessionKey))
+                       .orElse(() -> givenKey(KEY_VARIABLE,
+                                              variableKey()))
                        .fold(this::contextApiKey,
                              key -> key.map(Option::some));
     }
@@ -789,8 +789,7 @@ public class AetherCli implements Runnable {
     }
 
     private static Option<String> variableKey() {
-        return CliEnvironment.variable(KEY_VARIABLE)
-                             .filter(key -> !key.isBlank());
+        return CliEnvironment.variable(KEY_VARIABLE).filter(key -> !key.isBlank());
     }
 
     private Result<Option<ApiKey>> contextApiKey() {

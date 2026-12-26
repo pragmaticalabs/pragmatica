@@ -95,7 +95,7 @@ class ClusterApiKeyFileTest {
     @Test
     void absentFile_fallsBackToTheRecordedEnvVar() {
         target().onFailure(cause -> fail(cause.message()));
-        assertThat(ClusterHttpClient.API_KEY_OVERRIDE.get()).isEqualTo(System.getenv(RECORDED_ENV));
+        assertThat(ClusterHttpClient.API_KEY_OVERRIDE.get().value()).isEqualTo(System.getenv(RECORDED_ENV));
     }
 
     @Test

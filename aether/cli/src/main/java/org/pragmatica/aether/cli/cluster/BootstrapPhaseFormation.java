@@ -36,7 +36,6 @@ sealed interface BootstrapPhaseFormation {
 
     long STORE_RETRY_BUDGET_MS = 60_000L;
     long STORE_RETRY_INTERVAL_MS = 2_000L;
-
     String CONFIGURED_KEYS = "[app-http.api-keys] of the cluster configuration";
 
     static Result<BootstrapContext> execute(BootstrapContext ctx) {
@@ -305,7 +304,7 @@ sealed interface BootstrapPhaseFormation {
                     + "\",\"authorizationRole\":\"ADMIN\",\"gracePeriodMs\":300000,\"auditAction\":\"CREATED\",\"operatorHint\":\"bootstrap\"}";
 
         return formationPost(ctx, endpoint + "/api/v1/cluster/keys", keyJson, "API key").onSuccess(_ -> System.out.printf("  API key stored (keyId=%s)%n",
-                                                                                                                                         keyId));
+                                                                                                                          keyId));
     }
 
     /// #980 — the credential this CLI presents to the cluster it is forming.

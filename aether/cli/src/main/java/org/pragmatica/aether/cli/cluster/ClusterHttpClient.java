@@ -203,8 +203,7 @@ public sealed interface ClusterHttpClient {
     /// `source` names where the operator gave the key ([ApiKey#apiKey]). A blank one is no key.
     @Contract
     static void setExplicitApiKey(String source, String apiKey) {
-        var explicit = option(apiKey).filter(key -> !key.isBlank())
-                             .map(key -> ApiKey.apiKey(source, key));
+        var explicit = option(apiKey).filter(key -> !key.isBlank()).map(key -> ApiKey.apiKey(source, key));
 
         EXPLICIT_API_KEY.set(explicit);
         API_KEY_OVERRIDE.set(explicit.flatMap(Result::option).or((ApiKey) null));
