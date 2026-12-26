@@ -61,6 +61,7 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.stream.BlueprintStreamAddresses;
 import org.pragmatica.aether.stream.StreamAddressResolver;
 import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
 import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
@@ -168,10 +169,12 @@ public sealed interface SliceRuntimeAssembly {
         return sliceStore;
     }
 
-    /// What `invocation` reads from the assembly built so far.
+    /// What `invocation` reads from the assembly built so far. `logLevelWriter` is the one writer a worker forwards for; every other registry
+    /// built here writes through `clusterNode`, which refuses on a worker (ruling C-RHA2-L2 am2).
     record InvocationInputs(AetherNodeConfig config,
                             KVStore<AetherKey, AetherValue> kvStore,
                             WorkerNode<KVCommand<AetherKey>> clusterNode,
+                            ClusterNode<KVCommand<AetherKey>> logLevelWriter,
                             Serializer serializer,
                             Deserializer deserializer,
                             SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster) {}
@@ -203,7 +206,7 @@ public sealed interface SliceRuntimeAssembly {
                                                                                                                     method,
                                                                                                                     outcome)
                                                                                                    .or(Unit.unit()));
-        var logLevelRegistry = LogLevelRegistry.logLevelRegistry(clusterNode, kvStore);
+        var logLevelRegistry = LogLevelRegistry.logLevelRegistry(in.logLevelWriter(), kvStore);
         var traceStore = InvocationTraceStore.invocationTraceStore();
         // #277 increment 5a: the strategy-cell system is the ONE observability engine. Unconfigured
         // injection points run the fleet baseline (sampling + tracing + depth-leveled logging + counting),

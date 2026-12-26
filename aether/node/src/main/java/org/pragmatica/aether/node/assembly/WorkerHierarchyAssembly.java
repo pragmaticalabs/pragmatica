@@ -51,6 +51,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.worker.governor.CommunityMembershipFilter;
 import org.pragmatica.aether.worker.governor.GovernorAnnouncer;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.replica.ReplicaFeedClient;
 import org.pragmatica.cluster.replica.ReplicaServeGate;
 import org.pragmatica.aether.worker.governor.GovernorAuthority;
@@ -68,7 +69,6 @@ import org.pragmatica.aether.worker.metrics.CommunityMetricsSnapshot;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage;
 import org.pragmatica.cluster.node.ForwardingClusterNode;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -115,7 +115,7 @@ import static org.pragmatica.aether.node.AetherNode.runtimeReady;
 public sealed interface WorkerHierarchyAssembly {
     /// What `workerSwitch` reads from the assembly built so far.
     record WorkerSwitchInputs(AetherNodeConfig config,
-                              RabiaNode<KVCommand<AetherKey>> clusterNode,
+                              MemberNode<KVCommand<AetherKey>> clusterNode,
                               SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
                               Set<NodeId> corePeerIds) {}
 
@@ -125,9 +125,7 @@ public sealed interface WorkerHierarchyAssembly {
         var clusterNode = in.clusterNode();
         var switchableCluster = in.switchableCluster();
         var corePeerIds = in.corePeerIds();
-        var forwardingClusterNode = ForwardingClusterNode.forwardingClusterNode(clusterNode,
-                                                                                clusterNode.network(),
-                                                                                corePeerIds);
+        var forwardingClusterNode = clusterNode.forwarding(corePeerIds);
         // Worker role is immutable: even the first metadata cut's LOAD callbacks must forward.
         if (configuredWorker(config)) {
             switchableCluster.switchTo(forwardingClusterNode);
@@ -140,7 +138,7 @@ public sealed interface WorkerHierarchyAssembly {
     record WorkerActivationInputs(AetherNodeConfig config,
                                   MessageRouter.DelegateRouter delegateRouter,
                                   KVStore<AetherKey, AetherValue> kvStore,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  MemberNode<KVCommand<AetherKey>> clusterNode,
                                   AtomicReference<MembershipFsm> membershipFsmRef,
                                   SliceStore sliceStore,
                                   SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
@@ -273,7 +271,7 @@ public sealed interface WorkerHierarchyAssembly {
     /// What `workerMetadata` reads from the assembly built so far.
     record WorkerMetadataInputs(AetherNodeConfig config,
                                 KVStore<AetherKey, AetherValue> kvStore,
-                                RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                MemberNode<KVCommand<AetherKey>> clusterNode,
                                 SliceCodec nodeCodec,
                                 DHTNode dhtNode,
                                 AetherNode.EpochSources epochSources,
@@ -410,7 +408,7 @@ public sealed interface WorkerHierarchyAssembly {
         // #2543: a passive client applies no roster change itself, so the leader's installed electorate rides the directory and is installed here.
         // FER: a refused install (an older epoch or a conflicting roster at the same epoch) is logged and dropped; this worker keeps the electorate it
         // already holds, which only ever moves forward by epoch. Guarantee earned: a worker's roster never regresses. Mechanism: the epoch guard in
-        // RabiaEngine.installPassiveVoters; the next newer directory retries.
+        // MemberNode.installPassiveVoters; the next newer directory retries.
         Consumer<VoterConfiguration> installVoters = voters -> clusterNode.installPassiveVoters(voters)
                                                                           .onFailure(cause -> LOG.warn("Worker electorate install refused: {}",
                                                                                                        cause.message()));
@@ -842,7 +840,7 @@ public sealed interface WorkerHierarchyAssembly {
         }
     }
 
-    private static void receiveSourceMetrics(RabiaNode<KVCommand<AetherKey>> cluster,
+    private static void receiveSourceMetrics(MemberNode<KVCommand<AetherKey>> cluster,
                                              MembershipFsm membership,
                                              ControlLoop control,
                                              CommunityMetricsSnapshot snapshot) {
@@ -860,7 +858,7 @@ public sealed interface WorkerHierarchyAssembly {
                                                                                                              List.of(snapshot))));
     }
 
-    private static void receiveSourceMetricsBatch(RabiaNode<KVCommand<AetherKey>> cluster,
+    private static void receiveSourceMetricsBatch(MemberNode<KVCommand<AetherKey>> cluster,
                                                   MembershipFsm membership,
                                                   ControlLoop control,
                                                   org.pragmatica.aether.worker.metrics.SourceMetricsBatch batch) {
@@ -892,7 +890,7 @@ public sealed interface WorkerHierarchyAssembly {
                                                               java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(evidence.observedAgoNanos())));
     }
 
-    private static void sendObservationProbe(RabiaNode<KVCommand<AetherKey>> clusterNode, NodeId peer) {
+    private static void sendObservationProbe(MemberNode<KVCommand<AetherKey>> clusterNode, NodeId peer) {
         clusterNode.network()
                    .send(peer,
                          new org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing(clusterNode.self(),
@@ -940,7 +938,7 @@ public sealed interface WorkerHierarchyAssembly {
     @SuppressWarnings({"JBCT-RET-01"})
     static void handleActivationDirective(ValuePut<AetherKey.ActivationDirectiveKey, AetherValue.ActivationDirectiveValue> put,
                                           NodeId selfId,
-                                          RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                          MemberNode<KVCommand<AetherKey>> clusterNode,
                                           SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
                                           ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
                                           AetherNodeConfig config,
@@ -970,14 +968,17 @@ public sealed interface WorkerHierarchyAssembly {
 
         if (AetherValue.ActivationDirectiveValue.CORE.equals(role)) {
             growthLog.info("Received core activation directive from CDM");
-            clusterNode.authorizeActivation();
+            // FER: a refusal means the role check above let a CORE directive through to a worker. It is logged and the worker stays a worker.
+            clusterNode.admitActivation()
+                       .onFailure(cause -> growthLog.error("Core activation directive refused: {}",
+                                                           cause.message()));
         } else if (AetherValue.ActivationDirectiveValue.WORKER.equals(role)) {
             growthLog.info("Received worker activation directive from CDM");
             var swimHealthDetector = swimHealthDetectorSupplier.get();
 
             swimHealthDetector.markAssigned();
             // D1-react (KVStore dispatcher design §3.5.1 row 92): the whole activateWorkerMode block is ONE reaction
-            // with communityId captured; CORE authorizeActivation above stays in absorb (it no-ops on a stopped engine).
+            // with communityId captured; CORE admitActivation above stays in absorb (it no-ops on a stopped engine).
             react.react("activate-worker-mode",
                         () -> activateWorkerMode(selfId,
                                                  clusterNode,
@@ -1000,7 +1001,7 @@ public sealed interface WorkerHierarchyAssembly {
 
     @SuppressWarnings({"JBCT-RET-01"})
     private static void activateWorkerMode(NodeId selfId,
-                                           RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                           MemberNode<KVCommand<AetherKey>> clusterNode,
                                            SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
                                            ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
                                            AetherNodeConfig config,
@@ -1133,7 +1134,7 @@ public sealed interface WorkerHierarchyAssembly {
     }
 
     /// Serving metadata requires active consensus participation, unlike staged-core execution readiness.
-    static boolean metadataServingReady(boolean worker, RabiaNode<KVCommand<AetherKey>> cluster) {
+    static boolean metadataServingReady(boolean worker, MemberNode<KVCommand<AetherKey>> cluster) {
         return ! worker && cluster.isActive();
     }
 

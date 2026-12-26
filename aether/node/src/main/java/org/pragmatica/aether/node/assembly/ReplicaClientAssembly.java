@@ -23,7 +23,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.worker.metadata.WorkerMetadataMessage;
 import org.pragmatica.cluster.metrics.ClusterDirectory;
 import org.pragmatica.cluster.metrics.DirectoryVersion;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.replica.ReplicaApplier;
 import org.pragmatica.cluster.replica.ReplicaClientLimits;
 import org.pragmatica.cluster.replica.ReplicaFeedClient;
@@ -65,7 +65,7 @@ public sealed interface ReplicaClientAssembly {
     /// What `replicaClient` reads from the assembly built so far.
     record Inputs(NodeId self,
                   KVStore<AetherKey, AetherValue> kvStore,
-                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                  MemberNode<KVCommand<AetherKey>> clusterNode,
                   Supplier<Option<ClusterDirectory>> heldDirectory,
                   Supplier<java.util.Set<NodeId>> coreIds,
                   ReplicaFeedClient.GovernorArm governorArm,
@@ -167,7 +167,7 @@ public sealed interface ReplicaClientAssembly {
     /// The only publisher of what readiness drives (I-W6): the engine's flag follows `ready` both ways; the first ready edge also runs the
     /// worker-ready step the projection ran (switch to forwarding mode, reconcile activation).
     @Contract
-    static void publishReadiness(RabiaNode<KVCommand<AetherKey>> clusterNode, Runnable workerReady, boolean ready) {
+    static void publishReadiness(MemberNode<KVCommand<AetherKey>> clusterNode, Runnable workerReady, boolean ready) {
         clusterNode.setPassiveClientReady(ready);
         if (ready) {
             workerReady.run();

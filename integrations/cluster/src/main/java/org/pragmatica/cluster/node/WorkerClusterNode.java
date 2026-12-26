@@ -379,6 +379,12 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
         return Unit.unit();
     }
 
+    /// The one forwarder of this node. An owner that writes from a worker uses this one: a second forwarder would number its requests from 1
+    /// again, and the core's answers to both would share one id space.
+    ForwardingClusterNode<C> forwarding() {
+        return forwarding;
+    }
+
     @Contract
     public void onForwardApplyResponse(ForwardApplyResponse<?> response) {
         forwarding.onForwardApplyResponse(response);

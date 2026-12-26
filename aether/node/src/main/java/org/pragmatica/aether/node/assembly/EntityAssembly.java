@@ -50,7 +50,7 @@ import org.pragmatica.aether.stream.replication.StreamPartitionOwnershipWriter;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.aether.stream.segment.SegmentSealer;
 import org.pragmatica.aether.stream.segment.TieredStreamReader;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -82,7 +82,7 @@ public sealed interface EntityAssembly {
     /// What `entityForwarding` reads from the assembly built so far.
     record EntityForwardingInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  MemberNode<KVCommand<AetherKey>> clusterNode,
                                   ArrayList<MessageRouter.Entry<?>> allEntries) {}
 
     /// The entity forward service and the routes that carry entity forwards between nodes.
@@ -125,7 +125,7 @@ public sealed interface EntityAssembly {
     /// What `entityRuntime` reads from the assembly built so far.
     record EntityRuntimeInputs(AetherNodeConfig config,
                                KVStore<AetherKey, AetherValue> kvStore,
-                               RabiaNode<KVCommand<AetherKey>> clusterNode,
+                               MemberNode<KVCommand<AetherKey>> clusterNode,
                                OwnershipEpochHighWater ownershipEpochHighWater,
                                AetherNode.EpochSources epochSources,
                                HlcClock hlcClock,

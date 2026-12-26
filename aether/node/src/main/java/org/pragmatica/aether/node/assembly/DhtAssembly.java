@@ -25,10 +25,10 @@ import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.ForwardingClusterNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -64,7 +64,7 @@ import static org.pragmatica.aether.node.AetherNode.resolveDhtReplication;
 public sealed interface DhtAssembly {
     /// What `dhtNetwork` reads from the assembly built so far.
     record DhtNetworkInputs(AetherNodeConfig config,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            MemberNode<KVCommand<AetherKey>> clusterNode,
                             DHTNode dhtNode,
                             AtomicReference<MembershipFsm> membershipFsmRef) {}
 
@@ -200,7 +200,7 @@ public sealed interface DhtAssembly {
     record DhtSettlementInputs(AetherNodeConfig config,
                                MessageRouter.DelegateRouter delegateRouter,
                                KVStore<AetherKey, AetherValue> kvStore,
-                               RabiaNode<KVCommand<AetherKey>> clusterNode,
+                               MemberNode<KVCommand<AetherKey>> clusterNode,
                                DHTNode dhtNode,
                                AtomicReference<MembershipFsm> membershipFsmRef,
                                SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster) {}
@@ -250,7 +250,7 @@ public sealed interface DhtAssembly {
     /// What `dhtReplicationRestore` reads from the assembly built so far.
     record DhtReplicationRestoreInputs(AetherNodeConfig config,
                                        KVStore<AetherKey, AetherValue> kvStore,
-                                       RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                       MemberNode<KVCommand<AetherKey>> clusterNode,
                                        DHTNode dhtNode,
                                        AtomicReference<DHTConfig> cacheDhtConfig,
                                        DhtReplicationSettlement dhtSettlement) {}
@@ -281,7 +281,7 @@ public sealed interface DhtAssembly {
 
     /// What `dhtRoutes` reads from the assembly built so far.
     record DhtRoutesInputs(AetherNodeConfig config,
-                           RabiaNode<KVCommand<AetherKey>> clusterNode,
+                           MemberNode<KVCommand<AetherKey>> clusterNode,
                            DHTNode dhtNode,
                            DHTNetwork dhtNetwork,
                            DistributedDHTClient dhtClient,
@@ -376,11 +376,14 @@ public sealed interface DhtAssembly {
                                                                                                                                        clusterNode));
 
         aetherEntries.add(forwardRequestRoute);
-        @SuppressWarnings({"unchecked", "rawtypes"})
-        MessageRouter.Entry forwardResponseRoute = MessageRouter.Entry.route(ForwardApplyResponse.class,
-                                                                             forwardingClusterNode::onForwardApplyResponse);
+        // A configured worker's node routes the answers to its forwarder itself; a second route would complete each forward twice.
+        if (!configuredWorker(config)) {
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            MessageRouter.Entry forwardResponseRoute = MessageRouter.Entry.route(ForwardApplyResponse.class,
+                                                                                 forwardingClusterNode::onForwardApplyResponse);
 
-        aetherEntries.add(forwardResponseRoute);
+            aetherEntries.add(forwardResponseRoute);
+        }
 
         return Unit.unit();
     }
@@ -459,7 +462,7 @@ public sealed interface DhtAssembly {
     /// The core submits under the caller's submission id and never mints one here (#4333): a worker's retry that reaches
     /// this core after another one must be the same submission.
     @SuppressWarnings({"unchecked", "rawtypes", "JBCT-RET-01"})
-    static void handleForwardApplyRequest(ForwardApplyRequest request, RabiaNode<KVCommand<AetherKey>> clusterNode) {
+    static void handleForwardApplyRequest(ForwardApplyRequest request, MemberNode<KVCommand<AetherKey>> clusterNode) {
         clusterNode.apply(request.submissionId(),
                           (List) request.commands())
                    .onSuccess(results -> sendSuccessResponse(clusterNode,
@@ -471,7 +474,7 @@ public sealed interface DhtAssembly {
     }
 
     @SuppressWarnings({"rawtypes"})
-    private static void sendSuccessResponse(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private static void sendSuccessResponse(MemberNode<KVCommand<AetherKey>> clusterNode,
                                             ForwardApplyRequest request,
                                             List<?> results) {
         var response = ForwardApplyResponse.forwardApplyResponse(clusterNode.self(), request.correlationId(), results);
@@ -480,7 +483,7 @@ public sealed interface DhtAssembly {
     }
 
     @SuppressWarnings({"rawtypes"})
-    private static void sendFailureResponse(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private static void sendFailureResponse(MemberNode<KVCommand<AetherKey>> clusterNode,
                                             ForwardApplyRequest request,
                                             Cause cause) {
         var response = ForwardApplyResponse.forwardApplyResponse(clusterNode.self(), request.correlationId(), cause);

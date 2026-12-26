@@ -54,7 +54,6 @@ import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
 import org.pragmatica.aether.node.AdvertisedVersion;
-import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.CommittedDeadVoters;
 import org.pragmatica.aether.node.CoreAdmission;
@@ -73,7 +72,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.governor.CommunityPlacementMessage;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -102,13 +101,9 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.pragmatica.aether.node.AetherNode.CONFIG_PATH_PROPERTY;
-import static org.pragmatica.aether.node.AetherNode.GENESIS_RETRY_INTERVAL;
 import static org.pragmatica.aether.node.AetherNode.LOG;
 import static org.pragmatica.aether.node.AetherNode.PHASE_WATCH_INTERVAL;
-import static org.pragmatica.aether.node.AetherNode.completeRoster;
 import static org.pragmatica.aether.node.AetherNode.configuredVoters;
-import static org.pragmatica.aether.node.AetherNode.configuredWorker;
-import static org.pragmatica.aether.node.AetherNode.discoveredCores;
 import static org.pragmatica.aether.node.AetherNode.excludedCoreNodes;
 import static org.pragmatica.aether.node.AetherNode.installedVoterIds;
 import static org.pragmatica.aether.node.AetherNode.readyCoreCandidates;
@@ -129,7 +124,7 @@ public sealed interface TopologyAssembly {
     /// What `sourceLifecycle` reads from the assembly built so far.
     record SourceLifecycleInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 MemberNode<KVCommand<AetherKey>> clusterNode,
                                  AtomicReference<MembershipFsm> membershipFsmRef) {}
 
     /// The node source lifecycle manager and the capacity-controlled lifecycle over it.
@@ -166,7 +161,7 @@ public sealed interface TopologyAssembly {
 
     /// What `retirementIndexes` reads from the assembly built so far.
     record RetirementIndexesInputs(KVStore<AetherKey, AetherValue> kvStore,
-                                   RabiaNode<KVCommand<AetherKey>> clusterNode) {}
+                                   MemberNode<KVCommand<AetherKey>> clusterNode) {}
 
     /// What `retirementIndexes` hands back for the rest of the assembly.
     record RetirementIndexesOutputs(CommunityRetirementIndex communityRetirements,
@@ -199,7 +194,7 @@ public sealed interface TopologyAssembly {
     /// What `topologyManager` reads from the assembly built so far.
     record TopologyManagerInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 MemberNode<KVCommand<AetherKey>> clusterNode,
                                  AtomicReference<MembershipFsm> membershipFsmRef,
                                  CapacityControlledLifecycle lifecycleManager,
                                  DeploymentMap deploymentMap,
@@ -387,13 +382,6 @@ public sealed interface TopologyAssembly {
         // the leader-pinned `LifecycleReconciler` (and the FSM it wrote through) are gone — the
         // NTT-side `LeaderReconciler` (wired below) is the sole provisioning driver.
         defer.accept(phaseChangeWatcherArmer(effectivePhaseSupplier, clusterTopologyManager));
-        if (configuredWorker(config)) {
-            defer.accept(() -> SharedScheduler.scheduleAtFixedRate(() -> retryGenesis(clusterNode::isGenesisPending,
-                                                                                      clusterNode::initializeVoters,
-                                                                                      () -> discoveredCores(membershipFsmRef),
-                                                                                      config.topology().clusterSize()),
-                                                                   GENESIS_RETRY_INTERVAL));
-        }
 
         return new TopologyManagerOutputs(effectivePhaseSupplier,
                                           swimHealthDetectorHolder,
@@ -419,7 +407,7 @@ public sealed interface TopologyAssembly {
     /// What `placementReconciler` reads from the assembly built so far.
     record PlacementReconcilerInputs(AetherNodeConfig config,
                                      KVStore<AetherKey, AetherValue> kvStore,
-                                     RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                     MemberNode<KVCommand<AetherKey>> clusterNode,
                                      HlcClock hlcClock,
                                      AtomicReference<MembershipFsm> membershipFsmRef,
                                      CapacityControlledLifecycle lifecycleManager,
@@ -540,7 +528,7 @@ public sealed interface TopologyAssembly {
 
     /// What `placementDrainRoutes` reads from the assembly built so far.
     record PlacementDrainRoutesInputs(AetherNodeConfig config,
-                                      RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                      MemberNode<KVCommand<AetherKey>> clusterNode,
                                       CommunityDrainCoordinator communityDrain,
                                       CommunityPlacementReconciler placementReconciler,
                                       List<MessageRouter.Entry<?>> aetherEntries) {}
@@ -573,7 +561,7 @@ public sealed interface TopologyAssembly {
     record LeaderReconcilerInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
                                   SliceRowSource sliceRows,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  MemberNode<KVCommand<AetherKey>> clusterNode,
                                   DHTNode dhtNode,
                                   LeaderTerm leaderTerm,
                                   AtomicReference<MembershipFsm> membershipFsmRef,
@@ -784,32 +772,6 @@ public sealed interface TopologyAssembly {
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    /// One worker genesis wait-and-retry tick. A no-op once genesis is resolved. While it is pending, the
-    /// discovered core membership completes it as soon as it names exactly the configured core count.
-    ///
-    /// FER (degrade forward): a failed tick is absorbed — the worker stays genesis-pending, and the next
-    /// tick retries. The logged line is the operator surface for the wait.
-    static Unit retryGenesis(BooleanSupplier genesisPending,
-                             Function<VoterConfiguration, Result<Unit>> initializeVoters,
-                             Supplier<Set<NodeId>> discoveredCores,
-                             int configuredCount) {
-        if (!genesisPending.getAsBoolean()) {
-            return Unit.unit();
-        }
-
-        var discovered = discoveredCores.get();
-
-        return completeRoster(List.copyOf(discovered),
-                              configuredCount).toResult(VoterBootstrapError.GENESIS_ROSTER_INCOMPLETE)
-                             .flatMap(initializeVoters::apply)
-                             .onFailure(cause -> LOG.info("Genesis voter roster pending ({} of {} cores discovered: {}): {}",
-                                                          discovered.size(),
-                                                          configuredCount,
-                                                          discovered,
-                                                          cause.message()))
-                             .or(Unit.unit());
-    }
-
     /// #1050 / #1062 — the CTM's membership and liveness evidence as ONE named seam, the sibling of
     /// [#presenceMemberSupplier]. Every projection is read live, per call:
     /// - counted — `coreMembership.coreMembers()`, the SAME seam instance the `LeaderReconciler` reads (membership W1 L8a),
@@ -995,7 +957,7 @@ public sealed interface TopologyAssembly {
 
     /// #1055: the grace gate is built HERE from the reconciler holder, not handed in as a predicate, so the one line that applies
     /// the drain-safety grace to the retirement path is reachable by a test that drives this method (`CoreRetirementWiringTest`).
-    static Promise<Unit> retireExcludedCores(RabiaNode<KVCommand<AetherKey>> cluster,
+    static Promise<Unit> retireExcludedCores(MemberNode<KVCommand<AetherKey>> cluster,
                                              Supplier<MembershipFsm> membership,
                                              KVStore<AetherKey, AetherValue> store,
                                              NodeReplacementIndex replacements,
@@ -1120,7 +1082,7 @@ public sealed interface TopologyAssembly {
     }
 
     /// #1804: `none()` when `node` may be retired now, else the reason it may not — the reaper logs that reason.
-    private static Option<String> retirementRefusal(RabiaNode<KVCommand<AetherKey>> cluster,
+    private static Option<String> retirementRefusal(MemberNode<KVCommand<AetherKey>> cluster,
                                                     Supplier<MembershipFsm> membership,
                                                     DeploymentMap deploymentMap,
                                                     Set<NodeId> ready,

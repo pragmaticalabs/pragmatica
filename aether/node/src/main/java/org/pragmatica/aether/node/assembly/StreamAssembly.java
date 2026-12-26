@@ -146,8 +146,8 @@ import org.pragmatica.aether.stream.topic.DlqEnvelope;
 import org.pragmatica.aether.stream.topic.DlqStreamSink;
 import org.pragmatica.aether.stream.topic.RoutingDeadLetterSink;
 import org.pragmatica.cluster.node.ForwardingClusterNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -212,7 +212,7 @@ public sealed interface StreamAssembly {
     record StreamReplicationInputs(AetherNodeConfig config,
                                    MessageRouter.DelegateRouter delegateRouter,
                                    KVStore<AetherKey, AetherValue> kvStore,
-                                   RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                   MemberNode<KVCommand<AetherKey>> clusterNode,
                                    SliceCodec nodeCodec,
                                    OwnershipEpochHighWater ownershipEpochHighWater,
                                    ClusterEventsLimits clusterEventsLimits,
@@ -725,7 +725,7 @@ public sealed interface StreamAssembly {
     record StreamOwnershipInputs(AetherNodeConfig config,
                                  MessageRouter.DelegateRouter delegateRouter,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 MemberNode<KVCommand<AetherKey>> clusterNode,
                                  AetherNode.EpochSources epochSources,
                                  HlcClock hlcClock,
                                  BooleanSupplier isLeaderSupplier,

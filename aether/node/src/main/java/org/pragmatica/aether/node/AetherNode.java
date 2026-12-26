@@ -191,7 +191,10 @@ import org.pragmatica.aether.config.cluster.RollbackPolicyParser;
 import org.pragmatica.cluster.metrics.DeploymentMetricsMessage;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage;
 import org.pragmatica.consensus.net.quic.PeerConnectivityReporter;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
+import org.pragmatica.cluster.node.WorkerClusterNode;
+import org.pragmatica.cluster.node.WorkerMemberNode;
 import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.rabia.CorrelationId;
@@ -1055,64 +1058,77 @@ public interface AetherNode extends ManageableNode {
         var syncHoldRegistry = org.pragmatica.cluster.node.rabia.SyncHoldRegistry.syncHoldRegistry();
         var syncHoldConfig = org.pragmatica.cluster.node.rabia.SyncHoldConfig.defaults();
         Runnable onSyncResponseReceived = () -> {};
+        // A configured worker has no consensus engine: it receives the replicated state and forwards what it is meant to write.
+        Result<MemberNode<KVCommand<AetherKey>>> memberNode = configuredWorker(config)
+                                                              ? configuredGenesis(config).flatMap(_ -> WorkerClusterNode.<KVCommand<AetherKey>> assemble(nodeConfig.topology(),
+                                                                                                                                                         delegateRouter,
+                                                                                                                                                         serializer,
+                                                                                                                                                         deserializer,
+                                                                                                                                                         config.quicTls(),
+                                                                                                                                                         rabiaTermSupplier,
+                                                                                                                                                         isDecommissioned,
+                                                                                                                                                         currentLeaderFromKvSupplier,
+                                                                                                                                                         leaderPingFreshFn,
+                                                                                                                                                         snapshotSource))
+                                                                                 .map(WorkerMemberNode::workerMemberNode)
+                                                                                 .map(worker -> followInstalledVoters(worker,
+                                                                                                                      installedVoters))
+                                                              : RabiaNode.rabiaNode(nodeConfig,
+                                                                                    delegateRouter,
+                                                                                    kvStore,
+                                                                                    serializer,
+                                                                                    deserializer,
+                                                                                    rabiaMetricsCollector,
+                                                                                    true,
+                                                                                    persistence,
+                                                                                    config.quicTls(),
+                                                                                    rabiaTermSupplier,
+                                                                                    isDecommissioned,
+                                                                                    currentLeaderFromKvSupplier,
+                                                                                    leaderPingFreshFn,
+                                                                                    snapshotSource,
+                                                                                    hlcClock::now,
+                                                                                    syncHoldRegistry,
+                                                                                    syncHoldConfig,
+                                                                                    onSyncResponseReceived)
+                                                                         .flatMap(core -> initializeCoreVoters(core,
+                                                                                                               config,
+                                                                                                               installedVoters,
+                                                                                                               membershipFsmRef))
+                                                                         .map(core -> installRestoreGate(core,
+                                                                                                         config,
+                                                                                                         kvStore));
 
-        return RabiaNode.rabiaNode(nodeConfig,
-                                   delegateRouter,
-                                   kvStore,
-                                   serializer,
-                                   deserializer,
-                                   rabiaMetricsCollector,
-                                   true,
-                                   persistence,
-                                   config.quicTls(),
-                                   rabiaTermSupplier,
-                                   isDecommissioned,
-                                   currentLeaderFromKvSupplier,
-                                   leaderPingFreshFn,
-                                   snapshotSource,
-                                   hlcClock::now,
-                                   syncHoldRegistry,
-                                   syncHoldConfig,
-                                   onSyncResponseReceived)
-                        .flatMap(clusterNode -> initializeVoterConfiguration(clusterNode,
-                                                                             config,
-                                                                             installedVoters,
-                                                                             membershipFsmRef))
-                        .map(clusterNode -> installRestoreGate(clusterNode, config, kvStore))
-                        .flatMap(clusterNode -> configuredWorker(config)
-                                                ? clusterNode.configurePassiveClient()
-                                                             .map(ignored -> clusterNode)
-                                                : Result.success(clusterNode))
-                        .flatMap(clusterNode -> assembleNode(config,
-                                                             delegateRouter,
-                                                             kvStore,
-                                                             sliceRegistry,
-                                                             deferredInvoker,
-                                                             clusterNode,
-                                                             rabiaMetricsCollector,
-                                                             serializer,
-                                                             deserializer,
-                                                             nodeCodec,
-                                                             dhtNode,
-                                                             ownershipEpochHighWater,
-                                                             leaderTerm,
-                                                             epochSources,
-                                                             hlcClock,
-                                                             snapshotSource,
-                                                             membershipFsmRef,
-                                                             metricsCollectorRef,
-                                                             syncHoldRegistry,
-                                                             jvmExit,
-                                                             identityRefusedExit,
-                                                             gossipKeyDivergedExit,
-                                                             storageKeyring,
-                                                             storageIdentity,
-                                                             opened,
-                                                             bootToken,
-                                                             clusterEventsLimits,
-                                                             streamMemoryBudget,
-                                                             NodeReactors.nodeReactors(dispatcherSink),
-                                                             kvDispatchEvents));
+        return memberNode.flatMap(clusterNode -> assembleNode(config,
+                                                              delegateRouter,
+                                                              kvStore,
+                                                              sliceRegistry,
+                                                              deferredInvoker,
+                                                              clusterNode,
+                                                              rabiaMetricsCollector,
+                                                              serializer,
+                                                              deserializer,
+                                                              nodeCodec,
+                                                              dhtNode,
+                                                              ownershipEpochHighWater,
+                                                              leaderTerm,
+                                                              epochSources,
+                                                              hlcClock,
+                                                              snapshotSource,
+                                                              membershipFsmRef,
+                                                              metricsCollectorRef,
+                                                              syncHoldRegistry,
+                                                              jvmExit,
+                                                              identityRefusedExit,
+                                                              gossipKeyDivergedExit,
+                                                              storageKeyring,
+                                                              storageIdentity,
+                                                              opened,
+                                                              bootToken,
+                                                              clusterEventsLimits,
+                                                              streamMemoryBudget,
+                                                              NodeReactors.nodeReactors(dispatcherSink),
+                                                              kvDispatchEvents));
     }
 
     /// #253 — resolves the boot-time storage-encryption keyring before any storage tier exists. No
@@ -1176,9 +1192,9 @@ public interface AetherNode extends ManageableNode {
 
     /// #1533 — the central restore gate: on a backup-enabled node every batch this node submits to
     /// consensus is checked by [RestoreGate] before it enters the log.
-    private static RabiaNode<KVCommand<AetherKey>> installRestoreGate(RabiaNode<KVCommand<AetherKey>> clusterNode,
-                                                                      AetherNodeConfig config,
-                                                                      KVStore<AetherKey, AetherValue> kvStore) {
+    private static MemberNode<KVCommand<AetherKey>> installRestoreGate(RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                       AetherNodeConfig config,
+                                                                       KVStore<AetherKey, AetherValue> kvStore) {
         enabledBackup(config).onPresent(_ -> clusterNode.installSubmitGuard(RestoreGate.restoreGate(kvStore)));
 
         return clusterNode;
@@ -1843,7 +1859,7 @@ public interface AetherNode extends ManageableNode {
                                                    KVStore<AetherKey, AetherValue> kvStore,
                                                    SliceRegistry sliceRegistry,
                                                    DeferredSliceInvokerFacade deferredInvoker,
-                                                   RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                   MemberNode<KVCommand<AetherKey>> clusterNode,
                                                    RabiaMetricsCollector rabiaMetricsCollector,
                                                    Serializer serializer,
                                                    Deserializer deserializer,
@@ -1981,7 +1997,7 @@ public interface AetherNode extends ManageableNode {
                           SliceRegistry sliceRegistry,
                           SliceStore sliceStore,
                           DefaultConfigChangeFeed configChangeFeed,
-                          RabiaNode<KVCommand<AetherKey>> clusterNode,
+                          MemberNode<KVCommand<AetherKey>> clusterNode,
                           Fn1<Result<NodeId>, TaskGroup> taskGroupOwnerResolver,
                           SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
                           SchemaOrchestratorService schemaOrchestrator,
@@ -3193,6 +3209,9 @@ public interface AetherNode extends ManageableNode {
         var invocationOut = SliceRuntimeAssembly.invocation(new SliceRuntimeAssembly.InvocationInputs(config,
                                                                                                       kvStore,
                                                                                                       clusterNode,
+                                                                                                      configuredWorker(config)
+                                                                                                      ? forwardingClusterNode
+                                                                                                      : clusterNode,
                                                                                                       serializer,
                                                                                                       deserializer,
                                                                                                       switchableCluster));
@@ -4789,40 +4808,37 @@ public interface AetherNode extends ManageableNode {
     /// Genesis (#1526). A malformed `cluster.genesis_voters` fails boot loudly. A core (other than a
     /// single-node cluster) never installs a roster on its own: it defers genesis and its engine runs
     /// genesis view agreement over the discovered core membership, or over `cluster.genesis_voters`, until
-    /// the agreement rules hold or an already formed electorate answers. A worker does not vote and keeps
-    /// the plain wait-and-retry ([#retryGenesis]). No backup's voter configuration is consulted: a cold
-    /// restart forms a fresh genesis and restores the data under it.
-    private static Result<RabiaNode<KVCommand<AetherKey>>> initializeVoterConfiguration(RabiaNode<KVCommand<AetherKey>> node,
-                                                                                        AetherNodeConfig config,
-                                                                                        AtomicReference<Set<NodeId>> installedVoters,
-                                                                                        AtomicReference<MembershipFsm> membershipFsmRef) {
-        node.onVoterConfiguration(configuration -> installVoterConfiguration(node, installedVoters, configuration));
+    /// the agreement rules hold or an already formed electorate answers. A worker does not vote and holds no roster until a core reports one
+    /// ([MemberNode#installPassiveVoters]); the same malformed value refuses its boot. No backup's voter configuration is consulted: a
+    /// cold restart forms a fresh genesis and restores the data under it.
+    private static Result<RabiaNode<KVCommand<AetherKey>>> initializeCoreVoters(RabiaNode<KVCommand<AetherKey>> node,
+                                                                                AetherNodeConfig config,
+                                                                                AtomicReference<Set<NodeId>> installedVoters,
+                                                                                AtomicReference<MembershipFsm> membershipFsmRef) {
+        followInstalledVoters(node, installedVoters);
 
-        return configuredGenesis(config).flatMap(configured -> initializeRoleVoters(node,
-                                                                                    config,
-                                                                                    configured,
-                                                                                    membershipFsmRef))
+        return configuredGenesis(config).flatMap(configured -> formCoreGenesis(node,
+                                                                               config,
+                                                                               configured,
+                                                                               membershipFsmRef))
                                 .map(ignored -> node);
     }
 
-    private static Result<Unit> initializeRoleVoters(RabiaNode<KVCommand<AetherKey>> node,
-                                                     AetherNodeConfig config,
-                                                     Option<VoterConfiguration> configured,
-                                                     AtomicReference<MembershipFsm> membershipFsmRef) {
-        if (configuredWorker(config)) {
-            return initializeWorkerVoters(node, config, configured);
-        }
+    /// Every installed voter configuration reaches the quorum sources of this node.
+    private static MemberNode<KVCommand<AetherKey>> followInstalledVoters(MemberNode<KVCommand<AetherKey>> node,
+                                                                          AtomicReference<Set<NodeId>> installedVoters) {
+        node.onVoterConfiguration(configuration -> installVoterConfiguration(node, installedVoters, configuration));
 
-        return initializeCoreVoters(node, config, configured, membershipFsmRef);
+        return node;
     }
 
     /// A roster of this node alone needs no agreement — there is no other member to report — so it is
     /// installed at assembly. Every other core runs genesis view agreement in its engine over the
     /// discovered core membership, or over `cluster.genesis_voters` when set.
-    private static Result<Unit> initializeCoreVoters(RabiaNode<KVCommand<AetherKey>> node,
-                                                     AetherNodeConfig config,
-                                                     Option<VoterConfiguration> configured,
-                                                     AtomicReference<MembershipFsm> membershipFsmRef) {
+    private static Result<Unit> formCoreGenesis(RabiaNode<KVCommand<AetherKey>> node,
+                                                AetherNodeConfig config,
+                                                Option<VoterConfiguration> configured,
+                                                AtomicReference<MembershipFsm> membershipFsmRef) {
         var count = config.topology().clusterSize();
 
         return singleNodeGenesis(config, configured, count).map(node::initializeVoters)
@@ -4857,22 +4873,11 @@ public interface AetherNode extends ManageableNode {
         return parseGenesisVoters(value).map(Option::some);
     }
 
-    private static Result<Unit> initializeWorkerVoters(RabiaNode<KVCommand<AetherKey>> node,
-                                                       AetherNodeConfig config,
-                                                       Option<VoterConfiguration> configured) {
-        return configured.orElse(() -> completeRoster(List.copyOf(configuredVoters(config)),
-                                                      config.topology().clusterSize()))
-                         .fold(node::deferGenesis, node::initializeVoters);
-    }
-
     static Set<NodeId> discoveredCores(AtomicReference<MembershipFsm> membershipFsmRef) {
         return Option.option(membershipFsmRef.get())
                      .map(MembershipFsm::coreCountedMembers)
                      .or(Set.of());
     }
-
-    /// Genesis wait-and-retry period for workers (#1526).
-    static final TimeSpan GENESIS_RETRY_INTERVAL = TimeSpan.timeSpan(2).seconds();
 
     static Option<VoterConfiguration> completeRoster(List<NodeId> knownCores, int configuredCount) {
         return Option.some(knownCores)
@@ -4893,7 +4898,7 @@ public interface AetherNode extends ManageableNode {
                                                      ids.stream().map(NodeId::new).toList());
     }
 
-    private static void installVoterConfiguration(RabiaNode<KVCommand<AetherKey>> node,
+    private static void installVoterConfiguration(MemberNode<KVCommand<AetherKey>> node,
                                                   AtomicReference<Set<NodeId>> installedVoters,
                                                   VoterConfiguration configuration) {
         installedVoters.set(Set.copyOf(configuration.members()));
@@ -4901,8 +4906,7 @@ public interface AetherNode extends ManageableNode {
     }
 
     enum VoterBootstrapError implements Cause {
-        MALFORMED_GENESIS_VOTERS("cluster.genesis_voters must list non-blank core node ids separated by commas"),
-        GENESIS_ROSTER_INCOMPLETE("the discovered core membership does not yet name exactly the configured core count");
+        MALFORMED_GENESIS_VOTERS("cluster.genesis_voters must list non-blank core node ids separated by commas");
         private final String message;
         VoterBootstrapError(String message) {
             this.message = message;
@@ -4949,7 +4953,7 @@ public interface AetherNode extends ManageableNode {
         return NodeInfo.nodeInfo(info.id(), info.address(), labels, info.resolvedAddress());
     }
 
-    private static void publishSourceMetrics(RabiaNode<KVCommand<AetherKey>> cluster,
+    private static void publishSourceMetrics(MemberNode<KVCommand<AetherKey>> cluster,
                                              Supplier<MembershipFsm> membership,
                                              ControlLoop control,
                                              CommunityMetricsSnapshot snapshot) {
@@ -4963,7 +4967,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                                                                  snapshot))));
     }
 
-    private static Option<NodeId> sourceMetricsUplink(RabiaNode<KVCommand<AetherKey>> cluster,
+    private static Option<NodeId> sourceMetricsUplink(MemberNode<KVCommand<AetherKey>> cluster,
                                                       MembershipFsm membership) {
         var peers = cluster.network().connectedPeers();
 
@@ -5329,7 +5333,7 @@ public interface AetherNode extends ManageableNode {
     }
 
     private static Set<NodeId> retirementCandidates(Set<NodeId> planned,
-                                                    RabiaNode<KVCommand<AetherKey>> cluster,
+                                                    MemberNode<KVCommand<AetherKey>> cluster,
                                                     Supplier<MembershipFsm> membership,
                                                     KVStore<AetherKey, AetherValue> store,
                                                     NodeReplacementIndex replacements,
@@ -5341,7 +5345,7 @@ public interface AetherNode extends ManageableNode {
         return Set.copyOf(combined);
     }
 
-    static Set<NodeId> excludedCoreNodes(RabiaNode<KVCommand<AetherKey>> cluster,
+    static Set<NodeId> excludedCoreNodes(MemberNode<KVCommand<AetherKey>> cluster,
                                          Supplier<MembershipFsm> membership,
                                          KVStore<AetherKey, AetherValue> store,
                                          NodeReplacementIndex replacements,
@@ -5943,7 +5947,7 @@ public interface AetherNode extends ManageableNode {
     /// could be fully expired before SWIM ever ran.
     long COLD_BOOT_CONVERGENCE_WINDOW_MS = 75_000L;
 
-    static boolean runtimeReady(RabiaNode<KVCommand<AetherKey>> cluster) {
+    static boolean runtimeReady(MemberNode<KVCommand<AetherKey>> cluster) {
         return cluster.isActive() || cluster.isPassiveClientReady() || (cluster.isObserving() && !installedVoterIds(cluster).contains(cluster.self()));
     }
 

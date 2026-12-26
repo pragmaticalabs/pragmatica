@@ -31,7 +31,7 @@ import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -56,7 +56,7 @@ public sealed interface ClusterSyncAssembly {
     /// What `clusterSync` reads from the assembly built so far.
     record ClusterSyncInputs(AetherNodeConfig config,
                              KVStore<AetherKey, AetherValue> kvStore,
-                             RabiaNode<KVCommand<AetherKey>> clusterNode,
+                             MemberNode<KVCommand<AetherKey>> clusterNode,
                              LeaderTerm leaderTerm,
                              AetherNode.EpochSources epochSources,
                              GenerationSnapshotSource snapshotSource,

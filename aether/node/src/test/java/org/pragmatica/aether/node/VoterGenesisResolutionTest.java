@@ -9,15 +9,9 @@ import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
 
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,26 +39,5 @@ class VoterGenesisResolutionTest {
     @Test void bootstrapIdentities_includeConfiguredCoresOutsideTheVoterHistory() {
         assertThat(TopologyAssembly.bootstrapIdentities(Set.of(A, B, C), Set.of(A, B))).containsExactlyInAnyOrder(A, B, C);
         assertThat(TopologyAssembly.bootstrapIdentities(Set.of(A), Set.of(A, B))).containsExactlyInAnyOrder(A, B);
-    }
-
-    @Test void retryGenesis_workerWithALateCore_completesOnceItIsDiscovered() {
-        var pending = new AtomicBoolean(true);
-        var installed = new ArrayList<VoterConfiguration>();
-        var discovered = new LinkedHashSet<>(List.of(A, B));
-        var install = (java.util.function.Function<VoterConfiguration, Result<Unit>>) configuration -> {
-            installed.add(configuration);
-            pending.set(false);
-            return Result.success(Unit.unit());
-        };
-
-        TopologyAssembly.retryGenesis(pending::get, install, () -> Set.copyOf(discovered), 3);
-        assertThat(installed).as("two of three cores discovered: keep waiting").isEmpty();
-
-        discovered.add(C);
-        TopologyAssembly.retryGenesis(pending::get, install, () -> Set.copyOf(discovered), 3);
-        TopologyAssembly.retryGenesis(pending::get, install, () -> Set.copyOf(discovered), 3);
-
-        assertThat(installed).containsExactly(GENESIS);
-        assertThat(pending.get()).isFalse();
     }
 }

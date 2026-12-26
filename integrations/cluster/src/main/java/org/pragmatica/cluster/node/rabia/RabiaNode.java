@@ -16,8 +16,9 @@ import java.util.stream.Collectors;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
+import org.pragmatica.cluster.node.ForwardingClusterNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.node.TransportRoutes;
-import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -94,7 +95,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.messaging.MessageRouter.Entry.route;
 
 
-public interface RabiaNode<C extends Command> extends WorkerNode<C> {
+public interface RabiaNode<C extends Command> extends MemberNode<C> {
     Logger log = LoggerFactory.getLogger(RabiaNode.class);
     ClusterNetwork network();
     LeaderManager leaderManager();
@@ -122,6 +123,19 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
     /// Only meaningful for non-seed nodes with activation gating enabled.
     @Contract
     void authorizeActivation();
+
+    @Override
+    default Result<Unit> admitActivation() {
+        authorizeActivation();
+
+        return Result.unitResult();
+    }
+
+    /// A new forwarder over this node: `corePeers` is where it starts, [ForwardingClusterNode#updateCorePeers] moves it.
+    @Override
+    default ForwardingClusterNode<C> forwarding(Set<NodeId> corePeers) {
+        return ForwardingClusterNode.forwardingClusterNode(this, network(), corePeers);
+    }
 
     /// Authorize a gated consensus engine to enter observer mode.
     /// The node will receive and apply committed Decisions but won't propose or vote.
