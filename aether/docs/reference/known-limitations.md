@@ -24,7 +24,7 @@ Each entry below is a **deliberate boundary with a rationale**, not an apology. 
 | Streams and durable entities | Stated limits: sealed-tier retention has no upper bound (24 h default); default memory budget fits ~50 partition rings per node on a small host; replication batching saves messages only under load; a retried entity `update` that missed its barrier applies twice; the transactional cursor path is unwired; a drain can lose an entity checkpoint block; sealing stalls at the DHT segment cap | Found by a source audit at `acd3357ccc`; fixed by one spec-first overhaul, not patches — see below | #2201 |
 | No-majority network cut | A cut that leaves no group of cores with a majority halted every core in cuts of 20, 25 and 30 s halted every core (five cores, every core isolated, Ember in-process; longer cuts were not run); consensus state is memory-only and is lost | Terminal removal of a fenced node plus memory-only consensus; recovery is the backup restore | [runbook](../operators/runbooks/incident-response.md#no-majority-partition--every-core-halted) |
 | Failure departures | A failure departure needs a majority of committed voters; planned drains, replacement cores and Rabia voter removal do not follow that rule yet | See [below](#failure-departures-do-not-cover-every-removal) | — |
-| Deleting the machine of a draining node | The deletion waits for the drain's reported end or for 40 s after the drain command; a drain that runs longer is cut off, and after a leader change the wait can be longer or, in two cases, too short | The leader that sent the command is the only one that knows when | See [below](#deleting-the-machine-of-a-draining-node) |
+| Deleting the machine of a draining node | The deletion waits for the drain's reported end or for the drain window (30 s plus `split_timeout`, at least 45 s) after the node's acknowledgement, or after the drain command while there is none; a drain that runs longer is cut off, and after a leader change the wait can be longer or, in two cases, too short | The leader that sent the command is the only one that knows when | See [below](#deleting-the-machine-of-a-draining-node) |
 | Re-running `bootstrap` with a live cluster's name | A fresh bootstrap refuses when the registry, a local bootstrap state or (cloud sources only) a labelled provider instance shows the name; SSH and Docker hosts, a cluster known only to another workstation, and two concurrent bootstraps are outside the check | The check reads three sources before the first phase and takes no lock; there is no override flag | #2213 |
 
 ## Release maturity — rc series toward GA
@@ -303,31 +303,34 @@ The precise per-operation consistency, durability, and delivery guarantees — i
 ## Deleting the machine of a draining node
 
 The leader deletes the machine of a node that was told to drain only once the node has reported the end of its drain, or once the
-drain's time limit plus a margin (30 s and 10 s) has passed since the leader sent the drain command. A drain that still waits behind
-another one has no command yet: its node is not deleted while it is alive. Destroying the whole cluster does not wait.
+drain window has passed: 30 s plus `split_timeout`, and never less than 45 s, which is also the default. The window counts from the
+node's acknowledgement of the drain, or from the drain command while the leader has none. The queue of drains waits the same window
+before it starts the next drain. A drain that still waits behind another one has no command yet: its node is not deleted while it is
+alive. Destroying the whole cluster does not wait.
 
-- **A drain that runs longer than the 40 s is cut off.** The node ends its own drain 30 s after it starts it, so this needs a command
-  that arrives more than 10 s late, or a node that stalls.
+- **A drain that runs longer than the drain window is cut off.** The node ends its own drain 30 s after it starts it, so this needs a
+  node that stalls, or a command that arrives later than the rest of the window (15 s by default) while the leader hears no
+  acknowledgement.
 - **The node's report can be missed.** A node that ended its drain waits for at most two ping intervals until its report has been
-  answered, then it stops. When the leader did not get the report, the 40 s decide: the machine stays longer, it is not deleted early.
+  answered, then it stops. When the leader did not get the report, the drain window decides: the machine stays longer, it is not deleted early.
 - **A node that dies while its drain still waits in the queue** counts as crashed, and its machine is deleted without a wait.
 - **A replacement that never became a member** has nothing to drain: when the replacement is rolled back, its machine is deleted at once.
 - **A core replacement that is given up while the list of voting cores is still changing** stays, with its machine, until that change has
   settled, if the leader has seen it as a member; one that never joined is deleted at once. This wait has no time limit of its own.
 - **A worker scale-down held by an operator's drain of the same worker** asks again until the drain is over. Each ask costs one provider
   listing and one small consensus write.
-- **A new leader that commands the drain again** starts the 40 s again. The deletion is later, not earlier. The same holds in a node
+- **A new leader that commands the drain again** starts the drain window again. The deletion is later, not earlier. The same holds in a node
   replacement whose record says that the old node left with its drain unfinished.
 - **A leader that takes over, or takes over again, and no longer sees the node, outside a replacement,** does not know of the drain:
   what it knew from an earlier time as leader is dropped. At its activation it waits the
-  provisioning window (60 s by default), so with that default the drain has had its time. With a window under 40 s the deletion can
+  provisioning window (60 s by default), so with that default the drain has had its time. With a provisioning window shorter than the drain window the deletion can
   come before the drain has ended. A deletion that this leader starts because the node is reported faulty does not wait at any setting.
 - **No leader for more than 300 s while a replacement deletes the old machine.** The time limit of that step is in the replacement's
   record, and only a leader moves it on. When the old node's drain was already over, or the node crashed without one, the next leader
   finds the limit passed and ends the replacement in `FAILED_KEPT_BOTH`: both nodes are kept, the old machine stays and is billed, and
   a warning names the pair. Settle it as the [management API](management-api.md) describes. When the record says that the drain was
   unfinished and the next leader has no report of its end, it waits for the drain and then deletes the machine.
-- **What to do.** Keep the provisioning window at or above 40 s, and avoid changing leaders while a node drains.
+- **What to do.** Keep the provisioning window at or above the drain window (45 s by default), and avoid changing leaders while a node drains.
 
 ## Cluster timeouts in a config file do not reach the node
 
