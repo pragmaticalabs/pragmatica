@@ -147,8 +147,7 @@ class EmberDrainedNodeRefutationTest {
         var learnedWhileDraining = scene.leaderHoldsAliveAbove(suspected) && scene.drain().state() == DrainState.DRAINING;
 
         scene.note("incarnation above " + suspected + " at the leader while draining: " + learnedWhileDraining);
-        awaitTrue(scene, "the core exited by itself", EXIT_DEADLINE, scene::hasExited);
-        scene.note("exited");
+        exitedByItself(scene);
         awaitTrue(scene, "the leader holds the core gone and does not count it", GONE_DEADLINE, scene::isGoneAtLeader);
         scene.note("gone at the leader");
         awaitTrue(scene, "both others hold the core's record DEPARTED", GONE_DEADLINE, scene::isDepartedOnBoth);
@@ -412,6 +411,15 @@ class EmberDrainedNodeRefutationTest {
                                                  HttpResponse.BodyHandlers.ofString())
                                            .statusCode()).or(-1);
         }
+    }
+
+    /// The core is gone, and its own drain ended it. A core stopped from outside is gone too, with its drain still `DRAINING`. The state is
+    /// read at the first sight of the core gone, because the grace timer ends the drain of a stopped core later all the same.
+    private static void exitedByItself(Scene scene) {
+        awaitTrue(scene, "the core is gone", EXIT_DEADLINE, scene::hasExited);
+        assertThat(scene.drain().state()).as("the core's own drain ended it, nobody stopped it before:%n%s", scene.text())
+                  .isEqualTo(DrainState.EXITED);
+        scene.note("exited");
     }
 
     /// Waits for `condition`, recording every change on the way.
