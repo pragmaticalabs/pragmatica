@@ -126,7 +126,6 @@ public class CstDiscardedResultRule implements CstLintRule {
                                          .filter(this::isExpressionStatement)
                                          .filter(this::isDiscardedResult)
                                          .toList();
-
         var outcomes = KnownOutcomes.knownOutcomes(root, options.learned());
 
         return Stream.concat(byPattern.stream(),

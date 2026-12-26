@@ -77,9 +77,11 @@ public class CstUnreadAllOfRule implements CstLintRule {
     }
 
     private static boolean membersCannotFail(KnownOutcomes outcomes, TokenArray tokens, int promise) {
-        var open = CallChains.next(tokens, CallChains.next(tokens, CallChains.next(tokens, promise)));
+        var open = CallChains.next(tokens,
+                                   CallChains.next(tokens, CallChains.next(tokens, promise)));
 
-        return outcomes.membersCannotFail(open, CallChains.closing(tokens, open, tokens.count() - 1));
+        return outcomes.membersCannotFail(open,
+                                          CallChains.closing(tokens, open, tokens.count() - 1));
     }
 
     private static boolean isUnreadAllOf(TokenArray tokens, int promise) {

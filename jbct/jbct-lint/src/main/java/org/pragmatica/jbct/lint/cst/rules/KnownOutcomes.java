@@ -22,6 +22,7 @@ final class KnownOutcomes {
                                                         "onResultRun",
                                                         "withFailure",
                                                         "withResult");
+
     private static final Set<String> KEEPS_OUTCOME = Set.of("onSuccess",
                                                             "onSuccessRun",
                                                             "withSuccess",
@@ -30,6 +31,7 @@ final class KnownOutcomes {
                                                             "mapError",
                                                             "trace",
                                                             "async");
+
     private static final Set<String> VARIABLE_READS = Set.of("isFailure",
                                                              "fold",
                                                              "recover",
@@ -39,6 +41,7 @@ final class KnownOutcomes {
                                                              "onResultRun",
                                                              "withFailure",
                                                              "withResult");
+
     private static final Set<String> SUCCESSES = Set.of("success", "unitResult", "unitPromise");
     private static final Set<String> MONADS = Set.of("Result", "Promise");
 
@@ -69,10 +72,15 @@ final class KnownOutcomes {
             return false;
         }
 
-        return knows(Learned.CHAIN_HANDLER) && CstDiscardedResultRule.isHandled(calls) && !mapsToPromise(calls)
-               || knows(Learned.SAME_VARIABLE) && readElsewhere(stmt, calls)
-               || knows(Learned.NEVER_FAILS) && CallChains.is(tokens, first, "Option") && calls.size() == 1
-               || cannotFail(first, last, new HashSet<>());
+        return knows(Learned.CHAIN_HANDLER)
+               && CstDiscardedResultRule.isHandled(calls)
+               && !mapsToPromise(calls) || knows(Learned.SAME_VARIABLE) && readElsewhere(stmt, calls) || knows(Learned.NEVER_FAILS)
+                                                                                                         && CallChains.is(tokens,
+                                                                                                                          first,
+                                                                                                                          "Option")
+                                                                                                         && calls.size() == 1 || cannotFail(first,
+                                                                                                                                            last,
+                                                                                                                                            new HashSet<>());
     }
 
     /// Whether no member handed to the `allOf` whose brackets are given can fail unheard.
@@ -85,7 +93,8 @@ final class KnownOutcomes {
         var mapper = calls.reversed().stream().dropWhile(call -> "toList".equals(call.name())).findFirst();
 
         return mapper.filter(call -> "map".equals(call.name()))
-                     .filter(call -> functionCannotFail(CallChains.next(tokens, call.openToken()),
+                     .filter(call -> functionCannotFail(CallChains.next(tokens,
+                                                                        call.openToken()),
                                                         lastBefore(call.closeToken()),
                                                         new HashSet<>()))
                      .isPresent();
@@ -99,7 +108,9 @@ final class KnownOutcomes {
     private boolean mapsToPromise(List<CallChains.Call> calls) {
         return calls.stream()
                     .filter(call -> "map".equals(call.name()))
-                    .map(call -> CallChains.topLevelCalls(tokens, call.openToken() + 1, call.closeToken() - 1))
+                    .map(call -> CallChains.topLevelCalls(tokens,
+                                                          call.openToken() + 1,
+                                                          call.closeToken() - 1))
                     .anyMatch(inner -> !inner.isEmpty() && "async".equals(inner.getLast().name()));
     }
 
@@ -107,7 +118,8 @@ final class KnownOutcomes {
         var first = stmt.firstTokenIdx();
         var dot = CallChains.next(tokens, first);
 
-        if (calls.size() != 1 || !CallChains.is(tokens, dot, ".") || CallChains.next(tokens, dot) != calls.getFirst().nameToken()) {
+        if (calls.size() != 1 || !CallChains.is(tokens, dot, ".") || CallChains.next(tokens, dot) != calls.getFirst()
+                                                                                                          .nameToken()) {
             return false;
         }
 
@@ -115,8 +127,11 @@ final class KnownOutcomes {
 
         return findAll(root, RuleKind.METHOD_DECL).stream()
                       .filter(method -> method.firstTokenIdx() <= first && first <= method.lastTokenIdx())
-                      .reduce((outer, inner) -> inner.firstTokenIdx() >= outer.firstTokenIdx() ? inner : outer)
-                      .filter(method -> IntStream.rangeClosed(method.firstTokenIdx(), method.lastTokenIdx())
+                      .reduce((outer, inner) -> inner.firstTokenIdx() >= outer.firstTokenIdx()
+                                                ? inner
+                                                : outer)
+                      .filter(method -> IntStream.rangeClosed(method.firstTokenIdx(),
+                                                              method.lastTokenIdx())
                                                  .filter(i -> i < first || i > stmt.lastTokenIdx())
                                                  .filter(i -> CallChains.is(tokens, i, variable))
                                                  .anyMatch(this::isRead))
@@ -131,10 +146,11 @@ final class KnownOutcomes {
             return false;
         }
 
-        return CallChains.is(tokens, before, "return")
-               || CallChains.is(tokens, after, "instanceof")
-               || CallChains.is(tokens, after, ".") && VARIABLE_READS.contains(CallChains.textAt(tokens,
-                                                                                                 CallChains.next(tokens, after)));
+        return CallChains.is(tokens, before, "return") || CallChains.is(tokens, after, "instanceof") || CallChains.is(tokens,
+                                                                                                                      after,
+                                                                                                                      ".") && VARIABLE_READS.contains(CallChains.textAt(tokens,
+                                                                                                                                                                        CallChains.next(tokens,
+                                                                                                                                                                                        after)));
     }
 
     /// Whether the expression between two code tokens yields a Result or Promise that cannot fail, or whose failure the
@@ -169,9 +185,8 @@ final class KnownOutcomes {
                 return argumentsCannotFail(call, open);
             }
 
-            if (!KEEPS_OUTCOME.contains(call.name())
-                && !REPORTERS.contains(call.name())
-                && !("flatMap".equals(call.name()) && argumentsCannotFail(call, open))) {
+            if (!KEEPS_OUTCOME.contains(call.name()) && !REPORTERS.contains(call.name()) && !("flatMap".equals(call.name()) && argumentsCannotFail(call,
+                                                                                                                                                   open))) {
                 return false;
             }
         }
@@ -181,8 +196,9 @@ final class KnownOutcomes {
 
     private boolean isSafeSource(int first, CallChains.Call call, Set<String> open) {
         if (MONADS.contains(CallChains.textAt(tokens, first))) {
-            return SUCCESSES.contains(call.name())
-                   || "allOf".equals(call.name()) && knows(Learned.NEVER_FAILS) && CallChains.is(tokens, first, "Promise");
+            return SUCCESSES.contains(call.name()) || "allOf".equals(call.name())
+                                                      && knows(Learned.NEVER_FAILS)
+                                                      && CallChains.is(tokens, first, "Promise");
         }
 
         var name = CallChains.is(tokens, first, "this")
@@ -195,7 +211,9 @@ final class KnownOutcomes {
     private boolean argumentsCannotFail(CallChains.Call call, Set<String> open) {
         var from = CallChains.next(tokens, call.openToken());
 
-        for (var comma = topLevel(from, call.closeToken() - 1, ","); comma >= 0; comma = topLevel(from, call.closeToken() - 1, ",")) {
+        for (var comma = topLevel(from, call.closeToken() - 1, ","); comma >= 0; comma = topLevel(from,
+                                                                                                  call.closeToken() - 1,
+                                                                                                  ",")) {
             if (!functionCannotFail(from, lastBefore(comma), open)) {
                 return false;
             }
@@ -216,8 +234,10 @@ final class KnownOutcomes {
         var colons = topLevel(first, last, "::");
 
         return colons >= 0
-               && (CallChains.is(tokens, first, "this") && calleeCannotFail(CallChains.textAt(tokens, last), open)
-                   || MONADS.contains(CallChains.textAt(tokens, first)) && CallChains.is(tokens, last, "success"));
+               && (CallChains.is(tokens, first, "this") && calleeCannotFail(CallChains.textAt(tokens, last), open) || MONADS.contains(CallChains.textAt(tokens,
+                                                                                                                                                        first)) && CallChains.is(tokens,
+                                                                                                                                                                                 last,
+                                                                                                                                                                                 "success"));
     }
 
     /// Every overload in the file must be safe: the argument types are not known here.
@@ -226,9 +246,7 @@ final class KnownOutcomes {
             return false;
         }
 
-        var methods = findAll(root, RuleKind.METHOD_DECL).stream()
-                             .filter(method -> isNamed(method, name))
-                             .toList();
+        var methods = findAll(root, RuleKind.METHOD_DECL).stream().filter(method -> isNamed(method, name)).toList();
         var safe = !methods.isEmpty() && methods.stream().allMatch(method -> bodyCannotFail(method, open));
 
         open.remove(name);
@@ -270,8 +288,9 @@ final class KnownOutcomes {
 
     /// The last step that can fail is followed by a call that hears the failure.
     private boolean reports(List<CallChains.Call> calls, int last) {
-        return !calls.isEmpty()
-               && calls.getLast().closeToken() == last
+        return ! calls.isEmpty()
+               && calls.getLast()
+                       .closeToken() == last
                && !mapsToPromise(calls)
                && calls.reversed()
                        .stream()
