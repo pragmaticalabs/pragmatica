@@ -252,7 +252,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private static final long INITIAL_MAX_DATA = 64_000_000;
     private static final long INITIAL_MAX_STREAM_DATA = 32_000_000;
     private static final long INITIAL_MAX_STREAMS = 64;
-    /// #3635: bound on terminating an owned group after a failed bind (enforced on the loop and, by timeout, caller-side).
+    /// #3635: bound on terminating an owned group after a failed or orphaned bind (enforced on the loop and, by timeout, caller-side).
     private static final long OWNED_GROUP_TERMINATION_MS = 5_000L;
     /// #4645: the owned loop ends with no quiet period and within this bound. A quiet period protects no write: Netty
     /// closes every registered channel when shutdown begins, so peer connections are closed (and their close frames
