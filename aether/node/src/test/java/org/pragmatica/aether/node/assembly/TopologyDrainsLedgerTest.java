@@ -82,6 +82,28 @@ class TopologyDrainsLedgerTest {
         assertThat(sink.queue().targets()).as("the ended drain is no longer asked for").containsExactly(WORKER_2);
     }
 
+    /// #4457: a drain still open when this node leads again is commanded anew, so membership is told of it once in each tenure: what membership forgot
+    /// between the two is said again. Red when: a drain is told once for the life of the node.
+    @Test
+    void drainOpenAcrossTwoTenures_membershipIsToldOfItOnceInEach() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+        var told = new CopyOnWriteArrayList<NodeId>();
+        var sink = topology.sink(told::add);
+
+        asWorker(h, WORKER_1);
+        sink.activated(sink.activating());
+        assertThat(sink.request(WORKER_1, DrainGate.always()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+             .untilAsserted(() -> assertThat(told).as("told once in the first tenure").containsExactly(WORKER_1));
+
+        sink.deactivated();
+        sink.activated(sink.activating());
+
+        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+             .untilAsserted(() -> assertThat(told).as("told once more in the second tenure").containsExactly(WORKER_1, WORKER_1));
+    }
+
     /// w17 (#3413 G44): the ACCEPT the manager's request commits carries the life of the target the membership view holds, not 0 ("unknown").
     @Test
     void request_commitsTheEntryAtTheLifeOfTheTarget() {
