@@ -71,7 +71,9 @@ Created project files:
 ...
 ```
 
-`--no-ai` leaves out the files for AI coding assistants. The project is an ordinary Maven module and already works; look at it before you start it.
+`--no-ai` leaves out the files for AI coding assistants. Keep it: these files are not published for this version yet, and without the option `jbct init` creates the project but ends with the error `AI tools not installed`.
+
+The project is an ordinary Maven module and already works. In `pom.xml`, an annotation processor turns the slice into a Terra component and `terra-maven-plugin` packages the application. Look at the project before you start it.
 
 `Greeting.java` is the slice. It has one operation, `greet`. `ValidGreetRequest` can only be created from a name that is not empty, so the code that makes the greeting never sees a bad one:
 
@@ -270,7 +272,9 @@ Created/updated files:
 ...
 ```
 
-`resources.toml` says where the database is, with the values of the container you have just started.
+`resources.toml` says where the database is, with the values of the container you have just started. That includes the password, which is fine for this container only. For a real database, take the password out of the file and set `TERRA_DATABASE__PASSWORD`.
+
+Do not start the service yet: a migration that has been applied can no longer be changed, and you are about to change this one.
 
 The migration creates the table. Terra applies the files in `schema/` in the order of their numbers, before it creates any slice.
 
@@ -300,7 +304,7 @@ public interface SamplePersistence {
 }
 ```
 
-The slice asks for `SamplePersistence` in its factory method, and Terra supplies it. In `Greeting.java`, import it:
+The slice asks for `SamplePersistence` in its factory method, and Terra supplies it. In `Greeting.java`, import it (the line for `Verify` is there already and shows the place):
 
 <!-- insert: src/main/java/com/example/hello/greeting/Greeting.java, before: import org.pragmatica.aether.slice.annotation.Slice; -->
 ```java
@@ -341,7 +345,7 @@ then replace the reply, and everything from the factory method to the end:
 }
 ```
 
-The test needs no database. In `GreetingTest.java`, give the slice an answer in place of the query:
+The test needs no database. In `GreetingTest.java`, give the slice an answer in place of the query (the import of `Test` is there already and shows the place):
 
 <!-- replace: src/test/java/com/example/hello/greeting/GreetingTest.java, line: import org.junit.jupiter.api.Test; -->
 ```java

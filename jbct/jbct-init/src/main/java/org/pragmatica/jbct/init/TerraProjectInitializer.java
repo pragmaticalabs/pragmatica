@@ -272,6 +272,7 @@ public record TerraProjectInitializer(Path projectDir,
 
         - Java 25+
         - Maven 3.9+
+        - Pragmatica {{pragmaticaVersion}} installed from source: Terra is not on Maven Central yet
 
         ## Build and run
 
