@@ -63,9 +63,16 @@ public final class EventAdder {
                                     .flatMap(_ -> createAnnotationFiles());
     }
 
-    /// Whether aether.toml exists and could be updated.
-    public boolean hasAetherToml() {
-        return Files.exists(projectDir.resolve("aether.toml"));
+    /// The file that holds the topic configuration: `aether.toml`, or `resources.toml` of a Terra project (#2793).
+    public Path configFile() {
+        return TerraProject.terraProject(projectDir)
+                           .map(TerraProject::resources)
+                           .or(() -> projectDir.resolve("aether.toml"));
+    }
+
+    /// Whether the configuration file exists and could be updated.
+    public boolean hasConfigFile() {
+        return Files.exists(configFile());
     }
 
     public String eventName() {
@@ -108,14 +115,17 @@ public final class EventAdder {
     }
 
     private Result<Unit> appendMessagingConfig() {
-        var aetherToml = projectDir.resolve("aether.toml");
+        var configFile = configFile();
+        var terra = TerraProject.terraProject(projectDir).isPresent();
 
-        if (!Files.exists(aetherToml)) {
+        if (!terra && !Files.exists(configFile)) {
             return Result.success(Unit.unit());
         }
 
         try {
-            var existing = Files.readString(aetherToml);
+            var existing = Files.exists(configFile)
+                           ? Files.readString(configFile)
+                           : "";
             var sectionHeader = "[" + configKey + "]";
 
             if (existing.contains(sectionHeader)) {
@@ -124,11 +134,11 @@ public final class EventAdder {
 
             var configSection = substituteVariables(MESSAGING_CONFIG_TEMPLATE);
 
-            Files.writeString(aetherToml, existing + configSection);
+            Files.writeString(configFile, (existing + configSection).stripLeading());
 
             return Result.success(Unit.unit());
         } catch (Exception e) {
-            return Causes.cause("Failed to update aether.toml: " + e.getMessage()).result();
+            return Causes.cause("Failed to update " + configFile + ": " + e.getMessage()).result();
         }
     }
 

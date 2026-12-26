@@ -41,7 +41,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Variants (each is a separate dynamic test, built in parallel):
 ///   - `jbct init` (slice), `jbct init --no-slice`, `jbct init --with-persistence`;
 ///   - `jbct add-slice`, `jbct add-event`, `jbct add-persistence`, each on a fresh `init`;
-///   - all three adds on one project.
+///   - all three adds on one project;
+///   - `jbct init --terra`, the same with `--with-persistence`, and with all three adds (#2793). `terra:assemble` runs the packaged
+///     application's `--check` in the build, so a green Terra variant is also one whose slices, settings and migrations are accepted.
 /// #2530: a generated project is a model-conforming business project, so every build also pins the package-model structure rules
 /// to `error` in the generated `jbct.toml` (`failOnWarning` would also redden on code-level warnings, so the pins are per rule). A
 /// control adds a sideways import to a generated two-slice project and must be refused by `JBCT-TREE-01`.
@@ -307,7 +309,10 @@ class GeneratedProjectsBuildIT {
                        new Variant("init-add-slice", List.of(init, addSlice), List.of("HelloWorld.java", "Analytics.java")),
                        new Variant("init-add-event", List.of(init, addEvent), List.of("OrderCreatedPublisher.java", "OrderCreatedSubscription.java")),
                        new Variant("init-add-persistence", List.of(init, addPersistence), concat(List.of("HelloWorld.java"), persistence)),
-                       new Variant("init-add-everything", List.of(init, addSlice, addEvent, addPersistence), everything));
+                       new Variant("init-add-everything", List.of(init, addSlice, addEvent, addPersistence), everything),
+                       new Variant("init-terra", List.of(terra()), List.of("HelloWorld.java", "HelloWorldTest.java", "blueprint.toml")),
+                       new Variant("init-terra-with-persistence", List.of(terra("--with-persistence")), concat(List.of("HelloWorld.java"), persistence)),
+                       new Variant("init-terra-add-everything", List.of(terra(), addSlice, addEvent, addPersistence), everything));
     }
 
     private static List<String> concat(List<String> first, List<String> second) {
@@ -335,6 +340,10 @@ class GeneratedProjectsBuildIT {
 
             return args;
         });
+    }
+
+    private static Step terra(String... options) {
+        return new Step("init --terra", dir -> concat(init(false, false).arguments().apply(dir), concat(List.of("--terra"), List.of(options))));
     }
 
     private static String require(String property) {

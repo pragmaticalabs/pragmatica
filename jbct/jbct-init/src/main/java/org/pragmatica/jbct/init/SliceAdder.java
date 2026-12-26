@@ -56,7 +56,8 @@ public final class SliceAdder {
 
     /// Add the slice files to the existing project.
     public Result<List<Path>> addSlice() {
-        return createDirectories().flatMap(_ -> createAllFiles());
+        return TerraProject.terraProject(projectDir).fold(() -> createDirectories().flatMap(_ -> createAllFiles()),
+                                                          this::addTerraSlice);
     }
 
     public String sliceName() {
@@ -72,6 +73,36 @@ public final class SliceAdder {
     /// exact template written by [#addSlice()].
     public static String sliceConfigContent(String sliceName) {
         return SLICE_CONFIG_TEMPLATE.replace("{{sliceName}}", sliceName);
+    }
+
+    /// A Terra project has no per-slice Aether files; the slice is entered in its blueprint instead (#2793).
+    private Result<List<Path>> addTerraSlice(TerraProject terra) {
+        var packagePath = slicePackage.replace(".", "/");
+        var slice = projectDir.resolve("src/main/java").resolve(packagePath).resolve(sliceName + ".java");
+        var test = projectDir.resolve("src/test/java").resolve(packagePath).resolve(sliceName + "Test.java");
+        var routes = projectDir.resolve("src/main/resources").resolve(packagePath).resolve("routes.toml");
+
+        return terra.addSlice(groupId, artifactId, sliceName)
+                    .flatMap(blueprint -> createParents(slice, test, routes).map(_ -> blueprint))
+                    .flatMap(blueprint -> Result.allOf(ProjectFiles.writeNewFile(slice,
+                                                                                 substituteVariables(SLICE_INTERFACE_TEMPLATE)),
+                                                       ProjectFiles.writeNewFile(test,
+                                                                                 substituteVariables(SLICE_TEST_TEMPLATE)),
+                                                       ProjectFiles.writeNewFile(routes,
+                                                                                 substituteVariables(TERRA_ROUTES_TOML_TEMPLATE)),
+                                                       Result.success(blueprint)));
+    }
+
+    private static Result<Unit> createParents(Path... files) {
+        try {
+            for (var file : files) {
+                Files.createDirectories(file.getParent());
+            }
+
+            return Result.success(Unit.unit());
+        } catch (Exception e) {
+            return Causes.cause("Failed to create directories: " + e.getMessage()).result();
+        }
     }
 
     private Result<Unit> createDirectories() {
@@ -174,6 +205,9 @@ public final class SliceAdder {
         default = 500
         HTTP_422 = ["*Invalid*"]
         """;
+
+    private static final String TERRA_ROUTES_TOML_TEMPLATE = ROUTES_TOML_TEMPLATE.replace("[routes]",
+                                                                                          "[security]\ndefault = \"public\"\n\n[routes]");
 
     private static final String SLICE_CONFIG_TEMPLATE = """
         # Slice configuration for {{sliceName}}

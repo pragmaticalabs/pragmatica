@@ -1,0 +1,6 @@
+### Added (2026-12-26 — #2793: `jbct init` could not create a Terra project)
+- **`jbct init <directory> --terra` creates a Terra project** that builds, starts and answers as generated: one slice with an HTTP route and a test, `src/main/terra/blueprint.toml` and `terra.toml`, and a pom with the slice processor for Terra, `terra:assemble`, format check and lint. The slice and its test are the templates of the Aether project. `--terra` and `--no-slice` exclude each other. [verified: `generated-project-gate`, variants `init-terra*`; `TerraProjectInitializerTest`]
+- **`jbct init --with-persistence`, `add-persistence`, `add-slice` and `add-event` know a Terra project** by its directory `src/main/terra`: migrations go to `src/main/terra/schema`, database and topic settings to `src/main/terra/resources.toml`, `resource-db-async` into the pom, and a new slice into the blueprint. A blueprint without an `id` refuses a new slice before any file is written.
+- `jbct add-persistence` indents what it inserts into `pom.xml`; the elements started in column 0 or in the middle of a line.
+- The guide `terra/first-service.md` uses `jbct init --terra` and `jbct add-persistence` in place of a hand-written pom.
+- Limit: Terra is not published on Maven Central, so a Terra project builds only where Pragmatica was installed from source.
