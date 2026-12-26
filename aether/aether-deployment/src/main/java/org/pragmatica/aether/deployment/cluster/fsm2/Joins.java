@@ -495,7 +495,9 @@ public sealed interface Joins {
     /// - A `STALE` record, whoever recorded it, takes J2.
     /// - Any other cause takes J3, but only when the record is `inherited` (committed before this leader's `Rebuild`). A departure this
     ///   leader decided needs a `WorkerJoin`, so a governor announcement built before the governor saw the worker leave cannot re-admit it.
-    /// - During the worker's hold only the process that left is ([Holds#mayAdmit]); the evidence repeats, so nothing is kept for later.
+    /// - During the worker's hold only the process that left is ([Holds#mayAdmit]). Other evidence is dropped, not kept as a pending join.
+    ///   When the hold ends C17b normally removes the record, and without a record this row does not apply; only evidence that arrives between
+    ///   the two is evaluated as usual.
     ///
     /// A different known process is refused by J8 as usual, also during the hold. A node whose committed membership record departed is skipped without a warning: every
     /// refresh repeats this evidence until C17b removes the worker's directive, and only a join input is refused aloud.
