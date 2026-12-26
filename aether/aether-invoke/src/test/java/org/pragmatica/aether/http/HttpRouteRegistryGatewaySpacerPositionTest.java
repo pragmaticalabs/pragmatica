@@ -158,34 +158,29 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
     /// forwarded request: the gateway must bound it by the smallest.
     @Test
     void gateway_pathBothSiblingsAdmit_isBoundedByTheStrictestLimit() {
-        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictFirstSlice()),
-                               "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictFirstSlice()), "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
     }
 
     @Test
     void gateway_siblingsDeclaredInReverseOrder_areBoundedByTheStrictestLimit() {
-        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictLastSlice()),
-                               "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictLastSlice()), "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
     }
 
     @Test
     void gateway_limitsSwappedBetweenSiblings_areBoundedByTheStrictestLimit() {
-        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.SwappedSlice()),
-                               "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.SwappedSlice()), "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
     }
 
     @Test
     void gateway_pathOneSiblingAdmits_keepsThatSiblingsLimit() {
-        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictFirstSlice()),
-                               "/users/edit/42")).isEqualTo(SpacerPositionLimitSliceRoutes.LARGE);
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictFirstSlice()), "/users/edit/42")).isEqualTo(SpacerPositionLimitSliceRoutes.LARGE);
     }
 
     /// The collection route admits `/users/42` by prefix, but a host that has the item route never serves that path
     /// with it, so its limit must not bound the item route.
     @Test
     void gateway_collectionLimit_doesNotBoundTheItemRoute() {
-        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.CollectionAndItemSlice()),
-                               "/users/42")).isEqualTo(SpacerPositionLimitSliceRoutes.LARGE);
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.CollectionAndItemSlice()), "/users/42")).isEqualTo(SpacerPositionLimitSliceRoutes.LARGE);
     }
 
     private static HttpRouteRegistry.RouteInfo limitRoute(Object slice) {

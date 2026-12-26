@@ -71,6 +71,10 @@ public interface HttpRouteRegistry {
             return new NodeRouteSecurity(enforced, declared, uploadSpec);
         }
 
+        NodeRouteSecurity withUploadSpec(UploadSpec spec) {
+            return nodeRouteSecurity(enforced, declared, spec);
+        }
+
         /// The stronger of two entries for one sibling, field by field, in the route's total order.
         static NodeRouteSecurity strongerOf(NodeRouteSecurity left, NodeRouteSecurity right) {
             return nodeRouteSecurity(RouteInfo.strongest(List.of(left.enforced(), right.enforced())),
@@ -181,7 +185,8 @@ public interface HttpRouteRegistry {
 
         /// #1678: this route narrowed to the sibling that serves `path` -- picked by [RouteShapeSelector], the rule
         /// the hosting slice's router dispatches by, over this base's shapes in a fixed order. Its policy and its
-        /// nodes are then that sibling's alone. When no shape matches (the host would answer 404) the whole base is
+        /// nodes are then that sibling's alone; its ingest limits are the strictest of every sibling a host could serve
+        /// `path` with (#4771). When no shape matches (the host would answer 404) the whole base is
         /// returned, whose policy is the strongest across every sibling: an ambiguity fails closed.
         public RouteInfo servingShape(String path) {
             return matchingShape(path).or(this);
@@ -190,7 +195,34 @@ public interface HttpRouteRegistry {
         /// #1678 (C1): this route narrowed to the sibling that serves `path`, or empty when no sibling's shape matches
         /// it -- for routing decisions that must not fall back to the whole base.
         public Option<RouteInfo> matchingShape(String path) {
-            return RouteShapeSelector.select(orderedShapes(), path).map(this::narrowedTo);
+            var shapes = orderedShapes();
+
+            return RouteShapeSelector.select(shapes, path).map(pick -> narrowedTo(pick).boundedBy(strictestSpecAt(shapes,
+                                                                                                                  pick,
+                                                                                                                  path)));
+        }
+
+        /// #4771: the host applies no ingest limit to a forwarded request and its router, listing the siblings in its own
+        /// order, may serve `path` with another one than `pick`. So the limit is the strictest over every sibling the
+        /// selector takes over `pick` when listed first. A sibling that only admits `path` by prefix is never taken over
+        /// `pick`, and does not bound it.
+        private UploadSpec strictestSpecAt(List<ShapeView> shapes, ShapeView pick, String path) {
+            return shapes.stream()
+                         .filter(shape -> RouteShapeSelector.select(List.of(shape, pick),
+                                                                    path)
+                                                            .equals(Option.some(shape)))
+                         .map(shape -> narrowedTo(shape).uploadSpec())
+                         .reduce(UploadSpec.NONE, UploadSpec::stricter);
+        }
+
+        private RouteInfo boundedBy(UploadSpec spec) {
+            return new RouteInfo(httpMethod,
+                                 pathPrefix,
+                                 securityBySource.entrySet()
+                                                 .stream()
+                                                 .collect(Collectors.toMap(Map.Entry::getKey,
+                                                                           entry -> entry.getValue()
+                                                                                         .withUploadSpec(spec))));
         }
 
         /// The sibling shapes in an order every node agrees on: the source map iterates in an order seeded per JVM, and
