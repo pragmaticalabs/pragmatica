@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -57,6 +59,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
@@ -153,6 +156,9 @@ class CommunityPlacementTerminateGateTest {
     private final List<PlacementOperationPhase> phases = new CopyOnWriteArrayList<>();
     /// Runs once, just before the DRAIN_REQUESTED transaction is applied: after the decision, before its commit is learned.
     private final AtomicReference<Runnable> beforeDrainRequested = new AtomicReference<>(() -> {});
+    /// Set: the DRAIN_REQUESTED transaction is applied, but its answer never reaches the reconciler.
+    private final AtomicBoolean loseDrainAnswer = new AtomicBoolean();
+    private final AtomicInteger terminatingListings = new AtomicInteger();
     private ClusterTopologyManager manager;
     private CommunityPlacementReconciler reconciler;
 
@@ -216,6 +222,30 @@ class CommunityPlacementTerminateGateTest {
         assertNoTerminate();
     }
 
+    /// The terminate looks the instance up before it asks the provider: a join learned in that window refuses the call as well.
+    @Test
+    void joinWhileTheInstanceIsResolved_neverTerminates() {
+        decideDrain();
+        acknowledgeDrain();
+        provider.beforeListing.set(this::joinOldAtTheResolveListing);
+        runPasses();
+        assertThat(incarnationOfOld()).as("control: the join happened inside the terminate's lookup").isEqualTo(1L);
+
+        assertNoTerminate();
+    }
+
+    /// The decision is committed but its answer is lost, so the reconciler holds no ticket for it: the baseline refuses any join of the tenure.
+    @Test
+    void joinAfterADecisionWhoseAnswerWasLost_neverTerminates() {
+        loseDrainAnswer.set(true);
+        decideDrain();
+        joinOld();
+        acknowledgeDrain();
+        runPasses();
+
+        assertNoTerminate();
+    }
+
     // --- the controls ---------------------------------------------------------------------------------------------------------------------
 
     @Test
@@ -230,6 +260,16 @@ class CommunityPlacementTerminateGateTest {
     @Test
     void joinBeforeTheDecision_terminatesOldOnce_andCompletes() {
         joinOld();
+        decideDrain();
+        acknowledgeDrain();
+        runPasses();
+
+        assertTerminatedOnceAndComplete();
+    }
+
+    @Test
+    void decisionWhoseAnswerWasLost_withoutAJoin_terminatesOldOnce_andCompletes() {
+        loseDrainAnswer.set(true);
         decideDrain();
         acknowledgeDrain();
         runPasses();
@@ -267,6 +307,13 @@ class CommunityPlacementTerminateGateTest {
 
         manager.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(OLD, "worker", hlcClock.now()));
         assertThat(incarnationOfOld()).as("control: the manager's join handler bumped the shared gate").isEqualTo(before + 1);
+    }
+
+    /// In TERMINATING the first listing answers whether the instance still exists, the second one is the terminate's own lookup.
+    private void joinOldAtTheResolveListing() {
+        if (phases.contains(PlacementOperationPhase.TERMINATING) && terminatingListings.incrementAndGet() == 2) {
+            joinOld();
+        }
     }
 
     private long incarnationOfOld() {
@@ -320,7 +367,9 @@ class CommunityPlacementTerminateGateTest {
                   .filter(phase -> phases.isEmpty() || phases.getLast() != phase)
                   .forEach(phases::add);
 
-        return Promise.success(results);
+        return committing.contains(PlacementOperationPhase.DRAIN_REQUESTED) && loseDrainAnswer.getAndSet(false)
+               ? Causes.cause("the answer of the drain decision was lost").promise()
+               : Promise.success(results);
     }
 
     private Option<PlacementOperationPhase> storedPhase() {
@@ -485,6 +534,7 @@ class CommunityPlacementTerminateGateTest {
         private static final String NODE_ID_TAG = "aether.node-id";
 
         private final List<InstanceId> terminated = new CopyOnWriteArrayList<>();
+        private final AtomicReference<Runnable> beforeListing = new AtomicReference<>(() -> {});
 
         @Override
         public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
@@ -500,6 +550,8 @@ class CommunityPlacementTerminateGateTest {
 
         @Override
         public Promise<List<InstanceInfo>> listInstances() {
+            beforeListing.get().run();
+
             return Promise.success(terminated.contains(OLD_INSTANCE) ? List.of() : List.of(oldInstance()));
         }
 
