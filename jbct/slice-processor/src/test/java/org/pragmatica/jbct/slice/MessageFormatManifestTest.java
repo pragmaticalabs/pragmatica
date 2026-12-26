@@ -215,6 +215,38 @@ class MessageFormatManifestTest {
         assertWarnedOnTopicAndStream(compilation, "its variants expand without end or it nests too deeply.");
     }
 
+    /// Every variant reorders the six arguments, so no spelling is longer than the last, but there are 720 of them. The
+    /// sealed type after it is an ordinary one and is still followed with its arguments.
+    @Test
+    void build_warnsAboutSealedTypeThatPermutesItsArguments() throws IOException {
+        var order = "public record Order(Chain<String, Integer, Long, Boolean, Character, Short> chain, Shape<String> shape) {}";
+        var chain = """
+            public sealed interface Chain<A, B, C, D, E, F> {
+                record Swap<A, B, C, D, E, F>(Chain<B, A, C, D, E, F> next) implements Chain<A, B, C, D, E, F> {}
+                record Rot<A, B, C, D, E, F>(Chain<B, C, D, E, F, A> next) implements Chain<A, B, C, D, E, F> {}
+                record End<A, B, C, D, E, F>() implements Chain<A, B, C, D, E, F> {}
+            }""";
+        var shape = "public sealed interface Shape<T> { record Boxed<T>(java.util.List<T> items) implements Shape<T> {} }";
+        var compilation = compile(order, chain, shape);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
+        assertThat(warnings(compilation)).noneMatch(warning -> warning.contains("Order.shape"));
+        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Shape<java.lang.String> sample.Shape.Boxed<java.lang.String>");
+    }
+
+    /// The spelling multiplies only in the enclosing type: `Outer<Outer<K, K>.Inner, Outer<K, K>.Inner>.Inner`.
+    @Test
+    void build_warnsAboutSealedTypeThatRepeatsItsArgumentInAnEnclosingType() {
+        var order = "public record Order(Chain<String> chain) {}";
+        var chain = "public sealed interface Chain<K> { record Link<K>(Chain<Outer<K, K, K, K, K, K, K, K>.Inner> next) implements Chain<K> {} record End<K>() implements Chain<K> {} }";
+        var outer = "public final class Outer<A, B, C, D, E, F, G, H> { public class Inner {} }";
+        var compilation = compile(order, chain, outer);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertWarnedOnTopicAndStream(compilation, "the type expands without end or is too large to follow.");
+    }
+
     /// Past the limit the rest of the type is not followed, so the build has to say that it was not.
     @Test
     void build_warnsAboutTypeThatNestsTooDeeply() {
