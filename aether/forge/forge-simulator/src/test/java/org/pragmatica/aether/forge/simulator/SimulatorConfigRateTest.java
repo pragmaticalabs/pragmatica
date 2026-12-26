@@ -23,4 +23,13 @@ class SimulatorConfigRateTest {
                        .onFailure(cause -> fail(cause.message()))
                        .onSuccess(config -> assertThat(config.entryPoints().get("placeOrder").callsPerSecond()).isEqualTo(4321));
     }
+
+    /// The form that toJson() writes. The first rate was taken for a rate of an entry point named "entryPoints", and dropped.
+    @Test
+    void simulatorConfig_ratesInsideEntryPoints_areAllApplied() {
+        SimulatorConfig.simulatorConfig("{\"entryPoints\":{\"placeOrder\":{\"callsPerSecond\":4321},\"getOrderStatus\":{\"callsPerSecond\":1234}}}", true)
+                       .onFailure(cause -> fail(cause.message()))
+                       .onSuccess(config -> assertThat(config.entryPoints().get("placeOrder").callsPerSecond()).isEqualTo(4321))
+                       .onSuccess(config -> assertThat(config.entryPoints().get("getOrderStatus").callsPerSecond()).isEqualTo(1234));
+    }
 }
