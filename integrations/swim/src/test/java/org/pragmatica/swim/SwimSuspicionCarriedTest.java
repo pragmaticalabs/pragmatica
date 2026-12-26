@@ -58,18 +58,22 @@ class SwimSuspicionCarriedTest {
     @BeforeEach
     void setUp() {
         transport = new RecordingTransport();
-        protocol = SwimTestProtocols.swimProtocol(swimConfig(timeSpan(2).hours(),
-                                                             timeSpan(1).hours(),
-                                                             3,
-                                                             timeSpan(10).hours(),
-                                                             MAX_PIGGYBACK,
-                                                             timeSpan(2).hours()),
-                                                  transport,
-                                                  new RecordingListener(),
-                                                  SELF_ID,
-                                                  SELF_ADDR,
-                                                  () -> false)
-                                    .unwrap();
+        protocol = protocolOf(SELF_ID);
+    }
+
+    private SwimProtocol protocolOf(NodeId self) {
+        return SwimTestProtocols.swimProtocol(swimConfig(timeSpan(2).hours(),
+                                                           timeSpan(1).hours(),
+                                                           3,
+                                                           timeSpan(10).hours(),
+                                                           MAX_PIGGYBACK,
+                                                           timeSpan(2).hours()),
+                                                transport,
+                                                new RecordingListener(),
+                                                self,
+                                                SELF_ADDR,
+                                                () -> false)
+                                  .unwrap();
     }
 
     @AfterEach
@@ -228,10 +232,23 @@ class SwimSuspicionCarriedTest {
                                                                          .containsExactly(target, NODE_A);
     }
 
+    /// The same for the ack of this node itself: a 600-character id, identity and suspicion alone exceed its budget.
+    @Test
+    void ack_identityAndSuspicionOverBudget_theOwnIdentityStays() {
+        var self = longId('s', 600);
+
+        protocol.stop();
+        protocol = protocolOf(self);
+        announce(self);
+        hold(NODE_A, ADDR_A, MemberState.SUSPECT);
+
+        assertThat(ackToNodeA(List.of())).extracting(MembershipUpdate::nodeId).containsExactly(self, NODE_A);
+    }
+
     /// The older entry about this node is the first of the buffer, the refutation is behind a full message.
     @Test
     void ack_ofANodeJustTold_leadsWithItsCurrentIncarnation() {
-        announceSelf();
+        announce(SELF_ID);
         assertThat(ackToNodeA(List.of(suspicionOfSelf(1L))).getFirst()).as("control: first refutation")
                                                                        .matches(update -> isSelfAt(update, 2L));
         fillGossip();
@@ -254,6 +271,20 @@ class SwimSuspicionCarriedTest {
         assertThat(gossipIn(ackToNodeA(List.of()))).as("next ack").containsExactly(longId('x', 570));
     }
 
+    /// The first entry of the buffer fits a message alone, not beside the suspicion: it waits as well. The ack to the
+    /// gossiper has no room for both and takes the filler, so the long entry is the first here.
+    @Test
+    void onlyGossipEntryCutForTheSuspicion_isFirstInTheNextMessage() {
+        gossip(aliveOf(new NodeId("filler")), aliveOf(longId('z', 1200)));
+        hold(NODE_A, ADDR_A, MemberState.SUSPECT);
+
+        assertThat(probeNodeA()).singleElement().matches(SwimSuspicionCarriedTest::isSuspicionOfA);
+
+        hold(NODE_A, ADDR_A, MemberState.ALIVE);
+
+        assertThat(ackToNodeA(List.of()).getFirst().nodeId()).isEqualTo(longId('z', 1200));
+    }
+
     @Test
     void gossipCutForTheRequester_isFirstInTheNextMessage() {
         gossip(aliveOf(longId('x', 570)), aliveOf(longId('y', 570)));
@@ -266,16 +297,16 @@ class SwimSuspicionCarriedTest {
 
     @Test
     void gossipCutForTheOwnIdentity_isFirstInTheNextMessage() {
-        announceSelf();
         gossip(aliveOf(longId('x', 570)), aliveOf(longId('y', 570)));
+        announce(SELF_ID);
         hold(NODE_A, ADDR_A, MemberState.ALIVE);
 
         assertThat(gossipIn(ackToNodeA(List.of()))).containsExactly(longId('x', 570));
         assertThat(gossipIn(ackToNodeA(List.of()))).containsExactly(longId('y', 570));
     }
 
-    private void announceSelf() {
-        protocol.announceJoin(NodeInfo.nodeInfo(SELF_ID, new NodeAddress("127.0.0.1", 9000)), "", 1L, 0x5E1FL, List.of());
+    private void announce(NodeId self) {
+        protocol.announceJoin(NodeInfo.nodeInfo(self, new NodeAddress("127.0.0.1", 9000)), "", 1L, 0x5E1FL, List.of());
     }
 
     /// Eight gossip entries, one full message.
@@ -285,7 +316,8 @@ class SwimSuspicionCarriedTest {
                         .toArray(MembershipUpdate[]::new));
     }
 
-    /// The sender is unknown here, so its ping adds the entries to the gossip buffer and nothing else.
+    /// The sender is unknown here, so its ping adds the entries to the gossip buffer and nothing else. The ack to it
+    /// takes its turn from the buffer: entries that do not all fit into that ack are in another order afterwards.
     private void gossip(MembershipUpdate... updates) {
         protocol.onMessage(ADDR_B, new Ping(new NodeId("gossiper"), 1L, List.of(updates)));
         Stream.of(updates).map(MembershipUpdate::nodeId).forEach(protocol::removeMemberForTest);
