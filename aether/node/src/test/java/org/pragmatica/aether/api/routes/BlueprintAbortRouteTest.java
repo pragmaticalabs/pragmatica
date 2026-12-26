@@ -125,8 +125,8 @@ class BlueprintAbortRouteTest {
 
     @Test
     void missingAttempt_is400() {
-        var written = write(handle(Promise.success(AbortResult.UnknownBlueprint.unknownBlueprint(SHOP)),
-                                   none()));
+        var written = write(answerTo(Promise.success(AbortResult.UnknownBlueprint.unknownBlueprint(SHOP)),
+                                     none()));
 
         assertThat(written.status.get()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
