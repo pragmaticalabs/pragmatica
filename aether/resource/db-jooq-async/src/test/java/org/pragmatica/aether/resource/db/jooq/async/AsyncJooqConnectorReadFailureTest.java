@@ -58,6 +58,10 @@ class AsyncJooqConnectorReadFailureTest {
         return Converter.of(String.class, String.class, AsyncJooqConnectorReadFailureTest::mistype, user -> user);
     }
 
+    private static Promise<String> quote(String stored) {
+        throw new IllegalStateException("Cannot use " + stored);
+    }
+
     private static String reject(String stored) {
         throw new IllegalStateException("cannot hold " + stored);
     }
@@ -147,6 +151,17 @@ class AsyncJooqConnectorReadFailureTest {
         assertReadFailure(connector.transactional(tx -> tx.fetch(select(ERRING))),
                           "AssertionError");
         assertReadFailure(connector.transactional(tx -> tx.fetchOne(select(ERRING))),
+                          "AssertionError");
+    }
+
+    @Test
+    void transactional_callbackThrows_keepsTheValueOutOfTheChain() {
+        assertReadFailure(connector.transactional(_ -> quote(STORED)), "IllegalStateException");
+    }
+
+    @Test
+    void transactional_callbackThrowsAnError_keepsTheValueOutOfTheChain() {
+        assertReadFailure(connector.transactional(_ -> Promise.success(err(STORED))),
                           "AssertionError");
     }
 
