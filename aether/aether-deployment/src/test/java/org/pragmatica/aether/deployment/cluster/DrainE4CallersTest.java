@@ -66,32 +66,22 @@ class DrainE4CallersTest {
         assertThat(world.terminatedSubmits()).as("R3: the reap's end triggers a read that answers Found(running): no TERMINATED input").isEmpty();
     }
 
-    // ---- #4414: no order between the reap's E4 read and its terminal handlers; the outcome is the same in both ----
+    // ---- #4414: no order between the reap's E4 read and the end of its chain; the outcome is the same in both ----
     //
-    // The read takes the ledger entry, the committed source, the provider's by-id answer and process liveness; the handlers and the identity
-    // retirement remove none of them. Each order is forced by holding the other step, on a chain still pending when the hook is attached.
-    // The confirmed rows reap a node with no named source, where the confirmation is the terminal handler's own commit (#4363); r3g pins
-    // the named source, where the chain confirms before the hook and the handler adds nothing.
+    // The read takes the ledger entry, the committed source, the provider's by-id answer and process liveness; the identity retirement removes
+    // none of them. The provider source is total (#4284), so a confirmed reap retires inside its chain, before the E4 hook, and its terminal
+    // handler changes nothing: there is no handler run to order the read against. The confirmed rows hold the reap's terminate and then the
+    // read; the failed rows hold the first listing and watch the failed handler.
 
     @Test
-    void r3b_confirmedReap_readBeforeTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
+    void r3c_confirmedReap_readAfterTheChain_oneTerminalCommit() throws InterruptedException {
         world.watchReapConfirmation();
 
-        readRunsWhileTheHandlerIsHeld(world.holdSourcelessTermination(), Result.success(Unit.unit()));
-
-        assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
-        assertThat(world.retirements()).as("one confirmation commit").isEqualTo(1);
-    }
-
-    @Test
-    void r3c_confirmedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
-        world.watchReapConfirmation();
-
-        handlerRunsWhileTheReadIsHeld(world.holdSourcelessTermination(), Result.success(Unit.unit()));
+        chainEndsWhileTheReadIsHeld(world.holdTermination(), Result.success(Unit.unit()), List.of());
 
         assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed: no retry is due").isFalse();
 
-        assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
+        assertThat(world.handlersRun()).as("the terminal handler retired nothing").isEmpty();
         assertThat(world.retirements()).as("one confirmation commit").isEqualTo(1);
     }
 
@@ -107,7 +97,7 @@ class DrainE4CallersTest {
     @Test
     void r3f_failedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
         try (var _ = world.watchReapFailure()) {
-            handlerRunsWhileTheReadIsHeld(world.holdFirstListing(), Causes.cause("listing failed").result());
+            chainEndsWhileTheReadIsHeld(world.holdFirstListing(), Causes.cause("listing failed").result(), List.of("attemptFailed"));
         }
 
         assertThat(world.handlersRun()).as("the failed handler, once").containsExactly("attemptFailed");
@@ -116,14 +106,15 @@ class DrainE4CallersTest {
     @Test
     void r3e_aReadThatNeverAnswersDoesNotHoldUpTheReap() throws InterruptedException {
         world.watchReapConfirmation();
-        var terminated = world.holdSourcelessTermination();
+        var terminated = world.holdTermination();
         world.answerHeld();
 
         world.nodeRemoved(A);
         join(answerFromAnotherThread(terminated, Result.success(Unit.unit())));
 
         await().atMost(SETTLE).until(() -> world.heldReads() == 1);
-        assertThat(world.handlersRun()).as("the terminal handler ran with the read still unanswered").containsExactly("reapAnswered");
+        assertThat(world.retirements()).as("one confirmation commit, made with the read still unanswered").isEqualTo(1);
+        assertThat(world.handlersRun()).as("the terminal handler retired nothing").isEmpty();
         assertThat(world.ctm().e4Issues()).containsKey(A);
         assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed, not failed: no retry is due").isFalse();
     }
@@ -160,8 +151,9 @@ class DrainE4CallersTest {
         assertOneTerminalCommit();
     }
 
-    /// The read is held before it issues anything until the terminal handler has finished (it runs on the answering thread).
-    private <T> void handlerRunsWhileTheReadIsHeld(Promise<T> pending, Result<T> answer) throws InterruptedException {
+    /// The read is held before it issues anything until the reap's chain has finished (it runs on the answering thread).
+    private <T> void chainEndsWhileTheReadIsHeld(Promise<T> pending, Result<T> answer, List<String> handlersRunByThen)
+        throws InterruptedException {
         var hook = world.holdReapHook();
         world.applyingSubmits();
         world.answerFound(InstanceStatus.TERMINATED, true);
@@ -171,7 +163,7 @@ class DrainE4CallersTest {
 
         awaitEntered(hook);
         join(answering);
-        assertThat(world.handlersRun()).as("the terminal handler finished").hasSize(1);
+        assertThat(world.handlersRun()).as("the terminal handlers that ran by the chain's end").containsExactlyElementsOf(handlersRunByThen);
         assertThat(world.reads()).as("and the read was not issued yet").isEmpty();
         assertThat(world.terminatedSubmits()).isEmpty();
         assertThat(hook.passed()).as("the read was still held").isFalse();

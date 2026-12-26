@@ -2180,7 +2180,9 @@ class ClusterTopologyManagerActuatorTest {
             lifecycleManager.addInstance(DEAD, CLUSTER, "core");
             var record = (ClusterTopologyManagerRecord) sweeper;
 
-            record.marks().asked(DEAD, record.tenure().current(), MarkRecord::raised);
+            // The mark's own listing answered empty and never showed the instance, so the mark re-check leaves it to the operator: any terminate
+            // recorded below is the sweep's.
+            record.marks().asked(DEAD, record.tenure().current(), mark -> mark.listed(List.of(), false).raised());
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(2_000);
 

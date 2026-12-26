@@ -120,7 +120,7 @@ final class DrainE4World {
     private final AtomicReference<Option<HookGate>> hookGate = new AtomicReference<>(Option.none());
     /// #4414: set by [#holdTerminalHandler], taken by the next run of a reap's terminal handler.
     private final AtomicReference<Option<HookGate>> handlerGate = new AtomicReference<>(Option.none());
-    /// #4414: set by [#holdSourcelessTermination]: no source is named for the node and its termination answers when the test says so.
+    /// #4414: set by [#holdTermination]: the node's termination answers when the test says so.
     private final AtomicReference<Option<Promise<Unit>>> heldTermination = new AtomicReference<>(Option.none());
     /// #4414: the confirmed-reap retirements, wherever they ran.
     private final AtomicInteger retirements = new AtomicInteger();
@@ -415,11 +415,13 @@ final class DrainE4World {
         return first;
     }
 
-    /// The reap of a node with no named source: it terminates by node id, and the confirmation is made by the terminal handler alone
-    /// (#4363: at a named source the chain has already confirmed when the handler runs, so the handler changes nothing there).
-    Promise<Unit> holdSourcelessTermination() {
+    /// The reap's terminate stays open until the test answers it, so the chain is pending when the E4 hook is attached, as it is with a real
+    /// provider. The reap lists the instance running before the terminate and gone after it, and confirms inside its chain; the terminal
+    /// handler then changes nothing (#4363).
+    Promise<Unit> holdTermination() {
         var termination = Promise.<Unit>promise();
 
+        listing.set(List.of(info(InstanceStatus.RUNNING, false)));
         heldTermination.set(Option.some(termination));
 
         return termination;
@@ -729,7 +731,7 @@ final class DrainE4World {
             terminations.incrementAndGet();
 
             return heldTermination.get()
-                                  .fold(Promise::unitPromise, held -> held);
+                                  .fold(Promise::unitPromise, held -> held.withSuccess(_ -> listing.set(List.of())));
         }
 
         @Override
@@ -763,8 +765,7 @@ final class DrainE4World {
 
         @Override
         public Option<SourceName> sourceOf(NodeId nodeId) {
-            return heldTermination.get()
-                                  .fold(() -> Option.some(operatorSource.get()), _ -> Option.none());
+            return Option.some(operatorSource.get());
         }
 
         @Override
