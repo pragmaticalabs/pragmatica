@@ -1225,10 +1225,11 @@ between this shape and the empty-`slices` shape above; pinned by `BlueprintStatu
 `statusRoute_blueprintLiveWithTerminalFailure_bestEffort_reportsPartialWithSliceCounts`) — unit-level,
 no live multi-node failure-injection run — #759]`. Recovery: a `BEST_EFFORT` `PARTIAL` clears by
 publishing the blueprint again; a lingering restore-time outcome clears the next time that blueprint id
-is published again or deleted. A `BEST_EFFORT` deployment with a failed slice stays open until every slice is
-`ACTIVE` or `[timeouts.deployment] apply_deadline` closes it, and a publish is refused with 409 for as long as it is
-open. Wait for the deadline, or [abort the deployment](#post-apiv1blueprintsabortid), which rolls back all of it,
-healthy slices included.
+is published again or deleted. A `BEST_EFFORT` deployment ends as `FAILED` as soon as one of its slices is judged
+permanently failed: `openAttempt` is then `null`, the healthy slices keep running, the blueprint can be published again
+at once, and an abort is refused with 409 because nothing is open. While a failed slice is still being retried the
+deployment stays open and a publish is refused with 409; [abort the deployment](#post-apiv1blueprintsabortid) to roll
+back all of it, healthy slices included.
 
 Only an outcome that closes the LIVE blueprint's own publish attempt is reported in this shape. Every
 publish names its attempt, and every terminal outcome names the attempt it closes. A terminal left
