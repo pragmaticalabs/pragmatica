@@ -8,10 +8,14 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Option;
+import org.pragmatica.serialization.MessageFormat;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Properties;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -239,5 +243,48 @@ class SliceManifestTest {
         }
 
         return jarPath;
+    }
+
+    @Test
+    void declaredFormats_readsEveryBindingThatCarriesOne() throws IOException {
+        var manifest = """
+            slice.name=Orders
+            publish.topics.count=2
+            publish.topic.0.config=orders
+            publish.topic.0.messageType=x.Order
+            publish.topic.0.format.fingerprint=f1
+            publish.topic.0.format.lines=ROOT x.Order\\nTAG x.Order 7
+            publish.topic.1.config=old
+            publish.topic.1.messageType=x.Old
+            stream.publishers.count=1
+            stream.publisher.0.config=feed
+            stream.publisher.0.eventType=x.Event
+            stream.publisher.0.format.fingerprint=f2
+            stream.publisher.0.format.lines=ROOT x.Event
+            stream.access.count=1
+            stream.access.0.config=look
+            stream.access.0.eventType=x.Event
+            stream.access.0.format.fingerprint=f2
+            stream.access.0.format.lines=ROOT x.Event
+            reactive.count=1
+            reactive.0.config=orders
+            reactive.0.category=subscription
+            reactive.0.messageType=x.Order
+            reactive.0.format.fingerprint=f1
+            reactive.0.format.lines=ROOT x.Order
+            """;
+        var properties = new Properties();
+
+        properties.load(new StringReader(manifest));
+
+        assertThat(SliceManifest.declaredFormats(properties))
+                                       .containsExactly(declared(false, "orders", "x.Order", "f1", "ROOT x.Order", "TAG x.Order 7"),
+                                                        declared(true, "feed", "x.Event", "f2", "ROOT x.Event"),
+                                                        declared(true, "look", "x.Event", "f2", "ROOT x.Event"),
+                                                        declared(false, "orders", "x.Order", "f1", "ROOT x.Order"));
+    }
+
+    private static SliceManifest.DeclaredFormat declared(boolean stream, String config, String type, String fingerprint, String... lines) {
+        return new SliceManifest.DeclaredFormat(stream, config, type, new MessageFormat(fingerprint, List.of(lines)));
     }
 }
