@@ -116,6 +116,60 @@ class TerraProjectInitializerTest {
         assertThat(project.resolve("src/main/java/org/example/myshop/pricelist")).doesNotExist();
     }
 
+    /// Files left over from a removed slice: the blueprint must not name a slice the command then fails to create.
+    @Test
+    void addSlice_leftoverTestOrRoutes_isRefusedAndTheBlueprintStays() throws Exception {
+        var blueprint = read("src/main/terra/blueprint.toml");
+
+        for (var leftover : List.of("src/test/java/org/example/myshop/pricelist/PriceListTest.java",
+                                    "src/main/resources/org/example/myshop/pricelist/routes.toml")) {
+            var file = project.resolve(leftover);
+
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "mine");
+            assertRefused(SliceAdder.sliceAdder(project, "PriceList").flatMap(SliceAdder::addSlice), file.getFileName().toString());
+            assertThat(read("src/main/terra/blueprint.toml")).isEqualTo(blueprint);
+            assertThat(project.resolve("src/main/java/org/example/myshop/pricelist")).doesNotExist();
+            assertThat(read(leftover)).isEqualTo("mine");
+            Files.delete(file);
+        }
+    }
+
+    /// The artifact is named after the slice alone, so the same name in another package is the same artifact.
+    @Test
+    void addSlice_alreadyInTheBlueprint_isRefusedAndNothingIsWritten() throws Exception {
+        var blueprint = read("src/main/terra/blueprint.toml");
+
+        assertRefused(SliceAdder.sliceAdder(project, "OrderDesk", ".other").flatMap(SliceAdder::addSlice), "my-shop-order-desk");
+        assertThat(read("src/main/terra/blueprint.toml")).isEqualTo(blueprint);
+        assertThat(project.resolve("src/main/java/org/example/myshop/other")).doesNotExist();
+    }
+
+    /// `src/main/terra` alone does not make a Terra project: the blueprint does.
+    @Test
+    void addEvent_directoryWithoutABlueprint_isNoTerraProject() throws Exception {
+        Files.delete(project.resolve("src/main/terra/blueprint.toml"));
+        Files.writeString(project.resolve("aether.toml"), "[app]\n");
+
+        EventAdder.eventAdder(project, "order-created")
+                  .flatMap(EventAdder::addEvent)
+                  .onFailure(cause -> fail(cause.message()));
+
+        assertThat(read("aether.toml")).contains("[messaging.order-created]");
+        assertThat(project.resolve("src/main/terra/resources.toml")).doesNotExist();
+    }
+
+    /// The existing pom would be kept, and it builds no Terra application.
+    @Test
+    void initialize_pomWithoutTheTerraPlugin_isRefusedAndNothingIsWritten() throws Exception {
+        project = Files.createDirectories(tempDir.resolve("other"));
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+
+        assertRefused(initializer().flatMap(TerraProjectInitializer::initialize), "terra-maven-plugin");
+        assertThat(project.resolve("src")).doesNotExist();
+        assertThat(read("pom.xml")).isEqualTo("<project/>");
+    }
+
     @Test
     void addEvent_configuresTheTopicInTheApplicationsResources() throws Exception {
         EventAdder.eventAdder(project, "order-created")
@@ -162,6 +216,70 @@ class TerraProjectInitializerTest {
         assertThat(read("pom.xml")).contains("\n        <dependency>\n            <groupId>org.pragmatica-lite.aether</groupId>\n            <artifactId>pg-codegen</artifactId>",
                                              "\n                        <path>\n                            <groupId>org.pragmatica-lite.aether</groupId>\n                            <artifactId>pg-codegen</artifactId>",
                                              "\n                    </annotationProcessorPaths>");
+    }
+
+    /// A `<resources>` of a plugin or a profile is not the project's own.
+    @Test
+    void addPersistence_resourcesOfAPluginAndAProfile_areLeftAlone() throws Exception {
+        var foreign = "<configuration><resources><resource/></resources></configuration>";
+        var profile = "    <profiles><profile><build><resources><resource/></resources></build></profile></profiles>\n";
+
+        editPom("<plugins>\n", "<plugins>\n<plugin><artifactId>maven-resources-plugin</artifactId>" + foreign + "</plugin>\n");
+        editPom("    <build>\n", profile + "    <build>\n");
+        addPersistence();
+
+        assertThat(read("pom.xml")).contains(foreign, profile)
+                                   .containsPattern("</profiles>\\s*<build>\\s*<resources>[\\s\\S]*src/main/terra")
+                                   .containsOnlyOnce("<directory>src/main/terra</directory>");
+    }
+
+    @Test
+    void addPersistence_buildAndPluginsOnOneLine_getTheMigrationsToo() throws Exception {
+        editPom("    <build>\n", "    <build><!-- mine -->");
+        addPersistence();
+
+        assertThat(read("pom.xml")).containsPattern("<build>\\s*<resources>[\\s\\S]*<directory>src/main/terra</directory>[\\s\\S]*</resources>\\s*<!-- mine -->");
+    }
+
+    /// A driver that is only managed, or only in a profile, is not packaged.
+    @Test
+    void addPersistence_driverOnlyManaged_isAdded() throws Exception {
+        editPom("    <dependencies>\n",
+                "    <dependencyManagement><dependencies><dependency><artifactId>resource-db-async</artifactId></dependency></dependencies></dependencyManagement>\n    <dependencies>\n");
+        addPersistence();
+
+        assertThat(read("pom.xml").split("<artifactId>resource-db-async</artifactId>", -1)).hasSize(3);
+    }
+
+    /// Nothing may be reported as added that has no place in the pom: the command says what to add by hand.
+    @Test
+    void addPersistence_noPlaceInThePom_isRefusedAndNothingIsWritten() throws Exception {
+        var pom = read("pom.xml");
+
+        for (var missing : List.of(List.of("build>", "<directory>src/main/terra</directory>"),
+                                   List.of("dependencies>", "<artifactId>resource-db-async</artifactId>"),
+                                   List.of("annotationProcessorPaths>", "<artifactId>pg-codegen</artifactId>"))) {
+            var without = pom.replace("<" + missing.getFirst(), "<x-" + missing.getFirst())
+                             .replace("</" + missing.getFirst(), "</x-" + missing.getFirst());
+
+            Files.writeString(project.resolve("pom.xml"), without);
+            assertRefused(PersistenceAdder.persistenceAdder(project).flatMap(PersistenceAdder::addPersistence), missing.getLast());
+            assertThat(read("pom.xml")).isEqualTo(without);
+            assertThat(project.resolve("src/main/terra/schema")).doesNotExist();
+            assertThat(project.resolve("src/main/terra/resources.toml")).doesNotExist();
+        }
+    }
+
+    private void editPom(String from, String to) throws Exception {
+        var pom = read("pom.xml");
+
+        assertThat(pom).containsOnlyOnce(from);
+        Files.writeString(project.resolve("pom.xml"), pom.replace(from, to));
+    }
+
+    private static void assertRefused(Result<?> result, String named) {
+        result.onSuccess(_ -> fail("expected a refusal that names " + named))
+              .onFailure(cause -> assertThat(cause.message()).contains(named));
     }
 
     private void addPersistence() {
