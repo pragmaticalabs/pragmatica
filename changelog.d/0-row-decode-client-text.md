@@ -10,6 +10,7 @@
   converter and of what a transaction callback throws; over JDBC also of any failure raised after the statement has run.
   Before, such a failure could be a `DatabaseFailure` holding the original. What the driver reports for the statement or the
   connection (syntax, constraint, connection, pool, timeout) is reported as before.
+  `[mechanism: the JDBC and PostgreSQL async connectors type a mapper rejection; read failures keep no error text]`
 - Over JDBC, a read through `tx.dsl()` which fails after the statement has run reaches the callback as a jOOQ
   `DataAccessException` with a fixed text and no cause; its `sqlState()` is the SQLSTATE of the failure, or `00000`.
-- A JDBC transaction whose callback throws an `Error` is now rolled back, as it was for an exception. `[mechanism: the JDBC and PostgreSQL async connectors type a mapper rejection; read failures keep no error text]`
+- A JDBC transaction whose callback throws an `Error` is now rolled back, as it was for an exception.
