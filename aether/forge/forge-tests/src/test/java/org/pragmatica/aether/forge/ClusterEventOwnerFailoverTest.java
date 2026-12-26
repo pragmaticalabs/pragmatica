@@ -129,10 +129,13 @@ class ClusterEventOwnerFailoverTest {
         // by the Ember mutation arms (NO-TICK, NO-DRAIN-ROUTE) on a head without #1555.
         assertThat(sum(producers, "retried")).as("held events were re-sent, by the 1 s tick or the new owner's drain")
                   .isPositive();
-        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up rather than read it once.
-        await().atMost(LANDING).pollInterval(POLL).until(() -> landedTags().keySet()
-                                                                         .containsAll(phase.sent()));
-        var settled = landedTags();
+        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up, and assert on the read that did.
+        var settled = await().alias("every sent tag is in the log")
+                           .atMost(LANDING)
+                           .pollInterval(POLL)
+                           .until(this::landedTags,
+                                  landedNow -> landedNow.keySet()
+                                                        .containsAll(phase.sent()));
 
         assertThat(settled.values()).as("after the held events settled, no tag landed twice as read")
                   .allMatch(count -> count == 1L);
@@ -165,12 +168,12 @@ class ClusterEventOwnerFailoverTest {
         var dropped = producers.stream().mapToLong(id -> droppedOn(id)).sum();
 
         report(ownerId, leaderId, producers, sent, landedTags(), dropped);
-        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up rather than read it once.
-        await().alias("sent = landed + counted drops")
-             .atMost(LANDING)
-             .pollInterval(POLL)
-             .until(() -> landedTags().size() + dropped >= sent.size());
-        var landed = landedTags();
+        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up, and assert on the read that did.
+        var landed = await().alias("sent = landed + counted drops")
+                          .atMost(LANDING)
+                          .pollInterval(POLL)
+                          .until(this::landedTags,
+                                 landedNow -> landedNow.size() + dropped >= sent.size());
 
         assertThat(landed.values()).as("no tag landed twice as read").allMatch(count -> count == 1L);
         assertThat(landed.keySet()).as("every landed tag was sent").isSubsetOf(Set.copyOf(sent));
@@ -376,13 +379,16 @@ class ClusterEventOwnerFailoverTest {
                       .or(0L);
     }
 
-    /// Tag → times it appears in the log as read (after `events()` removes duplicates by `at`).
+    /// Tag → times it appears in the log as read (after `events()` removes duplicates by `at`). A failed read counts as
+    /// empty and is logged, so a caller that needs the tags waits for them instead of reading once.
     private Map<String, Long> landedTags() {
         return cluster.allNodes()
                       .getFirst()
                       .eventAggregator()
                       .events()
                       .await()
+                      .onFailure(cause -> log.warn("FAILOVER-PROBE reading the event log failed: {}",
+                                                   cause.message()))
                       .map(events -> events.stream()
                                            .filter(event -> event.summary()
                                                                  .startsWith(TAG))
