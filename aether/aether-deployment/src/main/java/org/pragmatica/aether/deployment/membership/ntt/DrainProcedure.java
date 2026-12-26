@@ -116,9 +116,10 @@ public final class DrainProcedure {
     /// receive it without the at-risk fact (#3980 D2). Total by contract (a holder latch).
     private final Consumer<DepartureOutcome> pushSettledEmitter;
     /// Closes this node's DHT store to reads from the given [Time#nanos] on (#4457); an earlier deadline wins. Given the end of
-    /// the grace window when the drain starts, so a node paused past it answers no read even before [#onGraceExpired] runs. Given the
-    /// present time at the end of the push, before [#pushSettledEmitter] reports it, and at the exit, before the SWIM leave and the
-    /// halt. So no peer learns from this node that it is gone while it still answers reads. Total by contract (it sets a deadline).
+    /// the grace window when the drain starts, and the core-absence end when a core absence sets one, so a node paused past the earlier
+    /// of the two answers no read even before [#onGraceExpired] runs. Given the present time at the end of the push, before
+    /// [#pushSettledEmitter] reports it, and at the exit, before the SWIM leave and the halt. So no peer learns from this node that it
+    /// is gone while it still answers reads. Total by contract (it sets a deadline).
     private final LongConsumer storageReadDeadline;
     private final AtomicReference<DrainState> state = new AtomicReference<>(DrainState.INACTIVE);
     /// Why this node is draining, set by the single winning [#initiate] BEFORE anything the drain triggers
@@ -375,6 +376,7 @@ public final class DrainProcedure {
             return;
         }
 
+        storageReadDeadline.accept(end);
         log.warn("DrainProcedure: core absent — the drain ends in {}ms at the latest", grace.millis());
         warnIfDepartureIsCut(end);
         SharedScheduler.schedule(this::onGraceExpired, grace);
