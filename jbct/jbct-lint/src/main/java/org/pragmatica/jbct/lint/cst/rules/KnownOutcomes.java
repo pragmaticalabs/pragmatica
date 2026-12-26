@@ -152,7 +152,7 @@ final class KnownOutcomes {
 
         var calls = CallChains.topLevelCalls(tokens, first, last);
 
-        if (calls.isEmpty() || calls.getLast().closeToken() != last) {
+        if (calls.isEmpty() || calls.getLast().closeToken() != last || mapsToPromise(calls)) {
             return false;
         }
 

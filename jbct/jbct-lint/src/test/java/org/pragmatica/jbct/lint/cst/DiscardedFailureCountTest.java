@@ -134,7 +134,7 @@ class DiscardedFailureCountTest {
             before = after;
         }
 
-        before.stream().filter(row -> row.startsWith("no")).forEach(row -> out("LEFT " + row));
+        before.stream().filter(row -> row.startsWith("no") || row.startsWith("unlisted")).forEach(row -> out("LEFT " + row));
         assertTrue(before.size() < wanted.size());
     }
 
