@@ -3396,6 +3396,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED,
                 OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED,
                 OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED,
+                OperatorWarningCode.LOAD_BALANCER_REMOVAL_FAILED,
                 OperatorWarningCode.HTTP_TLS_ROTATION_REFUSED,
                 OperatorWarningCode.CLUSTER_TLS_RENEWAL_REFUSED,
                 OperatorWarningCode.CONSENSUS_QUORUM_INCOMPLETE,
