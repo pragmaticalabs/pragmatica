@@ -107,6 +107,17 @@ public interface TopologyObserver extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
+    /// Installs the answer to "can this node itself not reach that peer" (#4798). Only the quorum-presence numerator
+    /// reads it: such a voter does not count, whatever its member state. Until installed nobody is unreachable.
+    default org.pragmatica.lang.Unit setUnreachableForMe(Predicate<NodeId> unreachable) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// Ask the quorum-presence question again because an answer of [#setUnreachableForMe] changed. That change is no
+    /// membership event, so no other trigger fires for it before the next reconcile tick (#4798).
+    @Contract
+    default void reevaluateQuorumPresence() {}
+
     /// Current topology mode. Default `NORMAL` for the abstract interface so legacy /
     /// test-only implementations (notably `TopologyManager` minimal stubs) retain the
     /// snapshot-only contract by default.
@@ -220,7 +231,8 @@ public interface TopologyObserver extends TopologyManager {
                        AtomicReference<TopologyMode> mode,
                        AtomicReference<Predicate<NodeId>> consensusMembership,
                        AtomicReference<Predicate<NodeId>> stateTransferMembership,
-                       AtomicReference<Option<org.pragmatica.consensus.rabia.VoterConfiguration>> installedVoters) implements TopologyObserver {
+                       AtomicReference<Option<org.pragmatica.consensus.rabia.VoterConfiguration>> installedVoters,
+                       AtomicReference<Predicate<NodeId>> unreachableForMe) implements TopologyObserver {
             private static final Logger log = LoggerFactory.getLogger(TopologyObserver.class);
 
             Manager(Map<NodeId, NodeState> nodeStatesById,
@@ -241,7 +253,8 @@ public interface TopologyObserver extends TopologyManager {
                     AtomicReference<TopologyMode> mode,
                     AtomicReference<Predicate<NodeId>> consensusMembership,
                     AtomicReference<Predicate<NodeId>> stateTransferMembership,
-                    AtomicReference<Option<org.pragmatica.consensus.rabia.VoterConfiguration>> installedVoters) {
+                    AtomicReference<Option<org.pragmatica.consensus.rabia.VoterConfiguration>> installedVoters,
+                    AtomicReference<Predicate<NodeId>> unreachableForMe) {
                 this.config = config;
                 this.router = router;
                 this.quorumPresenceRouter = quorumPresenceRouter;
@@ -261,6 +274,7 @@ public interface TopologyObserver extends TopologyManager {
                 this.consensusMembership = consensusMembership;
                 this.stateTransferMembership = stateTransferMembership;
                 this.installedVoters = installedVoters;
+                this.unreachableForMe = unreachableForMe;
                 this.effectiveClusterSize.set(config.clusterSize());
                 // Configured-core IDENTITY (v2-architecture §5.4): `coreNodeIds` is the static
                 // quorum/role denominator and is populated directly from `config.coreNodes()`
@@ -464,6 +478,19 @@ public interface TopologyObserver extends TopologyManager {
                 stateTransferMembership.set(membership);
 
                 return org.pragmatica.lang.Unit.unit();
+            }
+
+            @Override
+            public org.pragmatica.lang.Unit setUnreachableForMe(Predicate<NodeId> unreachable) {
+                unreachableForMe.set(unreachable);
+
+                return org.pragmatica.lang.Unit.unit();
+            }
+
+            @Contract
+            @Override
+            public void reevaluateQuorumPresence() {
+                evaluateQuorumState();
             }
 
             @Override
@@ -734,6 +761,9 @@ public interface TopologyObserver extends TopologyManager {
             /// joining, would otherwise make two surviving voters of five look like a quorum while the engine cannot commit. Before
             /// voters are installed the view count stands. The smaller of the view's healthy count and its on-duty voters is used, so
             /// neither can inflate.
+            ///
+            /// #4798: a voter this node itself cannot reach is not counted either. The view keeps it, because its member
+            /// state waits for a second accuser, which a node that is cut off never hears.
             private int healthyVoterCount(MembershipView view) {
                 return installedVoters.get()
                                       .map(voters -> Math.min(view.healthyOnDutyCount(),
@@ -741,11 +771,13 @@ public interface TopologyObserver extends TopologyManager {
                                       .or(view.healthyOnDutyCount());
             }
 
-            private static int onDutyVoterCount(MembershipView view,
-                                                org.pragmatica.consensus.rabia.VoterConfiguration voters) {
+            private int onDutyVoterCount(MembershipView view,
+                                         org.pragmatica.consensus.rabia.VoterConfiguration voters) {
                 return (int) view.onDutyMemberIds()
                                  .stream()
                                  .filter(voters::contains)
+                                 .filter(voter -> !unreachableForMe.get()
+                                                                   .test(voter))
                                  .count();
             }
 
@@ -900,6 +932,7 @@ public interface TopologyObserver extends TopologyManager {
                                                                             .anyMatch(node -> node.id()
                                                                                                   .equals(id))),
                                           new AtomicReference<>(_ -> false),
-                                          new AtomicReference<>(Option.none())));
+                                          new AtomicReference<>(Option.none()),
+                                          new AtomicReference<>(_ -> false)));
     }
 }

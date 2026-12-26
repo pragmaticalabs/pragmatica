@@ -695,6 +695,12 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
                        .or(SwimHealth.UNKNOWN);
     }
 
+    /// See `SwimProtocol.isUnreachableForMe` (#4798). `false` before SWIM starts.
+    public boolean isUnreachableForMe(NodeId nodeId) {
+        return protocol().map(p -> p.isUnreachableForMe(nodeId))
+                       .or(false);
+    }
+
     /// This node's current durable SWIM self-incarnation — the single `(NodeId, incarnation)`
     /// authority fed to both SWIM membership and the metrics readiness epoch. Returns 0 before
     /// the underlying [`SwimProtocol`] is running / `announceJoin` has seeded it (pre-announce

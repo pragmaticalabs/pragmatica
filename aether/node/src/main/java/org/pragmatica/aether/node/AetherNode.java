@@ -1214,14 +1214,20 @@ public interface AetherNode extends ManageableNode {
     /// already demoted (DEPARTING / DEAD) as a "stuck" member; on an isolated core SWIM still reads
     /// those peers SUSPECTED (Lifeguard stretches suspicion while every local probe fails), so the
     /// fence was suppressed with effective quorum 5 of 5 while the node could reach nobody.
+    ///
+    /// #4798: a stuck member this node itself cannot reach (`unreachableForMe`) is not alive here either, although SWIM
+    /// keeps it SUSPECTED until a second node accuses it. The rule stays out of [#swimAliveForCoConfirmation]: its other
+    /// caller protects a live node from deletion, and one accuser must not lift that.
     static QuorumCoConfirmation buildQuorumCoConfirmation(MembershipFsm membershipFsm,
                                                           Function<NodeId, SwimHealth> swimHealth,
+                                                          Predicate<NodeId> unreachableForMe,
                                                           Set<NodeId> voters) {
         var counted = membershipFsm.coreCountedMembers().stream().filter(voters::contains).collect(Collectors.toSet());
         var strict = membershipFsm.strictCoreMembers().stream().filter(voters::contains).collect(Collectors.toSet());
         var stuck = counted.stream().filter(id -> !strict.contains(id)).toList();
-        var swimAliveStuck = stuck.stream().filter(id -> swimAliveForCoConfirmation(swimHealth, id)).toList();
-        var swimDeadStuck = stuck.stream().filter(id -> !swimAliveForCoConfirmation(swimHealth, id)).toList();
+        Predicate<NodeId> alive = id -> swimAliveForCoConfirmation(swimHealth, id) && !unreachableForMe.test(id);
+        var swimAliveStuck = stuck.stream().filter(alive).toList();
+        var swimDeadStuck = stuck.stream().filter(alive.negate()).toList();
 
         return QuorumCoConfirmation.quorumCoConfirmation(strict.size(), counted.size(), swimAliveStuck, swimDeadStuck);
     }
