@@ -551,18 +551,20 @@ class DefaultConfigChangeFeedTest {
     void shutdownWhileTheOverlayStaysHeld_endsSubscribe() throws Exception {
         var gaveUp = new AtomicInteger();
         var seen = new CopyOnWriteArrayList<Pair>();
+        var result = new AtomicReference<Result<Watched.Subscription>>();
         var counting = feedCountingGiveUps(gaveUp);
 
         try (var _ = heldOverlayWrite(overlay)) {
             var registration = Thread.ofPlatform()
                                      .daemon()
-                                     .start(() -> counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen)));
+                                     .start(() -> result.set(counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen))));
             await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= 2);
             counting.shutdown().await();
             join(registration);
             assertThat(registration.isAlive()).as("subscribe still waiting").isFalse();
         }
 
+        assertThat(result.get()).isEqualTo(ConfigWatchError.releasedWhileRegistering(SECTION).result());
         assertThat(seen).isEmpty();
     }
 
@@ -604,10 +606,12 @@ class DefaultConfigChangeFeedTest {
         assertThat(events).as("the slice's load failure is the report").isEmpty();
     }
 
+    /// Its reads may keep giving up for a minute, far longer than [#join] waits: only a release ends `subscribe` in time.
     private DefaultConfigChangeFeed feedCountingGiveUps(AtomicInteger gaveUp) {
         var created = DefaultConfigChangeFeed.defaultConfigChangeFeed(revision::get,
                                                                       countingGiveUps(gaveUp),
-                                                                      TimeSpan.timeSpan(2).seconds());
+                                                                      TimeSpan.timeSpan(2).seconds(),
+                                                                      TimeSpan.timeSpan(1).minutes());
 
         created.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
         return created;
@@ -651,7 +655,18 @@ class DefaultConfigChangeFeedTest {
         join(writer);
         assertThat(registered.get().isSuccess()).as("round %d registers", round).isTrue();
 
-        await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(5)).until(() -> last.get() != null && last.get().b().equals(value));
+        var subscription = (ConfigSubscription<?>) registered.get().unwrap();
+
+        await().pollInterval(Duration.ofMillis(1))
+               .atMost(Duration.ofSeconds(5))
+               .untilAsserted(() -> assertThat(last.get()).as("round %d rev %d stale %d warnings %s",
+                                                              round,
+                                                              subscription.deliveredRev(),
+                                                              subscription.staleDropped(),
+                                                              events)
+                                                          .isNotNull()
+                                                          .extracting(Pair::b)
+                                                          .isEqualTo(value));
         releaseWithin(owner);
     }
 
@@ -833,11 +848,34 @@ class DefaultConfigChangeFeedTest {
     }
 
     private Promise<Unit> blockingAfterRegistration(AtomicInteger calls, CountDownLatch started, CountDownLatch finish, AtomicBoolean finished) {
-        if (calls.incrementAndGet() > 1) {
-            started.countDown();
-            awaitLatch(finish);
-            finished.set(true);
-        }
+        return calls.incrementAndGet() > 1
+               ? blocking(started, finish, finished)
+               : Promise.unitPromise();
+    }
+
+    @Test
+    void releaseAll_awaitsARunningRegistrationCallback() throws Exception {
+        var started = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var finished = new AtomicBoolean();
+        var registration = Thread.ofPlatform()
+                                 .daemon()
+                                 .start(() -> subscribe(_ -> blocking(started, finish, finished)));
+
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        var released = feed.releaseAll(OWNER);
+
+        assertThat(released.isResolved()).as("release waits for the running registration callback").isFalse();
+        finish.countDown();
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> released.await());
+        assertThat(finished).isTrue();
+        join(registration);
+    }
+
+    private static Promise<Unit> blocking(CountDownLatch started, CountDownLatch finish, AtomicBoolean finished) {
+        started.countDown();
+        awaitLatch(finish);
+        finished.set(true);
         return Promise.unitPromise();
     }
 

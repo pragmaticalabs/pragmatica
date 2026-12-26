@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
@@ -136,7 +137,7 @@ class DHTDepartureStaleDrainSetTest {
             var responsible = new ArrayList<>(ring.nodesFor(key, rf));
             responsible.remove(i % responsible.size());
             responsible.forEach(holder -> cluster.members.get(holder).node()
-                                                         .putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await());
+                                                         .putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await());
         }
 
         cluster.departing.addAll(coDeparting);
@@ -199,12 +200,12 @@ class DHTDepartureStaleDrainSetTest {
             public Promise<Boolean> remove(byte[] key) { return d.remove(key); }
             public Promise<Boolean> exists(byte[] key) { return d.exists(key); }
             public Promise<Boolean> putVersioned(byte[] k, byte[] v, long ver, long i, long t, long c) {
-                return d.putVersioned(k, v, ver, i, t, c);
+                return d.putVersioned(k, v, writeVersionAt(ver), i, t, c);
             }
             public Promise<Boolean> putReplica(byte[] k, byte[] v, long ver, long i, long t, long c) {
                 return new String(k, StandardCharsets.UTF_8).startsWith("bad/")
                        ? Causes.cause("refused").promise()
-                       : d.putReplica(k, v, ver, i, t, c);
+                       : d.putReplica(k, v, writeVersionAt(ver), i, t, c);
             }
             public long size() { return d.size(); }
             public Promise<Unit> clear() { return d.clear(); }
@@ -227,10 +228,10 @@ class DHTDepartureStaleDrainSetTest {
             public Promise<Boolean> remove(byte[] key) { return d.remove(key); }
             public Promise<Boolean> exists(byte[] key) { return d.exists(key); }
             public Promise<Boolean> putVersioned(byte[] k, byte[] v, long ver, long i, long t, long c) {
-                return d.putVersioned(k, v, ver, i, t, c);
+                return d.putVersioned(k, v, writeVersionAt(ver), i, t, c);
             }
             public Promise<Boolean> putReplica(byte[] k, byte[] v, long ver, long i, long t, long c) {
-                return d.putReplica(k, v, ver, i, t, c);
+                return d.putReplica(k, v, writeVersionAt(ver), i, t, c);
             }
             public Promise<Option<DHTMessage.KeyValue>> getEntry(byte[] key) {
                 return Promise.promise(TimeSpan.timeSpan(stallMs).millis(), p -> d.getEntry(key).onResult(p::resolve));

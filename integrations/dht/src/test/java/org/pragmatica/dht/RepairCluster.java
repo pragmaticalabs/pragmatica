@@ -16,12 +16,14 @@
 package org.pragmatica.dht;
 
 import io.netty.buffer.Unpooled;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.KeyStamp;
 import org.pragmatica.dht.storage.MemoryStorageEngine;
 import org.pragmatica.dht.storage.StorageEngine;
+import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -45,6 +47,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
@@ -77,12 +80,19 @@ final class RepairCluster {
     /// Page requests delivered before exactly ONE is lost (every later one is delivered); negative: none is lost.
     final AtomicInteger pageRequestsDelivered = new AtomicInteger(-1);
     private final DHTConfig config;
+    private final Function<NodeId, HlcClock> clocks;
 
     record Member(NodeId id, DHTNode node, CountingEngine engine, DHTAntiEntropy antiEntropy,
                   DHTRebalancer rebalancer, DistributedDHTClient client) {}
 
     RepairCluster(DHTConfig config, String... ids) {
+        this(config, HlcClock::hlcClock, ids);
+    }
+
+    /// `clocks` gives each node the HLC that stamps its writes.
+    RepairCluster(DHTConfig config, Function<NodeId, HlcClock> clocks, String... ids) {
         this.config = config;
+        this.clocks = clocks;
 
         for (var id : ids) {
             add(new NodeId(id));
@@ -96,7 +106,7 @@ final class RepairCluster {
 
         allIds(id).forEach(ring::addNode);
 
-        var node = DHTNode.dhtNode(id, engine, ring, config);
+        var node = DHTNode.dhtNode(id, engine, ring, config, clocks.apply(id));
 
         node.useWallClock(clock::get);
         node.useMonotonicClock(monotonic::get);
@@ -352,7 +362,7 @@ final class RepairCluster {
         }
 
         @Override
-        public Promise<Boolean> removeVersioned(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> removeVersioned(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.removeVersioned(key, version, epochIncarnation, epochTerm, epochCounter);
         }
 
@@ -372,12 +382,12 @@ final class RepairCluster {
         }
 
         @Override
-        public Promise<Boolean> putVersioned(byte[] key, byte[] value, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> putVersioned(byte[] key, byte[] value, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.putVersioned(key, value, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Boolean> putReplica(byte[] key, byte[] value, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> putReplica(byte[] key, byte[] value, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.putReplica(key, value, version, epochIncarnation, epochTerm, epochCounter);
         }
 
@@ -406,22 +416,22 @@ final class RepairCluster {
         }
 
         @Override
-        public Promise<Boolean> removeIfExactly(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Boolean> removeIfExactly(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.removeIfExactly(key, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Displaced> putVersionedDisplacing(byte[] key, byte[] value, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Displaced> putVersionedDisplacing(byte[] key, byte[] value, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.putVersionedDisplacing(key, value, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Displaced> removeVersionedDisplacing(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+        public Promise<Displaced> removeVersionedDisplacing(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
             return inner.removeVersionedDisplacing(key, version, epochIncarnation, epochTerm, epochCounter);
         }
 
         @Override
-        public Promise<Boolean> restoreIfExactly(byte[] key, long version, long epochIncarnation, long epochTerm, long epochCounter,
+        public Promise<Boolean> restoreIfExactly(byte[] key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter,
                                                  Option<DHTMessage.KeyValue> prior) {
             return inner.restoreIfExactly(key, version, epochIncarnation, epochTerm, epochCounter, prior);
         }

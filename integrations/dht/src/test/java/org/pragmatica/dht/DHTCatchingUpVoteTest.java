@@ -20,6 +20,7 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DistributedDHTClient.distributedDHTClient;
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -169,7 +170,7 @@ class DHTCatchingUpVoteTest {
                                                         Option.some(bytes(value)),
                                                         readiness,
                                                         false,
-                                                        version,
+                                                        writeVersionAt(version),
                                                         0L,
                                                         0L,
                                                         0L));
@@ -185,7 +186,7 @@ class DHTCatchingUpVoteTest {
                                                               !tombstone,
                                                               readiness,
                                                               tombstone,
-                                                              version,
+                                                              writeVersionAt(version),
                                                               0L,
                                                               0L,
                                                               0L));

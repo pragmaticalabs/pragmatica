@@ -294,10 +294,10 @@ class LayerDocumentTest {
 
         doc.requireNoTypeMismatches()
            .onSuccess(_ -> fail("four wrong-typed reads must refuse"))
-           .onFailure(cause -> assertThat(cause.message()).contains("cluster.nodes: expected integer, got \"three\"")
-                                                          .contains("cluster.tls: expected boolean, got \"yes\"")
-                                                          .contains("app-http.protocol: expected one of: h1, h3, got \"h9\"")
-                                                          .contains("instances: expected integer, got \"many\""));
+           .onFailure(cause -> assertThat(cause.message()).contains("cluster.nodes: expected integer, got a string")
+                                                          .contains("cluster.tls: expected boolean, got a string")
+                                                          .contains("app-http.protocol: expected one of: h1, h3, got a string")
+                                                          .contains("instances: expected integer, got a string"));
     }
 
     @Test

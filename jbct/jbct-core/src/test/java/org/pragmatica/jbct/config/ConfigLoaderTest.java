@@ -409,7 +409,7 @@ class ConfigLoaderTest {
     @Nested
     class RefusedLayers {
         @Test
-        void load_refusesNamingFileKeyAndValue_whenProjectKeyHasWrongType() throws Exception {
+        void load_refusesNamingFileAndKey_whenProjectKeyHasWrongType() throws Exception {
             var project = repositoryRoot("project", """
                                                      [format]
                                                      maxLineLength = "wide"
@@ -418,7 +418,7 @@ class ConfigLoaderTest {
             assertRefused(ConfigLoader.load(Option.none(), Option.some(project)),
                           project.resolve(ConfigLoader.PROJECT_CONFIG_NAME),
                           "format.maxLineLength",
-                          "wide");
+                          "got a string");
         }
 
         @Test
@@ -448,7 +448,7 @@ class ConfigLoaderTest {
             assertRefused(ConfigLoader.load(Option.none(), Option.some(project)),
                           tempDir.resolve("home").resolve(ConfigLoader.USER_CONFIG_DIR).resolve(ConfigLoader.USER_CONFIG_NAME),
                           "lint.failOnWarning",
-                          "yes");
+                          "got a string");
         }
 
         @Test
@@ -458,23 +458,23 @@ class ConfigLoaderTest {
 
             Files.writeString(explicit, "[files]\nmaxFileSize = \"big\"\n");
 
-            assertRefused(ConfigLoader.load(Option.some(explicit), Option.some(root)), explicit, "files.maxFileSize", "big");
+            assertRefused(ConfigLoader.load(Option.some(explicit), Option.some(root)), explicit, "files.maxFileSize", "got a string");
         }
 
         @Test
-        void load_refusesNamingFileKeyValueAndAllowed_whenRuleSeverityOrSchemaModeIsUnknown() throws Exception {
+        void load_refusesNamingFileKeyAndAllowed_whenRuleSeverityOrSchemaModeIsUnknown() throws Exception {
             var rule = repositoryRoot("rule", "[lint.rules]\nJBCT-STY-01 = \"eror\"\n");
             var schema = repositoryRoot("schema", "[blueprint]\nschema = \"requird\"\n");
 
             assertRefused(ConfigLoader.load(Option.none(), Option.some(rule)),
                           rule.resolve(ConfigLoader.PROJECT_CONFIG_NAME),
                           "lint.rules.JBCT-STY-01",
-                          "eror",
+                          "got a string",
                           "one of: error, warning (warn), info, off (disabled)");
             assertRefused(ConfigLoader.load(Option.none(), Option.some(schema)),
                           schema.resolve(ConfigLoader.PROJECT_CONFIG_NAME),
                           "blueprint.schema",
-                          "requird",
+                          "got a string",
                           "one of: required, external, optional");
         }
 
@@ -521,11 +521,11 @@ class ConfigLoaderTest {
             assertRefused(ConfigLoader.load(Option.none(), Option.some(project)),
                           project.resolve(ConfigLoader.PROJECT_CONFIG_NAME),
                           "format.indentSize",
-                          "four");
+                          "got a string");
             assertRefused(ConfigLoader.load(Option.none(), Option.some(project)),
                           tempDir.resolve("home").resolve(ConfigLoader.USER_CONFIG_DIR).resolve(ConfigLoader.USER_CONFIG_NAME),
                           "lint.failOnWarning",
-                          "yes");
+                          "got a string");
         }
 
         @Test
@@ -534,7 +534,7 @@ class ConfigLoaderTest {
 
             Files.writeString(bad, "[format]\nuseTabs = \"maybe\"\n");
 
-            assertRefused(ConfigLoader.loadFromFile(bad), bad, "format.useTabs", "maybe");
+            assertRefused(ConfigLoader.loadFromFile(bad), bad, "format.useTabs", "got a string");
             assertThat(ConfigLoader.loadFromFile(tempDir.resolve("absent.toml")).unwrap().isEmpty()).isTrue();
         }
 
@@ -553,7 +553,7 @@ class ConfigLoaderTest {
 
             assertThat(ConfigLoader.loadUserConfig().unwrap().isEmpty()).isTrue();
             writeUserConfig("[lint]\nfailOnWarning = \"yes\"\n");
-            assertRefused(ConfigLoader.loadUserConfig(), userFile, "lint.failOnWarning", "yes");
+            assertRefused(ConfigLoader.loadUserConfig(), userFile, "lint.failOnWarning", "got a string");
             writeUserConfig("[format]\nindentSize = 8\n");
             assertThat(ConfigLoader.loadUserConfig().unwrap().unwrap().formatter().indentSize()).isEqualTo(8);
         }
@@ -563,7 +563,7 @@ class ConfigLoaderTest {
             var bad = writeConfig(tempDir.resolve("bad"), "[files]\nmaxFileSize = \"big\"\n");
             var good = writeConfig(tempDir.resolve("good"), "[format]\nindentSize = 8\n");
 
-            assertRefused(ConfigLoader.loadProjectConfig(bad), bad.resolve(ConfigLoader.PROJECT_CONFIG_NAME), "files.maxFileSize", "big");
+            assertRefused(ConfigLoader.loadProjectConfig(bad), bad.resolve(ConfigLoader.PROJECT_CONFIG_NAME), "files.maxFileSize", "got a string");
             assertThat(ConfigLoader.loadProjectConfig(good).unwrap().unwrap().formatter().indentSize()).isEqualTo(8);
             assertThat(ConfigLoader.loadProjectConfig(tempDir.resolve("none")).unwrap().isEmpty()).isTrue();
         }
@@ -583,7 +583,9 @@ class ConfigLoaderTest {
 
         private void assertRefused(Result<?> result, Path layer, String... fragments) {
             result.onSuccess(config -> org.junit.jupiter.api.Assertions.fail("must refuse, loaded " + config))
-                  .onFailure(cause -> assertMessage(cause.message(), layer, fragments));
+                  .onFailure(cause -> assertMessage(cause.message(), layer, fragments))
+                  .onFailure(cause -> assertThat(cause.message()).as("a refusal never quotes the value")
+                                                                 .doesNotContain("wide", "yes", "big", "eror", "requird", "four", "maybe"));
         }
     }
 

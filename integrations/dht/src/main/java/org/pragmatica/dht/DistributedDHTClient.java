@@ -27,6 +27,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.storage.StorageEngine;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -444,7 +445,8 @@ public final class DistributedDHTClient implements DHTClient {
     private WriteStamp freshStamp() {
         var epoch = ownerEpochSource.currentEpoch();
 
-        return new WriteStamp(node.hlcClock().now().packed(),
+        return new WriteStamp(WriteVersion.writeVersion(node.hlcClock().now(),
+                                                        node.nodeId()),
                               epoch.incarnation(),
                               epoch.rabiaTerm(),
                               epoch.localCounter(),
@@ -639,7 +641,7 @@ public final class DistributedDHTClient implements DHTClient {
     ///
     /// `repair` marks a write that re-homes a copy a client already holds (the fallback read's read-repair): replicas account it
     /// and never refuse it for capacity (#2258, spec 3.2 item 7). Every client write is stamped `false`.
-    private record WriteStamp(long version,
+    private record WriteStamp(WriteVersion version,
                               long epochIncarnation,
                               long epochTerm,
                               long epochCounter,
@@ -687,6 +689,10 @@ public final class DistributedDHTClient implements DHTClient {
     /// absent is deleted. Never a tombstone at the failed write's stamp: that would beat the PREVIOUS value on every replica
     /// it reaches and delete the key cluster-wide. And never a bare delete: a writer whose slot held the only copy would
     /// lose it. A newer write that landed in between is left alone.
+    /// A read repair is never rolled back (#4617): it carries the version of the write it re-sends, so an entry that matches
+    /// may be the copy catch-up placed, and removing it would lose a replica's copy. What a refused repair stored stays: it
+    /// is the stranded entry itself, under its original stamp, as catch-up and anti-entropy would place it, so it loses to
+    /// every newer entry.
     private <T> Promise<T> afterFailedWrite(byte[] key,
                                             WriteStamp stamp,
                                             Option<Promise<StorageEngine.Displaced>> localWrite,
@@ -704,7 +710,7 @@ public final class DistributedDHTClient implements DHTClient {
                                             Option<Promise<StorageEngine.Displaced>> localWrite,
                                             Cause cause,
                                             boolean fenced) {
-        return cause instanceof DHTError.WriteIndeterminate || fenced
+        return ! stamp.repair() && (cause instanceof DHTError.WriteIndeterminate || fenced)
                ? localWrite.map(local -> rollBackLocalAccept(key, stamp, local))
                            .or(Promise.success(false))
                            .fold(_ -> toldApart(cause, stamp).<T> promise())
@@ -721,18 +727,26 @@ public final class DistributedDHTClient implements DHTClient {
                : cause;
     }
 
+    /// Only a local put that reported the entry written has an accept to take back. One that was skipped, failed or stored
+    /// nothing left the slot as others made it: catch-up may have placed this very write there, over an older value (#4617).
     private Promise<Boolean> rollBackLocalAccept(byte[] key,
                                                  WriteStamp stamp,
                                                  Promise<StorageEngine.Displaced> localWrite) {
-        return localWrite.fold(result -> node.storage()
-                                             .restoreIfExactly(key,
-                                                               stamp.version(),
-                                                               stamp.epochIncarnation(),
-                                                               stamp.epochTerm(),
-                                                               stamp.epochCounter(),
-                                                               result.fold(_ -> Option.<DHTMessage.KeyValue> none(),
-                                                                           StorageEngine.Displaced::prior)))
-                         .onSuccess(restored -> logRollback(key, restored));
+        return localWrite.fold(result -> result.option()
+                                               .filter(StorageEngine.Displaced::written)
+                                               .map(displaced -> restoreDisplaced(key, stamp, displaced))
+                                               .or(Promise.success(false)));
+    }
+
+    private Promise<Boolean> restoreDisplaced(byte[] key, WriteStamp stamp, StorageEngine.Displaced displaced) {
+        return node.storage()
+                   .restoreIfExactly(key,
+                                     stamp.version(),
+                                     stamp.epochIncarnation(),
+                                     stamp.epochTerm(),
+                                     stamp.epochCounter(),
+                                     displaced.prior())
+                   .onSuccess(restored -> logRollback(key, restored));
     }
 
     @Contract
@@ -855,7 +869,7 @@ public final class DistributedDHTClient implements DHTClient {
     /// order answers to one read and is left empty.
     private static Option<DHTMessage.KeyValue> entryOf(Option<byte[]> value,
                                                        boolean tombstone,
-                                                       long version,
+                                                       WriteVersion version,
                                                        long epochIncarnation,
                                                        long epochTerm,
                                                        long epochCounter) {

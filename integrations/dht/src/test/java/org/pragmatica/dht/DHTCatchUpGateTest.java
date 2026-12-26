@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -757,7 +758,7 @@ class DHTCatchUpGateTest {
         @Override
         public Promise<Boolean> putVersioned(byte[] key,
                                              byte[] value,
-                                             long version,
+                                             WriteVersion version,
                                              long epochIncarnation,
                                              long epochTerm,
                                              long epochCounter) {

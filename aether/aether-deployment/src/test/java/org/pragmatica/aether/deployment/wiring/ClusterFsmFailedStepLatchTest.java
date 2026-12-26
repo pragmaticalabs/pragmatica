@@ -108,7 +108,7 @@ class ClusterFsmFailedStepLatchTest {
         rig.activate();
         var before = (long) rig.counter(PASSES);
 
-        rig.failNextSink();
+        rig.failSinkOf("KvPut", 1);
         rig.target(ORDERS, 1);
         rig.settle();
 

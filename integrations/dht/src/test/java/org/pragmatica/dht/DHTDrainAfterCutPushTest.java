@@ -15,6 +15,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.DHTMessage.Readiness;
 import org.pragmatica.dht.storage.MemoryStorageEngine;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -684,10 +685,10 @@ class DHTDrainAfterCutPushTest {
             return text(entryOn(id).filter(entry -> !entry.tombstone()).map(DHTMessage.KeyValue::value));
         }
 
-        /// The version of the entry, tombstones included; -1 when there is none.
-        long versionHeldBy(NodeId id) {
+        /// The version of the entry, tombstones included; the unstamped one, older than every write, when there is none.
+        WriteVersion versionHeldBy(NodeId id) {
             return entryOn(id).map(DHTMessage.KeyValue::version)
-                          .or(-1L);
+                          .or(WriteVersion.UNSTAMPED);
         }
 
         private static byte[] bytes(String value) {

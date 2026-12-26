@@ -170,7 +170,7 @@ class SourceRootConfigTest {
     }
 
     @Test
-    void basePackageKeywordSegment_isRefused_namingFileKeyAndValue() throws Exception {
+    void basePackageKeywordSegment_isRefused_namingFileAndKey() throws Exception {
         var module = marked(repository("repo").resolve("module"));
 
         write(module, "[project]\nbasePackage = \"com.class.orders\"\n");
@@ -179,11 +179,11 @@ class SourceRootConfigTest {
 
         assertThat(refusal).contains(module.resolve(ConfigLoader.PROJECT_CONFIG_NAME).toString(),
                                      "project.basePackage",
-                                     "com.class.orders");
+                                     "got a string").doesNotContain("com.class.orders");
     }
 
     @Test
-    void basePackageNonStringValue_isRefused_namingFileKeyAndValue() throws Exception {
+    void basePackageNonStringValue_isRefused_namingFileAndKey() throws Exception {
         var module = marked(repository("repo").resolve("module"));
 
         write(module, "[project]\nbasePackage = true\n");
@@ -192,7 +192,7 @@ class SourceRootConfigTest {
 
         assertThat(refusal).contains(module.resolve(ConfigLoader.PROJECT_CONFIG_NAME).toString(),
                                      "project.basePackage",
-                                     "true");
+                                     "got a boolean").doesNotContain("true");
     }
 
     @Test

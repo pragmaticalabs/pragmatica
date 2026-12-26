@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -1552,7 +1553,7 @@ class DHTRebalancerTest {
 
             /// A local write stamped with the wall clock now (HLC), as a client write is.
             private static void write(DHTNode node, byte[] key, String text) {
-                node.putLocalVersioned(key, value(text), HlcTimestamp.pack(System.currentTimeMillis(), LOGICAL.incrementAndGet())).await();
+                node.putLocalVersioned(key, value(text), writeVersionAt(HlcTimestamp.pack(System.currentTimeMillis(), LOGICAL.incrementAndGet()))).await();
             }
 
             /// Within one tenure, an ack for a page a re-plan cancelled (a joiner took the key over, then left) still counts.

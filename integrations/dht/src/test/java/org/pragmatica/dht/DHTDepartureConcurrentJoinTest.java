@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -116,7 +117,7 @@ class DHTDepartureConcurrentJoinTest {
             var responsible = new ArrayList<>(preJoin.nodesFor(key, rf));
             keys.add(key);
             responsible.remove(i % responsible.size());
-            responsible.forEach(holder -> cluster.members.get(holder).node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await());
+            responsible.forEach(holder -> cluster.members.get(holder).node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await());
         }
         cluster.departing.addAll(drainers);
         var pushes = drainers.stream()
