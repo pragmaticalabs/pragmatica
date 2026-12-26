@@ -479,6 +479,29 @@ class PeerStateTest {
         assertThat(s.offlineBufferSize()).isEqualTo(PeerState.OFFLINE_BUFFER_MAX);
     }
 
+    /// #4801: confirmation belongs to one connection. The drain an old link's late frame starts takes nothing and ends no hold.
+    @Test
+    void pollHeld_ofASupersededLink_takesNothing_andLeavesTheNewLinkHeld() {
+        var s = state();
+        var old = liveConnection();
+        var current = liveConnection();
+
+        s.attach(old, T0 + 1, () -> {}, PeerState.LinkUse.AWAITS_DIALER);
+        s.offerOutbound(out((byte) 1));
+        s.evict(T0 + 2);
+        s.attach(current, T0 + 3, () -> {}, PeerState.LinkUse.AWAITS_DIALER);
+
+        assertThat(s.pollHeld(old, _ -> true)).isInstanceOf(PeerState.HeldFrame.Finished.class);
+        assertThat(s.offlineBufferSize()).as("frames after the old link's drain").isEqualTo(1);
+        assertThat(s.offerOutbound(out((byte) 2))).as("the new link is still held").isInstanceOf(PeerState.OfferOutcome.Queued.class);
+
+        assertThat(s.pollHeld(current, _ -> false)).as("a lane that takes nothing").isInstanceOf(PeerState.HeldFrame.Blocked.class);
+        assertThat(s.offlineBufferSize()).isEqualTo(2);
+        assertThat(drain(s, T0 + 4).live()).extracting(entry -> ((TestMsg) entry.message()).tag()).containsExactly((byte) 1, (byte) 2);
+        assertThat(s.offerOutbound(out((byte) 3))).as("the hold ended with the empty buffer")
+                  .isEqualTo(new PeerState.OfferOutcome.SendNow(current));
+    }
+
     private record DrainResult(List<PeerState.Buffered> live, List<Message.Wired> expired) {}
 
     /// What the network does at a reattach: report the expired frames, then take the others one by one.

@@ -28,6 +28,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
 
+import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.quic.QuicChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -66,6 +67,7 @@ class AcceptorVerdictTripwireTest {
     private static final NodeId LOW = new NodeId("aaa-verdict");
     private static final NodeId HIGH = new NodeId("zzz-verdict");
     private static final int FRAMES = 20;
+    private static final TimeSpan SHORT_PING = TimeSpan.timeSpan(500).millis();
     private static final long PARKED_NANOS = 500_000_000L;
 
     private final List<QuicClusterNetwork> networks = new ArrayList<>();
@@ -287,6 +289,7 @@ class AcceptorVerdictTripwireTest {
         awaitTrue(() -> connected(dialer, HIGH), AWAIT, "control: the dial completed");
         awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the held frames arrived");
 
+        assertThat(dialer.quicMetrics().framesDuringAdmissionCount()).as("frames the undecided dialer had to drop").isZero();
         assertThat(markers()).as("every held frame, once, in send order, on " + lane).isEqualTo(markersUpTo(FRAMES));
     }
 
@@ -315,6 +318,119 @@ class AcceptorVerdictTripwireTest {
         assertThat(markers()).as("every held frame, once, in send order").isEqualTo(markersUpTo(FRAMES));
     }
 
+    /// #4801: a send made while the acceptor waits for the dialer goes behind the frames already buffered.
+    @Test
+    void acceptor_sendsMadeDuringTheHold_arriveAfterTheBufferedOnes_andNoFrameReachesAnUndecidedDialer() {
+        var parked = new AtomicBoolean();
+        var release = Promise.<Unit>promise();
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter(), parkingFirstHello(parked, release));
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        bufferFrames(acceptor, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(parked::get, AWAIT, "the acceptor's Hello is parked at the dialer");
+        sendFrames(acceptor, FRAMES, 2 * FRAMES);
+        assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames held during the hold").isEqualTo(2 * FRAMES);
+
+        release.succeed(Unit.unit());
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the held frames arrive");
+        sendFrames(acceptor, 2 * FRAMES, 3 * FRAMES);
+        awaitTrue(() -> received.size() >= 3 * FRAMES, AWAIT, "all frames arrived");
+
+        assertThat(markers()).as("every frame, once, in send order").isEqualTo(markersUpTo(3 * FRAMES));
+        assertThat(dialer.quicMetrics().framesDuringAdmissionCount()).as("frames the undecided dialer had to drop").isZero();
+    }
+
+    /// The counter behind the zero above: a frame written past the hold, straight onto the CONTROL stream, is counted.
+    @Test
+    void undecidedDialer_countsTheFramesItDrops() {
+        var parked = new AtomicBoolean();
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter(), parkingFirstHello(parked, Promise.promise()));
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(parked::get, AWAIT, "the acceptor's Hello is parked at the dialer");
+        var control = acceptor.activeConnectionForTests(LOW).unwrap().stream(StreamType.CONTROL).unwrap();
+
+        control.writeAndFlush(Unpooled.wrappedBuffer(new byte[]{1}));
+        control.writeAndFlush(Unpooled.wrappedBuffer(new byte[]{2}));
+
+        awaitTrue(() -> dialer.quicMetrics().framesDuringAdmissionCount() == 2, AWAIT, "both dropped frames are counted");
+    }
+
+    /// #4801: a dialer that took the link but never says so. The liveness sweep ends the link; the frames wait for the next one.
+    @Test
+    void acceptor_keepsFramesThroughTheSweepOfASilentDialer_andTheNextLinkCarriesThem() {
+        var acceptorTopology = topologyOf(HIGH, SHORT_PING);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter());
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        bufferFrames(acceptor, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        dialer.blackhole(true);
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(() -> connected(dialer, HIGH) && connected(acceptor, LOW), AWAIT, "control: both ends bound the link");
+        awaitTrue(() -> !connected(acceptor, LOW), AWAIT, "the sweep evicted the silent link");
+        assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames kept through the sweep").isEqualTo(FRAMES);
+
+        awaitTrue(() -> !connected(dialer, HIGH), AWAIT, "the dialer saw the close");
+        dialer.blackhole(false);
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the next link carried the frames");
+
+        assertThat(markers()).as("every held frame, once, in send order").isEqualTo(markersUpTo(FRAMES));
+    }
+
+    /// #4801: a dialer of an earlier build sends no KeepAlive at its attach; its first keepalive tick ends the hold.
+    @Test
+    void acceptor_releasesItsFrames_atTheFirstKeepaliveTick_ofADialerThatSendsNoneAtAttach() {
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW, SHORT_PING), recordingRouter());
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        bufferFrames(acceptor, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        dialer.blackhole(true);
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(() -> connected(dialer, HIGH) && connected(acceptor, LOW), AWAIT, "control: both ends bound the link");
+        LockSupport.parkNanos(PARKED_NANOS);
+        assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames held without a signal").isEqualTo(FRAMES);
+
+        dialer.blackhole(false);
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the tick released the frames");
+
+        assertThat(markers()).as("every held frame, once, in send order").isEqualTo(markersUpTo(FRAMES));
+    }
+
+    /// #4801: more bytes than the link takes at once, on a lane that refuses a write while it is not writable.
+    @Test
+    void acceptor_drainsABufferLargerThanTheLane_withoutLosingOrReorderingAFrame() {
+        var padding = "x".repeat(4_096);
+        var frames = 5_000;
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter());
+
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
+        IntStream.range(0, frames)
+                 .forEach(i -> acceptor.send(LOW, LaneProbe.laneProbe(HIGH, StreamType.KV, "frame-" + i + padding)));
+        dialer.dialForTests(infoOf(HIGH, acceptor), false);
+        awaitTrue(() -> received.size() >= frames, AWAIT.plus(AWAIT), () -> "all frames arrived, received " + received.size());
+
+        assertThat(markers().stream().map(marker -> marker.replace(padding, "")).toList()).as("every frame, once, in send order")
+                  .isEqualTo(markersUpTo(frames));
+        assertThat(acceptor.quicMetrics().droppedAfterSentSnapshot()).as("frames lost after Sent").isEmpty();
+    }
+
+    private static void sendFrames(QuicClusterNetwork sender, int from, int to) {
+        IntStream.range(from, to)
+                 .forEach(i -> sender.send(LOW, LaneProbe.laneProbe(HIGH, StreamType.CONSENSUS, "frame-" + i)));
+    }
+
     private static void assertNoHelloAndBufferWhole(QuicClusterNetwork acceptor,
                                                     QuicClusterNetwork dialer,
                                                     NodeId acceptorId,
@@ -326,7 +442,11 @@ class AcceptorVerdictTripwireTest {
     }
 
     private static TripwireTopology topologyOf(NodeId self) {
-        return new TripwireTopology(self, false, TimeSpan.timeSpan(30).seconds());
+        return topologyOf(self, TimeSpan.timeSpan(30).seconds());
+    }
+
+    private static TripwireTopology topologyOf(NodeId self, TimeSpan pingInterval) {
+        return new TripwireTopology(self, false, pingInterval);
     }
 
     private MessageRouter recordingRouter() {
