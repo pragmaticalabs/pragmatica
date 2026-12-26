@@ -12,6 +12,7 @@ import org.pragmatica.aether.cli.OutputOptions;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 
+import org.pragmatica.lang.utils.Causes;
 import picocli.CommandLine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,6 +91,22 @@ class ClusterExportFormatDispatchTest {
                    () -> "Expected coreCount comment, got: " + stdout);
     }
 
+    /// #4548: nothing listens at the endpoint, so there is no live status; the output says so and is still an export.
+    @Test
+    void renderTomlBody_liveStatusUnavailable_saysSoAndEmitsToml() {
+        var exitCode = ClusterHttpClient.fromPristineConnection(ClusterExportFormatDispatchTest::exportFromClosedPort);
+
+        assertEquals(ExitCode.SUCCESS, exitCode);
+        assertTrue(out.toString().contains("# Live status unavailable: "), out::toString);
+        assertTrue(out.toString().contains("name = \"demo\""), out::toString);
+    }
+
+    private static int exportFromClosedPort() {
+        ClusterHttpClient.setEndpointOverride("http://127.0.0.1:1");
+
+        return ClusterExportCommand.renderTomlBody(SAMPLE_RESPONSE, true);
+    }
+
     @Test
     void renderTomlBody_malformedResponse_returnsErrorCode() {
         var exitCode = ClusterExportCommand.renderTomlBody("{not valid json", false);
@@ -130,5 +147,12 @@ class ClusterExportFormatDispatchTest {
         Holder(OutputOptions options) {
             this.options = options;
         }
+    }
+
+    /// #4548: the live status lines were left out without a word. The output is TOML, so the reason stays on one comment line.
+    @Test
+    void liveStatusUnavailable_multiLineCause_isOneCommentLine() {
+        assertEquals("# Live status unavailable: HTTP 503: {  \"error\": \"x\" }",
+                     ClusterExportCommand.liveStatusUnavailable(Causes.cause("HTTP 503: { \n\"error\": \"x\"\r\n}")));
     }
 }

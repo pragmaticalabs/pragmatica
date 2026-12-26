@@ -4,10 +4,12 @@
 
 package org.pragmatica.aether.config.cluster;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Option;
+import org.pragmatica.testlogging.LogCapture;
 
 import java.util.List;
 
@@ -359,6 +361,80 @@ class ClusterBootstrapConfigParserTest {
                     assertThat(config.runtimes().get("container-prod").type()).isEqualTo(RuntimeType.CONTAINER);
                     assertThat(config.runtimes().get("jvm-dev").jvmArgs()).isEqualTo(Option.some("-Xmx1g -ea"));
                 });
+        }
+
+        /// #4548: the section vanished, so with an implicit runtime name its image and jar settings were ignored.
+        @Test
+        void parseSubmitted_runtimeTypeMisspelt_refusesNamingSectionAndKey() {
+            ClusterBootstrapConfigParser.parseSubmitted(forgeWithRuntime("default", "type = \"dokcer\"\nimage = \"registry/node:1\""))
+                .onSuccess(config -> Assertions.fail("accepted with runtimes " + config.runtimes().keySet()))
+                .onFailure(cause -> assertThat(cause.message()).contains("runtime.default.type")
+                                                               .contains("Invalid runtime type")
+                                                               .contains("dokcer"))
+                .onFailure(cause -> assertThat(cause.clientMessage()).contains("runtime.default.type")
+                                                                     .doesNotContain("dokcer"));
+        }
+
+        @Test
+        void parseSubmitted_runtimeTypeMissing_refusesNamingSectionAndKey() {
+            ClusterBootstrapConfigParser.parseSubmitted(forgeWithRuntime("default", "image = \"registry/node:1\""))
+                .onSuccess(config -> Assertions.fail("accepted with runtimes " + config.runtimes().keySet()))
+                .onFailure(cause -> assertThat(cause.message()).contains("Missing required field: runtime.default.type"));
+        }
+
+        /// A cluster may have committed such a text before it was refused, so reading it back must not fail. The server reads it on
+        /// every pass: one line, not one per read. The section names are used by this test only, because the line is written once per JVM.
+        @Test
+        void parseStored_runtimeTypeMisspelt_leavesSectionOutAndWarnsOnce() {
+            var stored = forgeWithRuntime("stored-misspelt", "type = \"dokcer\"\nimage = \"registry/node:1\"");
+
+            try (var capture = LogCapture.capture(ClusterBootstrapConfigParser.class, Level.WARN, false)) {
+                assertRuntimeLeftOut(stored);
+                assertRuntimeLeftOut(stored);
+
+                assertThat(capture.messages(Level.WARN)).singleElement()
+                                                        .asString()
+                                                        .contains("runtime.stored-misspelt")
+                                                        .doesNotContain("dokcer")
+                                                        .doesNotContain("registry/node:1");
+            }
+        }
+
+        @Test
+        void parseStored_runtimeTypeMissing_leavesSectionOutAndWarns() {
+            try (var capture = LogCapture.capture(ClusterBootstrapConfigParser.class, Level.WARN, false)) {
+                assertRuntimeLeftOut(forgeWithRuntime("stored-untyped", "image = \"registry/node:1\""));
+
+                assertThat(capture.messages(Level.WARN)).singleElement()
+                                                        .asString()
+                                                        .contains("runtime.stored-untyped")
+                                                        .doesNotContain("registry/node:1");
+            }
+        }
+
+        private static void assertRuntimeLeftOut(String stored) {
+            ClusterBootstrapConfigParser.parseStored(stored)
+                                        .onFailure(cause -> Assertions.fail(cause.message()))
+                                        .onSuccess(config -> assertThat(config.runtimes()).isEmpty());
+        }
+
+        private static String forgeWithRuntime(String name, String runtimeLines) {
+            return """
+                config_version = "1.0.0"
+
+                [cluster]
+                name = "rt"
+                version = "1.0.0"
+
+                [source.local]
+                type = "forge"
+
+                [source.local.core]
+                count = 3
+
+                [runtime.%s]
+                %s
+                """.formatted(name, runtimeLines);
         }
 
         @Test

@@ -20,6 +20,9 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Result.success;
 
@@ -125,6 +128,8 @@ public interface ConfigurationProvider extends ConfigSource {
 
     /// Builder for creating layered ConfigurationProvider instances.
     final class Builder {
+        private static final Logger log = LoggerFactory.getLogger(ConfigurationProvider.class);
+
         private final List<ConfigSource> sources = new ArrayList<>();
 
         private Builder() {}
@@ -147,12 +152,16 @@ public interface ConfigurationProvider extends ConfigSource {
             return withSource(MapConfigSource.mapConfigSource("defaults", defaults, -1000).unwrap());
         }
 
-        /// Add a TOML file source (priority: 0).
+        /// Add a TOML file source (priority: 0). A file that cannot be loaded is left out with a warning; use
+        /// [#withRequiredTomlFile] to refuse it.
         ///
         /// @param path Path to the TOML file
         /// @return This builder
         public Builder withTomlFile(Path path) {
-            TomlConfigSource.tomlConfigSource(path).onSuccess(this::withSource);
+            TomlConfigSource.tomlConfigSource(path)
+                            .onSuccess(this::withSource)
+                            .onFailure(cause -> log.warn("Configuration file left out, none of its settings apply: {}",
+                                                         cause.message()));
 
             return this;
         }

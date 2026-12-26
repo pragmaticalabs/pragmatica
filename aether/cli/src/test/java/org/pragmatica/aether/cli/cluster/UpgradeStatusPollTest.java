@@ -132,13 +132,13 @@ class UpgradeStatusPollTest {
 
     @Test
     void liveMemberEndpoints_keepsOnlyLinkedMembers_underTheEndpointsSchemeAndPort() {
-        assertThat(UpgradeStatusPoll.liveMemberEndpoints("https://10.0.0.1:5160", TOPOLOGY)).containsExactly("https://10.0.0.2:5160",
+        assertThat(UpgradeStatusPoll.liveMemberEndpoints("https://10.0.0.1:5160", TOPOLOGY).unwrap()).containsExactly("https://10.0.0.2:5160",
                                                                                                              "https://10.0.0.3:5160");
     }
 
     @Test
-    void liveMemberEndpoints_unreadableTopology_isEmpty() {
-        assertThat(UpgradeStatusPoll.liveMemberEndpoints(A, "not json")).isEmpty();
+    void liveMemberEndpoints_unreadableTopology_isAFailure() {
+        assertThat(UpgradeStatusPoll.liveMemberEndpoints(A, "not json").isFailure()).isTrue();
     }
 
     @Test
@@ -182,5 +182,42 @@ class UpgradeStatusPollTest {
         alive.remove(A);
         assertThat(poll.get().unwrap()).contains(C);
         assertThat(inForce.get()).isEqualTo(C);
+    }
+
+    /// #4548: an unreadable member list was dropped, so `--wait` had nowhere to go and the reader did not know why.
+    @Test
+    void poll_memberListUnreadable_isNotedOnce() {
+        var poll = UpgradeStatusPoll.upgradeStatusPoll(A,
+                                                       this::status,
+                                                       () -> Causes.cause("HTTP 503").result(),
+                                                       this::sameCluster,
+                                                       inForce::set,
+                                                       notes::add);
+
+        poll.get();
+        poll.get();
+
+        assertThat(notes).singleElement().asString().contains("HTTP 503").contains("no other member");
+    }
+
+    /// #4548: an answer that is not a member list emptied the members read before, with nothing said.
+    @Test
+    void poll_memberListNotJson_isNotedAndKeepsTheMembersReadBefore() {
+        var body = new AtomicReference<>(TOPOLOGY);
+        var poll = UpgradeStatusPoll.upgradeStatusPoll(A,
+                                                       this::status,
+                                                       () -> Result.success(body.get()),
+                                                       this::sameCluster,
+                                                       inForce::set,
+                                                       notes::add);
+
+        poll.get();
+        body.set("<html>busy</html>");
+        poll.get();
+        assertThat(notes).singleElement().asString().contains("could not be read").contains("2 members");
+        alive.remove(A);
+
+        assertThat(poll.get().isSuccess()).isTrue();
+        assertThat(inForce.get()).isEqualTo(B);
     }
 }

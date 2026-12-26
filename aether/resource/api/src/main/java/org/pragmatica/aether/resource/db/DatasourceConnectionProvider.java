@@ -105,13 +105,20 @@ class DatasourceConnectionProviderInstance implements DatasourceConnectionProvid
     @Override
     public Promise<Unit> releaseAll() {
         var keys = List.copyOf(connectors.keySet());
-        var futures = keys.stream().map(this::release).toList();
+        var futures = keys.stream().map(this::releaseReported).toList();
 
         if (futures.isEmpty()) {
             return Promise.success(unit());
         }
 
         return Promise.allOf(futures).map(_ -> unit());
+    }
+
+    /// FER: one connector that does not stop must not keep the others open, so its failure ends here, in the log.
+    private Promise<Unit> releaseReported(String cacheKey) {
+        return release(cacheKey).onFailure(cause -> log.warn("Datasource '{}' was not stopped, its connections may stay open: {}",
+                                                             cacheKey,
+                                                             cause.message()));
     }
 
     /// N5a, FER (degrade forward): the failure still reaches every caller of the failed creation; only the cache entry

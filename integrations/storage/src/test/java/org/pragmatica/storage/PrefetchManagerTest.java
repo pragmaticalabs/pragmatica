@@ -54,6 +54,19 @@ class PrefetchManagerTest {
             assertThat(hints).isEmpty();
         }
 
+        /// #4548: such a hint vanished from the counters: received, but neither started nor dropped.
+        @Test
+        void processHints_unreadableBlockId_isCountedAsDropped() {
+            var pm = prefetchManager(storage, config);
+            pm.activate();
+
+            pm.processHints(List.of(PrefetchHint.prefetchHint("not-a-block-id", 100)));
+
+            assertThat(pm.stats().hintsReceived()).isEqualTo(1);
+            assertThat(pm.stats().droppedMalformed()).isEqualTo(1);
+            assertThat(pm.stats().started()).isZero();
+        }
+
         @Test
         void recordAccess_aboveThreshold_generatesHint() {
             var pm = prefetchManager(storage, config);

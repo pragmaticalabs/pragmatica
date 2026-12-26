@@ -98,7 +98,14 @@ class ClusterExportCommand implements Callable<Integer> {
     private static void enrichWithLiveStatus() {
         ClusterHttpClient.fetch(CLUSTER_STATUS)
                          .flatMap(CliJson.mapper()::readTree)
-                         .onSuccess(ClusterExportCommand::printLiveStatusComments);
+                         .onSuccess(ClusterExportCommand::printLiveStatusComments)
+                         .onFailure(cause -> System.out.println(liveStatusUnavailable(cause)));
+    }
+
+    /// Visible for testing: one comment line whatever the cause holds, because the output is read back as TOML.
+    static String liveStatusUnavailable(Cause cause) {
+        return "# Live status unavailable: " + cause.message()
+                                                    .replaceAll("\\R", " ");
     }
 
     private static void printLiveStatusComments(JsonNode status) {

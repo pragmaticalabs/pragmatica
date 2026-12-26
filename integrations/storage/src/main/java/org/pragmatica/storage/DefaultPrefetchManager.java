@@ -70,6 +70,7 @@ final class DefaultPrefetchManager implements PrefetchManager {
     private final AtomicLong droppedInFlight = new AtomicLong();
     private final AtomicLong droppedUntracked = new AtomicLong();
     private final AtomicLong droppedDormant = new AtomicLong();
+    private final AtomicLong droppedMalformed = new AtomicLong();
     private volatile boolean active = false;
 
     DefaultPrefetchManager(StorageInstance storage, PrefetchConfig config) {
@@ -196,6 +197,7 @@ final class DefaultPrefetchManager implements PrefetchManager {
                                            droppedInFlight.get(),
                                            droppedUntracked.get(),
                                            droppedDormant.get(),
+                                           droppedMalformed.get(),
                                            failed.get(),
                                            notCopied.get(),
                                            expired.get());
@@ -262,7 +264,10 @@ final class DefaultPrefetchManager implements PrefetchManager {
     }
 
     private void attemptPrefetch(PrefetchHint hint) {
-        BlockId.fromHex(hint.blockIdHex()).onSuccess(id -> startIfSlotFree(id, hint.blockIdHex()));
+        BlockId.fromHex(hint.blockIdHex())
+               .onFailureRun(droppedMalformed::incrementAndGet)
+               .onSuccess(id -> startIfSlotFree(id,
+                                                hint.blockIdHex()));
     }
 
     /// The slot is taken before the attempt and given back when it ends, whatever way it ends, or when the slot bound passes.
