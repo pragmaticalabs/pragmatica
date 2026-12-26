@@ -13,7 +13,10 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -152,6 +155,37 @@ public record RetirementUnit(NodeId node,
         return now.directive.isEmpty() || now.directive.equals(directive)
                ? Decision.REMOVE
                : Decision.END;
+    }
+
+    /// Whether this is the unit of a departed WORKER (#3374): the record is DEPARTED, and the id is a worker's by its directive's role, else by
+    /// its receipt's role, else by the cause only a worker's departure is recorded with. Such a unit has one remover, C17b
+    /// (`DepartureFlow.cleanup`), which takes the observed rows with it once the worker's stop bound has passed.
+    public boolean isDepartedWorker() {
+        return record.filter(NodeDepartureValue.class::isInstance)
+                     .map(NodeDepartureValue.class::cast)
+                     .filter(value -> value.state() == DepartureState.DEPARTED)
+                     .map(this::isWorkers)
+                     .or(false);
+    }
+
+    private boolean isWorkers(NodeDepartureValue record) {
+        return role().map(ActivationDirectiveValue.WORKER::equals)
+                   .or(() -> isWorkerCause(record));
+    }
+
+    private Option<String> role() {
+        return directive.filter(ActivationDirectiveValue.class::isInstance)
+                        .map(ActivationDirectiveValue.class::cast)
+                        .map(ActivationDirectiveValue::role)
+                        .orElse(() -> receipt.filter(DirectiveReceiptValue.class::isInstance)
+                                             .map(DirectiveReceiptValue.class::cast)
+                                             .map(DirectiveReceiptValue::role));
+    }
+
+    private static boolean isWorkerCause(NodeDepartureValue record) {
+        return record.cause()
+                     .filter(cause -> cause == DepartureCause.WORKER_LEAVE || cause == DepartureCause.SELF_SHUTDOWN)
+                     .isPresent();
     }
 
     /// The same read in the guarding form.

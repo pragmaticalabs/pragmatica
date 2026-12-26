@@ -122,7 +122,8 @@ public sealed interface Drains {
         var artifact = original.artifact();
         var policy = policy(m.targets.get(artifact.base()));
         var elsewhere = instancesElsewhere(m, artifact);
-        var full = required(desired(m, artifact, elsewhere.size()), Placement.eligibleCount(m, policy));
+        var desired = desired(m, artifact, elsewhere.size());
+        var full = required(desired, Placement.eligibleCount(m, policy));
         var required = overdue(m, ctx, original.node())
                        ? Math.min(full, 1)
                        : full;
@@ -133,13 +134,22 @@ public sealed interface Drains {
             return m;
         }
 
-        if (elsewhere.size() < required && !Slices.permanentlyFailed(m, artifact)) {
+        if (elsewhere.size() < required && elsewhere.size() + heldSlots(m, ctx, artifact) < desired && !Slices.permanentlyFailed(m,
+                                                                                                                                 artifact)) {
             replacementNode(m, ctx, artifact, Placement.audience(m, policy)).onPresent(node -> deployReplacement(m,
                                                                                                                  original,
                                                                                                                  node));
         }
 
         return m;
+    }
+
+    /// The slots of dead workers a replacement may not fill (#3374): they stay missing, so the original waits for them, but only the drained
+    /// instance is replaced before the hold is over. None for the old version of a rollout, whose count (`heldOld`) leaves crashed instances out.
+    private static int heldSlots(ClusterModel m, Ctx ctx, Artifact artifact) {
+        return routedOld(m, artifact)
+               ? 0
+               : Holds.heldSlots(m, ctx, artifact);
     }
 
     /// C-4049-DRAIN am1: the loop of `node` has run for `drainTimeout`. A leader change
