@@ -175,10 +175,10 @@ class EmberFailureDepartureTest {
         cutOff.partitionFrom(survivorIds);
         survivors.forEach(node -> node.partitionFrom(Set.of(victim)));
         awaitDeparted(survivors, victim);
-        assertThat(running.getNode(victim.id()).isPresent()).as("precondition: the core still runs when the links come back").isTrue();
+        assertThat(running.getNode(victim.id()).isPresent()).as("precondition: the core still runs when the links come back")
+                  .isTrue();
         assertThat(phaseOf(cutOff, victim)).as("precondition: the core does not know that it departed")
                   .isEqualTo(some(NodePhase.ACTIVE));
-
         try (var capture = LogCapture.capture("org.pragmatica.aether.node", Level.WARN, true)) {
             var healed = System.nanoTime();
 
@@ -356,7 +356,8 @@ class EmberFailureDepartureTest {
     }
 
     private static void disableAutoHeal(EmberCluster running) {
-        assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(running.allNodes(), "no replacement in this test"),
+        assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(running.allNodes(),
+                                                                                      "no replacement in this test"),
                                           TOGGLE_BOUND,
                                           TOGGLE_BUDGET_MS)).isEqualTo(AutoHealToggle.DISABLED);
     }
