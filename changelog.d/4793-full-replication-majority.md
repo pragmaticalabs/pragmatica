@@ -1,0 +1,4 @@
+### Changed (2026-12-26 — #4793: FULL DHT replication confirms a write on a majority)
+- **`DHTConfig.FULL` no longer acknowledges a write after one copy.** A write is confirmed by a majority and a read collects a majority (R = W = N/2+1, N = ring size at the operation), so an acknowledged write is still read after any single node joins or leaves. The claim covers one membership change between the write and the read; two or more without repair (a jump such as 2 to 5 nodes) are not covered. FULL is what the Ember in-process harness runs; it is still not linearizable. [verified: integrations/dht/src/test/java/org/pragmatica/dht/FullReplicationMembershipReadTest.java]
+- A node raises `stream-segment-dht-full` only when its own store refuses a write. A put that a majority has already refused is not applied to the writer's own slot.
+- **Forge users:** Forge runs in this full-replication mode, so reads there now need a majority of the ring (both nodes of 2, 3 of 4).

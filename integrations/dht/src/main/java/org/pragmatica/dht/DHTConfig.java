@@ -110,13 +110,15 @@ public record DHTConfig(int replicationFactor,
 
     /// Full replication configuration - every node stores all data (replicationFactor sentinel 0 → clusterSize).
     ///
-    /// Consistency: **eventually consistent, NOT linearizable.** A write acks after `writeQuorum`=1 node and
-    /// replicates to the rest asynchronously (fire-and-forget; see `DistributedDHTClient.put`); a read returns
-    /// the first of `readQuorum`=1 response, so there is no cross-replica reconciliation (see
-    /// `QuorumCollector.newestEntryCollector`, which can pick only among the responses collected). A read may therefore observe a stale replica until async replication
-    /// lands, and — because FULL also disables background anti-entropy (`DHTAntiEntropy`) and rebalancing — a
-    /// dropped replication is not self-healed. Suitable for ephemeral / cache-like data, not for state that
-    /// requires read-your-writes across nodes.
+    /// Quorums: R = W = `N / 2 + 1`, a majority, where N is the ring size at the operation
+    /// ([#effectiveWriteQuorum], [#effectiveReadQuorum]); the quorum components of this constant are not read.
+    /// An acknowledged write is therefore read at an unchanged membership and after any single node joins or
+    /// leaves between the write and the read. Two or more membership changes without repair are not covered
+    /// (for example a jump from 2 to 5 nodes): FULL has no repair, and such a read can answer "absent".
+    ///
+    /// **Not linearizable** (see [#hasQuorumOverlap]). A replica outside the write majority receives the write
+    /// asynchronously, and — because FULL also disables background anti-entropy (`DHTAntiEntropy`) and
+    /// rebalancing — a dropped replication is not self-healed.
     public static final DHTConfig FULL = new DHTConfig(FULL_REPLICATION, 1, 1, DEFAULT_TIMEOUT, DEFAULT_RETRY_POLICY);
 
     /// Create a DHT configuration with validation.
@@ -180,11 +182,12 @@ public record DHTConfig(int replicationFactor,
     /// the latest acked write. The read path (`QuorumCollector.newestEntryCollector`) returns the entry newest
     /// by (owner epoch, version) among the `readQuorum` responses collected, tombstones included; there is no
     /// read-repair on the normal hit path (a bounded fallback on a quorum miss does read-repair a stranded
-    /// copy), so a stale replica can still be returned. FULL replication (replicationFactor sentinel 0) is excluded — it is eventually
-    /// consistent regardless (see the `FULL` constant). Configuration introspection only; no runtime path
-    /// consumes this.
+    /// copy), so a stale replica can still be returned. FULL replication (replicationFactor sentinel 0) reports
+    /// overlap: its quorums are majorities of the ring size, so they overlap at an unchanged membership and across
+    /// a single join or leave, not across two or more changes (see the `FULL` constant). Configuration
+    /// introspection only; no runtime path consumes this.
     public boolean hasQuorumOverlap() {
-        return ! isFullReplication() && readQuorum + writeQuorum > replicationFactor;
+        return isFullReplication() || readQuorum + writeQuorum > replicationFactor;
     }
 
     /// Get effective replication factor for a given cluster size.
@@ -196,14 +199,21 @@ public record DHTConfig(int replicationFactor,
     }
 
     /// Get effective write quorum for a given cluster size.
-    /// Caps at effective replication factor to prevent impossible quorum.
+    /// For full replication, returns a majority of the cluster (`clusterSize / 2 + 1`).
+    /// Otherwise caps at effective replication factor to prevent impossible quorum.
     public int effectiveWriteQuorum(int clusterSize) {
-        return Math.min(writeQuorum, effectiveReplicationFactor(clusterSize));
+        return isFullReplication()
+               ? clusterSize / 2 + 1
+               : Math.min(writeQuorum, effectiveReplicationFactor(clusterSize));
     }
 
     /// Get effective read quorum for a given cluster size.
-    /// Caps at effective replication factor to prevent impossible quorum.
+    /// For full replication, returns a majority of the cluster (`clusterSize / 2 + 1`), one more than the smallest
+    /// set that meets a write majority at even sizes, so that it still meets it after a single join or leave.
+    /// Otherwise caps at effective replication factor to prevent impossible quorum.
     public int effectiveReadQuorum(int clusterSize) {
-        return Math.min(readQuorum, effectiveReplicationFactor(clusterSize));
+        return isFullReplication()
+               ? clusterSize / 2 + 1
+               : Math.min(readQuorum, effectiveReplicationFactor(clusterSize));
     }
 }

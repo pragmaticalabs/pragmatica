@@ -31,9 +31,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// stack whose own seals need the capped tier, so it could be held or refused exactly when it is needed.
 ///
 /// Three nodes, every node capped at [#CAP_BYTES] (the harness applies one `[streaming]` section to all), the cap filled
-/// through the real distributed DHT client until a put fails `ReplicaFull`. Each node raises its own FULL, with the subject
-/// `node <id> dht prefix stream-segments`; the test reads the cluster-events log through a node's aggregator (`events()`,
-/// the consumer path) and requires one FULL per node, while the cap is still in force.
+/// through the real distributed DHT client until a put fails `ReplicaFull`. A node raises its own FULL, with the subject
+/// `node <id> dht prefix stream-segments`, when its own store refuses a write. A put refused by a majority is not applied
+/// to its writer's own slot, so one writer alone does not make its own store refuse: a refused put is therefore sent
+/// through every node, which asks each store as a remote replica. The test reads the cluster-events log through a node's
+/// aggregator (`events()`, the consumer path) and requires one FULL per node, while the cap is still in force.
 @PortBudget
 class EmberDhtCapFullEventTest {
     private static final int CLUSTER_SIZE = 3;
@@ -78,6 +80,7 @@ class EmberDhtCapFullEventTest {
         var refusal = fillUntilRefused(writer);
 
         assertThat(refusal).as("the cap refuses a client put").isInstanceOf(DHTError.ReplicaFull.class);
+        cluster.allNodes().forEach(this::assertPutRefused);
         var nodeIds = cluster.allNodes().stream().map(node -> node.self().id()).collect(Collectors.toSet());
 
         awaitCondition("every node's FULL is in the cluster-events log (nodes: " + nodeIds + ")",
@@ -97,6 +100,13 @@ class EmberDhtCapFullEventTest {
         }
 
         throw new AssertionError("no put was refused after 20 x " + VALUE_BYTES + " bytes against a cap of " + CAP_BYTES);
+    }
+
+    private void assertPutRefused(AetherNode writer) {
+        var id = writer.self().id();
+
+        assertThat(fillAttempt(writer, "through-" + id)).as("the cap refuses a client put written through " + id)
+                                                        .isInstanceOf(DHTError.ReplicaFull.class);
     }
 
     /// `null` when the put was accepted.
