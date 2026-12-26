@@ -368,12 +368,14 @@ class GapFailureTest {
 
         h.seed(new AppBlueprintKey(prior.blueprint().id()),
                prior);
+        h.seed(new SliceTargetKey(ORDERS.base()),
+               new SliceTargetValue(ORDERS.version(), 1, 1, prior.blueprint().id(), "CORE_ONLY", h.wallMs, Option.none(), Option.none(), Option.none()));
         h.activate();
         var next = blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS_V2, 1, 1, Set.of()));
         var nextId = next.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(nextId), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seed(new DeploymentApplyKey(nextId), new DeploymentApplyValue(ATTEMPT, Option.some(prior), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(nextId), DeploymentApplyValue.deploymentApplyValue(nextId, ATTEMPT, Option.some(prior), h.wallMs, h.targetsBefore(next, Option.some(prior))));
         h.seed(new AppBlueprintKey(nextId), next);
         h.drain();
         assertThat(ordersTarget(h)).as("control: the failed version is the target").isEqualTo(Option.some(ORDERS_V2.version()));
@@ -390,7 +392,7 @@ class GapFailureTest {
         assertThat(h.store.get(new DeploymentOutcomeKey(nextId)).map(value -> ((DeploymentOutcomeValue) value).status())).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
         assertThat(h.store.get(new DeploymentOutcomeKey(nextId)).map(value -> ((DeploymentOutcomeValue) value).cause())).as("the outcome says why")
                   .isEqualTo(Option.some("boom"));
-        assertThat(h.store.get(new DeploymentApplyKey(nextId)).isPresent()).as("the apply record goes with the rollback")
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(nextId)).isPresent()).as("the apply record goes with the rollback")
                   .isFalse();
     }
 

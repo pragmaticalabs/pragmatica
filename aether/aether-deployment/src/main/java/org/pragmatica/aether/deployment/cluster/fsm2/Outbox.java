@@ -32,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
@@ -399,6 +400,12 @@ public sealed interface Outbox {
                                                    write.pair(),
                                                    write.guard()))
                      .toList();
+    }
+
+    /// The judgment of `artifact` with the operations queued in this drain so far.
+    static Option<ArtifactJudgmentValue> queuedJudgment(ClusterModel m, Artifact artifact) {
+        return JudgmentOp.fold(m.judgments.get(artifact),
+                               m.artifactIntents.get(artifact).map(ArtifactIntent::ops).or(List.of()));
     }
 
     /// The artifact's judgment as one mutation, only when the folded operations change it.
@@ -828,7 +835,7 @@ public sealed interface Outbox {
             case AetherKey.AppBlueprintKey k -> m.blueprints.get(k.blueprintId()).map(v -> (AetherValue) v);
             case AetherKey.NodeRoutesKey k -> m.routes.get(SlicePair.slicePair(k.nodeId(), k.artifact())).map(v -> (AetherValue) v);
             case AetherKey.SliceTargetKey k -> m.targets.get(k.artifactBase()).map(v -> (AetherValue) v);
-            case AetherKey.DeploymentApplyKey k -> m.applies.get(k.blueprintId()).map(v -> (AetherValue) v);
+            case AetherKey.DeploymentApplyKey k -> m.applies.get(k.application()).map(v -> (AetherValue) v);
             case AetherKey.DeploymentOutcomeKey k -> m.outcomes.get(k.blueprintId()).map(v -> (AetherValue) v);
             case AetherKey.ActivationDirectiveKey k -> m.directives.get(k.nodeId()).map(v -> (AetherValue) v);
             case AetherKey.CommunityKey k -> m.communities.get(k.communityId()).map(v -> (AetherValue) v);
@@ -974,12 +981,13 @@ public sealed interface Outbox {
                                                               Option.none()));
     }
 
-    /// Whether a published blueprint declares what `key` holds: the claimant of the target's base, the blueprint of the apply record, or the
+    /// Whether a published blueprint declares what `key` holds: the claimant of the target's base, the blueprint the apply record names, or the
     /// claimant of the judged artifact's base if it declares that very version.
     private static boolean declared(ClusterModel m, AetherKey key) {
         return switch (key) {
             case AetherKey.SliceTargetKey k -> Blueprints.claimant(m, k.artifactBase()).filter(owner -> deploys(m, owner)).isPresent();
-            case AetherKey.DeploymentApplyKey k -> deploys(m, k.blueprintId());
+            case AetherKey.DeploymentApplyKey k -> m.applies.get(k.application()).filter(apply -> deploys(m,
+                                                                                                          apply.blueprintId())).isPresent();
             case ArtifactJudgmentKey k -> Blueprints.claimant(m,
                                                               k.artifact().base()).filter(owner -> deploys(m, owner)).filter(owner -> Idx.members(m.blueprintsByArtifact,
                                                                                                                                                   k.artifact())

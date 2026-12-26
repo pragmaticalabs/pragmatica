@@ -65,7 +65,7 @@ class VerifierRound2Test {
 
         assertThat(removals).hasSize(1);
         assertThat(removals.getFirst().transaction().mutations().stream().map(mutation -> mutation.key()).toList()).contains(new SliceTargetKey(ORDERS.base()),
-                                                                                                                             new DeploymentApplyKey(blueprintId(APP)),
+                                                                                                                             DeploymentApplyKey.deploymentApplyKey(blueprintId(APP)),
                                                                                                                              new ArtifactJudgmentKey(ORDERS));
         assertThat(h.submits(SubmitKind.FAILURE)).as("no judgment transaction of its own").isEmpty();
     }

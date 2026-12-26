@@ -8,21 +8,20 @@
 - `POST /api/v1/scale` of a slice that is not deployed is refused with 409 and names the way out: deploy the blueprint that declares the slice.
   An automatic rollback of such a slice writes nothing. [verified: SliceRoutesScaleFloorTest,
   RollbackManagerAutoRollbackSafetyTest]
-- Two publishes at the same moment can both pass the check and both be stored; the cluster then deploys only the first and raises
-  `blueprint-rejected` for the other. [verified: CrossBlueprintDependencyTest]
+- A publish of another blueprint that arrives before the first one's slice targets are committed can also pass the check and be stored; the
+  cluster then deploys only the first, raises `blueprint-rejected` for the other and rolls it back.
+  [verified: CrossBlueprintDependencyTest, SecondPublishTest]
 - A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is no target, the blueprint
-  published first among those still deploying the slice is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
+  whose deployment opened first is the owner. It closes the deployment of a refused blueprint with cause `blueprint-rejected`; until then the refused
   blueprint owns only the slices it declares whose committed target names it, because a slice belongs to the blueprint its target names, and removing
   it changes nothing of another application's.
   [verified: CrossBlueprintDependencyTest]
-- When a publish is refused, the leader holds the stored version of the blueprint and gives it each slice it declares whose committed target names it,
-  because a new leader reads the same from the store. [verified: RefusedRepublishTest]
 - **Known limit:** A slice target that was still being written when its publish was refused can be missing after a leader change. Publish the wanted version again.
 - When the refused version declares another version of a slice that runs, the version that runs keeps its routes, because the slice's committed target
   still names it; a later accepted publish replaces them, and deleting the application removes them. [verified: RefusedUpgradeTest]
-- **Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it), and the refused version's route is already declared when the publish is refused. Publish the wanted version again.
-- A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of the same blueprint version
-  is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
+- **Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it). Publish the wanted version again.
+- A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of any version of the blueprint
+  is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest, SecondPublishTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.
   [verified: CrossBlueprintDependencyTest]
 - A publish that is under way when a rollout of another version starts does not send its slice target again, so that the re-sent target cannot
@@ -34,8 +33,6 @@
   when the earlier publish was of the version being rolled out. [verified: CrossBlueprintDependencyTest, EffectTranslatorTest]
 - In the rollback of a failed publish only a version published after the failed one keeps a slice from the restored version,
   because an earlier publish has been superseded by the failed one. [verified: RegisteredVersionRolloutTest]
-- **Known limit:** The rollback of a failed publish can stop a version that was running, in two cases: (1) a version was registered, then published under the same id, and that publish failed; (2) an older version was published again after a newer one, and that publish, or a later publish of the newer version, failed. Publish the version that was running again.
-- **Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait until one publish has finished deploying, or has been rolled back, before you start the next.
 - The start of a rolling update is refused with 409 while an apply of a version of the blueprint is open, because that apply still decides which
   versions run; start it again once the apply has ended. [verified: CrossBlueprintDependencyTest]
 - **Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.

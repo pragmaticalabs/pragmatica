@@ -7,6 +7,8 @@ package org.pragmatica.aether.api;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.http.HttpStatus;
+import org.pragmatica.aether.api.routes.StatusBearingResponse;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceSnapshot;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.aether.config.cluster.ApplyRoute;
@@ -233,7 +235,35 @@ public sealed interface ManagementApiResponses {
                                    List<BlueprintSliceStatus> slices,
                                    String cause,
                                    List<String> failingSlices,
-                                   long timestampMs) {}
+                                   long timestampMs,
+                                   Option<String> openAttempt) {}
+
+    /// #4534: the answer to an accepted or repeated abort. `restored` is the version that came back and `waitingOn`
+    /// what a pending rollback waits for.
+    record BlueprintAbortResponse(String status,
+                                  String id,
+                                  String attempt,
+                                  Option<String> restored,
+                                  Option<String> waitingOn) implements StatusBearingResponse {
+        public static final String ABORTED = "aborted";
+        public static final String ALREADY_ABORTED = "already_aborted";
+        public static final String PENDING = "abort_pending";
+
+        public static BlueprintAbortResponse blueprintAbortResponse(String status,
+                                                                    String id,
+                                                                    String attempt,
+                                                                    Option<String> restored,
+                                                                    Option<String> waitingOn) {
+            return new BlueprintAbortResponse(status, id, attempt, restored, waitingOn);
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return PENDING.equals(status)
+                   ? HttpStatus.ACCEPTED
+                   : HttpStatus.OK;
+        }
+    }
 
     /// #759 — `failedInstances` surfaces `SliceState.FAILED` entries still present in
     /// `deploymentMap()` at response time (e.g. `BEST_EFFORT` deploys, or a query that lands before

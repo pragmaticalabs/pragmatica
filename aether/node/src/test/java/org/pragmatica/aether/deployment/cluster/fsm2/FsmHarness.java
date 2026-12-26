@@ -16,13 +16,18 @@ import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventAggregator;
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.stream.FrameworkStreamPublishers;
 import org.pragmatica.aether.slice.stream.SystemStreams;
 import org.pragmatica.cluster.state.kvstore.IncarnationTag;
@@ -201,10 +206,39 @@ final class FsmHarness {
         applyCommand(new KVCommand.Put<StructuredKey, Object>(LeaderKey.INSTANCE, new LeaderValue(leader, viewSequence)));
     }
 
+    /// Takes the committed leader away, as during an election; answers the leader committed after that. The applier admits the removal only with
+    /// a witness of a newer view.
+    Option<LeaderValue> removeLeader() {
+        applyCommand(new KVCommand.Remove<StructuredKey>(LeaderKey.INSTANCE,
+                                                         committedLeader().map(leader -> (Object) newerView(leader))));
+
+        return committedLeader();
+    }
+
+    private static LeaderValue newerView(LeaderValue committed) {
+        return new LeaderValue(committed.leader(), committed.viewSequence() + 1);
+    }
+
     Option<LeaderValue> committedLeader() {
         return ((KVStore<StructuredKey, Object>)(KVStore) store).get(LeaderKey.INSTANCE)
                                                                 .filter(LeaderValue.class::isInstance)
                                                                 .map(LeaderValue.class::cast);
+    }
+
+    /// What `BlueprintService` records in the apply record: the stored target of every slice that `value` or `previous` declares, `none` where
+    /// there is no target.
+    Map<ArtifactBase, Option<SliceTargetValue>> targetsBefore(AppBlueprintValue value, Option<AppBlueprintValue> previous) {
+        return Stream.concat(Stream.of(value), previous.stream())
+                     .flatMap(row -> row.blueprint().loadOrder().stream())
+                     .map(slice -> slice.artifact().base())
+                     .distinct()
+                     .collect(Collectors.toMap(base -> base, this::storedTarget));
+    }
+
+    private Option<SliceTargetValue> storedTarget(ArtifactBase base) {
+        return store.get(new SliceTargetKey(base))
+                    .filter(SliceTargetValue.class::isInstance)
+                    .map(SliceTargetValue.class::cast);
     }
 
     /// Write a value as a test fixture, as the right writer would: a bare Put for an unmarked value, a one-mutation

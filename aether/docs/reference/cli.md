@@ -645,6 +645,9 @@ aether blueprints get <blueprintId> [--format table|json]
 # Show deployment status of a blueprint
 aether blueprints status <blueprintId> [--format table|json]
 
+# End the open deployment of a blueprint and roll it back
+aether blueprints abort <blueprintId> --attempt <id>
+
 # Validate a blueprint file without deploying
 aether blueprints validate <file.toml>
 
@@ -685,6 +688,9 @@ aether blueprints apply order-system.toml
 # Check deployment status
 aether blueprints status org.example:order-system:1.0.0
 
+# Abort that deployment while it is open (the attempt id is the "Open attempt:" line of `status`)
+aether blueprints abort org.example:order-system:1.0.0 --attempt <attempt-id>
+
 # List all blueprints
 aether blueprints list
 
@@ -703,6 +709,25 @@ aether blueprints publish org.example:my-app:1.0.0
 # Upload a blueprint JAR and deploy it
 aether blueprints upload my-app-1.0.0-blueprint.jar -g org.example -a my-app -v 1.0.0
 ```
+
+**One open deployment per blueprint.** A blueprint has at most one open deployment, across all its versions. While it is open, `apply`,
+`deploy`, `publish` and `upload` (at its deploy step, after the jar is stored) of that blueprint are refused with HTTP 409; the message names the open version, its attempt and when it
+opened. `status` of the open version prints `Open attempt: <id>` below the table (other formats carry the `openAttempt` field).
+
+`abort` rolls the open deployment back; see [What a rollback restores](management-api.md#what-a-rollback-restores). `--attempt` is
+required. It requires the OPERATOR role or above.
+
+| Output | Exit code |
+|--------|-----------|
+| `Aborted attempt <id> of <blueprintId>, restored version <blueprintId>` (the last part is absent when there was nothing to bring back) | `0` |
+| `Already aborted: attempt <id> of <blueprintId>` | `0` |
+| `Abort of attempt <id> of <blueprintId> is pending, not complete: waiting on ...` | `0` |
+| `Failed to abort: ...`, unknown blueprint | `3` |
+| `Failed to abort: ...`, any other refusal (stale attempt, nothing open, forbidden, no leader) | `1` |
+| `--attempt` not given; nothing is sent | `2` |
+
+Exit code `0` does not mean the rollback is finished: in a script, read the `status` field (`--format json`). Every status code and the
+recovery for each is listed under [`POST /api/v1/blueprints/abort/{id}`](management-api.md#post-apiv1blueprintsabortid).
 
 **Publish output — rejected bindings and warnings.** Under the default TABLE format `publish` prints
 `Published blueprint: <coords>` and then one line per entry of the response's `rejectedStreamBindings`
@@ -791,7 +816,7 @@ aether deploy complete <deploymentId>
 | `rollback <id>` | Rollback to previous version |
 | `complete <id>` | Finalize, keeping the new version |
 
-`--wait` applies to an immediate deployment. It polls the blueprint's deployment status and writes progress to stderr. After exit 1 or 7, `aether blueprints status <group:artifact:version>` shows the current state; after 1, fix the cause and deploy again; after 7 the deployment may still complete.
+`--wait` applies to an immediate deployment. It polls the blueprint's deployment status and writes progress to stderr. After exit 1 or 7, `aether blueprints status <group:artifact:version>` shows the current state; after 1, fix the cause and deploy again; after 7 the deployment may still complete. While the deployment is still open, another publish of the blueprint is refused (409): wait for it to end, or end it with `aether blueprints abort`.
 
 | Exit code with `--wait` | Meaning |
 |-----------|---------|

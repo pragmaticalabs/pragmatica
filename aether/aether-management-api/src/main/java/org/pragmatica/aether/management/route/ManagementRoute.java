@@ -107,6 +107,7 @@ public enum ManagementRoute {
     BLUEPRINT_STATUS(GET, "/blueprints/status", List.of("id"), taskGroup(DEPLOYMENT)),
     BLUEPRINT_DELETE(DELETE, "/blueprints", List.of("id"), taskGroup(DEPLOYMENT)),
     BLUEPRINT_DEPLOY(POST, "/blueprints/deploy", List.of(), taskGroup(DEPLOYMENT)),
+    BLUEPRINT_ABORT(POST, "/blueprints/abort", List.of("id"), taskGroup(DEPLOYMENT)),
     BLUEPRINT_PUBLISH_ARTIFACT(POST, "/blueprints/publish", List.of(), taskGroup(DEPLOYMENT)),
     BLUEPRINT_VALIDATE(POST, "/blueprints/validate", List.of(), taskGroup(DEPLOYMENT)),
     SLICES_LIST(GET, "/slices", List.of(), LEADER),

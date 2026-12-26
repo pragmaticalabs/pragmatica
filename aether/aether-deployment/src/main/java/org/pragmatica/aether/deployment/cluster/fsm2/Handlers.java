@@ -146,7 +146,7 @@ public sealed interface Handlers {
                                                                                                 k.datasourceName(),
                                                                                                 v);
             case DeploymentApplyKey k when value instanceof DeploymentApplyValue v -> Reconcile.request(Indexer.indexApply(m,
-                                                                                                                           k.blueprintId(),
+                                                                                                                           k.application(),
                                                                                                                            v),
                                                                                                         ctx);
             case DeploymentOutcomeKey k when value instanceof DeploymentOutcomeValue v -> Reconcile.request(Indexer.indexOutcome(m,
@@ -197,7 +197,7 @@ public sealed interface Handlers {
             case CommunityKey k -> Backstop.onCommunityRemove(m, ctx, k.communityId());
             case NodeDepartureKey k -> DepartureFlow.onRecordRemove(m, ctx, k.nodeId());
             case SchemaVersionKey k -> Schemas.onRemove(m, ctx, k.datasourceName());
-            case DeploymentApplyKey k -> Indexer.removeApply(m, k.blueprintId());
+            case DeploymentApplyKey k -> Indexer.removeApply(m, k.application());
             case DeploymentOutcomeKey k -> Indexer.removeOutcome(m, k.blueprintId());
             case DirectiveReceiptKey k -> Reconcile.request(Indexer.removeReceipt(m, k.nodeId()),
                                                             ctx);

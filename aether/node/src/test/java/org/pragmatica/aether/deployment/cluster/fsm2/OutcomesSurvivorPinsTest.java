@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
@@ -37,7 +38,7 @@ class OutcomesSurvivorPinsTest {
         var id = value.blueprint().id();
 
         Indexer.indexBlueprint(m, id, value);
-        Indexer.indexApply(m, id, new DeploymentApplyValue(applyAttempt, Option.none(), 0L));
+        Indexer.indexApply(m, id.base(), DeploymentApplyValue.deploymentApplyValue(id, applyAttempt, Option.none(), 0L, Map.of()));
 
         return m;
     }
@@ -68,7 +69,7 @@ class OutcomesSurvivorPinsTest {
 
         assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("the other blueprint has no apply").isFalse();
 
-        Indexer.indexApply(m, other, new DeploymentApplyValue(ATTEMPT, Option.none(), 0L));
+        Indexer.indexApply(m, other.base(), DeploymentApplyValue.deploymentApplyValue(other, ATTEMPT, Option.none(), 0L, Map.of()));
         assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("both applies are open").isTrue();
 
         Indexer.indexOutcome(m, other, DeploymentOutcomeValue.succeeded(1L, 1L, ATTEMPT));

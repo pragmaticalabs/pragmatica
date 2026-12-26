@@ -6,7 +6,6 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -16,7 +15,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
-import org.pragmatica.lang.Option;
 
 
 /// The apply deadline (R-4.1.7, #970): an open apply whose slices report nothing reaches a terminal instead of staying IN_PROGRESS for
@@ -31,7 +29,7 @@ import org.pragmatica.lang.Option;
 ///   ended at it (error: at most one tick).
 /// - Terminal: ALL_OR_NOTHING rolls back (`Outcomes.rollbackOnDeadline`), BEST_EFFORT writes FAILED with no rollback
 ///   (`Outcomes.failOnDeadline`); both carry the cause [#EXCEEDED] and the slices that are not ACTIVE. A success already decided or in
-///   flight wins.
+///   flight wins. An apply the operator aborted has no deadline: its rollback may wait for a rolling update (#4534).
 /// - Failure direction: re-drive, never condemn. An apply record the FSM cannot read never enters `applies`, and a non-positive
 ///   `applyDeadline` is an unreadable bound; neither terminates an apply.
 /// - Operator: one `apply-deadline-exceeded` warning per episode (a family of the committed open set, #2834), open while the
@@ -63,11 +61,11 @@ public sealed interface Deadlines {
     }
 
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
-        var open = openApplies(m);
+        var open = Blueprints.openApplies(m);
 
         settle(m, ctx);
         forget(m, open);
-        open.forEach(entry -> check(m, ctx, entry.getKey(), entry.getValue()));
+        open.forEach(apply -> check(m, ctx, apply.blueprintId(), apply));
 
         return m;
     }
@@ -79,28 +77,9 @@ public sealed interface Deadlines {
         return m;
     }
 
-    private static List<Map.Entry<BlueprintId, DeploymentApplyValue>> openApplies(ClusterModel m) {
-        return m.applies.entries()
-                        .stream()
-                        .filter(entry -> declaresSlices(m,
-                                                        entry.getKey()))
-                        .filter(entry -> Blueprints.isOpen(m,
-                                                           entry.getKey(),
-                                                           entry.getValue()))
-                        .sorted(Comparator.comparing(entry -> entry.getKey()
-                                                                   .asString()))
-                        .toList();
-    }
-
-    private static boolean declaresSlices(ClusterModel m, BlueprintId id) {
-        return m.blueprints.get(id)
-                           .map(value -> !value.registerOnly())
-                           .or(false);
-    }
-
     /// The clock of an apply that is no longer open (completed, rolled back, removed) is dropped, so a republish starts a new one.
-    private static ClusterModel forget(ClusterModel m, List<Map.Entry<BlueprintId, DeploymentApplyValue>> open) {
-        var ids = open.stream().map(Map.Entry::getKey).collect(Collectors.toSet());
+    private static ClusterModel forget(ClusterModel m, List<DeploymentApplyValue> open) {
+        var ids = open.stream().map(DeploymentApplyValue::blueprintId).collect(Collectors.toSet());
 
         m.applyClocks.keys()
                      .stream()
@@ -160,7 +139,7 @@ public sealed interface Deadlines {
                                           BlueprintId id,
                                           DeploymentApplyValue apply,
                                           ApplyClock clock) {
-        if (Outcomes.isDeployed(m, id) || Outcomes.succeededInFlight(m, id)) {
+        if (apply.abortRequested() || Outcomes.isDeployed(m, id) || Outcomes.succeededInFlight(m, id)) {
             return m;
         }
 
@@ -223,21 +202,6 @@ public sealed interface Deadlines {
                                                      entry.getKey()));
 
         return m;
-    }
-
-    /// The cause of a deadline terminal; it names the later publish that took a slice of the blueprint over, if one did.
-    static String cause(ClusterModel m, BlueprintId id) {
-        return m.blueprints.get(id)
-                           .flatMap(value -> Option.from(Blueprints.declared(value.blueprint())
-                                                                   .stream()
-                                                                   .flatMap(slice -> Blueprints.overtaker(m,
-                                                                                                          value,
-                                                                                                          slice.artifact()
-                                                                                                               .base())
-                                                                                               .stream())
-                                                                   .findFirst()))
-                           .map(newer -> EXCEEDED + ": overtaken by " + newer.asString())
-                           .or(EXCEEDED);
     }
 
     static boolean isDeadlineTerminal(DeploymentOutcomeValue outcome) {

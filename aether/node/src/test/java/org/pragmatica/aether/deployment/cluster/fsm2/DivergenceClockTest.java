@@ -95,7 +95,7 @@ class DivergenceClockTest {
         h.policy = FsmHarness.SettlePolicy.APPLY;
         h.advance(60_000L);
         assertThat(h.submits(SubmitKind.SUCCEEDED)).as("lost: the tick submits it again").hasSizeGreaterThan(1);
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isFalse();
     }
 
     // NT-24

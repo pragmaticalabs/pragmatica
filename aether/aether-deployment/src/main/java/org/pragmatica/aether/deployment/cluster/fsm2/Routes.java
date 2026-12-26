@@ -101,12 +101,14 @@ public sealed interface Routes {
     /// is the put of a restore ([Put#RESTORED]): the sweep never reopens a `Failed` row, so a draft in flight that the restore's new blueprint
     /// value refuses at the applier must not stand in for it. A draft in flight that still carries the witness of the value the mirror holds is
     /// not refused on that account and stays the one: at most one ROUTES draft of a blueprint can land at a time, on every path that submits one.
+    ///
+    /// A refused blueprint whose apply is still open writes nothing: its rollback puts the version that runs back, and the rows are that version's.
     static ClusterModel reconcile(ClusterModel m, Ctx ctx, BlueprintId id) {
         return reconcile(m, ctx, id, Put.NONE);
     }
 
     static ClusterModel reconcile(ClusterModel m, Ctx ctx, BlueprintId id, Put put) {
-        return held(m, id, put)
+        return Blueprints.hasRefusedApply(m, id) || held(m, id, put)
                ? m
                : submit(m, id, difference(m, id, put));
     }

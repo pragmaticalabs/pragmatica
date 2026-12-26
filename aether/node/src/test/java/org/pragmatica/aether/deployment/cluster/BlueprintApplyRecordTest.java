@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
@@ -25,6 +26,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
@@ -95,7 +97,7 @@ class BlueprintApplyRecordTest {
             }
         });
         commitLeader();
-        var jar = writeJar();
+        var jar = writeJar(SLICE);
 
         repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
     }
@@ -156,6 +158,17 @@ class BlueprintApplyRecordTest {
     /// A terminal of an earlier attempt commits: the publish read the outcome before it, so its transaction is refused.
     private void commitEarlierTerminal() {
         put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "late", 2L, outcomeVersion(), "an-earlier-attempt"));
+    }
+
+    /// The committed attempt succeeds: a publish over an open deployment is refused.
+    /// The deployment completes as the engine leaves it: the target of the slice names the version, and the outcome is terminal.
+    private void endTheDeployment() {
+        put(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()), SliceTargetValue.sliceTargetValue(SLICE.version(), 2, ID));
+        endTheAttempt();
+    }
+
+    private void endTheAttempt() {
+        put(OUTCOME, DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), committedAttempt()));
     }
 
     private Option<DeploymentOutcomeValue> outcome() {
@@ -295,7 +308,7 @@ class BlueprintApplyRecordTest {
     }
 
     // -- R-4.1.2: previous ---------------------------------------------------------------------------------------------------
-    /// The same-id overwritten value is what a rollback restores.
+    /// The target names the same version, so its overwritten value is what a rollback restores.
     @Test
     void aRepublishOfTheSameId_capturesTheOverwrittenBlueprint() {
         var node = new Node();
@@ -304,12 +317,25 @@ class BlueprintApplyRecordTest {
         service.publish(DSL).await();
         var first = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
 
-        service.publish(DSL).await();
+        endTheDeployment();
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
 
         assertThat(apply().map(DeploymentApplyValue::previous)).as("NT-86: a same-id previous is wrong").isEqualTo(Option.some(Option.some(first)));
     }
 
-    /// Otherwise the blueprint of the committed target's prior version.
+    /// Red when: a version that was deployed once, and that no target names any more, is recorded as the one that runs.
+    @Test
+    void aRepublishOfTheSameId_thatNoTargetNames_restoresNothing() {
+        var service = BlueprintService.blueprintService(new Node(), store, repository, true);
+
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
+        endTheAttempt();
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
+
+        assertThat(apply().map(DeploymentApplyValue::previous)).isEqualTo(Option.some(Option.none()));
+    }
+
+    /// The blueprint the committed target names as its owner.
     @Test
     void aNewVersion_capturesTheBlueprintOfTheCommittedTargetsPriorVersion() {
         var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()), 1L);
@@ -321,6 +347,53 @@ class BlueprintApplyRecordTest {
         BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await().onFailure(cause -> assertThat(cause.message()).isNull());
 
         assertThat(apply().map(DeploymentApplyValue::previous)).isEqualTo(Option.some(Option.some(prior)));
+    }
+
+    // -- #4534: targetsBefore ------------------------------------------------------------------------------------------------
+    /// Red when: the record misses a slice that only the published version or only its predecessor declares, or it holds a target that changed
+    /// before the commit: the predecessor-only target moves between the read and the write, so the first submission is refused.
+    @Test
+    void aNewVersion_recordsTheOwnerAndVersionOfEverySliceOfBothVersions() {
+        var before = Artifact.artifact("org.example:app-slice:0.9.0").unwrap();
+        var onlyBefore = Artifact.artifact("org.example:app-retired:0.9.0").unwrap();
+        var onlyNow = Artifact.artifact("org.example:app-added:1.0.0").unwrap();
+        var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID,
+                                                                                           List.of(ResolvedSlice.resolvedSlice(before, 2, false).unwrap(),
+                                                                                                   ResolvedSlice.resolvedSlice(onlyBefore, 2, false).unwrap())),
+                                                        1L);
+        var shared = SliceTargetValue.sliceTargetValue(before.version(), 2, PRIOR_ID);
+        var moved = SliceTargetValue.sliceTargetValue(onlyBefore.version(), 5, PRIOR_ID);
+        var node = new Node();
+
+        put(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior);
+        put(AetherKey.SliceTargetKey.sliceTargetKey(before.base()), shared);
+        put(AetherKey.SliceTargetKey.sliceTargetKey(onlyBefore.base()), SliceTargetValue.sliceTargetValue(onlyBefore.version(), 2, PRIOR_ID));
+        node.before = index -> {
+            if (index == 0) {
+                put(AetherKey.SliceTargetKey.sliceTargetKey(onlyBefore.base()), moved);
+            }
+        };
+        BlueprintService.blueprintService(node, store, this::locateOwnJar, true)
+                        .publish(DSL + """
+
+                            [[slices]]
+                            artifact = "org.example:app-added:1.0.0"
+                            instances = 3
+                            """)
+                        .await()
+                        .onFailure(cause -> fail(cause.message()));
+
+        assertThat(node.batches).as("one refused submission, the rebuilt one").hasSize(2);
+        assertThat(apply().map(DeploymentApplyValue::targetsBefore)).isEqualTo(Option.some(Map.of(before.base(),
+                                                                                                  Option.some(shared),
+                                                                                                  onlyBefore.base(),
+                                                                                                  Option.some(moved),
+                                                                                                  onlyNow.base(),
+                                                                                                  Option.none())));
+    }
+
+    private Promise<Location> locateOwnJar(Artifact artifact) {
+        return Result.lift(Causes::fromThrowable, () -> writeJar(artifact).toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
     }
 
     // -- NT-118: a publish that answers success has its record ----------------------------------------------------------------
@@ -411,7 +484,7 @@ class BlueprintApplyRecordTest {
     @Test
     void aNewerPublishOfTheId_keepsItsRecords() {
         var node = new Node();
-        var newer = new DeploymentApplyValue("a-newer-attempt", Option.none(), 3L);
+        var newer = DeploymentApplyValue.deploymentApplyValue(ID, "a-newer-attempt", Option.none(), 3L, Map.of());
 
         node.after = _ -> {
             var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
@@ -440,6 +513,7 @@ class BlueprintApplyRecordTest {
         var first = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
         var between = AppBlueprintValue.appBlueprintValue(first.blueprint(), false, "attempt-between", 1L);
 
+        endTheDeployment();
         node.before = index -> {
             if (index == 1) {
                 put(BLUEPRINT, between);
@@ -455,16 +529,16 @@ class BlueprintApplyRecordTest {
         return store.get(AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(ID)).map(v -> ((DeploymentOutcomeValue) v).outcomeVersion() + 1).or(1L);
     }
 
-    private Path writeJar() throws IOException {
+    private Path writeJar(Artifact slice) throws IOException {
         var manifest = new Manifest();
         var attributes = manifest.getMainAttributes();
 
         attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
-        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, SLICE.asString());
+        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, slice.asString());
         attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, "org.example.app.AppSlice");
         attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
 
-        var target = tempDir.resolve("app-slice-1.0.0.jar");
+        var target = tempDir.resolve(slice.asString().replace(':', '-') + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
             out.putNextEntry(new ZipEntry("org/example/app/"));

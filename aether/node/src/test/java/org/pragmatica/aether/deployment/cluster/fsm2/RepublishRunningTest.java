@@ -35,8 +35,8 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// A republish that moves a slice to another version and also declares a slice of another application is refused and stored; the version that runs
-/// keeps its routes, because the slice's committed target still names it.
+/// A republish that moves a slice to another version and also declares a slice of another application is refused and rolled back; the version that
+/// runs keeps its routes, because the slice's committed target still names it.
 class RepublishRunningTest {
     private static final BlueprintId APP = blueprintId("org.example:app:1.0.0");
     private static final BlueprintId APP_V2 = blueprintId("org.example:app:2.0.0");
@@ -59,7 +59,7 @@ class RepublishRunningTest {
         assertTheRunningVersionIsRestored(h);
     }
 
-    /// The same under a new leader, which reads the refused version from the store.
+    /// The same under a new leader, which reads the version the rollback put back from the store.
     @Test
     void theRunningVersionPublishedAgain_succeedsAfterALeaderChange() {
         var h = runningThenRefused();
@@ -118,10 +118,12 @@ class RepublishRunningTest {
                                   slice(orders, 3, 1, Set.of()),
                                   slice(BILLING, 1, 1, Set.of()));
 
+        var before = stored(h);
+
         h.clearLog();
-        publish(h, republished, stored(h));
+        publish(h, republished, before);
         assertThat(h.warns("blueprint-rejected")).as("control: the republish is refused").isNotEmpty();
-        assertThat(stored(h)).as("control: the refused version is stored").isEqualTo(Option.some(republished));
+        assertThat(stored(h).map(AppBlueprintValue::blueprint)).as("control: the running content is stored again").isEqualTo(before.map(AppBlueprintValue::blueprint));
     }
 
     private static AppBlueprintValue version(BlueprintId id,

@@ -1783,14 +1783,15 @@ public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits A
         }
     }
 
-    /// The open apply of one blueprint and what a rollback restores (spec R-4.1.1). Written by the blueprint publish
-    /// batch, never by the deployment state machine.
-    record DeploymentApplyKey(BlueprintId blueprintId) implements RuntimeKey {
+    /// The open apply of one application (a blueprint without its version) and what a rollback restores (spec R-4.1.1). One key per application,
+    /// so two publishes of any of its versions write the same row (#4534). Written by the blueprint publish batch, never by the deployment
+    /// state machine.
+    record DeploymentApplyKey(ArtifactBase application) implements RuntimeKey {
         private static final String PREFIX = "deployment-apply/";
 
         @Override
         public String asString() {
-            return PREFIX + blueprintId.asString();
+            return PREFIX + application.asString();
         }
 
         @Override
@@ -1798,8 +1799,13 @@ public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits A
             return asString();
         }
 
+        public static DeploymentApplyKey deploymentApplyKey(ArtifactBase application) {
+            return new DeploymentApplyKey(application);
+        }
+
+        /// The key of the application `blueprintId` is a version of.
         public static DeploymentApplyKey deploymentApplyKey(BlueprintId blueprintId) {
-            return new DeploymentApplyKey(blueprintId);
+            return deploymentApplyKey(blueprintId.base());
         }
 
         public static Result<DeploymentApplyKey> deploymentApplyKey(String key) {
@@ -1807,7 +1813,7 @@ public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits A
                 return DEPLOYMENT_APPLY_KEY_FORMAT_ERROR.apply(key).result();
             }
 
-            return BlueprintId.blueprintId(key.substring(PREFIX.length())).map(DeploymentApplyKey::new);
+            return ArtifactBase.artifactBase(key.substring(PREFIX.length())).map(DeploymentApplyKey::new);
         }
     }
 

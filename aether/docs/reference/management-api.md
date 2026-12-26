@@ -69,6 +69,7 @@ Roles are hierarchical: ADMIN has all OPERATOR permissions, and OPERATOR has all
 | Observability depth | ADMIN | `POST /api/v1/observability/depth` |
 | Observability config (write) | ADMIN | `POST`/`DELETE /api/v1/observability/config` |
 | Blueprint deploy (from artifact) | OPERATOR | `POST /api/v1/blueprints/deploy` |
+| Blueprint abort | OPERATOR | `POST /api/v1/blueprints/abort/{id}` |
 | Blueprint validate | ADMIN | `POST /api/v1/blueprints/validate` |
 | Node drain | OPERATOR | `POST /api/v1/nodes/drain/{id}` |
 | Node replacement | OPERATOR | `POST /api/v1/nodes/replace/{id}`, `POST /api/v1/nodes/replacements/settle/{id}` |
@@ -1081,17 +1082,13 @@ or more `[streams.*]` declarations — it is **omitted when empty**, so read it 
 rules: see [`POST /api/v1/blueprints/deploy`](#post-apiv1blueprintsdeploy). `warnings` (#1564) follows
 the same absent-or-list rule; see the same section.
 
-> **`"applied"` means accepted, not deployed.** This response is written before allocation runs, and it is never updated with the outcome. `targetInstances`/`activeInstances`/`failedInstances` are a live snapshot of the deployment map taken at response time — typically all-zero for a fresh publish, since nothing has had time to activate yet. `statusUrl` points directly at [`GET /api/v1/blueprints/status/{id}`](#get-apiv1blueprintsstatusid); poll it for progress. If a blueprint stays `PENDING` past its expected time, fetch [`GET /api/v1/events`](#get-apiv1events) and match `details.artifact` yourself for `DEPLOYMENT_FAILED` to see the per-node failure reason (`details.reason`) and when it happened — under the default `ALL_OR_NOTHING` mode a failure rolls back the whole blueprint and removes it from the KV store entirely, but `statusUrl` now answers with the durable terminal outcome (`FAILED`/`ROLLED_BACK`, `cause`, `failingSlices`) rather than `404` (#759 Phase 2); the event feed is still the timeline of what happened on which node, not a replacement for that summary.
+> **`"applied"` means accepted, not deployed.** This response is written before allocation runs, and it is never updated with the outcome. `targetInstances`/`activeInstances`/`failedInstances` are a live snapshot of the deployment map taken at response time — typically all-zero for a fresh publish, since nothing has had time to activate yet. `statusUrl` points directly at [`GET /api/v1/blueprints/status/{id}`](#get-apiv1blueprintsstatusid); poll it for progress. If a blueprint stays `PENDING` past its expected time, fetch [`GET /api/v1/events`](#get-apiv1events) and match `details.artifact` yourself for `DEPLOYMENT_FAILED` to see the per-node failure reason (`details.reason`) and when it happened — under the default `ALL_OR_NOTHING` mode a failure rolls the whole deployment back (see [What a rollback restores](#what-a-rollback-restores)); when there is nothing to restore, the blueprint is removed from the KV store. In both cases `statusUrl` answers with the durable terminal outcome (`cause`, `failingSlices`) rather than `404` (#759 Phase 2); the event feed is still the timeline of what happened on which node, not a replacement for that summary.
 
 **Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 
 **Known limit:** A slice target that was still being written when its publish was refused can be missing after a leader change. Publish the wanted version again.
 
-**Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it), and the refused version's route is already declared when the publish is refused. Publish the wanted version again.
-
-**Known limit:** The rollback of a failed publish can stop a version that was running, in two cases: (1) a version was registered, then published under the same id, and that publish failed; (2) an older version was published again after a newer one, and that publish, or a later publish of the newer version, failed. Publish the version that was running again.
-
-**Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait until one publish has finished deploying, or has been rolled back, before you start the next.
+**Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it). Wait until one publish has finished deploying, or has been rolled back, before you publish the next; publish the wanted version again to declare the route.
 
 ### GET /api/v1/blueprints
 
@@ -1154,9 +1151,12 @@ deployment finished.
   ],
   "cause": "",
   "failingSlices": [],
-  "timestampMs": 0
+  "timestampMs": 0,
+  "openAttempt": null
 }
 ```
+
+`openAttempt` is the attempt id of the open deployment of exactly this blueprint id, and `null` when this id has none. A deployment is open from the accepted publish until it succeeds, fails or is rolled back. Pass the value to [`POST /api/v1/blueprints/abort/{id}`](#post-apiv1blueprintsabortid). While another version of the application is open, this field is `null` here: the refusal of a publish names the open version and its attempt. [mechanism: the status route reads the application's open-deployment record and returns its attempt when the record names this id]
 
 `cause`, `failingSlices`, and `timestampMs` are present on every response, not only a failing one
 `[mechanism: BlueprintStatusResponse is a record — Java records serialize every component, so
@@ -1176,7 +1176,7 @@ defaults shown above rather than leaving them out]`. Treat a present-but-empty `
 }
 ```
 
-Once a blueprint's key leaves the KV store entirely — `ALL_OR_NOTHING` rollback only — the deployment
+Once a blueprint's key leaves the KV store entirely — a rollback that does not bring this same id back (an `ALL_OR_NOTHING` failure, a publish the cluster refused after accepting it, or an operator abort) — the deployment
 map has nothing left to report per-slice, so `slices` is empty. This is the durable terminal outcome
 instead: `overallStatus` is `FAILED` or `ROLLED_BACK`, `cause` is the human-readable failure reason,
 `failingSlices` lists the full artifact coordinates (`group:artifact:version`, never a bare slice id)
@@ -1224,8 +1224,12 @@ between this shape and the empty-`slices` shape above; pinned by `BlueprintStatu
 (`statusRoute_blueprintLiveAndHealthyWithLingeringRolledBackOutcome_reportsPartialWithLiveSliceCounts`,
 `statusRoute_blueprintLiveWithTerminalFailure_bestEffort_reportsPartialWithSliceCounts`) — unit-level,
 no live multi-node failure-injection run — #759]`. Recovery: a `BEST_EFFORT` `PARTIAL` clears by
-redeploying the failed slice; a lingering restore-time outcome clears the next time that blueprint id
-is redeployed or deleted.
+publishing the blueprint again; a lingering restore-time outcome clears the next time that blueprint id
+is published again or deleted. A `BEST_EFFORT` deployment ends as `FAILED` as soon as one of its slices is judged
+permanently failed: `openAttempt` is then `null`, the healthy slices keep running, the blueprint can be published again
+at once, and an abort is refused with 409 because nothing is open. While a failed slice is still being retried the
+deployment stays open and a publish is refused with 409; [abort the deployment](#post-apiv1blueprintsabortid) to roll
+back all of it, healthy slices included.
 
 Only an outcome that closes the LIVE blueprint's own publish attempt is reported in this shape. Every
 publish names its attempt, and every terminal outcome names the attempt it closes. A terminal left
@@ -1244,8 +1248,7 @@ cleanup removes the entry). Whenever it is non-zero the slice's `status` is `FAI
 blueprint itself is gone entirely with a terminal `FAILED` outcome — see above); a mix of `FAILED`
 and non-`FAILED` slices reports `PARTIAL` instead — under `ALL_OR_NOTHING` that mix is transient
 (rollback moves it on to `ROLLED_BACK`), under `BEST_EFFORT` it can be the durable state siblings
-keep serving through. Recovery is the same as the `PARTIAL` shape above: redeploy the failed
-slice(s). `[mechanism: `SliceRoutes.computeOverallStatus`; pinned through the real route by
+keep serving through. Recovery is the same as for the `PARTIAL` shape above. `[mechanism: `SliceRoutes.computeOverallStatus`; pinned through the real route by
 `BlueprintStatusAggregationTest#statusRoute_reportsPartial_whenOneSliceFailedAndSiblingFullyDeployed`
 (mix → `PARTIAL`) and `#statusRoute_reportsFailed_whenEverySliceHasFailed` (every slice failed →
 `FAILED`) — #759 review round 4]`.
@@ -1263,6 +1266,100 @@ leader is committed. A refused delete deletes nothing.
   "id": "my-blueprint"
 }
 ```
+
+### POST /api/v1/blueprints/abort/{id}
+
+End the open deployment of a blueprint and roll it back. `{id}` is the blueprint id (`group:artifact:version`, percent-encoded). The request
+names the attempt to end, so it cannot end a later deployment than the one you looked at. Read the attempt from `openAttempt` in
+[blueprint status](#get-apiv1blueprintsstatusid), or from the 409 that refused a publish. The rollback is the one a failed deployment gets, and
+it applies under both `ALL_OR_NOTHING` and `BEST_EFFORT`. CLI: `aether blueprints abort <blueprintId> --attempt <id>`.
+
+**Role:** OPERATOR or ADMIN. [mechanism: the route is in the operator permission table]
+
+**Request:**
+```json
+{
+  "attempt": "<attempt id>"
+}
+```
+
+**Response (200, rolled back):**
+```json
+{
+  "status": "aborted",
+  "id": "org.example:my-app:2.0.0",
+  "attempt": "<attempt id>",
+  "restored": "org.example:my-app:1.0.0",
+  "waitingOn": null
+}
+```
+
+**Response (202, abort recorded, rollback not finished):**
+```json
+{
+  "status": "abort_pending",
+  "id": "org.example:my-app:2.0.0",
+  "attempt": "<attempt id>",
+  "restored": null,
+  "waitingOn": "the rolling updates of org.example:my-slice to end"
+}
+```
+
+| Status | `status` / error | Meaning | What to do |
+|--------|------------------|---------|------------|
+| 200 | `aborted` | The rollback is committed. `restored` is the blueprint that came back; `null` when there was none to bring back, and then the aborted blueprint is removed | Check [blueprint status](#get-apiv1blueprintsstatusid) |
+| 200 | `already_aborted` | This attempt was already aborted and rolled back; nothing changed | Nothing |
+| 202 | `abort_pending` | The abort is recorded and the rollback is not committed yet. `waitingOn` names what it waits for: rolling updates of the named slices to end (answered at once), or the leader to commit the rollback (answered after 5 s) | End the named rolling updates with `aether deploy complete <deploymentId>` or `aether deploy rollback <deploymentId>`. Repeat the request until it answers 200; repeating is safe |
+| 400 | invalid request | `attempt` is missing or blank, or `{id}` is not a blueprint id | Correct the request |
+| 403 | forbidden | The caller's role is below OPERATOR | Use an OPERATOR or ADMIN key |
+| 404 | `Blueprint not found` | No blueprint and no recorded outcome under this id | Check the id |
+| 409 | conflict | The attempt is not the open deployment. Nothing changed; the `detail` names the open blueprint, its attempt and the command that ends it | Run that command, if that deployment is the one to end |
+| 409 | conflict | No deployment of this blueprint is open. Nothing changed; the `detail` says how the attempt ended, or that it has no known outcome | Nothing to abort |
+| 409 | conflict | Concurrent changes outlasted the retries; nothing was recorded | Repeat the request |
+| 503 | `NoCommittedLeader` | No core leader is committed; nothing was recorded | Retry shortly |
+| 500 | server error | Any other failure. It does not prove that nothing changed: the write may still commit | Read blueprint status before you repeat the request |
+
+An accepted abort (200 `aborted` or 202) writes a `BLUEPRINT_ABORTED` audit record and raises a `BlueprintAborted` operational event. The
+rolled-back deployment's outcome has the cause `aborted by operator` and no failing slices.
+
+[mechanism: the abort is one leader transaction that marks the open-deployment record of that attempt; the leader rolls a marked deployment back.
+Exercised at service and engine level with consensus and nodes faked, and at the route against a fake service; no multi-node run]
+
+#### What a rollback restores
+
+A rollback runs when a deployment fails under `ALL_OR_NOTHING` (the apply deadline included), when the cluster refuses a publish after accepting
+it, and on operator abort. It commits the following in one transaction:
+
+- **The blueprint.** The publish records one previous version: the one named by the targets of the slices it declares (the one published last, if
+  they name several), and that version comes back. When those targets name none, the same id comes back if it was registered only or still ran;
+  otherwise the blueprint is removed.
+- **Slice targets.** The publish records, for every slice declared by the published version or by the recorded previous one, what its target named
+  at that moment. Each of those slices goes back to that version and owner, with the instance limits that owner declares for it (the recorded
+  limits where it does not declare that version). A slice that had no target then, or whose owner is gone, loses its target. A slice that another application has taken since stays with it.
+- **Instance count and placement** are not restored. A count that the failed version's limits narrowed stays narrowed until load or
+  `aether scale` raises it; the old limits apply at once.
+- **Failure marks** of the slices given back are removed.
+- **Database migrations are not undone.** Schema changes already applied stay (not covered by a test); use
+  `aether schema undo <datasource> -v <version>` if the restored version needs it.
+
+While a slice of the failed blueprint is in a rolling update, the rollback waits for that update to end.
+
+[mechanism: one leader transaction over the targets recorded at publish time, with the records it read as witnesses; no multi-node run]
+
+#### Known limits of deployment and rollback
+
+| Limit | What to do |
+|-------|------------|
+| A publish records one previous version. A slice that the new version no longer declares keeps running, and internal calls go only to the exact version the caller names | Keep such a slice in the new version if callers have to move with it |
+| If 2.0.0 replaced only some slices of 1.0.0, and 1.0.0 is then published again and fails, 2.0.0 comes back and the slices that only 1.0.0 declares are removed | Publish a working version that declares those slices |
+| A rollback goes back to what the slice targets named when the failed version was published: a predecessor deleted while the deployment was open comes back | Delete it again after the rollback |
+| Under `BEST_EFFORT` a version that failed can stay recorded, and a later rollback can restore it | Publish a version that works |
+| A backup taken while a deployment is open can restore it half-way (#4626) | Take backups when no deployment is open. After restoring such a backup, abort what status shows as open, then publish the wanted version again (design intent, unverified) |
+| A slice target that was still being written when its publish was refused can be missing after a leader change | Publish the wanted version again |
+| A new leader that takes over while a refused publish is stored has no earlier content to keep: slices that only the earlier content declares may stay unclaimed until the rollback commits (not covered by a test) | Wait for the rollback to commit; if a slice is still missing, publish the wanted version again |
+| While a rollback is in flight, a lost instance is not replaced, and a slice that fails is unloaded and reported but not marked as failed | Wait for the rollback to commit; the instance is replaced then. If it does not commit, check that a core leader is committed and that no rolling update is holding it |
+| After a rollback to the same id, the stored blueprint and the route row carry the refused attempt id, so blueprint status reports `PARTIAL` with that attempt's cause even when every instance is `ACTIVE` | Nothing is stuck; the next publish of that id replaces both |
+| The stored deployment record has a new field | Recreate a cluster that was created before this change |
 
 ### POST /api/v1/blueprints/deploy
 
@@ -1357,8 +1454,8 @@ checked in this priority order:
 `status`. `statusUrl` (`{id}` percent-encoded, since blueprint ids are artifact-shaped) always
 points at [`GET /api/v1/blueprints/status/{id}`](#get-apiv1blueprintsstatusid) — this is the endpoint
 the CLI's `aether blueprints deploy --wait` polls (`DeploymentWait`) until it reports `DEPLOYED`.
-Under the default `ALL_OR_NOTHING` mode a deterministic failure rolls back the whole blueprint and
-removes its KV entry outright, so the `deployed`/`degraded`/`pending` status this call derived from
+Under the default `ALL_OR_NOTHING` mode a deterministic failure rolls the whole deployment back (see
+[What a rollback restores](#what-a-rollback-restores)) and removes the blueprint's KV entry when there is nothing to restore, so the `deployed`/`degraded`/`pending` status this call derived from
 the deployment map disappears along with it — but the terminal `FAILED`/`ROLLED_BACK` outcome
 recorded at the same time survives that removal, and `statusUrl` now answers `200` with that
 outcome (`overallStatus`, `cause`, `failingSlices`) instead of `404` (#759 Phase 2). `--wait` itself
@@ -1457,8 +1554,9 @@ stores nothing. The `detail` names the refused blueprint, the slices and their o
 delete the blueprint that owns them.
 
 The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
-is built again. A publish rewrites the targets its blueprint owns and creates none, so two publishes at the same moment that both declare a slice without a target can both
-be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
+is built again. A publish rewrites the targets its blueprint owns and creates none, so a publish of another blueprint that arrives before the
+first one's slice targets are committed can also pass the check and be stored; the cluster then deploys only the first, raises
+`blueprint-rejected` for the other and rolls it back.
 
 [verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]
 
@@ -1471,6 +1569,23 @@ store nothing.
 
 [verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`, for the
 rolling update; mechanism: a publish is one leader transaction, which needs a committed leader]
+
+#### Publish while a deployment is open (409 Conflict)
+
+A blueprint has at most one open deployment, across all its versions. Until it ends, every other publish of that blueprint
+(`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`), of the same or another version, deploying or
+register-only, is refused with **409 Conflict** (`ApplicationDeploymentOpen`) and stores nothing. The open deployment keeps running. Of two
+publishes sent at the same moment, one commits and the other is refused. The `detail` names the refused blueprint, the open one, its attempt,
+when it opened and the command that ends it:
+
+```
+Blueprint 'org.example:my-app:2.0.1' was not published: the deployment of blueprint org.example:my-app:2.0.0 is open (attempt <attempt id>, opened at <instant>). Publish again once it has ended, or end it with: aether blueprints abort org.example:my-app:2.0.0 --attempt <attempt id>
+```
+
+Publish again once the deployment has ended, or [abort it](#post-apiv1blueprintsabortid).
+
+[mechanism: a publish is one leader transaction that reads the application's open-deployment record and commits only if that record, present or
+absent, is unchanged; no multi-node run]
 
 ### POST /api/v1/blueprints/publish
 
@@ -1506,8 +1621,8 @@ CLI: `aether blueprints publish <group:artifact:version>` appends the
 blueprint, so `activeInstances`/`failedInstances` are typically all-zero until a later
 `POST /api/v1/blueprints/deploy` actually targets this artifact.
 
-It is refused with **409 Conflict**, and stores nothing, while an apply of the same blueprint version is open; the `detail` says
-when the apply opened. Publish again once it has ended.
+It is refused with **409 Conflict** (`ApplicationDeploymentOpen`), and stores nothing, while a deployment of any version of the
+blueprint is open; see [Publish while a deployment is open](#publish-while-a-deployment-is-open-409-conflict).
 
 It is refused with **409 Conflict** (`BlueprintRegistrationWhileRunning`), and stores nothing, when this blueprint version owns a slice
 target and the artifact has other content, because a register-only publish deploys nothing and the running slices belong to the stored
@@ -3270,7 +3385,7 @@ Each command is decided on the deployment record as read and is written by the l
 | 409 | `NoCurrentVersion` | start | No version is running yet; publish with `POST /api/v1/blueprints/deploy` |
 | 409 | `SameVersionDeployment` | start | The requested version is already active |
 | 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint (`group:artifact`, any version), or of another blueprint that shares a slice, is active; the message names it, its blueprint and its state |
-| 409 | `BlueprintApplyOpen` | start | An apply of a version of the blueprint is open; the message names it and when it opened. Start again once it has ended |
+| 409 | `BlueprintApplyOpen` | start | An apply of a version of the blueprint is open; the message names it, when it opened, its attempt id and the abort command. Start again once it has ended, or [abort it](#post-apiv1blueprintsabortid) |
 | 409 | `SliceOwnershipConflict` | start | The blueprint declares a slice another blueprint owns; see [Slice owned by another blueprint](#slice-owned-by-another-blueprint-409-conflict) |
 | 409 | `StartBasisChanged` | start | The blueprint's slices, or the old or new version of any of them, changed while the deployment was starting; the message lists every slice with its versions as found |
 | 409 | `InvalidTransition` | promote, rollback, complete | The deployment's state does not allow the command |

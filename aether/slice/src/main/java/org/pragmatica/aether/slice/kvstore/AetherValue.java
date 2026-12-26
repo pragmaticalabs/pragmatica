@@ -5545,10 +5545,36 @@ public sealed interface AetherValue {
         }
     }
 
-    /// The open apply of one blueprint, under [AetherKey.DeploymentApplyKey] (spec R-4.1.1): `attemptId` names the
-    /// attempt and `previous` is what a rollback restores, where `none` means delete. No marker: the blueprint
-    /// publish batch writes it, never the deployment state machine.
-    record DeploymentApplyValue(String attemptId, Option<AppBlueprintValue> previous, long openedAt) implements AetherValue {}
+    /// The open apply of one application, under [AetherKey.DeploymentApplyKey] (spec R-4.1.1): `blueprintId` is the version it deploys,
+    /// `attemptId` names the attempt and `previous` is what a rollback restores, where `none` means delete. No marker: the blueprint
+    /// publish batch writes it, never the deployment state machine. `abortRequested` is the operator's committed decision to end this attempt
+    /// by a rollback (#4534); every tick of every leader reads it from here.
+    ///
+    /// `targetsBefore` holds, for each slice the version or `previous` declares, the committed target at the moment the publish was accepted, or
+    /// `none` where the slice had no target. It is there for a rollback to give each slice back to the version and the owner recorded here (#4534).
+    record DeploymentApplyValue(BlueprintId blueprintId,
+                                String attemptId,
+                                Option<AppBlueprintValue> previous,
+                                long openedAt,
+                                boolean abortRequested,
+                                Map<ArtifactBase, Option<SliceTargetValue>> targetsBefore) implements AetherValue {
+        public DeploymentApplyValue {
+            targetsBefore = Map.copyOf(targetsBefore);
+        }
+
+        public static DeploymentApplyValue deploymentApplyValue(BlueprintId blueprintId,
+                                                                String attemptId,
+                                                                Option<AppBlueprintValue> previous,
+                                                                long openedAt,
+                                                                Map<ArtifactBase, Option<SliceTargetValue>> targetsBefore) {
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, false, targetsBefore);
+        }
+
+        /// The same apply with the operator's abort mark.
+        public DeploymentApplyValue withAbortRequested() {
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, true, targetsBefore);
+        }
+    }
 
     /// A node that did not answer a goal for the artifact (spec R-4.2.5): the goal's `generation` and `goal`, and
     /// the time `at` the retraction was decided.

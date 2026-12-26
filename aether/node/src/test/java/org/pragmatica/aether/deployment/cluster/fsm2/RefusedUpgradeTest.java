@@ -29,14 +29,16 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// A republish that moves a slice to another version and also declares a slice of another application is refused and stored; the version that runs
-/// keeps its routes, because the slice's committed target still names it.
+/// A republish that moves a slice to another version and also declares a slice of another application is refused and rolled back; the version that
+/// runs keeps its routes, because the slice's committed target still names it.
 class RefusedUpgradeTest {
     private static final BlueprintId APP = blueprintId("org.example:app:1.0.0");
     private static final BlueprintId APP_V2 = blueprintId("org.example:app:2.0.0");
@@ -68,6 +70,26 @@ class RefusedUpgradeTest {
         assertOnlyTheRunningVersionIsLive(h);
     }
 
+    /// The rollback has not committed, so the refused version is the stored one, for this leader and for the next, which reads it from the store.
+    @ParameterizedTest(name = "leader change: {0}")
+    @ValueSource(booleans = {false, true})
+    void theRunningVersion_keepsItsRouteWhileTheRollbackIsInFlight(boolean leaderLost) {
+        var h = running();
+        var refused = refused(REPUBLISHED, ORDERS_V2);
+
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        publish(h, refused, stored(h));
+        if (leaderLost) {
+            newLeader(h);
+        }
+
+        follow(h, 20);
+        assertThat(stored(h)).as("control: the refused version is stored").isEqualTo(Option.some(refused));
+        assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("1.0.0", "Published at " + ATTEMPT));
+        assertThat(running(h, ORDERS)).as("the instances of the running version").hasSize(3);
+        assertThat(targetVersion(h)).as("the committed target").isEqualTo(Option.some("1.0.0"));
+    }
+
     /// The lost instance is replaced by one of the version the target names, and the route of that version stays live throughout.
     @Test
     void theRunningVersion_keepsItsRouteAfterALostInstance() {
@@ -79,15 +101,15 @@ class RefusedUpgradeTest {
         assertOnlyTheRunningVersionIsLive(h);
     }
 
-    /// The target names neither refused version, so the row of the first one goes with it and the running version's stays.
+    /// The target names neither refused version, so no row of either is left and the running version's stays.
     @Test
-    void aSecondRefusal_removesTheRowOfTheFirstRefusedVersion() {
+    void aSecondRefusal_leavesOnlyTheRowOfTheRunningVersion() {
         var h = runningThenRefused();
 
         refuse(h, LATER, ORDERS_V3);
         settleDown(h);
         assertThat(rows(h)).as("the route rows")
-                  .isEqualTo(Map.of("1.0.0", "Published at attempt-1", "3.0.0", "Declared at attempt-3"));
+                  .isEqualTo(Map.of("1.0.0", "Published at attempt-3"));
     }
 
     /// The target follows the accepted version, so the earlier version's row goes and only the accepted version's route is live.
@@ -124,17 +146,21 @@ class RefusedUpgradeTest {
         assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("2.0.0", "Declared at attempt-2"));
     }
 
-    /// The target now names another version of the application, which declares no route, so the refused blueprint has no row to keep.
-    @Test
-    void aSliceAnotherVersionTakesOver_losesTheRoute() {
-        var h = runningThenRefused();
+    /// Another version of the application takes the slice over and declares no route. The running version is stored and declares the route, so its row
+    /// stays, with a refused republish before that and without one: the rollback leaves nothing of the refusal behind.
+    @ParameterizedTest(name = "refused republish before: {0}")
+    @ValueSource(booleans = {false, true})
+    void aSliceAnotherVersionTakesOver_endsAsWithoutARefusal(boolean refusedBefore) {
+        var h = refusedBefore ? runningThenRefused() : running();
 
         publish(h,
                 version(APP_V2, LATER, Map.of(), slice(ORDERS, 3, 1, Set.of())));
         settleDown(h);
         assertThat(target(h).map(SliceTargetValue::owningBlueprint)).as("control: the target names the other version")
                   .isEqualTo(Option.some(APP_V2));
-        assertThat(rows(h)).as("the route rows of the running slice version").doesNotContainKey("1.0.0");
+        assertThat(rows(h)).as("the route rows")
+                  .isEqualTo(Map.of("1.0.0", "Published at " + (refusedBefore ? REPUBLISHED : ATTEMPT)));
+        assertThat(running(h, ORDERS)).as("the instances").hasSize(3);
     }
 
     /// A deleted application has no route, whichever version was stored when it was deleted.
@@ -178,7 +204,7 @@ class RefusedUpgradeTest {
     }
 
     private static void assertOnlyTheRunningVersionIsLive(FsmHarness h) {
-        assertThat(rows(h)).as("the route row of the running version").containsEntry("1.0.0", "Published at attempt-1");
+        assertThat(rows(h)).as("the route row of the running version").containsEntry("1.0.0", "Published at " + REPUBLISHED);
         assertThat(rows(h).getOrDefault("2.0.0", "none")).as("the route row of the refused version")
                   .doesNotStartWith("Published");
         assertThat(running(h, ORDERS)).as("the instances of the running version").hasSize(3);
@@ -210,18 +236,19 @@ class RefusedUpgradeTest {
         return h;
     }
 
-    /// The application's next version: its slice at another version, and the slice the holder has.
+    /// The refused republish and its rollback, both committed.
     private static void refuse(FsmHarness h, String attempt, Artifact orders) {
-        var republished = version(APP,
-                                  attempt,
-                                  Map.of(orders, ROUTES),
-                                  slice(orders, 3, 1, Set.of()),
-                                  slice(BILLING, 1, 1, Set.of()));
+        var before = stored(h);
 
         h.clearLog();
-        publish(h, republished, stored(h));
+        publish(h, refused(attempt, orders), before);
         assertThat(h.warns("blueprint-rejected")).as("control: the republish is refused").isNotEmpty();
-        assertThat(stored(h)).as("control: the refused version is stored").isEqualTo(Option.some(republished));
+        assertThat(stored(h).map(AppBlueprintValue::blueprint)).as("control: the running content is stored again").isEqualTo(before.map(AppBlueprintValue::blueprint));
+    }
+
+    /// The application's next version: its slice at another version, and the slice the holder has.
+    private static AppBlueprintValue refused(String attempt, Artifact orders) {
+        return version(APP, attempt, Map.of(orders, ROUTES), slice(orders, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of()));
     }
 
     private static AppBlueprintValue version(BlueprintId id,

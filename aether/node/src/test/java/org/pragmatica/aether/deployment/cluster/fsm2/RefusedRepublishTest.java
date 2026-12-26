@@ -16,6 +16,8 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -24,21 +26,26 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
-import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
-/// A republish that also declares a slice of another application is refused and stored; the application keeps running and stays the leader's to
-/// write and to repair, because what the leader holds follows from the store: the stored version, and the slices whose committed target names it.
+/// A republish that also declares a slice of another application is refused, and its rollback puts the running version back: the stored blueprint, the
+/// target and the live route are the running version's, with and without a leader change, and the leader repairs what is lost once that commits.
 class RefusedRepublishTest {
     private static final BlueprintId APP = blueprintId("org.example:app:1.0.0");
     private static final BlueprintId APP_V2 = blueprintId("org.example:app:2.0.0");
@@ -47,42 +54,125 @@ class RefusedRepublishTest {
     private static final List<NodeId> CORES = List.of(CORE_1, CORE_2, CORE_3);
     private static final DeclaredRoute ROUTE = DeclaredRoute.declaredRoute("GET", "/orders");
     private static final DeclaredRoute NEW_ROUTE = DeclaredRoute.declaredRoute("GET", "/orders/{id}");
-    private static final String ONLY_NEW_ROUTE_LIVE = "/orders: none, /orders/{id}: Published at attempt-2";
+    private static final String ONLY_OLD_ROUTE_LIVE = "/orders: Published at attempt-2, /orders/{id}: none";
 
-    /// The stored version declares the new route for a slice the application keeps, so the new route is live and the old one is gone.
+    /// The live routes are those of the version the committed target runs, which the rollback gives back; the refused version writes none.
     @Test
-    void aChangedRoute_isLive() {
-        var h = runningThenRefused(NEW_ROUTE);
+    void aChangedRoute_theOldRouteIsLive() {
+        var h = running(ROUTE);
+        var before = stored(h);
+        var target = runningTarget(h);
 
+        publishRefused(h, NEW_ROUTE);
         settleDown(h);
 
-        assertThat(routes(h)).as("the live route").isEqualTo(ONLY_NEW_ROUTE_LIVE);
-        assertThat(running(h)).as("the instances").hasSize(3);
+        assertOldRouteLive(h);
+        assertThat(runningTarget(h)).as("the target").isEqualTo(target);
+        assertRolledBack(h, before);
     }
 
-    /// Repairing a lost instance does not depend on the refused publish, so the new route is live and three instances run.
+    /// The instance is lost while the rollback is in flight. It is replaced once the rollback has committed, and the old route stays live.
     @Test
-    void aChangedRoute_isLiveAfterALostInstance() {
-        var h = runningThenRefused(NEW_ROUTE);
+    void aChangedRoute_theOldRouteIsLiveAfterALostInstance() {
+        var h = running(ROUTE);
+        var before = stored(h);
 
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        publishRefused(h, NEW_ROUTE);
         lose(h, CORE_1);
         assertThat(running(h)).as("control: one instance is lost").hasSize(2);
+        assertThat(stored(h)).as("control: the rollback has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
+        commitHeld(h);
         settleDown(h);
 
-        assertThat(routes(h)).as("the live route").isEqualTo(ONLY_NEW_ROUTE_LIVE);
+        assertOldRouteLive(h);
+        assertRolledBack(h, before);
+    }
+
+    /// The leader is lost after the rollback has committed, or with the rollback in flight: then the new leader finds the refused version stored and
+    /// rolls it back itself.
+    @ParameterizedTest(name = "rollback in flight: {0}")
+    @ValueSource(booleans = {false, true})
+    void aChangedRoute_theOldRouteIsLiveAfterALeaderChange(boolean inFlight) {
+        var h = refusedThenNewLeader(NEW_ROUTE, inFlight);
+
+        settleDown(h);
+
+        assertOldRouteLive(h);
+        assertThat(stored(h)).as("the stored version is the running one")
+                             .isEqualTo(Option.some(version(REPUBLISHED, ROUTE, slice(ORDERS, 3, 1, Set.of()))));
+    }
+
+    /// The refused publish also moves the slice to its next version, under the same blueprint id or under the next one.
+    @ParameterizedTest
+    @EnumSource(NextVersion.class)
+    void anotherSliceVersion_theRunningVersionStays(NextVersion next) {
+        var h = running(ROUTE);
+        var before = stored(h);
+        var target = runningTarget(h);
+
+        h.clearLog();
+        publish(h, next.refused(), before);
+        assertThat(h.warns("blueprint-rejected")).as("control: the republish is refused").isNotEmpty();
+        settleDown(h);
+
+        assertThat(stored(h)).as("the stored version").isEqualTo(next == NextVersion.SAME_ID ? underRefusedAttempt(before) : before);
+        assertThat(h.store.get(new AppBlueprintKey(APP_V2))).as("the refused id").isEqualTo(Option.none());
+        assertThat(runningTarget(h)).as("the target").isEqualTo(target);
+        assertThat(CORES).as("no goal for the refused slice version").allMatch(core -> h.store.get(new SliceDesiredKey(core, ORDERS_V2)).isEmpty());
+        assertThat(state(h, ROUTE)).as("the old route").startsWith("Published");
+        assertNoOtherRouteWritten(h);
         assertThat(running(h)).as("the instances").hasSize(3);
     }
 
-    /// A new leader reads the same store, so the route row is present and it is the new route's.
+    /// The refused version declares another route, and the rollback that gives the running version back has not committed yet. Red when: the leader
+    /// compares the route rows with the refused version meanwhile, so the route of the instances that run is removed.
     @Test
-    void aChangedRoute_isLiveAfterALeaderChange() {
-        var h = runningThenRefused(NEW_ROUTE);
+    void aChangedRoute_whileTheRollbackIsInFlight_theRouteOfTheRunningVersionStaysLive() {
+        var h = running(ROUTE);
 
-        newLeader(h);
-        settleDown(h);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        publishRefused(h, NEW_ROUTE);
+        follow(h, 2);
 
-        assertThat(routes(h)).as("the live route").isEqualTo(ONLY_NEW_ROUTE_LIVE);
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("control: the rollback is sent").hasSize(1);
+        assertThat(stored(h)).as("control: it has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
+        assertThat(routes(h)).as("the routes").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
         assertThat(running(h)).as("the instances").hasSize(3);
+    }
+
+    /// The leader learns the refused version before its notification: the goal that replaces a lost instance expects the stored version, so its refusal
+    /// carries the refused one. Red when: the leader takes it in without the version that runs, so the application loses its claim and its route
+    /// before the rollback commits.
+    @Test
+    void aChangedRoute_learnedFromARefusalAheadOfItsNotification_theRouteOfTheRunningVersionStaysLive() {
+        var h = running(ROUTE);
+        var onlyTheOldRoute = "/orders: Published at " + ATTEMPT + ", /orders/{id}: none";
+        var goal = heldGoalOfALostInstance(h);
+        var publish = commitUnnoticed(h, republished(NEW_ROUTE));
+        var refusal = h.applyHeld(goal.correlationId());
+
+        assertThat(refusal).as("control: the goal is refused with the refused version")
+                           .isInstanceOfSatisfying(Settlement.Refused.class,
+                                                   refused -> assertThat(refused.values()).containsEntry(new AppBlueprintKey(APP),
+                                                                                                         h.store.get(new AppBlueprintKey(APP))));
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        h.clearLog();
+        h.settleHeld(goal, refusal);
+        var claimedAhead = claimants(h, ORDERS);
+
+        h.advanceBySeconds(5);
+        var routesAhead = routes(h);
+
+        publish.forEach(h::deliver);
+        follow(h, 2);
+
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("control: the rollback is sent").hasSize(1);
+        assertThat(stored(h)).as("control: it has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
+        assertAll(() -> assertThat(claimedAhead).as("the claim ahead of the notification").containsExactly(APP),
+                  () -> assertThat(routesAhead).as("the routes ahead of the notification").isEqualTo(onlyTheOldRoute),
+                  () -> assertThat(claimants(h, ORDERS)).as("the claim").containsExactly(APP),
+                  () -> assertThat(routes(h)).as("the routes").isEqualTo(onlyTheOldRoute));
     }
 
     /// The slice and its route are the same in both versions, so nothing that runs is replaced or removed.
@@ -97,7 +187,7 @@ class RefusedRepublishTest {
         assertUntouched(h, before);
     }
 
-    /// The new leader finds the slice's committed target naming the application, so nothing that runs is replaced or removed.
+    /// The new leader finds the running version stored and its target naming the application, so nothing that runs is replaced or removed.
     @Test
     void anUnchangedRoute_leavesRowsGoalsAndInstancesAloneAfterALeaderChange() {
         var h = running(ROUTE);
@@ -110,7 +200,7 @@ class RefusedRepublishTest {
         assertUntouched(h, before);
     }
 
-    /// What the leader holds follows from the store alone, so a leader that saw the refusal and one that did not hold the same.
+    /// What the leader holds follows from the store alone, so a leader that rolled the refused publish back and one that did not hold the same.
     @Test
     void theLeaderState_isTheSameWithAndWithoutALeaderChange() {
         var kept = runningThenRefused(ROUTE);
@@ -123,11 +213,13 @@ class RefusedRepublishTest {
 
         assertThat(leaderState(changed)).as("after a leader change, against no leader change").isEqualTo(leaderState(kept));
         assertThat(kept.model().blueprints.get(APP)).as("the mirror is the stored version").isEqualTo(stored(kept));
+        assertThat(stored(changed)).as("the stored version").isEqualTo(stored(kept));
         assertThat(leaderState(kept).claims()).as("a slice belongs to the blueprint its committed target names")
                                               .isEqualTo(Map.of(ORDERS, List.of(APP), BILLING, List.of(HOLDER)));
     }
 
-    /// The first target put witnesses the blueprint it was sent under, so after the refused republish it is refused once and a later one commits.
+    /// The slice had no committed target at the republish, so the rollback writes none. The put in flight witnesses the row it was sent under, which the
+    /// rollback replaces under another attempt, so that put is refused; this leader still awaits the target and sends it again for the restored row.
     @Test
     void aTargetPutInFlightAtTheRepublish_commitsWhenSentAgain() {
         var h = active();
@@ -142,19 +234,23 @@ class RefusedRepublishTest {
 
         h.policy = FsmHarness.SettlePolicy.APPLY;
         refuse(h, ROUTE);
+        assertThat(h.submits(SubmitKind.ROLLBACK).getFirst().transaction().mutations()).as("the rollback writes no target")
+                                                                                       .noneMatch(mutation -> mutation.key() instanceof SliceTargetKey);
         var verdict = h.applyHeld(first.correlationId());
 
         assertThat(verdict).as("control: the put in flight is refused").isInstanceOf(Settlement.Refused.class);
         h.settleHeld(first, verdict);
         h.clearLog();
-        h.advanceBySeconds(900);
+        follow(h, 180);
 
         assertThat(h.submits(SubmitKind.TARGETS)).as("control: the put is sent again").isNotEmpty();
         assertThat(targetOwner(h, BILLING)).as("control: the holder keeps its slice").isEqualTo(Option.some(HOLDER));
-        assertThat(targetOwner(h, ORDERS)).as("the target commits").isEqualTo(Option.some(APP));
+        assertThat(runningTarget(h)).as("the target commits").isEqualTo(Option.some("1.0.0 x3 of " + APP.asString()));
+        assertThat(running(h)).as("the instances").hasSize(3);
+        assertThat(state(h, ROUTE)).as("the route").startsWith("Published");
     }
 
-    /// The rollback writes the target of the version whose republish was refused, so its witness has to be that version as stored.
+    /// The next version is published over the running one as the refused republish left it, so its rollback puts exactly that row back.
     @Test
     void aRollbackToTheRepublishedVersion_commits() {
         var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.0, CORE_1, CORE_2, CORE_3).activate();
@@ -173,44 +269,43 @@ class RefusedRepublishTest {
     }
 
     /// The committed target names the application, so a new leader counts the slice as the application's.
-    @Test
-    void afterALeaderChange_theApplicationClaimsItsSlice() {
-        var h = runningThenRefused(ROUTE);
+    @ParameterizedTest(name = "rollback in flight: {0}")
+    @ValueSource(booleans = {false, true})
+    void afterALeaderChange_theApplicationClaimsItsSlice(boolean inFlight) {
+        var h = refusedThenNewLeader(ROUTE, inFlight);
 
-        assertThat(claimants(h, ORDERS)).as("control: claimed before the leader change").contains(APP);
-        newLeader(h);
-
-        assertThat(claimants(h, ORDERS)).as("claimed after the leader change").contains(APP);
+        assertThat(claimants(h, ORDERS)).as("claimed after the leader change").containsExactly(APP);
+        assertThat(claimants(h, BILLING)).as("the holder's slice").containsExactly(HOLDER);
     }
 
-    /// The stored version declares the route of a slice the application keeps, so its row is present under a new leader.
-    @Test
-    void afterALeaderChange_theRouteRowIsPresent() {
-        var h = runningThenRefused(ROUTE);
+    /// The running version is stored and declares the route, so its row is live under a new leader.
+    @ParameterizedTest(name = "rollback in flight: {0}")
+    @ValueSource(booleans = {false, true})
+    void afterALeaderChange_theRouteRowIsPresent(boolean inFlight) {
+        var h = refusedThenNewLeader(ROUTE, inFlight);
 
-        newLeader(h);
         follow(h, 60);
 
-        assertThat(row(h, ROUTE).isPresent()).as("the route row").isTrue();
+        assertThat(state(h, ROUTE)).as("the route row").startsWith("Published");
     }
 
-    /// A refused publish removes nothing, so the instances run on under a new leader.
-    @Test
-    void afterALeaderChange_theInstancesRunOn() {
-        var h = runningThenRefused(ROUTE);
+    /// Neither the refused publish nor its rollback removes an instance, so the instances run on under a new leader.
+    @ParameterizedTest(name = "rollback in flight: {0}")
+    @ValueSource(booleans = {false, true})
+    void afterALeaderChange_theInstancesRunOn(boolean inFlight) {
+        var h = refusedThenNewLeader(ROUTE, inFlight);
 
-        newLeader(h);
         follow(h, 60);
 
         assertThat(running(h)).as("the instances").hasSize(3);
     }
 
-    /// The slice still belongs to the application, so a new leader replaces an instance it loses.
-    @Test
-    void afterALeaderChange_aLostInstanceIsReplaced() {
-        var h = runningThenRefused(ROUTE);
+    /// The slice belongs to the application, so a new leader replaces an instance it loses.
+    @ParameterizedTest(name = "rollback in flight: {0}")
+    @ValueSource(booleans = {false, true})
+    void afterALeaderChange_aLostInstanceIsReplaced(boolean inFlight) {
+        var h = refusedThenNewLeader(ROUTE, inFlight);
 
-        newLeader(h);
         lose(h, CORE_1);
         assertThat(running(h)).as("control: one instance is lost").hasSize(2);
         follow(h, 60);
@@ -218,7 +313,7 @@ class RefusedRepublishTest {
         assertThat(running(h)).as("the instances after the loss").hasSize(3);
     }
 
-    /// The goal write witnesses the stored version, so the leader that refused the republish replaces a lost instance as well.
+    /// The goal write witnesses the stored version, so the leader that rolled the refused republish back replaces a lost instance as well.
     @Test
     void withoutALeaderChange_aLostInstanceIsReplaced() {
         var h = runningThenRefused(ROUTE);
@@ -230,8 +325,8 @@ class RefusedRepublishTest {
         assertThat(running(h)).as("the instances after the loss").hasSize(3);
     }
 
-    /// The republish is stored before the holder's target commits and is refused after it; the application's own target is committed throughout, so
-    /// a lost instance is replaced.
+    /// The holder's target is in flight while the republish is refused and rolled back; the application's own target is committed throughout, so a lost
+    /// instance is replaced.
     @Test
     void aRepublishRacingTheHoldersTarget_aLostInstanceIsReplaced() {
         var h = active();
@@ -242,14 +337,12 @@ class RefusedRepublishTest {
         h.holdKinds = Set.of(SubmitKind.TARGETS);
         publish(h, blueprint(HOLDER.asString(), false, "holder", slice(BILLING, 1, 1, Set.of())));
         assertThat(targetOwner(h, BILLING)).as("control: the holder's target is not committed at the republish").isEqualTo(Option.none());
-        var republished = republished(ROUTE);
+        var before = stored(h);
 
-        publish(h, republished, stored(h));
-        h.holdKinds = Set.of();
-        List.copyOf(h.held.values())
-            .forEach(submit -> h.settleHeld(submit, h.applyHeld(submit.correlationId())));
+        publishRefused(h, ROUTE);
+        commitHeld(h);
         follow(h, 20);
-        assertRefusedAndStored(h, republished);
+        assertRolledBack(h, before);
         assertThat(targetOwner(h, BILLING)).as("control: the holder's target is committed").isEqualTo(Option.some(HOLDER));
         assertThat(running(h)).as("control: the instances run on").hasSize(3);
         lose(h, CORE_1);
@@ -279,7 +372,7 @@ class RefusedRepublishTest {
     }
 
     private static void assertUntouched(FsmHarness h, List<Option<AetherValue>> before) {
-        assertThat(h.mutations(DeclaredRouteKey.class)).as("no route row is removed").noneMatch(KVCommand.Remove.class::isInstance);
+        assertThat(h.mutations(DeclaredRouteKey.class)).as("no route row is removed").noneMatch(mutation -> mutation.replacement().isEmpty());
         assertThat(state(h, ROUTE)).as("the route is live").startsWith("Published");
         assertThat(goalsAndInstances(h)).as("the goals and the instances").isEqualTo(before);
     }
@@ -310,17 +403,110 @@ class RefusedRepublishTest {
         assertThat(state(h, route)).as("control: the route is live").isEqualTo("Published at " + ATTEMPT);
     }
 
+    /// The refused republish and its rollback, both committed.
     private static void refuse(FsmHarness h, DeclaredRoute route) {
-        var republished = republished(route);
+        var before = stored(h);
 
-        h.clearLog();
-        publish(h, republished, stored(h));
-        assertRefusedAndStored(h, republished);
+        publishRefused(h, route);
+        assertRolledBack(h, before);
     }
 
-    private static void assertRefusedAndStored(FsmHarness h, AppBlueprintValue republished) {
+    private static ClusterEffect.Submit heldGoalOfALostInstance(FsmHarness h) {
+        h.holdKinds = Set.of(SubmitKind.GOALS);
+        lose(h, CORE_1);
+        h.advanceBySeconds(5);
+        assertThat(h.held).as("control: the goal of the lost instance is in flight").hasSize(1);
+
+        return h.held.values()
+                     .iterator()
+                     .next();
+    }
+
+    /// Commits what [LcSupport#publish] does for `value`, without telling the FSM; returns the notifications it has yet to get.
+    private static List<ClusterInput> commitUnnoticed(FsmHarness h, AppBlueprintValue value) {
+        var previous = stored(h);
+        var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, value.attemptId());
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP, value.attemptId(), previous, h.wallMs, h.targetsBefore(value, previous));
+        var puts = List.of(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP), outcome),
+                           new ClusterInput.KvPut(DeploymentApplyKey.deploymentApplyKey(APP), apply),
+                           new ClusterInput.KvPut(new AppBlueprintKey(APP), value));
+
+        puts.forEach(put -> h.seedQuietly(put.key(), put.value()));
+
+        return List.copyOf(puts);
+    }
+
+    private static void publishRefused(FsmHarness h, DeclaredRoute route) {
+        h.clearLog();
+        publish(h, republished(route), stored(h));
         assertThat(h.warns("blueprint-rejected")).as("control: the republish is refused").isNotEmpty();
-        assertThat(stored(h)).as("control: the refused version is stored").isEqualTo(Option.some(republished));
+    }
+
+    private static void assertRolledBack(FsmHarness h, Option<AppBlueprintValue> before) {
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("the rollback of the refused republish").hasSize(1);
+        assertThat(stored(h)).as("the stored version is the running one").isEqualTo(underRefusedAttempt(before));
+    }
+
+    /// A rollback to the same blueprint id puts the earlier value back under the attempt it rolls back.
+    private static Option<AppBlueprintValue> underRefusedAttempt(Option<AppBlueprintValue> before) {
+        return before.map(value -> AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                                       value.registerOnly(),
+                                                                       REPUBLISHED,
+                                                                       value.declaredRoutes(),
+                                                                       value.publishedAt()));
+    }
+
+    private static FsmHarness refusedThenNewLeader(DeclaredRoute route, boolean inFlight) {
+        var h = running(ROUTE);
+        var before = stored(h);
+
+        h.holdKinds = inFlight ? Set.of(SubmitKind.ROLLBACK) : Set.of();
+        publishRefused(h, route);
+        assertThat(stored(h)).as("control: the refused version is stored only while the rollback is in flight")
+                             .isEqualTo(inFlight ? Option.some(republished(route)) : underRefusedAttempt(before));
+        h.held.clear();
+        h.holdKinds = Set.of();
+        newLeader(h);
+
+        return h;
+    }
+
+    private static void commitHeld(FsmHarness h) {
+        h.holdKinds = Set.of();
+        List.copyOf(h.held.values())
+            .forEach(submit -> h.settleHeld(submit, h.applyHeld(submit.correlationId())));
+    }
+
+    private static void assertOldRouteLive(FsmHarness h) {
+        assertThat(routes(h)).as("the live route").isEqualTo(ONLY_OLD_ROUTE_LIVE);
+        assertNoOtherRouteWritten(h);
+        assertThat(running(h)).as("the instances").hasSize(3);
+    }
+
+    private static void assertNoOtherRouteWritten(FsmHarness h) {
+        assertThat(h.mutations(DeclaredRouteKey.class)).as("the refused version writes no route row")
+                                                       .allMatch(mutation -> mutation.key().equals(RouteFixtures.key(ROUTE)));
+    }
+
+    /// The version, the count and the owner of the committed target; its timestamp is the rollback's.
+    private static Option<String> runningTarget(FsmHarness h) {
+        return target(h, ORDERS).map(value -> value.currentVersion().withQualifier() + " x" + value.targetInstances() + " of " + value.owningBlueprint()
+                                                                                                                                    .asString());
+    }
+
+    private enum NextVersion {
+        SAME_ID(APP),
+        NEXT_ID(APP_V2);
+
+        private final BlueprintId id;
+
+        NextVersion(BlueprintId id) {
+            this.id = id;
+        }
+
+        private AppBlueprintValue refused() {
+            return version(id, REPUBLISHED, ORDERS_V2, NEW_ROUTE, slice(ORDERS_V2, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of()));
+        }
     }
 
     /// The application's next version: its own slice as before, and the slice the holder has.
@@ -329,9 +515,13 @@ class RefusedRepublishTest {
     }
 
     private static AppBlueprintValue version(String attempt, DeclaredRoute route, ResolvedSlice... slices) {
-        var value = blueprint(APP.asString(), false, attempt, slices);
+        return version(APP, attempt, ORDERS, route, slices);
+    }
 
-        return AppBlueprintValue.appBlueprintValue(value.blueprint(), false, attempt, Map.of(ORDERS, List.of(route)), value.publishedAt());
+    private static AppBlueprintValue version(BlueprintId id, String attempt, Artifact routed, DeclaredRoute route, ResolvedSlice... slices) {
+        var value = blueprint(id.asString(), false, attempt, slices);
+
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(), false, attempt, Map.of(routed, List.of(route)), value.publishedAt());
     }
 
     private static Option<AppBlueprintValue> stored(FsmHarness h) {

@@ -224,7 +224,7 @@ class SlBlueprintTest {
             assertThat(restored.map(v -> ((AppBlueprintValue) v).attemptId())).as("carries the rolled-back attempt's id")
                       .isEqualTo(Option.some("attempt-2"));
             assertThat(h.store.get(new DeploymentOutcomeKey(id)).map(v -> ((DeploymentOutcomeValue) v).status())).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
-            assertThat(h.store.get(new DeploymentApplyKey(id)).isPresent()).as("the apply record is garbage collected")
+            assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(id)).isPresent()).as("the apply record is garbage collected")
                       .isFalse();
             assertThat(h.model().judgment(BILLING).map(ArtifactJudgmentValue::permanentFailure)).as("the permanent mark rides the failure")
                       .isEqualTo(Option.some(true));

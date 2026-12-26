@@ -13,6 +13,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.cluster.AbortResult;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
@@ -57,6 +58,12 @@ import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManager;
@@ -77,9 +84,14 @@ import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.messaging.Message;
 import org.pragmatica.net.tcp.security.CertificateRenewalScheduler;
 
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
+import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.http.HttpHeaders;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintSliceStatus;
 import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintStatusResponse;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -348,6 +360,60 @@ class BlueprintStatusAggregationTest {
         return statusRouteOver(statusBlueprintService(), deploymentMapOver(deployed));
     }
 
+    /// #4534: the attempt an abort has to name.
+    @Test
+    void statusRoute_reportsTheOpenAttempt_ofThisVersionOnly() {
+        var store = emptyStore();
+        openApply(store, BLUEPRINT_ID, "attempt-7");
+        var node = new StatusManageableNode(statusBlueprintService(), deploymentMapOver(Map.of()), store);
+
+        assertThat(statusOf(node, BLUEPRINT_ID).openAttempt()).isEqualTo(some("attempt-7"));
+        assertThat(statusResponseOver(statusBlueprintService()).openAttempt()).isEqualTo(none());
+    }
+
+    private static KVStore<AetherKey, AetherValue> emptyStore() {
+        return new KVStore<>(MessageRouter.mutable(), silentSerializer(), silentDeserializer());
+    }
+
+    private static void openApply(KVStore<AetherKey, AetherValue> store, BlueprintId id, String attempt) {
+        store.process(store.createBatch(List.of(new Put<>(AppBlueprintKey.appBlueprintKey(id),
+                                                          AppBlueprintValue.appBlueprintValue(EXPANDED, false, attempt, 1L)),
+                                                new Put<>(DeploymentApplyKey.deploymentApplyKey(id.base()),
+                                                          DeploymentApplyValue.deploymentApplyValue(id,
+                                                                                                    attempt,
+                                                                                                    none(),
+                                                                                                    1L, Map.of())))));
+    }
+
+    private static BlueprintStatusResponse statusOf(ManageableNode node, BlueprintId id) {
+        var route = SliceRoutes.sliceRoutes(() -> node)
+                               .routes()
+                               .filter(candidate -> candidate.name().equals(ManagementRoute.BLUEPRINT_STATUS.name()))
+                               .toList()
+                               .getFirst();
+
+        return (BlueprintStatusResponse) route.handler()
+                                              .handle(new StatusRequestContext(List.of(id.asString())))
+                                              .await()
+                                              .unwrap();
+    }
+
+    private static Serializer silentSerializer() {
+        return new Serializer() {
+            @Override
+            public <T> void write(ByteBuf byteBuf, T object) {}
+        };
+    }
+
+    private static Deserializer silentDeserializer() {
+        return new Deserializer() {
+            @Override
+            public <T> T read(ByteBuf byteBuf) {
+                return fail("Nothing is deserialized in these tests");
+            }
+        };
+    }
+
     /// #759 review (M2) — factored out of [#statusRoute] so the not-found test can supply a
     /// `BlueprintService` that answers `Option.none()` instead of the fixed [#EXPANDED] blueprint.
     private static Route<?> statusRouteOver(BlueprintService blueprintService, DeploymentMap deploymentMap) {
@@ -446,6 +512,11 @@ class BlueprintStatusAggregationTest {
             public List<ExpandedBlueprint> list() { return unsupported("list"); }
             @Override
             public Promise<Unit> delete(BlueprintId id) { return unsupported("delete"); }
+
+            @Override
+            public Promise<AbortResult> abort(BlueprintId id, String attempt) {
+                return unsupported("abort");
+            }
             @Override
             public Result<Blueprint> validate(String dsl) { return unsupported("validate"); }
         };
@@ -460,13 +531,17 @@ class BlueprintStatusAggregationTest {
     /// slice). Both are record components, so they satisfy their interface methods without a line of
     /// body; every one of the other 52 abstract methods is hand-written below, routed through
     /// `unsupported`, rather than intercepted by a `Proxy` — the #759 follow-up rule for new tests.
-    private record StatusManageableNode(BlueprintService blueprintService, DeploymentMap deploymentMap) implements ManageableNode {
+    private record StatusManageableNode(BlueprintService blueprintService,
+                                        DeploymentMap deploymentMap,
+                                        KVStore<AetherKey, AetherValue> kvStore) implements ManageableNode {
+        StatusManageableNode(BlueprintService blueprintService, DeploymentMap deploymentMap) {
+            this(blueprintService, deploymentMap, emptyStore());
+        }
+
         @Override
         public NodeId self() { return unsupported("self"); }
         @Override
         public SliceRowSource sliceRows() { return SliceRowSource.legacy(); }
-        @Override
-        public KVStore<AetherKey, AetherValue> kvStore() { return unsupported("kvStore"); }
         @Override
         public SliceStore sliceStore() { return unsupported("sliceStore"); }
         @Override

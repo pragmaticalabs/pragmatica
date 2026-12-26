@@ -104,8 +104,8 @@ class DurableJudgmentTest {
 
         h.seedQuietly(new DeploymentOutcomeKey(value.blueprint().id()),
                       DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seedQuietly(new DeploymentApplyKey(value.blueprint().id()),
-                      new DeploymentApplyValue(ATTEMPT, Option.none(), h.wallMs));
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(value.blueprint().id()),
+                      DeploymentApplyValue.deploymentApplyValue(value.blueprint().id(), ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.seedQuietly(new AppBlueprintKey(value.blueprint().id()),
                       value);
         h.seedQuietly(new ArtifactJudgmentKey(ORDERS),
@@ -128,7 +128,7 @@ class DurableJudgmentTest {
         var id = value.blueprint().id();
 
         h.seedQuietly(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seedQuietly(new DeploymentApplyKey(id), new DeploymentApplyValue(ATTEMPT, Option.none(), h.wallMs));
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.seedQuietly(new AppBlueprintKey(id), value);
         h.activate();
         var batch = h.submits(SubmitKind.TARGETS);
@@ -153,7 +153,7 @@ class DurableJudgmentTest {
         h.drain();
         node.follows(ORDERS);
         h.drain();
-        assertThat(h.store.get(new DeploymentApplyKey(first.blueprint().id())).isPresent()).as("control: deployed and settled")
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(first.blueprint().id())).isPresent()).as("control: deployed and settled")
                   .isFalse();
         publish(h, second, Option.some(first));
         node.writes(ORDERS_V2, SliceObservedState.LOADING).fails(ORDERS_V2, true);
@@ -237,7 +237,7 @@ class DurableJudgmentTest {
                     .toList();
 
         assertThat(keys).containsExactlyInAnyOrder(new DeploymentOutcomeKey(blueprintId(APP)),
-                                                   new DeploymentApplyKey(blueprintId(APP)));
+                                                   DeploymentApplyKey.deploymentApplyKey(blueprintId(APP)));
     }
 
     // NT-80
@@ -263,10 +263,10 @@ class DurableJudgmentTest {
                        .toList();
 
         assertThat(removed).contains(new SliceTargetKey(ORDERS.base()),
-                                     new DeploymentApplyKey(blueprintId(APP)),
+                                     DeploymentApplyKey.deploymentApplyKey(blueprintId(APP)),
                                      new ArtifactJudgmentKey(ORDERS));
         assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS)).isPresent()).isFalse();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(APP))).isPresent()).isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(APP))).isPresent()).isFalse();
     }
 
     // NT-108

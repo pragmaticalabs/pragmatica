@@ -4,6 +4,7 @@
 package org.pragmatica.aether.slice.kvstore;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
@@ -22,7 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpenApplyTest {
     private static final String ATTEMPT = "attempt-2";
     private static final String OLDER = "attempt-1";
-    private static final DeploymentApplyValue APPLY = new DeploymentApplyValue(ATTEMPT, Option.none(), 1L);
+    private static final BlueprintId SHOP = BlueprintId.blueprintId("org.example:shop:1.0.0").unwrap();
+    private static final DeploymentApplyValue APPLY = DeploymentApplyValue.deploymentApplyValue(SHOP, ATTEMPT, Option.none(), 1L, Map.of());
 
     // Red when: an apply that has no outcome record yet does not count as open.
     @Test
@@ -44,6 +46,16 @@ class OpenApplyTest {
     @Test
     void isOpen_besideTheTerminalOutcomeOfAnotherAttempt() {
         assertThat(OpenApply.isOpen(deploying(ATTEMPT), APPLY, outcome(DeploymentOutcomeStatus.SUCCEEDED, OLDER))).isTrue();
+    }
+
+    // #4534. Red when: an outcome closes an apply the operator aborted, so the rollback that ends it is never derived.
+    @Test
+    void isOpen_whenAborted_whateverItsOutcome() {
+        for (var status : DeploymentOutcomeStatus.values()) {
+            assertThat(OpenApply.isOpen(deploying(ATTEMPT), APPLY.withAbortRequested(), outcome(status, ATTEMPT)))
+                    .as("%s", status)
+                    .isTrue();
+        }
     }
 
     // Red when: a record that a newer publish of the blueprint left behind counts as open.
@@ -69,10 +81,9 @@ class OpenApplyTest {
     }
 
     private static AppBlueprintValue blueprint(boolean registerOnly, String attempt) {
-        var id = BlueprintId.blueprintId("org.example:shop:1.0.0").unwrap();
         var slice = ResolvedSlice.resolvedSlice(Artifact.artifact("org.example:orders:1.0.0").unwrap(), 1, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(slice)), registerOnly, attempt, 1L);
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(SHOP, List.of(slice)), registerOnly, attempt, 1L);
     }
 
     private static Option<DeploymentOutcomeValue> outcome(DeploymentOutcomeStatus status, String attempt) {

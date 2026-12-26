@@ -130,7 +130,7 @@ class ApplyDeadlineTest {
         assertThat(outcome(h).map(DeploymentOutcomeValue::cause)).isEqualTo(Option.some("apply-deadline-exceeded"));
         assertThat(outcome(h).map(DeploymentOutcomeValue::failingSlices)).as("the slices that are not ACTIVE")
                              .isEqualTo(Option.some(List.of(ORDERS.asString())));
-        assertThat(h.store.get(new DeploymentApplyKey(ID)).isPresent()).as("the apply record goes with the rollback").isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(ID)).isPresent()).as("the apply record goes with the rollback").isFalse();
         assertThat(h.store.get(new AppBlueprintKey(ID)).isPresent()).as("no previous: the blueprint is removed").isFalse();
         assertThat(h.warns("apply-deadline-exceeded")).as("one warning").hasSize(1);
     }
@@ -165,7 +165,7 @@ class ApplyDeadlineTest {
         assertThat(outcome(h).map(DeploymentOutcomeValue::failingSlices)).isEqualTo(Option.some(List.of(ORDERS.asString())));
         assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("no rollback is possible").isEmpty();
         assertThat(h.store.get(new AppBlueprintKey(ID)).isPresent()).as("the blueprint stays").isTrue();
-        assertThat(h.store.get(new DeploymentApplyKey(ID)).isPresent()).as("the apply record is removed").isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(ID)).isPresent()).as("the apply record is removed").isFalse();
         assertThat(h.warns("apply-deadline-exceeded")).hasSize(1);
     }
 
@@ -177,7 +177,7 @@ class ApplyDeadlineTest {
         var h = harness(DeploymentAtomicity.ALL_OR_NOTHING, UnaryOperator.identity());
 
         h.seed(new DeploymentOutcomeKey(ID), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seed(new DeploymentApplyKey(ID), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(ID), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
         h.seed(new AppBlueprintKey(ID), blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of())));
         h.drain();
         h.advanceBySeconds(30 * 60);
@@ -387,7 +387,7 @@ class ApplyDeadlineTest {
         node(h, host, 1L).follows(ORDERS);
         h.drain();
         assertThat(status(h)).as("control: succeeded").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
-        h.seed(new DeploymentApplyKey(ID), new DeploymentApplyValue(ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(ID), DeploymentApplyValue.deploymentApplyValue(ID, ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.advanceBySeconds(20 * 60);
         assertThat(status(h)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();

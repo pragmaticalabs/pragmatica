@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.deployment.cluster.AbortResult;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.schema.SchemaError;
 import org.pragmatica.aether.management.route.ManagementRoute;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import static org.pragmatica.lang.utils.Causes.cause;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -225,6 +227,11 @@ class BlueprintPublishConflictStatusTest {
 
             @Override public Promise<Unit> delete(BlueprintId id) {
                 return Promise.unitPromise();
+            }
+
+            @Override
+            public Promise<AbortResult> abort(BlueprintId id, String attempt) {
+                return cause("not used by this test").promise();
             }
 
             @Override public Result<Blueprint> validate(String dsl) {

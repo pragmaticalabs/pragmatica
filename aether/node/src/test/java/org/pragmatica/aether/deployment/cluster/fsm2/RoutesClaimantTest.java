@@ -215,10 +215,11 @@ class RoutesClaimantTest {
         assertThat(flip).as("control: 1.0.0's flip is in flight").hasSize(1);
         var value = blueprintOf("attempt-2", LIST);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+        var previous = Option.some(blueprintOf("attempt-1", LIST));
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", previous, h.wallMs, h.targetsBefore(value, previous));
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
-        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
         h.seedQuietly(new AppBlueprintKey(APP_ID), value);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
@@ -233,7 +234,7 @@ class RoutesClaimantTest {
         var before = h.submits(SubmitKind.ROUTES).size();
 
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
-        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply));
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         var extra = h.submits(SubmitKind.ROUTES).size() - before;
         var inFlight = heldRoutes(h).size();
@@ -301,10 +302,11 @@ class RoutesClaimantTest {
         var flip = heldRoutes(h);
         var value = blueprintOf("attempt-2", LIST);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+        var previous = Option.some(blueprintOf("attempt-1", LIST));
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", previous, h.wallMs, h.targetsBefore(value, previous));
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
-        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
         h.seedQuietly(new AppBlueprintKey(APP_ID), value);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
@@ -319,7 +321,7 @@ class RoutesClaimantTest {
 
         assertThat(committed(h, LIST)).as("control: the fatal failure failed the row at attempt-2").isEqualTo(failedRow);
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
-        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply));
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
         assertThat(committed(h, LIST)).as("the late first put leaves the row Failed").isEqualTo(failedRow);
@@ -346,10 +348,11 @@ class RoutesClaimantTest {
         var flip = heldRoutes(h);
         var value = blueprintOf("attempt-2", LIST, GET_ONE);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+        var previous = Option.some(blueprintOf("attempt-1", LIST));
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", previous, h.wallMs, h.targetsBefore(value, previous));
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
-        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
         h.seedQuietly(new AppBlueprintKey(APP_ID), value);
         var refused = h.applyHeld(flip.getFirst().correlationId());
 
@@ -366,7 +369,7 @@ class RoutesClaimantTest {
                                          .isEqualTo(Option.some(failed("attempt-2", "boom")));
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
-        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply));
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
         assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 expired and was decided again; none has committed").hasSize(2);
