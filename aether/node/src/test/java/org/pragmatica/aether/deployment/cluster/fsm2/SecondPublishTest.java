@@ -33,6 +33,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
@@ -644,17 +645,26 @@ class SecondPublishTest {
                              () -> assertRefusedForTheOpenDeployment(answer, shop(first), attempt));
     }
 
+    /// The route row of the version the target names, and how many nodes publish that version's routes.
     private String routeOfOrders() {
-        var running = target(ORDERS).map(target -> orders(target.currentVersion().withQualifier()));
+        return target(ORDERS).map(target -> routeOf(orders(target.currentVersion().withQualifier())))
+                     .or("no target");
+    }
+
+    private String routeOf(Artifact slice) {
+        var key = DeclaredRouteKey.declaredRouteKey(slice,
+                                                    RouteFixtures.LIST.httpMethod(),
+                                                    RouteFixtures.LIST.pathTemplate())
+                                  .unwrap();
+        var row = h.store.getTyped(key, DeclaredRouteValue.class)
+                         .map(value -> value.state().getClass().getSimpleName() + " at " + value.attemptId())
+                         .or("none");
         var serving = CORES.stream()
-                           .filter(core -> running.filter(slice -> h.store.get(new NodeRoutesKey(core, slice)).isPresent())
+                           .filter(core -> h.store.get(new NodeRoutesKey(core, slice))
                                                   .isPresent())
                            .count();
 
-        return h.store.getTyped(RouteFixtures.key(RouteFixtures.LIST),
-                                DeclaredRouteValue.class)
-                      .map(row -> row.state().getClass().getSimpleName() + " at " + row.attemptId())
-                      .or("none") + ", served by " + serving + " nodes";
+        return row + ", served by " + serving + " nodes";
     }
 
     private void ordersServeTheirRoute() throws IOException {
