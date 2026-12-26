@@ -47,11 +47,13 @@ class NodeAdmissionTest {
 
     private final Map<AetherKey, AetherValue> committed = new ConcurrentHashMap<>();
     private final Set<NodeId> reporting = ConcurrentHashMap.newKeySet();
+    private final Set<NodeId> members = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean leading = new AtomicBoolean(true);
     private final List<NodeId> asked = new CopyOnWriteArrayList<>();
     private final List<Set<NodeId>> rosters = new CopyOnWriteArrayList<>();
 
     private final NodeAdmission admission = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                                                        () -> Set.copyOf(members),
                                                                         CapacityView.overSnapshot(committed),
                                                                         leading::get,
                                                                         this::commitAdmitted);
@@ -85,7 +87,7 @@ class NodeAdmissionTest {
         report(A, JOINER);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
         assertThat(admission.ready()).doesNotContain(JOINER);
-        admission.admitReady().await().unwrap();
+        admission.admitSeen().await().unwrap();
         assertThat(asked).containsExactly(JOINER);
         assertThat(admission.ready()).containsExactlyInAnyOrder(A, JOINER);
     }
@@ -94,7 +96,7 @@ class NodeAdmissionTest {
     void aNodeThatDoesNotReportReady_isNotAdmitted() {
         report(A);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
-        admission.admitReady().await().unwrap();
+        admission.admitSeen().await().unwrap();
         assertThat(asked).isEmpty();
     }
 
@@ -103,7 +105,7 @@ class NodeAdmissionTest {
         leading.set(false);
         report(JOINER);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
-        admission.admitReady().await().unwrap();
+        admission.admitSeen().await().unwrap();
         assertThat(asked).isEmpty();
         assertThat(admission.ready()).isEmpty();
     }
@@ -113,11 +115,12 @@ class NodeAdmissionTest {
         report(A, JOINER);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
         var refusing = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                                   () -> Set.copyOf(members),
                                                    CapacityView.overSnapshot(committed),
                                                    leading::get,
                                                    _ -> Causes.cause("refused").promise());
 
-        refusing.admitReady().await().unwrap();
+        refusing.admitSeen().await().unwrap();
         assertThat(refusing.ready()).containsExactly(A);
     }
 
@@ -127,7 +130,7 @@ class NodeAdmissionTest {
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
         voterStep(admission).await().unwrap();
         assertThat(rosters).as("no vote before ADMITTED").isEmpty();
-        admission.admitReady().await().unwrap();
+        admission.admitSeen().await().unwrap();
         voterStep(admission).await().unwrap();
         assertThat(rosters).containsExactly(Set.of(A, B, C, JOINER));
     }
@@ -138,15 +141,16 @@ class NodeAdmissionTest {
     void aLeaderChangeAfterAdmitted_theNextLeaderAddsTheVoter() {
         report(A, B, C, JOINER);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
-        admission.admitReady().await().unwrap();
+        admission.admitSeen().await().unwrap();
         leading.set(false);
         asked.clear();
         var next = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                               () -> Set.copyOf(members),
                                                CapacityView.overSnapshot(committed),
                                                () -> true,
                                                this::commitAdmitted);
 
-        next.admitReady().await().unwrap();
+        next.admitSeen().await().unwrap();
         voterStep(next).await().unwrap();
         assertThat(asked).isEmpty();
         assertThat(rosters).containsExactly(Set.of(A, B, C, JOINER));
@@ -168,7 +172,7 @@ class NodeAdmissionTest {
         report(A, B, C, JOINER);
         reserve(JOINER, recorded);
 
-        admission.admitReady().await().unwrap();
+        admission.admitSeen().await().unwrap();
         voterStep(admission).await().unwrap();
 
         assertThat(asked).isEmpty();
@@ -191,7 +195,7 @@ class NodeAdmissionTest {
 
         assertThat(code).containsOnlyOnce("stableCdmReadyNodesSupplier=nodeAdmission::ready;");
         assertThat(code).containsOnlyOnce("config.self()).map(nodeAdmission::candidates)");
-        assertThat(code).containsOnlyOnce("SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitReady,");
+        assertThat(code).containsOnlyOnce("SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitSeen,");
     }
 
     private Option<Set<NodeId>> placementReady() {
@@ -199,6 +203,31 @@ class NodeAdmissionTest {
                                     NodeReportedStateHolder.nodeReportedStateHolder(() -> true),
                                     A)
                          .map(admission::candidates);
+    }
+
+    /// The previous leader stopped before it admitted anybody. The next one admits every member it sees, ready or not; a member still takes no work
+    /// before it reports ready, and a node that is not a member stays as it is.
+    @Test
+    void aLeaderChangeBeforeAdmitted_theNextLeaderAdmitsEveryMemberItSees() {
+        members.addAll(List.of(A, B, JOINER));
+        report(A);
+        reserve(A, AdmissionState.ADMITTED);
+        reserve(B, AdmissionState.NOT_ADMITTED);
+        reserve(JOINER, AdmissionState.NOT_ADMITTED);
+        reserve(C, AdmissionState.NOT_ADMITTED);
+        leading.set(false);
+        admission.admitSeen().await().unwrap();
+        assertThat(asked).as("the previous leader commits nothing").isEmpty();
+
+        var next = NodeAdmission.nodeAdmission(() -> Set.copyOf(reporting),
+                                               () -> Set.copyOf(members),
+                                               CapacityView.overSnapshot(committed),
+                                               () -> true,
+                                               this::commitAdmitted);
+        next.admitSeen().await().unwrap();
+
+        assertThat(asked).containsExactlyInAnyOrder(B, JOINER);
+        assertThat(next.ready()).containsExactly(A);
     }
 
     private Promise<Unit> voterStep(NodeAdmission view) {
