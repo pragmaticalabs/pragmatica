@@ -260,8 +260,8 @@ class DrainQueueUntimedHeadTest {
              .untilAsserted(() -> assertThat(queueTargets(h.ledger())).isEqualTo(targets));
     }
 
-    /// The queue is [A, queued, C]. The request of `queued` reaches membership at its ACCEPT, as in production, and is withdrawn while A is the
-    /// head; then A dies, `queued` becomes the head and acknowledges.
+    /// The queue is [A, queued, C]. The test tells membership of `queued` itself while A is the head (production tells it only at the command), and
+    /// that is withdrawn; then A dies, `queued` becomes the head and acknowledges.
     private void withdrawnThenCommandedAndAcknowledged(NodeId queued) {
         assertThat(queueTargets(h.ledger())).as("instrument: the queue").isEqualTo(List.of(A, queued, C));
         h.fsm.onTransition(edge -> DrainAssembly.clearOperatorDrainOnDeath(h.writer(), edge));
