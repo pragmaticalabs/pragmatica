@@ -86,8 +86,11 @@ class DepartedWorkerRejoinTest {
     private static final String COMMUNITY = "c1";
     private static final long STEP_MS = 100L;
     private static final long PROCESS_START_MS = 5_000L;
+
     private static final long HOLD_MS = TimeoutsConfig.ClusterTimeouts.clusterTimeouts().workerStopBound().millis();
+
     private static final long PING_MS = TimeoutsConfig.ClusterTimeouts.clusterTimeouts().pingInterval().millis();
+
     /// The probe ticks half an interval off the FSM's own seconds, so the state between the hold's end and the next probe is seen.
     private static final long PING_PHASE_MS = PING_MS / 2;
     private static final long GIVE_UP_MS = HOLD_MS + 20_000L;
@@ -104,12 +107,12 @@ class DepartedWorkerRejoinTest {
     private final NodeId survivor = node("worker-2");
     private final ActivationDirectiveKey directive = new ActivationDirectiveKey(restarted);
     private final CapacityReservationKey reservation = new CapacityReservationKey(restarted);
-
     private final ClusterNetwork network = network();
+
     private final ClusterSyncCollector leader = ClusterSyncCollector.clusterSyncCollector(FsmHarness.SELF, network);
+
     private final MembershipFsm membership = MembershipFsm.membershipFsm();
     private final List<Runnable> pingTasks = new ArrayList<>();
-
     private Option<ClusterSyncCollector> newProcess = Option.none();
     private long nowMs;
     private final MbWorld w = world();
@@ -121,18 +124,23 @@ class DepartedWorkerRejoinTest {
         runTo(PROCESS_START_MS);
         startNewProcess();
         w.h.deliver(new ClusterInput.WorkerJoin(restarted, Admission.UNKNOWN));
-        var releasedAt = runUntil(() -> w.recordOf(restarted).isEmpty());
+        var releasedAt = runUntil(() -> w.recordOf(restarted)
+                                         .isEmpty());
 
-        assertThat(releasedAt).as("the record stands for the whole hold, then goes").isBetween(HOLD_MS, HOLD_MS + PING_MS);
-        assertThat(w.present(directive)).as("the join from the hold is not kept: nothing directs the process yet").isFalse();
-        assertThat(w.stored(reservation)).as("the capacity reservation at the hold's end").isEqualTo(Option.some(RESERVATION));
+        assertThat(releasedAt).as("the record stands for the whole hold, then goes")
+                  .isBetween(HOLD_MS, HOLD_MS + PING_MS);
+        assertThat(w.present(directive)).as("the join from the hold is not kept: nothing directs the process yet")
+                  .isFalse();
+        assertThat(w.stored(reservation)).as("the capacity reservation at the hold's end")
+                  .isEqualTo(Option.some(RESERVATION));
         var admittedAt = runUntil(() -> w.present(directive) && w.counts(restarted));
 
         assertThat(admittedAt).as("admitted again; the hold ended at %d ms", releasedAt)
                   .isBetween(releasedAt, releasedAt + PING_MS);
         assertThat(w.recordOf(restarted).map(NodeDepartureValue::state)).as("and not departed")
                   .isNotEqualTo(Option.some(DepartureState.DEPARTED));
-        assertThat(w.stored(reservation)).as("the capacity reservation after the re-join").isEqualTo(Option.some(RESERVATION));
+        assertThat(w.stored(reservation)).as("the capacity reservation after the re-join")
+                  .isEqualTo(Option.some(RESERVATION));
     }
 
     private long runUntil(BooleanSupplier reached) {
@@ -164,7 +172,11 @@ class DepartedWorkerRejoinTest {
     // -- the leader ----------------------------------------------------------------------------------------------------------
     private MbWorld world() {
         var world = MbWorld.worldWithFloor(1, CORE_1)
-                           .workersUnadmitted(COMMUNITY, 5, Set.of(restarted, survivor), restarted, survivor)
+                           .workersUnadmitted(COMMUNITY,
+                                              5,
+                                              Set.of(restarted, survivor),
+                                              restarted,
+                                              survivor)
                            .record(restarted,
                                    DepartureState.DEPARTED,
                                    1L,
@@ -185,8 +197,10 @@ class DepartedWorkerRejoinTest {
         var entries = new ArrayList<MessageRouter.Entry<?>>();
 
         try (var scheduler = Mockito.mockStatic(SharedScheduler.class)) {
-            scheduler.when(() -> SharedScheduler.scheduleAtFixedRate(any(Runnable.class), any(TimeSpan.class)))
-                     .thenAnswer(call -> scheduled(call.getArgument(0), call.getArgument(1)));
+            scheduler.when(() -> SharedScheduler.scheduleAtFixedRate(any(Runnable.class),
+                                                                     any(TimeSpan.class)))
+                     .thenAnswer(call -> scheduled(call.getArgument(0),
+                                                   call.getArgument(1)));
             WorkerHierarchyAssembly.workerMetadata(inputs(world, entries));
         }
 
@@ -198,7 +212,8 @@ class DepartedWorkerRejoinTest {
     private static <T extends Message> void followStore(MbWorld world, MessageRouter.Entry<T> entry) {
         entry.entries()
              .filter(route -> STORE_NOTIFICATIONS.contains(route.first()))
-             .forEach(route -> world.h.router.addRoute(route.first(), route.last()));
+             .forEach(route -> world.h.router.addRoute(route.first(),
+                                                       route.last()));
     }
 
     private ScheduledFuture<?> scheduled(Runnable task, TimeSpan interval) {
@@ -247,7 +262,8 @@ class DepartedWorkerRejoinTest {
 
     /// The probe's join, as `MembershipInputs.onWorkerJoin` delivers it.
     private void joined(WorkerJoinDecision decision) {
-        w.h.deliver(new ClusterInput.WorkerJoin(decision.nodeId(), w.admissionOf(decision.nodeId())));
+        w.h.deliver(new ClusterInput.WorkerJoin(decision.nodeId(),
+                                                w.admissionOf(decision.nodeId())));
     }
 
     private static AetherNodeConfig config() {
