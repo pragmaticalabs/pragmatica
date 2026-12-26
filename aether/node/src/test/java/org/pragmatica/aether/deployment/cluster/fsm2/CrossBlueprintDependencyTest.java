@@ -1236,7 +1236,7 @@ class CrossBlueprintDependencyTest {
     }
 
     /// The target put of 3.0.0 was lost and its best-effort apply ended, so the put is still pending when the rollout of 2.0.0 starts. Red when:
-    /// the start forgets the put without telling the operator the slice, the dropped version and the rolling update, or tells it twice.
+    /// the start forgets the put without telling the operator what was dropped, who published it and what to do, or tells it twice.
     @Test
     void rolloutStarted_overAPendingTargetPut_warnsOnceThatTheVersionIsDropped() throws IOException {
         var started = startOfTheNextShopOverTheLostPutOfV3();
@@ -1250,6 +1250,8 @@ class CrossBlueprintDependencyTest {
                                                "drops " + ORDERS_V3.asString() + " with 3 instances",
                                                "org.example:shop published in version 3.0.0")
                                      .endsWith("If version 3.0.0 of org.example:shop is still wanted, publish it again after the rolling update.");
+        assertThat(h.effects(ClusterEffect.LogWarning.class)).as("the line in the leader's log")
+                                                             .containsExactly(new ClusterEffect.LogWarning(warning.message()));
         h.loseKinds = Set.of();
         h.advanceBySeconds(180);
         assertThat(targetOf(ORDERS)).as("the dropped put is not sent again").isEqualTo(Option.some(ORDERS_V2.version()));
@@ -1267,6 +1269,7 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).as("control: the rollout deploys the version").isEqualTo(Option.some(ORDERS_V2.version()));
 
         assertThat(h.warns("rollout-dropped-target")).isEmpty();
+        assertThat(h.effects(ClusterEffect.LogWarning.class)).isEmpty();
     }
 
     /// The committed target names the version of a newer blueprint while the rollout is active. The target is read before the engine sees the

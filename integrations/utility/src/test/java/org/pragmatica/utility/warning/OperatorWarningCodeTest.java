@@ -196,7 +196,8 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.TERMINATION_RETIREMENT_RESOLVED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.TERMINATION_RETIREMENT_OVERDUE);
     }
 
-    /// #4395: the dropped version is a past event that nothing recovers, so it is an INFO that opens no alarm.
+    /// #4395: the dropped version is a past event that nothing recovers, so it is an INFO that opens no alarm; the leader logs its
+    /// message at WARN besides.
     @Test
     void rolloutDroppedTarget_isAnInfoEventWithoutARecovery() {
         assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.code()).isEqualTo("rollout-dropped-target");

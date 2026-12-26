@@ -843,8 +843,9 @@ public sealed interface Blueprints {
         return Reconcile.request(m, ctx);
     }
 
-    /// The operator is told, because the dropped version was published and does not run. Once: the put is gone, and no re-drive repeats it while
-    /// the slice has a routing.
+    /// The operator is told, by the event and by a line in the leader's log, because the dropped version was published and does not run. Once: the
+    /// put is gone, and no re-drive repeats it while the slice has a routing. A put of the version being rolled out is forgotten without a word:
+    /// that version is deployed.
     private static ClusterModel dropPending(ClusterModel m,
                                             Ctx ctx,
                                             ArtifactBase base,
@@ -852,14 +853,33 @@ public sealed interface Blueprints {
                                             VersionRoutingValue rollout) {
         var dropped = base.withVersion(pending.currentVersion());
 
-        ctx.warn(DROPPED_TARGET,
-                 base.asString(),
-                 "The rolling update from " + base.withVersion(rollout.oldVersion()).asString()
-                + " to " + base.withVersion(rollout.newVersion()).asString()
-                + " drops " + dropped.asString()
-                + ": its publish had not taken the slice when the rolling update started");
+        if (!pending.currentVersion().equals(rollout.newVersion())) {
+            var message = droppedMessage(base, dropped, pending, rollout);
+
+            ctx.warn(DROPPED_TARGET, base.asString(), message).emit(new ClusterEffect.LogWarning(message));
+        }
 
         return forgetPending(m, ctx, dropped, "a rollout took the slice over");
+    }
+
+    private static String droppedMessage(ArtifactBase base,
+                                         Artifact dropped,
+                                         SliceTargetValue pending,
+                                         VersionRoutingValue rollout) {
+        var application = pending.owningBlueprint().base().asString();
+        var version = pending.owningBlueprint().artifact().version().withQualifier();
+
+        return "The rolling update from " + base.withVersion(rollout.oldVersion())
+                                                .asString()
+             + " to " + base.withVersion(rollout.newVersion())
+                            .asString()
+             + " drops " + dropped.asString()
+             + " with " + pending.targetInstances()
+             + " instances, which " + application
+             + " published in version " + version
+             + ": that publish had not taken the slice when the rolling update started. If version " + version
+             + " of " + application
+             + " is still wanted, publish it again after the rolling update.";
     }
 
     /// The rolling update is complete: every version of the base that is not the target's is deallocated (NT-12).
