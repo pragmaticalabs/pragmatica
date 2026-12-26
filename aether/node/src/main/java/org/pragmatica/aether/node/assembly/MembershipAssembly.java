@@ -553,9 +553,7 @@ public sealed interface MembershipAssembly {
                                                  (MembershipDecision.NodeRemoved removed) -> clusterNetworkRef.disconnect(new NetworkServiceMessage.DisconnectNode(removed.nodeId()))));
         allEntries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class,
                                                  (MembershipDecision.NodeDecommissioned decommissioned) -> clusterNetworkRef.departurePermanent(decommissioned.nodeId())));
-        var quorumPresence = (TopologyObserver) clusterNode.topologyManager();
-
-        quorumPresence.setUnreachableForMe(swimHealthDetector::isUnreachableForMe);
+        bindQuorumPresence(swimHealthDetector, (TopologyObserver) clusterNode.topologyManager());
         swimHealthDetector.addObservationListener(obs -> {
             switch (obs) {
                 // v2 §5 formation: feed every SWIM-known peer into the TopologyObserver dial set via the
@@ -572,7 +570,6 @@ public sealed interface MembershipAssembly {
                                                                                                                 List.of(j.nodeInfo())));
                 case SwimObservation.MemberDiscovered m -> delegateRouter.route(new NetworkMessage.DiscoveredNodes(config.self(),
                                                                                                                    List.of(m.nodeInfo())));
-                case SwimObservation.UnreachableForMeChanged _ -> quorumPresence.reevaluateQuorumPresence();
                 case SwimObservation.FaultyObserved f -> clusterNetworkRef.disconnect(new NetworkServiceMessage.DisconnectNode(f.peer()));
                 case SwimObservation.DepartedObserved d -> clusterNetworkRef.departurePermanent(d.peer());
                 default -> {}
@@ -1307,6 +1304,22 @@ public sealed interface MembershipAssembly {
                       .orElse(connection::nodeInfo)
                       .onPresent(swimConnectedInfo)
                       .onEmpty(() -> swimConnectedId.accept(connection.nodeId()));
+    }
+
+    /// The quorum question of this node leaves out a voter that the node itself cannot reach (#4798), and is asked again whenever
+    /// that answer changes: a suspicion that only grows older is no membership event, so nothing else would ask before the next
+    /// reconcile tick.
+    @Contract
+    static void bindQuorumPresence(CoreSwimHealthDetector swimHealthDetector, TopologyObserver quorumPresence) {
+        quorumPresence.setUnreachableForMe(swimHealthDetector::isUnreachableForMe);
+        swimHealthDetector.addObservationListener(observation -> reevaluateOnUnreachableChange(observation, quorumPresence));
+    }
+
+    @Contract
+    private static void reevaluateOnUnreachableChange(SwimObservation observation, TopologyObserver quorumPresence) {
+        if (observation instanceof SwimObservation.UnreachableForMeChanged) {
+            quorumPresence.reevaluateQuorumPresence();
+        }
     }
 
     /// Route a SWIM observation edge into the authoritative [`MembershipFsm`]. HEALTHY / SUSPECT /
