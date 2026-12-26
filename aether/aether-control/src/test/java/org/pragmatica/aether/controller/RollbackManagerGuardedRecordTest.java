@@ -15,6 +15,7 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.config.RollbackConfig;
 import org.pragmatica.aether.controller.RollbackManagerOverridePreservationTest.AlwaysLeaderManager;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.PreviousVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -49,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// manager, so notifications reach it only by hand (no second delivery from the store itself).
 @Timeout(60)
 class RollbackManagerGuardedRecordTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final NodeId OTHER = NodeId.nodeId("node-2").unwrap();
     private static final ArtifactBase BASE = Artifact.artifact("org.test:my-slice:1.0.0").unwrap().base();
@@ -72,7 +74,7 @@ class RollbackManagerGuardedRecordTest {
     void setUp() {
         store = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
         held = new HeldClusterNode(SELF, store);
-        targetA = SliceTargetValue.sliceTargetValue(A, 3);
+        targetA = SliceTargetValue.sliceTargetValue(A, 3, TARGET_OWNER);
         recordZero = PreviousVersionValue.previousVersionValue(BASE, X, A);
 
         RollbackManagerOverridePreservationTest.seedCommittedLeader(store, SELF, 1);

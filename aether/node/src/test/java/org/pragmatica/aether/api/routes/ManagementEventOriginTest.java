@@ -39,6 +39,8 @@ import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.aether.http.handler.security.SecurityContext;
 import org.pragmatica.aether.http.handler.security.SecurityContextHolder;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -161,6 +163,8 @@ class ManagementEventOriginTest {
     @Test
     void sliceScale_emitsEventNamingPrincipalAndRequest() {
         var store = SliceRoutesScaleFloorTest.fencedStore();
+
+        seedTarget(store);
         var commit = Promise.<List<Object>> promise();
         var submitted = new ArrayList<List<KVCommand<AetherKey>>>();
 
@@ -181,6 +185,16 @@ class ManagementEventOriginTest {
         Awaitility.await().until(() -> !submitted.isEmpty());
         commit.succeed(store.process(store.createBatch(submitted.getFirst())));
         assertOrigin(emitted());
+    }
+
+    /// A scale is refused while the slice has no target.
+    private static void seedTarget(KVStore<AetherKey, AetherValue> store) {
+        var slice = SliceRoutesScaleFloorTest.SLICE;
+
+        store.process(store.createBatch(List.<KVCommand<AetherKey>> of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(slice.base()),
+                                                                                                               SliceTargetValue.sliceTargetValue(slice.version(),
+                                                                                                                                                 3,
+                                                                                                                                                 SliceRoutesScaleFloorTest.BLUEPRINT_ID)))));
     }
 
     @Test

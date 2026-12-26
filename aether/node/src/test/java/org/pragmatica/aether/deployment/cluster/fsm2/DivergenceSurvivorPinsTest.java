@@ -30,7 +30,7 @@ class DivergenceSurvivorPinsTest {
     void divergence_secondReissue_isNotDueAtExactly2T_butOneMsLater() {
         var h = active();
 
-        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         h.advance(T_LOAD_MS + 1);
         h.deliver(new ClusterInput.Reconcile());
@@ -49,7 +49,7 @@ class DivergenceSurvivorPinsTest {
         var h = LcSupport.leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5, CORE_1);
 
         h.activate();
-        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         h.advance(3 * T_LOAD_MS + 31_000L);
         var retractedAt = h.store.get(new ArtifactJudgmentKey(ORDERS))
