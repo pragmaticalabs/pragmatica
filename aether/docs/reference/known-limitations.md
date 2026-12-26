@@ -24,7 +24,7 @@ Each entry below is a **deliberate boundary with a rationale**, not an apology. 
 | Streams and durable entities | Stated limits: sealed-tier retention has no upper bound (24 h default); default memory budget fits ~50 partition rings per node on a small host; replication batching saves messages only under load; a retried entity `update` that missed its barrier applies twice; the transactional cursor path is unwired; a drain can lose an entity checkpoint block; sealing stalls at the DHT segment cap | Found by a source audit at `acd3357ccc`; fixed by one spec-first overhaul, not patches — see below | #2201 |
 | No-majority network cut | A cut that leaves no group of cores with a majority halted every core in cuts of 20, 25 and 30 s halted every core (five cores, every core isolated, Ember in-process; longer cuts were not run); consensus state is memory-only and is lost | Terminal removal of a fenced node plus memory-only consensus; recovery is the backup restore | [runbook](../operators/runbooks/incident-response.md#no-majority-partition--every-core-halted) |
 | Failure departures | A failure departure needs a majority of committed voters; planned drains, replacement cores and Rabia voter removal do not follow that rule yet | See [below](#failure-departures-do-not-cover-every-removal) | — |
-| A leader change during a drain | The new leader may wait the drain's full time again; one that no longer sees the node relies on the provisioning window | Only the leader that accepted the drain knows when | See [below](#a-leader-change-during-a-drain) |
+| Deleting the machine of a draining node | The deletion waits for the drain's reported end or for 40 s after the drain command; a drain that runs longer is cut off, and after a leader change the wait can be longer or, in one case, too short | The leader that sent the command is the only one that knows when | See [below](#deleting-the-machine-of-a-draining-node) |
 | Re-running `bootstrap` with a live cluster's name | A fresh bootstrap refuses when the registry, a local bootstrap state or (cloud sources only) a labelled provider instance shows the name; SSH and Docker hosts, a cluster known only to another workstation, and two concurrent bootstraps are outside the check | The check reads three sources before the first phase and takes no lock; there is no override flag | #2213 |
 
 ## Release maturity — rc series toward GA
@@ -294,15 +294,25 @@ The precise per-operation consistency, durability, and delivery guarantees — i
 - **While a node drains, DHT writes that need its acknowledgement fail (#3256).** When its departure push starts, the draining node closes its storage to writes and refuses every later put and remove `[mechanism: DHTRebalancer.pushOnDeparture, StorageEngine.closeToWrites]`. A write of a key that the node replicates then fails wherever the replication factor minus one is smaller than the write quorum, both capped at the ring size `[mechanism: DHTConfig.effectiveReplicationFactor, effectiveWriteQuorum]`: with the default of 3 replicas and a write quorum of 2 that is a two-node cluster, where every write fails; where the write quorum equals the replication factor it is a cluster of any size. The write fails with the retriable `ReplicationFenceUnknown` `[mechanism: QuorumCollector]`. This lasts until the writer's own ring no longer holds the draining node: the leader removes it at the drain command `[mechanism: MembershipFsm.onDrainRequested, DHTTopologyListener.onNodeDeparting]`, other nodes when they see it leave or when its removal is decided `[mechanism: DHTTopologyListener.onNodeRemoved]`. This page gives no bound for that time: a drain waits up to 30 s by default (5 s once a worker has fenced itself on core absence, #3374) before it halts the node `[mechanism: DrainProcedure]`, and the time from the halt to the removal has not been measured.
 - **A drain can report a key at risk that has a copy, and a full stop reports every key held (#3256).** Both apply with partial replication (with full replication the push asks no node and reports nothing at risk). Per operation: (1) **A drain set naming a node that is in fact still up** — that node's acknowledgement never makes a key safe, so a key whose only acknowledgements came from named nodes is reported as a sole copy at risk although they hold it. This errs towards reporting: the report cannot tell such a key from a lost one. `[mechanism: DeparturePushRun.safeAtAny excludes the drain set]` (2) **A full stop, the drain set naming every node** — each departing node still addresses each key it holds to every other node in its ring (a node that has refused because it is draining is not sent to again). A node that holds keys does not end its push early, even after every other node has refused: it runs to the push deadline and then reports every key it listed as a sole copy at risk. `[mechanism: DeparturePushRun.claimExit needs every key safe]` Operator action: as above, treat the listed keys as possibly lost and check them.
 
-## A leader change during a drain
+## Deleting the machine of a draining node
 
-The leader deletes a drained node's machine only once the node has reported the end of its drain, or the drain's time limit plus a
-margin (40 s together) has passed since the drain was accepted. Only the leader that accepted the drain knows that time.
+The leader deletes the machine of a node that was told to drain only once the node has reported the end of its drain, or once the
+drain's time limit plus a margin (30 s and 10 s) has passed since the leader sent the drain command. A drain that still waits behind
+another one has no command yet: its node is not deleted while it is alive. Destroying the whole cluster does not wait.
 
-- **A new leader that still sees the node** starts the 40 s again. The deletion is later, not earlier.
-- **A new leader that no longer sees the node** never saw the order. It deletes the machine after the provisioning window (60 s by
-  default), so with that default the drain has had its time. With a window under 40 s the deletion can come before the drain has
-  ended: the machine of a core whose drain is still running is then deleted.
+- **A drain that runs longer than the 40 s is cut off.** The node ends its own drain 30 s after it starts it, so this needs a command
+  that arrives more than 10 s late, or a node that stalls.
+- **A node that dies while its drain still waits in the queue** counts as crashed, and its machine is deleted without a wait.
+- **A replacement that never became a member** has nothing to drain: when the replacement is rolled back, its machine is deleted at once.
+- **A new leader that commands the drain again** starts the 40 s again. The deletion is later, not earlier. The same holds in a node
+  replacement whose record says that the old node left with its drain unfinished.
+- **A new leader that no longer sees the node, outside a replacement,** does not know of the drain. At its activation it waits the
+  provisioning window (60 s by default), so with that default the drain has had its time. With a window under 40 s the deletion can
+  come before the drain has ended. A deletion that this leader starts because the node is reported faulty does not wait at any setting.
+- **No leader for more than 300 s while a replacement deletes the old machine.** The time limit of that step is in the replacement's
+  record and only a leader moves it on. The next leader finds it passed and ends the replacement in `FAILED_KEPT_BOTH`: it deletes
+  nothing, also when the old node has already left. Settle it as the
+  [management API](management-api.md) describes.
 - **What to do.** Keep the provisioning window at or above 40 s, and avoid changing leaders while a node drains.
 
 ## Cluster timeouts in a config file do not reach the node
