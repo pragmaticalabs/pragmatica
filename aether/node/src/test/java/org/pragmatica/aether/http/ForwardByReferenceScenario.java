@@ -18,6 +18,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -83,7 +87,7 @@ final class ForwardByReferenceScenario {
     /// Sorts before [#ARTIFACT]: a second slice on node B that serves the same route (see [Fault#TWO_PUBLISHERS]).
     private static final Artifact EARLIER_ARTIFACT = Artifact.artifact("com.example:aaa:1.0.0").unwrap();
     private static final long GIB = 1024L * 1024 * 1024;
-    private static final long SLOW_DELETE_MILLIS = 1500;
+    private static final long ANSWER_WINDOW_MILLIS = 1500;
     private static final TimeSpan WAIT = TimeSpan.timeSpan(60).seconds();
 
     private ForwardByReferenceScenario() {}
@@ -111,6 +115,8 @@ final class ForwardByReferenceScenario {
                    String text,
                    long sliceCalls,
                    long catalogDelta,
+                   boolean answeredWhileDeleteHeld,
+                   boolean deleteFailureHit,
                    String handleNamespace) {}
 
     /// What happens to the stored object between A's store and B's read.
@@ -123,14 +129,14 @@ final class ForwardByReferenceScenario {
         HOLDER_GONE,
         /// The transport refuses A's write to B: the forward never leaves A.
         PEER_UNREACHABLE,
-        /// As [#PEER_UNREACHABLE], and the storage takes `SLOW_DELETE_MILLIS` to finish each read and delete: the answer must still
+        /// As [#PEER_UNREACHABLE], and the storage holds each delete until the scenario releases it: the answer must
         /// not be observable before the stored upload is gone (#2915).
         PEER_UNREACHABLE_SLOW_DELETE,
         /// As [#PEER_UNREACHABLE_SLOW_DELETE], and each delete ends in a failure: the 503 must still be answered (#2921).
         PEER_UNREACHABLE_DELETE_FAILS,
         /// The cluster frame limit refuses the forward before it is sent ([ForwardError.TooLargeToForward]): it never left A.
         OVERSIZED_FRAME,
-        /// As [#OVERSIZED_FRAME], with slow deletes that end in a failure: the 413 must still be answered (#2921).
+        /// As [#OVERSIZED_FRAME], with held deletes that end in a failure: the 413 must still be answered (#2921).
         OVERSIZED_FRAME_DELETE_FAILS,
         /// Nothing is lost, but two slices on B publish the route; the ingress stores in the namespace of the first of them
         /// in coordinate order.
@@ -231,7 +237,13 @@ final class ForwardByReferenceScenario {
             slice.calls.set(0);
             injectFault(fault, storage, b, dir, toB, tier);
             var catalogBefore = catalogSize(storage);
-            var answer = post(port, size);
+            var pending = new FutureTask<>(() -> post(port, size));
+
+            Thread.ofVirtual().start(pending);
+            var answeredWhileDeleteHeld = releaseHeldDeletes(fault, tier, pending);
+            var answer = pending.get(WAIT.millis(), TimeUnit.MILLISECONDS);
+
+            tier.disarm();
 
             return new Outcome(answer.status(),
                                answer.sentSha(),
@@ -243,10 +255,45 @@ final class ForwardByReferenceScenario {
                                answer.text(),
                                slice.calls.get(),
                                catalogSize(storage) - catalogBefore,
+                               answeredWhileDeleteHeld,
+                               tier.failureHit(),
                                slice.handleNamespace.get());
         } finally {
             a.stop().await(WAIT);
             b.stop().await(WAIT);
+        }
+    }
+
+    /// Releases the held deletes once the first of them has arrived. For [Fault#PEER_UNREACHABLE_SLOW_DELETE] the client
+    /// is watched first: "not answered" has no event of its own on a real socket, so it is bounded by a window; an early
+    /// answer ends the window at once.
+    private static boolean releaseHeldDeletes(Fault fault,
+                                              DelayedDeleteTier tier,
+                                              FutureTask<Answer> pending) throws Exception {
+        if (!holdsDeletes(fault)) {
+            return false;
+        }
+
+        tier.deleteEntered().await(WAIT).unwrap();
+        var answered = fault == Fault.PEER_UNREACHABLE_SLOW_DELETE && answeredWithinWindow(pending);
+
+        tier.releaseDeletes();
+
+        return answered;
+    }
+
+    private static boolean holdsDeletes(Fault fault) {
+        return fault == Fault.PEER_UNREACHABLE_SLOW_DELETE || fault == Fault.PEER_UNREACHABLE_DELETE_FAILS
+               || fault == Fault.OVERSIZED_FRAME_DELETE_FAILS;
+    }
+
+    private static boolean answeredWithinWindow(FutureTask<Answer> pending) throws InterruptedException, ExecutionException {
+        try {
+            pending.get(ANSWER_WINDOW_MILLIS, TimeUnit.MILLISECONDS);
+
+            return true;
+        } catch (TimeoutException _) {
+            return false;
         }
     }
 
@@ -272,18 +319,22 @@ final class ForwardByReferenceScenario {
 
     private static void slowDeletesToB(Link toB, DelayedDeleteTier tier) {
         toB.unreachable.set(true);
-        tier.delayBy(SLOW_DELETE_MILLIS);
+        toB.onRefused.set(tier::holdDeletes);
     }
 
     private static void failingDeletesToB(Link toB, DelayedDeleteTier tier) {
         slowDeletesToB(toB, tier);
-        tier.failDeletes();
+        toB.onRefused.set(() -> holdFailingDeletes(tier));
     }
 
     private static void failingDeletesOversized(Link toB, DelayedDeleteTier tier) {
         toB.oversized.set(true);
-        tier.delayBy(SLOW_DELETE_MILLIS);
+        toB.onRefused.set(() -> holdFailingDeletes(tier));
+    }
+
+    private static void holdFailingDeletes(DelayedDeleteTier tier) {
         tier.failDeletes();
+        tier.holdDeletes();
     }
 
     private static ContentStore sliceStore(StorageInstance storage) {
@@ -482,6 +533,9 @@ final class ForwardByReferenceScenario {
 
         final AtomicReference<Runnable> beforeDelivery = new AtomicReference<>(() -> {});
 
+        /// Run when this link refuses a forward, before the sender learns of it.
+        final AtomicReference<Runnable> onRefused = new AtomicReference<>(() -> {});
+
         Link(NodeId target) {
             this.target = target;
         }
@@ -494,8 +548,14 @@ final class ForwardByReferenceScenario {
         @Override
         public Result<Unit> validateOutboundMessage(ProtocolMessage message) {
             return oversized.get()
-                   ? OutboundMessageLimit.TooLarge.FACTORY.apply(OutboundMessageLimit.MAX_TRANSFER_BYTES + 1).result()
+                   ? refuseOversized()
                    : Result.unitResult();
+        }
+
+        private Result<Unit> refuseOversized() {
+            onRefused.get().run();
+
+            return OutboundMessageLimit.TooLarge.FACTORY.apply(OutboundMessageLimit.MAX_TRANSFER_BYTES + 1).result();
         }
 
         @Override
@@ -503,6 +563,7 @@ final class ForwardByReferenceScenario {
             switch (message) {
                 case HttpForwardRequest request when unreachable.get() -> {
                     requests.incrementAndGet();
+                    onRefused.get().run();
 
                     return Promise.success(new WriteOutcome.NoPeerState(nodeId));
                 }

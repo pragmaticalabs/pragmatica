@@ -79,7 +79,7 @@ class SqlConnectorViewTest {
         view.stop()
             .await(TIMEOUT);
 
-        assertThat(view.isHealthy()
+        assertThat(view.update("UPDATE t SET x = 1")
                        .await(TIMEOUT)
                        .isFailure()).isTrue();
         assertThat(view.pinned(Duration.ZERO, _ -> Promise.success("x"), _ -> Promise.unitPromise())
@@ -164,7 +164,7 @@ class SqlConnectorViewTest {
         var view = viewOf.apply(pool);
         var methods = guardedMethods(api);
 
-        assertThat(methods).as("the instrument sees the interface's async methods").hasSizeGreaterThanOrEqualTo(8);
+        assertThat(methods).as("the instrument sees the interface's async methods").hasSizeGreaterThanOrEqualTo(7);
         callEvery(methods, view, method -> invokeAndAssert(method, view, false));
         assertThat(reached.get()).as("control: before the release every call reaches the pool").isEqualTo(methods.size());
 
@@ -236,11 +236,6 @@ class SqlConnectorViewTest {
                                           .withAsyncUrl("postgresql://h:5432/db")
                                           .build()
                                           .unwrap();
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
         }
 
         @Override

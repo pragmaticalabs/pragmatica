@@ -100,11 +100,6 @@ public final class InMemorySqlConnector implements SqlConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return Promise.success(true);
-    }
-
-    @Override
     public Promise<Unit> stop() {
         return Promise.unitPromise();
     }

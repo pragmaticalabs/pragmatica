@@ -1,0 +1,3 @@
+### Removed (2026-12-25 — #3943: `isHealthy()` removed from the database connector interfaces)
+- **`DatabaseConnector.isHealthy()` is gone**, and with it the method on `SqlConnector`, `PgSqlConnector` and `JooqConnector`. This is a source-incompatible change: an implementation of these interfaces drops its override, and a caller of the method no longer compiles.
+- A connector is now checked by the factory that built it: `ResourceFactory.health(resource)` returns `Promise<ResourceHealth>`, which is `Healthy`, `Unhealthy` with the cause, or `NotChecked`. The connector itself offers no replacement method.
