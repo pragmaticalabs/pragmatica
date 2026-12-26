@@ -146,17 +146,21 @@ class RefusedUpgradeTest {
         assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("2.0.0", "Declared at attempt-2"));
     }
 
-    /// The target now names another version of the application, which declares no route, so the refused blueprint has no row to keep.
-    @Test
-    void aSliceAnotherVersionTakesOver_losesTheRoute() {
-        var h = runningThenRefused();
+    /// Another version of the application takes the slice over and declares no route. The running version is stored and declares the route, so its row
+    /// stays, with a refused republish before that and without one: the rollback leaves nothing of the refusal behind.
+    @ParameterizedTest(name = "refused republish before: {0}")
+    @ValueSource(booleans = {false, true})
+    void aSliceAnotherVersionTakesOver_endsAsWithoutARefusal(boolean refusedBefore) {
+        var h = refusedBefore ? runningThenRefused() : running();
 
         publish(h,
                 version(APP_V2, LATER, Map.of(), slice(ORDERS, 3, 1, Set.of())));
         settleDown(h);
         assertThat(target(h).map(SliceTargetValue::owningBlueprint)).as("control: the target names the other version")
                   .isEqualTo(Option.some(APP_V2));
-        assertThat(rows(h)).as("the route rows of the running slice version").doesNotContainKey("1.0.0");
+        assertThat(rows(h)).as("the route rows")
+                  .isEqualTo(Map.of("1.0.0", "Published at " + (refusedBefore ? REPUBLISHED : ATTEMPT)));
+        assertThat(running(h, ORDERS)).as("the instances").hasSize(3);
     }
 
     /// A deleted application has no route, whichever version was stored when it was deleted.
