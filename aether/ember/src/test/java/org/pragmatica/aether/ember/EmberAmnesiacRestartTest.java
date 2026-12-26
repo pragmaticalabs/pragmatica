@@ -7,6 +7,7 @@ package org.pragmatica.aether.ember;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -69,6 +70,9 @@ class EmberAmnesiacRestartTest {
     /// Long enough for the refused process's genesis rounds, sync attempts and exit.
     private static final long REFUSAL_WINDOW_MS = 30_000L;
 
+    /// Sorts before "amn-3": the voter reconciler ranks ready newcomers by id, so it seats this core and never the removed v2.
+    private static final String ADDED_CORE = "amn-2x";
+
     private EmberCluster cluster;
 
     @AfterEach
@@ -86,14 +90,17 @@ class EmberAmnesiacRestartTest {
         var v0 = cluster.getNode("amn-1").unwrap();
         var v1 = cluster.getNode("amn-2").unwrap();
         var v2 = cluster.getNode("amn-3").unwrap();
-        var addedId = cluster.addNode().await(START_BOUND).unwrap();
+        var addedId = cluster.addCoreNode(ADDED_CORE).await(START_BOUND).unwrap();
         var d = cluster.getNode(addedId.id()).unwrap();
         awaitCondition("the added core observes the cluster", () -> runtime(d).isObserving() || runtime(d).isActive());
+        awaitCondition("the leader counts the added core as a ready candidate", () -> leaderCountsReady(d.self()));
 
         // Stage 1: swap v2 -> D while v2 hears no consensus traffic (it stays at epoch 0).
         v2.setInboundFaultFilter(dropConsensus());
         var target = new ClusterConfig(List.of(v0.self(), v1.self(), d.self()));
         // The voter reconciler runs too and may fill the seat first, so the final roster is awaited, not the epoch number.
+        // v2 still reports READY, so it is a candidate for the free seat as well; D is a ready candidate and sorts before it
+        // (ADDED_CORE), so the reconciler can only fill the seat with D.
         assertThat(runtime(v0).reconfigure(new ClusterConfig(List.of(v0.self(), v1.self()))).await(WRITE_BOUND).isSuccess())
             .as("v2 is removed").isTrue();
         runtime(v0).reconfigure(target).await(WRITE_BOUND)
@@ -147,6 +154,15 @@ class EmberAmnesiacRestartTest {
 
     private static BiPredicate<NodeId, Message.Wired> dropConsensus() {
         return (_, message) -> !(message instanceof RabiaProtocolMessage);
+    }
+
+    /// The leader's own view, the one its voter reconciler selects from: the node reports READY and is a live member.
+    private boolean leaderCountsReady(NodeId node) {
+        return cluster.currentLeader()
+                      .flatMap(cluster::getNode)
+                      .filter(leader -> leader.metricsCollector().reportedStates().get(node) == NodeReportedState.READY)
+                      .filter(leader -> "Member".equals(leader.membershipFsm().memberStates().get(node)))
+                      .isPresent();
     }
 
     private static Set<NodeId> votersOf(AetherNode node) {
