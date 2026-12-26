@@ -45,13 +45,13 @@ graph TB
 
 | Mode | Write quorum | Read quorum | Use case |
 |------|-------------|------------|----------|
-| **Full** | All nodes | Any node | Development (Forge) |
+| **Full** | Majority of the cluster (N/2+1) | N − W + 1 nodes | Development (Forge) |
 | **Quorum** | W=2, R=2 (for RF=3) | W=2, R=2 | Production (default) |
 | **Single** | 1 node | 1 node | Non-critical data |
 
 Production default: 3 replicas with quorum consistency (W=2, R=2).
 
-> **Not all DHT-hosted data uses the quorum default.** The quorum modes above apply to the artifact repository and cache. Aether's *system maps* (slice-node, HTTP-route, and endpoint state) run over `DHTConfig.FULL` (W=R=1) on an in-memory engine — see [Consistency and Durability](#consistency-and-durability) for the guarantee that keyspace actually provides.
+> **Not all DHT-hosted data uses the quorum default.** The quorum modes above apply to the artifact repository and cache. `DHTConfig.FULL` (the Ember in-process harness) makes every node a replica: a write is confirmed by a majority (W = N/2+1) and a read collects N − W + 1 responses; it is not linearizable. Slice-node, HTTP-route and endpoint state are not DHT data — they are served by the consensus KV; see [Consistency and Durability](#consistency-and-durability).
 
 ## Artifact Storage
 

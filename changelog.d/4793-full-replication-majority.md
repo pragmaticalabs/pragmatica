@@ -1,0 +1,3 @@
+### Changed (2026-12-26 — #4793: FULL DHT replication confirms a write on a majority)
+- **`DHTConfig.FULL` no longer acknowledges a write after one copy.** A write is confirmed by a majority of the cluster (W = N/2+1) and a read collects N − W + 1 responses, so every read set meets every acknowledged write set. FULL is what the Ember in-process harness runs; it is still not linearizable. [verified: integrations/dht/src/test/java/org/pragmatica/dht/DHTConfigFullReplicationTest.java]
+- A node raises `stream-segment-dht-full` only when its own store refuses a write. A put that a majority has already refused is not applied to the writer's own slot.
