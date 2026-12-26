@@ -1083,6 +1083,14 @@ the same absent-or-list rule; see the same section.
 
 **Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 
+**Known limit:** A slice target that was still being written when its publish was refused can be missing after a leader change. Publish the wanted version again.
+
+**Known limit:** After a refused publish that moves a slice to another version, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it), and the refused version's route is already declared when the publish is refused. Publish the wanted version again.
+
+**Known limit:** The rollback of a failed publish can stop a version that was running, in two cases: (1) a version was registered, then published under the same id, and that publish failed; (2) an older version was rolled out again after a newer one, and that publish, or a later publish of the newer version, failed. Publish the version that was running again.
+
+**Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait for the answer of one publish before you start the next.
+
 ### GET /api/v1/blueprints
 
 List all published blueprints.
