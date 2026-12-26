@@ -1030,8 +1030,12 @@ class CapacityLifecycleGoldenTest {
             }
         }
 
+        /// Reaches `state` by steps the store accepts: the first write is NOT_ADMITTED, or a reservation whose admission is not recorded.
         void startObserved(AdmissionState state) {
             startPhase = Start.OBSERVED;
+            if (state != AdmissionState.NOT_ADMITTED) {
+                put(new AetherKey.CapacityReservationKey(X), observed());
+            }
             counted(observed().withAdmission(state));
         }
 
