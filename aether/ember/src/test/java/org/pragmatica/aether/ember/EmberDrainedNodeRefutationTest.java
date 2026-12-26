@@ -49,8 +49,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// gossip passes it on (#4643). These tests bring that incarnation to the leader while the leader already holds the core as leaving, and as
 /// gone, and check that it changes nothing (#4648): the leader does not count the core again, and the core exits.
 ///
-/// **Who ends the drain.** `refutationWhileLeaving` only sees that the core is gone from the cluster, not who ended its drain: in some rounds
-/// the leader stops the core while it still drains (#4761). Only `refutationWhileGone` checks that the core's own drain ended it.
+/// **Who ends the drain.** The core's own drain ends it, and both tests check that (`exitedByItself`): the leader deletes no core whose drain
+/// may still run (#4761). With that gate not connected, the leader can stop the core first, and its drain is then still `DRAINING` when it is gone.
 ///
 /// **How the refutation is produced.** One request is held in flight, so the drain lasts its whole grace period. A leaving core is cut from
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
@@ -58,8 +58,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// **Auto-heal is off while a gone core drains.** Once a replacement is ready, the leader votes the gone core out and its failure detector
 /// drops the core, so a refutation that comes later never reaches the leader. Without a replacement the core keeps its seat until the drain
-/// has ended. Switched off, auto-heal also holds the leader's own removal of the core, so a core that the leader stops before its drain has
-/// ended (#4761) is not covered here; it has a scene of its own with the fix of #4761.
+/// has ended. Switched off, auto-heal also holds the leader's own removal of the core, so only `refutationWhileLeaving` covers a core that the
+/// leader would stop before its drain has ended (#4761).
 ///
 /// **What these tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
 /// outcome, the leader's SWIM holding the core FAULTY: the leader saw only SUSPECT or ALIVE. That case is not covered by a cluster
@@ -178,8 +178,7 @@ class EmberDrainedNodeRefutationTest {
         var learnedWhileDraining = scene.leaderHoldsAliveAbove(suspected) && scene.drain().state() == DrainState.DRAINING;
 
         scene.note("incarnation above " + suspected + " at the leader while draining: " + learnedWhileDraining);
-        awaitTrue(scene, "the core exited", EXIT_DEADLINE, scene::hasExited);
-        scene.note("exited");
+        exitedByItself(scene);
 
         return learnedWhileDraining;
     }
@@ -448,6 +447,15 @@ class EmberDrainedNodeRefutationTest {
                                                  HttpResponse.BodyHandlers.ofString())
                                            .statusCode()).or(-1);
         }
+    }
+
+    /// The core is gone, and its own drain ended it. A core stopped from outside is gone too, with its drain still `DRAINING`. The state is
+    /// read at the first sight of the core gone, because the grace timer ends the drain of a stopped core later all the same.
+    private static void exitedByItself(Scene scene) {
+        awaitTrue(scene, "the core is gone", EXIT_DEADLINE, scene::hasExited);
+        assertThat(scene.drain().state()).as("the core's own drain ended it, nobody stopped it before:%n%s", scene.text())
+                  .isEqualTo(DrainState.EXITED);
+        scene.note("exited");
     }
 
     /// Waits for `condition`, recording every change on the way.

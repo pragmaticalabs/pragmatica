@@ -14,6 +14,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -40,6 +41,24 @@ class HetznerDiscoveryProviderTest {
 
     @Nested
     class DiscoverPeersTests {
+
+        @Test
+        void discoverPeers_unreadablePortTag_keepsTheDefaultAndWarnsOncePerMachineAndValue() {
+            var warnings = new ArrayList<String>();
+            var watching = HetznerDiscoveryProvider.hetznerDiscoveryProvider(testClient, BASE_CONFIG, warnings::add);
+
+            for (var port : List.of("91oo", "91oo", "9l00")) {
+                testClient.listServersResponse = Promise.success(List.of(serverWithPrivateIpAndLabels(1, "10.0.0.1", Map.of("aether-port", port)),
+                                                                                serverWithPrivateIpAndLabels(2, "10.0.0.2", Map.of("aether-port", port))));
+
+                watching.discoverPeers()
+                        .await()
+                        .onFailure(cause -> assertThat(cause).isNull())
+                        .onSuccess(peers -> assertThat(peers).extracting(PeerInfo::port).containsExactly(9100, 9100));
+            }
+
+            assertThat(warnings).hasSize(4).allMatch(text -> text.contains("aether-port"));
+        }
 
         @Test
         void discoverPeers_extractsHostAndPort() {
