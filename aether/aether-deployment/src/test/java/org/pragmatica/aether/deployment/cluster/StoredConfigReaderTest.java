@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -97,6 +98,7 @@ class StoredConfigReaderTest {
 
         eventLog.pending.set(Option.some(answer));
         next.inForce(readable(2L), true, sink);
+        logIsRead();
         next.inForce(broken(3L), true, sink);
         logBecomes(UNREADABLE, UNREADABLE);
         answer.succeed(true);
@@ -114,18 +116,45 @@ class StoredConfigReaderTest {
 
         eventLog.pending.set(Option.some(answer));
         next.inForce(readable(2L), true, sink);
+        logIsRead();
         next.clear();
         answer.succeed(true);
 
         logStays(UNREADABLE);
     }
 
+    /// Red when: the thread that reads the configuration, which can hold the topology manager's monitor, also reads the log or waits until
+    /// the recovery is on disk.
+    @Test
+    void inForce_closingTheWarningBlocks_returnsToTheCaller() {
+        leader().inForce(broken(1L), true, sink);
+        logBecomes(UNREADABLE);
+        var next = leader();
+        var disk = new CountDownLatch(1);
+
+        eventLog.disk.set(disk);
+
+        try {
+            var caller = Thread.ofVirtual().start(() -> next.inForce(readable(2L), true, sink));
+
+            await().atMost(Duration.ofSeconds(5)).until(() -> eventLog.blockedClosings.get() == 1);
+            await().atMost(Duration.ofSeconds(5)).until(() -> !caller.isAlive());
+            assertThat(eventLog.readBy.get()).as("the thread that read the log").isNotSameAs(caller);
+            assertThat(eventLog.codes).as("control: the closing still waits").containsExactly(UNREADABLE);
+        } finally {
+            disk.countDown();
+        }
+
+        logStays(UNREADABLE, UNREADABLE, READABLE);
+    }
+
     @Test
     void inForce_nothingOpenInTheLog_raisesNothing() {
         leader().inForce(readable(1L), true, sink);
+        logIsRead();
 
         logStays();
-        assertThat(eventLog.reads.get()).as("control: the log was read").isEqualTo(1);
+        assertThat(eventLog.reads.get()).as("one look at the log per leadership").isEqualTo(1);
     }
 
     @Test
@@ -154,6 +183,10 @@ class StoredConfigReaderTest {
 
             return reached.getAsBoolean();
         });
+    }
+
+    private void logIsRead() {
+        await().atMost(Duration.ofSeconds(5)).until(() -> eventLog.reads.get() == 1);
     }
 
     private void logBecomes(String... expected) {
@@ -191,6 +224,9 @@ class StoredConfigReaderTest {
         private final AtomicInteger reads = new AtomicInteger();
         private final AtomicInteger refusedClosings = new AtomicInteger();
         private final AtomicReference<Option<Promise<Boolean>>> pending = new AtomicReference<>(Option.none());
+        private final AtomicInteger blockedClosings = new AtomicInteger();
+        private final AtomicReference<CountDownLatch> disk = new AtomicReference<>(new CountDownLatch(0));
+        private final AtomicReference<Thread> readBy = new AtomicReference<>();
         private volatile boolean readable = true;
         private volatile boolean landing = true;
 
@@ -200,6 +236,7 @@ class StoredConfigReaderTest {
 
         @Override
         public Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject) {
+            readBy.set(Thread.currentThread());
             reads.incrementAndGet();
             assertThat(subject).isEqualTo("cluster-config");
 
@@ -210,6 +247,8 @@ class StoredConfigReaderTest {
 
         @Override
         public Promise<Boolean> raiseClosing(OperatorWarning warning, OperatorWarning closer) {
+            awaitDisk();
+
             if (landing) {
                 append(warning);
                 append(closer);
@@ -218,6 +257,16 @@ class StoredConfigReaderTest {
             }
 
             return Promise.success(landing);
+        }
+
+        private void awaitDisk() {
+            blockedClosings.incrementAndGet();
+
+            try {
+                disk.get().await();
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }
