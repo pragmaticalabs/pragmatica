@@ -1,7 +1,10 @@
 package org.pragmatica.kafka;
 
+import java.util.Objects;
+import java.util.stream.Stream;
+
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 
 import org.apache.kafka.common.KafkaException;
@@ -28,6 +31,7 @@ public sealed interface KafkaError extends Cause {
     /// so nothing reached the network. A miss here errs toward [OutcomeUnknown], the safe direction.
     String METADATA_FAILED = "Failed to update metadata after";
     String METADATA_MISSING = "Topic";
+    int MAX_CAUSE_DEPTH = 16;
     String FORCED_CLOSE = "Producer is closed forcefully";
     /// A `send` blocked in the metadata wait when the producer closed: it never reached the network.
     String CLOSED_DURING_SEND = "Producer closed while send in progress";
@@ -49,8 +53,14 @@ public sealed interface KafkaError extends Cause {
     /// Rejected or never handed to the network; safe to repeat.
     @SuppressWarnings("JBCT-CAUSE-04")
     record Retriable(Cause origin, String message) implements KafkaError, Cause.Wrapped {
-        static final Fn1<Retriable, Cause> FACTORY = Causes.forOneValue("Kafka operation failed, retriable",
-                                                                        Retriable::new);
+        /// For the bridge's own fixed-text refusals, whose text is safe to repeat.
+        static Retriable retriable(General refusal) {
+            return new Retriable(refusal, "Kafka operation failed, retriable: " + refusal.message());
+        }
+
+        static Retriable retriable(Throwable failure) {
+            return new Retriable(Causes.fromThrowable(failure), describe("Kafka operation failed, retriable", failure));
+        }
 
         @Override
         public boolean isTransient() {
@@ -67,8 +77,9 @@ public sealed interface KafkaError extends Cause {
     /// duplicate is acceptable.
     @SuppressWarnings("JBCT-CAUSE-04")
     record OutcomeUnknown(Cause origin, String message) implements KafkaError, Cause.Wrapped {
-        static final Fn1<OutcomeUnknown, Cause> FACTORY = Causes.forOneValue("Kafka produce outcome unknown",
-                                                                             OutcomeUnknown::new);
+        static OutcomeUnknown outcomeUnknown(Throwable failure) {
+            return new OutcomeUnknown(Causes.fromThrowable(failure), describe("Kafka produce outcome unknown", failure));
+        }
 
         @Override
         public boolean isTransient() {
@@ -84,7 +95,9 @@ public sealed interface KafkaError extends Cause {
     /// No retry can change the result.
     @SuppressWarnings("JBCT-CAUSE-04")
     record Fatal(Cause origin, String message) implements KafkaError, Cause.Wrapped, Cause.Terminal {
-        static final Fn1<Fatal, Cause> FACTORY = Causes.forOneValue("Kafka operation failed, fatal", Fatal::new);
+        static Fatal fatal(Throwable failure) {
+            return new Fatal(Causes.fromThrowable(failure), describe("Kafka operation failed, fatal", failure));
+        }
 
         @Override
         public boolean isTransient() {
@@ -100,10 +113,10 @@ public sealed interface KafkaError extends Cause {
     /// Classifies a failure of a produce (`send` call or its callback).
     static KafkaError fromSend(Throwable failure) {
         return switch (failure) {
-            case TimeoutException t when isMetadataTimeout(t) -> Retriable.FACTORY.apply(Causes.fromThrowable(t));
-            case RetriableException t -> OutcomeUnknown.FACTORY.apply(Causes.fromThrowable(t));
-            case KafkaException t when isForcedClose(t) -> OutcomeUnknown.FACTORY.apply(Causes.fromThrowable(t));
-            default -> Fatal.FACTORY.apply(Causes.fromThrowable(failure));
+            case TimeoutException t when isMetadataTimeout(t) -> Retriable.retriable(t);
+            case RetriableException t -> OutcomeUnknown.outcomeUnknown(t);
+            case KafkaException t when isForcedClose(t) -> OutcomeUnknown.outcomeUnknown(t);
+            default -> Fatal.fatal(failure);
         };
     }
 
@@ -120,9 +133,30 @@ public sealed interface KafkaError extends Cause {
     static KafkaError fromOperation(Throwable failure) {
         return switch (failure) {
             case WakeupException _ -> General.CLOSED;
-            case RetriableException t -> Retriable.FACTORY.apply(Causes.fromThrowable(t));
-            default -> Fatal.FACTORY.apply(Causes.fromThrowable(failure));
+            case RetriableException t -> Retriable.retriable(t);
+            default -> Fatal.fatal(failure);
         };
+    }
+
+    /// The message names the client failure's class, with the innermost cause's class when there is one (a client that
+    /// cannot be built throws a bare `KafkaException` around the reason), and never their text: client texts quote
+    /// configuration values (`ConfigException` the rejected value, the SSL engine the keystore path). The text stays in
+    /// `source()`.
+    private static String describe(String summary, Throwable failure) {
+        var named = summary + ": " + failure.getClass().getSimpleName();
+
+        return innermostCause(failure).map(cause -> named + ", caused by " + cause.getClass()
+                                                                                  .getSimpleName())
+                             .or(named);
+    }
+
+    /// The walk is bounded, so a cyclic cause chain cannot hang it.
+    private static Option<Throwable> innermostCause(Throwable failure) {
+        return Option.from(Stream.iterate(failure.getCause(),
+                                          Objects::nonNull,
+                                          Throwable::getCause)
+                                 .limit(MAX_CAUSE_DEPTH)
+                                 .reduce((_, deeper) -> deeper));
     }
 
     private static boolean isMetadataTimeout(TimeoutException failure) {

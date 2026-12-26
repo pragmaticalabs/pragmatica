@@ -758,6 +758,10 @@ class CapacityLifecycleGoldenTest {
                     r.start(start);
                     r.step("committedSourceOf(node)", () -> r.lc.committedSourceOf(X));
                 });
+                run("recordedInstance/" + start, lead, r -> {
+                    r.start(start);
+                    r.step("recordedInstance(node)", () -> r.lc.recordedInstance(X));
+                });
             }
         }
         for (var start : starts) {

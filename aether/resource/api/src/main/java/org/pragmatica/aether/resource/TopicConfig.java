@@ -75,7 +75,7 @@ import static org.pragmatica.lang.Option.none;
 /// such a key is silently accepted rather than flagged as unknown, exactly as a real nested
 /// sub-section would be. Avoid quoted dotted keys in a durable-pubsub topic section; use a nested
 /// table instead if the grouping is intentional.
-@StrictKeys
+@StrictKeys(foreignKeys = HealthRequirement.KEY)
 public record TopicConfig(String topicName,
                           TopicDurability durability,
                           Option<Integer> partitions,

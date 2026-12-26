@@ -5,7 +5,6 @@
 package org.pragmatica.aether.http;
 
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -24,84 +23,80 @@ import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
 
-/// A tier that delegates everything and, once armed, finishes each read and each delete only after a fixed delay: deleting an
-/// object reads its manifest before the catalog entry is removed, so the delayed read is what keeps the object visible while
-/// the delete is in flight. The seam makes "the answer is observable before the delete has finished" deterministic instead of
-/// a matter of scheduler luck (#2915).
+/// A tier that delegates everything and, once armed, finishes no delete of a stored object before the test releases it.
+/// Deleting a stored object only reads its manifest from the tier and drops references (the blocks are collected later),
+/// so the delete is held, or failed, at that read. The seam makes "the answer is observable before the delete has
+/// finished" deterministic instead of a matter of scheduler luck (#2915).
 final class DelayedDeleteTier implements StorageTier {
     private final StorageTier delegate;
-    private final AtomicLong delayMillis = new AtomicLong();
+    private final AtomicBoolean holdDeletes = new AtomicBoolean();
     private final AtomicBoolean failDeletes = new AtomicBoolean();
+    private final AtomicBoolean failureHit = new AtomicBoolean();
+    private final Promise<Unit> deleteEntered = Promise.promise();
+    private final Promise<Unit> released = Promise.promise();
 
     DelayedDeleteTier(StorageTier delegate) {
         this.delegate = delegate;
     }
 
-    void delayBy(long millis) {
-        delayMillis.set(millis);
+    /// Once armed, no delete ends before [#releaseDeletes].
+    void holdDeletes() {
+        holdDeletes.set(true);
     }
 
-    /// Once armed, every delete ends in a failure after the delay instead of removing the block (#2921).
+    /// Resolved when the first held delete arrives.
+    Promise<Unit> deleteEntered() {
+        return deleteEntered;
+    }
+
+    void releaseDeletes() {
+        released.resolve(Result.unitResult());
+    }
+
+    /// Once armed, every delete ends in a failure instead of removing the object (#2921).
     void failDeletes() {
         failDeletes.set(true);
     }
 
-    @Override
-    public Promise<Unit> delete(BlockId id) {
-        var delay = delayMillis.get();
-
-        return delay == 0
-               ? delegate.delete(id)
-               : deleteLater(delay, id);
+    /// Whether any delete has met the armed failure: the control for tests of a failing delete.
+    boolean failureHit() {
+        return failureHit.get();
     }
 
-    private Promise<Unit> deleteLater(long delay, BlockId id) {
-        var promise = Promise.<Unit> promise();
-
-        Thread.ofVirtual().start(() -> deleteAfter(delay, id, promise));
-
-        return promise;
-    }
-
-    private void deleteAfter(long delay, BlockId id, Promise<Unit> promise) {
-        sleep(delay);
-        deleteOutcome(id).onResult(promise::resolve);
-    }
-
-    private Promise<Unit> deleteOutcome(BlockId id) {
-        return failDeletes.get()
-               ? Causes.cause("the delete failed").promise()
-               : delegate.delete(id);
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+    /// Back to plain delegation, so the test can inspect what is left.
+    void disarm() {
+        holdDeletes.set(false);
+        failDeletes.set(false);
     }
 
     @Override
     public Promise<Option<byte[]>> get(BlockId id) {
-        var delay = delayMillis.get();
-
-        return delay == 0
-               ? delegate.get(id)
-               : getLater(delay, id);
+        return holdDeletes.get()
+               ? getOnceReleased(id)
+               : getOutcome(id);
     }
 
-    private Promise<Option<byte[]>> getLater(long delay, BlockId id) {
-        var promise = Promise.<Option<byte[]>> promise();
+    private Promise<Option<byte[]>> getOnceReleased(BlockId id) {
+        deleteEntered.resolve(Result.unitResult());
 
-        Thread.ofVirtual().start(() -> getAfter(delay, id, promise));
-
-        return promise;
+        return released.flatMap(_ -> getOutcome(id));
     }
 
-    private void getAfter(long delay, BlockId id, Promise<Option<byte[]>> promise) {
-        sleep(delay);
-        delegate.get(id).onResult(promise::resolve);
+    private Promise<Option<byte[]>> getOutcome(BlockId id) {
+        return failDeletes.get()
+               ? failedRead()
+               : delegate.get(id);
+    }
+
+    private Promise<Option<byte[]>> failedRead() {
+        failureHit.set(true);
+
+        return Causes.cause("the delete failed").promise();
+    }
+
+    @Override
+    public Promise<Unit> delete(BlockId id) {
+        return delegate.delete(id);
     }
 
     @Override

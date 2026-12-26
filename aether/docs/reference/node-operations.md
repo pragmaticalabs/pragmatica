@@ -117,10 +117,10 @@ from a live incident, not a diagnosis already reached here.
   backup capture holding its encryption marker to the remote. Until then the node stays not-ready and the
   `dht-admission` readiness component is DOWN, its detail naming the instance and, from the first failed attempt, the
   reason, for example `artifacts (waiting: encryption-marker check deferred: encrypted namespace 'artifacts-blocks' is
-  not yet in a remote backup; ...)`. The log carries an INFO line per attempt for the first 65 s, then a WARN and the
-  `STORAGE_DHT_MARKER_UNVERIFIED` degrade.
+  not yet in a remote backup; ...)`. The log carries an INFO line per attempt for the first 65 s, then the
+  `STORAGE_DHT_MARKER_UNVERIFIED` degrade, with a WARN line every twelfth attempt.
 - **What to do.** On a first boot, wait: the window is the backup debounce plus one push, plus the wait for the next
-  retry of the marker check (backoff up to about 30 s). If the status persists, check that the leader can reach the
+  retry of the marker check (backoff up to 5 s). If the status persists, check that the leader can reach the
   `[backup] remote` and that the remote accepts fast-forward pushes. Once pushes have failed for 60 s the leader logs
   `BACKUP_PUSH_FAILING` (WARN); it is a log line, not a cluster event, so look in the current leader's log. The
   namespace opens on the next attempt after a push lands; no restart is needed.
