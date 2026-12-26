@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.ConsensusCodecs;
@@ -50,10 +51,10 @@ class DHTTombstoneWireTest {
 
     @Test
     void getResponse_tombstoneAndStamp_surviveTheWire() {
-        var decoded = roundTrip(new DHTMessage.GetResponse("r", NODE, Option.none(), Readiness.SERVING, true, 42L, 1L, 2L, 3L));
+        var decoded = roundTrip(new DHTMessage.GetResponse("r", NODE, Option.none(), Readiness.SERVING, true, writeVersionAt(42L), 1L, 2L, 3L));
 
         assertThat(decoded.tombstone()).isTrue();
-        assertThat(decoded.version()).isEqualTo(42L);
+        assertThat(decoded.version()).isEqualTo(writeVersionAt(42L));
         assertThat(decoded.epochIncarnation()).isEqualTo(1L);
         assertThat(decoded.epochTerm()).isEqualTo(2L);
         assertThat(decoded.epochCounter()).isEqualTo(3L);
@@ -61,17 +62,17 @@ class DHTTombstoneWireTest {
 
     @Test
     void existsResponse_tombstoneAndStamp_surviveTheWire() {
-        var decoded = roundTrip(new DHTMessage.ExistsResponse("r", NODE, false, Readiness.SERVING, true, 7L, 0L, 1L, 1L));
+        var decoded = roundTrip(new DHTMessage.ExistsResponse("r", NODE, false, Readiness.SERVING, true, writeVersionAt(7L), 0L, 1L, 1L));
 
         assertThat(decoded.tombstone()).isTrue();
-        assertThat(decoded.version()).isEqualTo(7L);
+        assertThat(decoded.version()).isEqualTo(writeVersionAt(7L));
     }
 
     @Test
     void removeRequest_stamp_survivesTheWire() {
-        var decoded = roundTrip(new DHTMessage.RemoveRequest("r", NODE, KEY, 99L, 4L, 5L, 6L, 11L));
+        var decoded = roundTrip(new DHTMessage.RemoveRequest("r", NODE, KEY, writeVersionAt(99L), 4L, 5L, 6L, 11L));
 
-        assertThat(decoded.version()).isEqualTo(99L);
+        assertThat(decoded.version()).isEqualTo(writeVersionAt(99L));
         assertThat(decoded.epochIncarnation()).isEqualTo(4L);
         assertThat(decoded.epochTerm()).isEqualTo(5L);
         assertThat(decoded.epochCounter()).isEqualTo(6L);
@@ -90,7 +91,7 @@ class DHTTombstoneWireTest {
     void migratedKeyValue_tombstone_survivesTheWire() {
         var decoded = roundTrip(new DHTMessage.MigrationDataResponse("r",
                                                                      NODE,
-                                                                     List.of(new KeyValue(KEY, new byte[0], 5L, 0L, 0L, 0L, true)),
+                                                                     List.of(new KeyValue(KEY, new byte[0], writeVersionAt(5L), 0L, 0L, 0L, true)),
                                                                      false,
                                                                      false));
 
@@ -102,8 +103,8 @@ class DHTTombstoneWireTest {
         var stamp = HlcTimestamp.pack(System.currentTimeMillis(), 0);
         var node = node();
 
-        assertThat(node.digestOf(List.of(new KeyValue(KEY, new byte[0], stamp, 0L, 0L, 0L, true))))
-            .isNotEqualTo(node.digestOf(List.of(new KeyValue(KEY, new byte[0], stamp, 0L, 0L, 0L, false))));
+        assertThat(node.digestOf(List.of(new KeyValue(KEY, new byte[0], writeVersionAt(stamp), 0L, 0L, 0L, true))))
+            .isNotEqualTo(node.digestOf(List.of(new KeyValue(KEY, new byte[0], writeVersionAt(stamp), 0L, 0L, 0L, false))));
     }
 
     /// Expiry is read from the tombstone's own stamp, so a replica that has collected it and one that has not agree.
@@ -113,9 +114,9 @@ class DHTTombstoneWireTest {
         var expired = HlcTimestamp.pack(System.currentTimeMillis() - 2 * DHTNode.DEFAULT_TOMBSTONE_RETENTION.millis(), 0);
         var fresh = HlcTimestamp.pack(System.currentTimeMillis(), 0);
 
-        assertThat(node.digestOf(List.of(new KeyValue(KEY, new byte[0], expired, 0L, 0L, 0L, true))))
+        assertThat(node.digestOf(List.of(new KeyValue(KEY, new byte[0], writeVersionAt(expired), 0L, 0L, 0L, true))))
             .isEqualTo(node.digestOf(List.of()));
-        assertThat(node.digestOf(List.of(new KeyValue(KEY, new byte[0], fresh, 0L, 0L, 0L, true))))
+        assertThat(node.digestOf(List.of(new KeyValue(KEY, new byte[0], writeVersionAt(fresh), 0L, 0L, 0L, true))))
             .isNotEqualTo(node.digestOf(List.of()));
     }
 
@@ -127,8 +128,8 @@ class DHTTombstoneWireTest {
         var older = HlcTimestamp.pack(System.currentTimeMillis() - 1000, 0);
         var newer = HlcTimestamp.pack(System.currentTimeMillis(), 0);
 
-        node.storage().putVersioned(KEY, "v".getBytes(StandardCharsets.UTF_8), older).await();
-        node.applyMigrationData(List.of(new KeyValue(KEY, new byte[0], newer, 0L, 0L, 0L, true))).await();
+        node.storage().putVersioned(KEY, "v".getBytes(StandardCharsets.UTF_8), writeVersionAt(older)).await();
+        node.applyMigrationData(List.of(new KeyValue(KEY, new byte[0], writeVersionAt(newer), 0L, 0L, 0L, true))).await();
 
         assertThat(node.getLocal(KEY).await().or(Option.none()).isPresent()).isFalse();
     }

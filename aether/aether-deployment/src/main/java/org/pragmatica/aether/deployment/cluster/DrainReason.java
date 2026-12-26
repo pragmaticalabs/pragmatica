@@ -33,8 +33,9 @@ package org.pragmatica.aether.deployment.cluster;
 ///   `timeouts.cluster.core_absence`, so it has lost the core and dissolves locally (#590). The
 ///   community tier's analogue of `QUORUM_LOSS`, and local for the same reason the core tier's fence
 ///   is: announcing dissolve normally means writing `GovernorAnnouncementKey` through consensus — the
-///   very thing an isolated community cannot do. Paired with the core's own longer
-///   `timeouts.cluster.community_absence` window, which is what keeps the two from being live at once.
+///   very thing an isolated community cannot do. It ends any drain that is under way within
+///   `ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE`; the leader counts on that when it holds the slots of a worker
+///   declared Dead until the worker's stop bound has passed (#3374).
 /// - [`#DIRECTIVE_RETIRED`] — this live WORKER saw its own `ActivationDirectiveKey` removed with no replacement
 ///   (#3193): the core decided it departed (C17b). It halts through the same local procedure as
 ///   `CORE_ABSENCE`, so a wrongly inferred live worker never lingers as a member without a directive.

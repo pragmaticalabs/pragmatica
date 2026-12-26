@@ -37,11 +37,11 @@ class TomlDocumentTypeMismatchTest {
         assertThat(doc.typeMismatches()).hasSize(5);
         doc.requireNoTypeMismatches()
            .onSuccess(_ -> fail("five wrong-typed reads must refuse"))
-           .onFailure(cause -> assertThat(cause.message()).contains("server.port: expected integer, got \"80x\"")
-                                                          .contains("server.size: expected integer, got \"twelve\"")
-                                                          .contains("server.ratio: expected float, got \"half\"")
-                                                          .contains("server.secure: expected boolean, got \"yes\"")
-                                                          .contains("server.tags: expected array of strings, got \"a\""));
+           .onFailure(cause -> assertThat(cause.message()).contains("server.port: expected integer, got a string")
+                                                          .contains("server.size: expected integer, got a string")
+                                                          .contains("server.ratio: expected float, got a string")
+                                                          .contains("server.secure: expected boolean, got a string")
+                                                          .contains("server.tags: expected array of strings, got a string"));
     }
 
     /// Several offenders reach the operator as one separated list, in read order -- not run together.
@@ -58,8 +58,8 @@ class TomlDocumentTypeMismatchTest {
 
         doc.requireNoTypeMismatches()
            .onSuccess(_ -> fail("two wrong-typed reads must refuse"))
-           .onFailure(cause -> assertThat(cause.message()).endsWith("server.port: expected integer, got \"80x\"; "
-                                                                    + "server.secure: expected boolean, got \"yes\""));
+           .onFailure(cause -> assertThat(cause.message()).endsWith("server.port: expected integer, got a string; "
+                                                                    + "server.secure: expected boolean, got a string"));
     }
 
     /// Absent keys and convertible values record nothing — the gate must not fire on a clean read.
@@ -117,7 +117,7 @@ class TomlDocumentTypeMismatchTest {
         assertThat(doc.getParsed("server", "wrong", "one of: fast", TomlDocumentTypeMismatchTest::fastOnly)).isEqualTo(Option.none());
         doc.requireNoTypeMismatches()
            .onSuccess(_ -> fail("a rejected token must refuse"))
-           .onFailure(cause -> assertThat(cause.message()).contains("server.wrong: expected one of: fast, got \"warp\""));
+           .onFailure(cause -> assertThat(cause.message()).contains("server.wrong: expected one of: fast, got a string"));
     }
 
     private static Option<String> fastOnly(String raw) {

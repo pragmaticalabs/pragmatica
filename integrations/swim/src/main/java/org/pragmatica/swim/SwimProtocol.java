@@ -3615,7 +3615,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         // reason (a quorum report, an at-risk bump). Pass it on: two nodes that hold each other FAULTY do not probe each
         // other and hear it only through a third one. Every refusal is above this line, and a repeat of the stored value
         // ends there too: one relay per rise. Accepted limit: a node whose last sign of life is relayed after its end is
-        // counted again for one suspicion window.
+        // probed again, and unless it had acknowledged a drain (#4648) counted again, for one suspicion window.
         if (updated.state() == MemberState.ALIVE && updated.incarnation() > existing.incarnation()) {
             addMemberUpdate(updated);
         }

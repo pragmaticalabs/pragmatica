@@ -15,6 +15,7 @@
  */
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -46,7 +47,7 @@ class DHTRepairPlaneTest {
     private static final PageBudget SMALL_BUDGET = PageBudget.pageBudget(512 * 1024).unwrap();
 
     private static DHTMessage.KeyValue entry(byte[] key, byte[] value, long version) {
-        return new DHTMessage.KeyValue(key, value, version, 0L, 0L, 0L);
+        return new DHTMessage.KeyValue(key, value, writeVersionAt(version), 0L, 0L, 0L);
     }
 
     private static void store(RepairCluster.Member member, DHTMessage.KeyValue entry) {
@@ -139,8 +140,8 @@ class DHTRepairPlaneTest {
             var ring = ConsistentHashRing.<NodeId>consistentHashRing();
 
             ring.addNode(new NodeId("n"));
-            engine.putVersioned(bytes("live"), bytes("payload"), 5L).await();
-            engine.removeVersioned(bytes("gone"), 6L, 0L, 0L, 0L).await();
+            engine.putVersioned(bytes("live"), bytes("payload"), writeVersionAt(5L)).await();
+            engine.removeVersioned(bytes("gone"), writeVersionAt(6L), 0L, 0L, 0L).await();
 
             var stamps = engine.stamps().await().unwrap();
             var live = stamps.stream().filter(stamp -> Arrays.equals(stamp.key(), bytes("live"))).findFirst().orElseThrow();
@@ -148,7 +149,7 @@ class DHTRepairPlaneTest {
 
             assertThat(live.valueCrc()).isEqualTo(KeyStamp.crcOf(bytes("payload")));
             assertThat(live.valueLength()).isEqualTo(7);
-            assertThat(live.version()).isEqualTo(5L);
+            assertThat(live.version()).isEqualTo(writeVersionAt(5L));
             assertThat(gone.tombstone()).isTrue();
             assertThat(gone.valueLength()).isZero();
             assertThat(engine.stampsForPartition(ring, ring.partitionFor(bytes("live"))).await().unwrap())
@@ -189,6 +190,36 @@ class DHTRepairPlaneTest {
             assertThat(holder.node().repair().pagesSent()).isEqualTo(pages.size());
             assertThat(holder.node().repair().pageBytesSent()).isGreaterThanOrEqualTo(200L * MIB);
             assertThat(joiner.node().repairDeficitPartitions()).as("the divergence is repaired").isZero();
+        }
+
+        /// Many small entries are where the fixed per-entry estimate ([KeyStamp#ENTRY_OVERHEAD_BYTES]) is most of a
+        /// page's size: every page as the wire codec encodes it stays within the entry budget, leaving the envelope
+        /// reserve unused. Red when the estimate is smaller than what an entry costs on the wire.
+        @Test
+        void manySmallEntries_migrate_withEveryEncodedPageWithinTheEstimate() {
+            var cluster = new RepairCluster(PAIR, "holder", "joiner");
+            var holder = cluster.member("holder");
+            var joiner = cluster.member("joiner");
+            var keys = keysInOnePartition(holder.node().ring(), 6_000, "s");
+
+            holder.node().repair().usePageBudget(SMALL_BUDGET);
+            joiner.node().repair().usePageBudget(SMALL_BUDGET);
+
+            for (int i = 0; i < keys.size(); i++) {
+                store(holder, entry(keys.get(i), value(1, i), 1_000L + i));
+            }
+
+            joiner.antiEntropy().synchronizeNow();
+
+            var pages = cluster.sentOfType(DHTMessage.MigrationPageResponse.class);
+            var largest = cluster.repairMessageBytes.stream().mapToInt(Integer::intValue).max().orElse(0);
+
+            System.out.printf("A6-SMALL pages=%d largestEncodedBytes=%d entryBudget=%d%n",
+                              pages.size(), largest, SMALL_BUDGET.entryBytes());
+            assertThat(pages.size()).as("the entries fill more than one page").isGreaterThanOrEqualTo(2);
+            assertThat(pages.stream().mapToInt(page -> page.entries().size()).sum()).isEqualTo(6_000);
+            assertThat((long) largest).as("every page, as encoded, is within what its entries were estimated at")
+                                      .isLessThanOrEqualTo(SMALL_BUDGET.entryBytes());
         }
 
         /// A page lost in flight leaves the pull's cursor behind; the next round resumes there instead of at the

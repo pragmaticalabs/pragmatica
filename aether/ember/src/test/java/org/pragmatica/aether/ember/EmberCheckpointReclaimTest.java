@@ -28,6 +28,8 @@ import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTMessage;
+import org.pragmatica.dht.version.WriteVersion;
+import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
@@ -348,7 +350,7 @@ class EmberCheckpointReclaimTest {
         node.dhtNode().onPresent(dht -> dht.storage()
                                            .putVersioned(key,
                                                          key,
-                                                         1L,
+                                                         WriteVersion.writeVersion(new HlcTimestamp(1L, node.self()), node.self()),
                                                          stamp.epochIncarnation(),
                                                          stamp.epochTerm(),
                                                          stamp.epochCounter())

@@ -118,6 +118,26 @@ public record AppHttpConfig(boolean enabled,
         apiVersionHeaderName = normalizeHeaderName(apiVersionHeaderName);
     }
 
+    /// Gives the number of API keys: the keys of the map are the credentials.
+    @Override
+    public String toString() {
+        return "AppHttpConfig[enabled=" + enabled
+             + ", port=" + port
+             + ", apiKeys=" + apiKeys.size()
+             + ", maxRequestSize=" + maxRequestSize
+             + ", securityMode=" + securityMode
+             + ", jwtConfig=" + jwtConfig
+             + ", httpProtocol=" + httpProtocol
+             + ", apiVersioningDetection=" + apiVersioningDetection
+             + ", apiVersionHeaderName=" + apiVersionHeaderName
+             + ", tls=" + tls
+             + ", readTimeout=" + readTimeout
+             + ", minBodyRate=" + minBodyRate
+             + ", managementSecurityMode=" + managementSecurityMode
+             + ", upload=" + upload
+             + "]";
+    }
+
     public static Result<AppHttpConfig> appHttpConfig(boolean enabled,
                                                       int port,
                                                       Map<String, ApiKeyEntry> apiKeys,

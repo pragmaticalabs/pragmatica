@@ -39,9 +39,9 @@ class JbctModeConfigTest {
     }
 
     @Test
-    void partialConfig_refusesUnknownModeNamingKeyValueAndAllowed() {
+    void partialConfig_refusesUnknownModeNamingKeyAndAllowed() {
         layer("[lint]\nmode = \"strict\"\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("lint.mode", "strict", JbctMode.ALLOWED));
+             .onFailure(cause -> assertThat(cause.message()).contains("lint.mode", JbctMode.ALLOWED).doesNotContain("strict"));
     }
 
     @Test
@@ -73,39 +73,39 @@ class JbctModeConfigTest {
     @Test
     void fromToml_refusesBasePackageThatIsNotAPackageName() {
         layer("[project]\nbasePackage = \"com..example\"\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "com..example"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got a string").doesNotContain("com..example"));
     }
 
     @Test
     void fromToml_refusesBasePackageWithAKeywordSegment() {
         layer("[project]\nbasePackage = \"com.class.orders\"\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "com.class.orders"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got a string").doesNotContain("com.class.orders"));
     }
 
     @Test
     void fromToml_refusesBasePackageThatIsALiteralOrKeywordOnItsOwn() {
         layer("[project]\nbasePackage = \"true\"\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "true"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got a string").doesNotContain("true"));
     }
 
     @Test
     void fromToml_refusesBasePackageThatIsNotAString() {
         layer("[project]\nbasePackage = true\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "true"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got a boolean").doesNotContain("true"));
     }
 
     @Test
     void fromToml_refusesBasePackageThatIsANumber() {
         layer("[project]\nbasePackage = 42\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "42"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got an integer").doesNotContain("42"));
     }
 
     @Test
     void fromToml_refusesANonStringWhoseTextReadsAsAPackageName() {
         layer("[project]\nbasePackage = nan\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "NaN"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got a float").doesNotContain("NaN"));
         layer("[project]\nbasePackage = inf\n").onSuccess(layer -> Assertions.fail("must refuse, captured " + layer))
-             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "Infinity"));
+             .onFailure(cause -> assertThat(cause.message()).contains("project.basePackage", "got a float").doesNotContain("Infinity"));
     }
 
     @Test

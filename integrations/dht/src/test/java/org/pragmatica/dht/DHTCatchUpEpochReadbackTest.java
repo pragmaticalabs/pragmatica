@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -55,9 +56,9 @@ class DHTCatchUpEpochReadbackTest {
         nodes.get(booter).beginCatchUp();
         // The sources still hold the deposed owner's copy: older epoch, higher HLC version.
         ids.stream().filter(id -> !id.equals(booter))
-           .forEach(id -> nodes.get(id).putLocalVersioned(key, "old".getBytes(StandardCharsets.UTF_8), 200L, 0L, 1L, 1L).await());
+           .forEach(id -> nodes.get(id).putLocalVersioned(key, "old".getBytes(StandardCharsets.UTF_8), writeVersionAt(200L), 0L, 1L, 1L).await());
         // The new owner wrote the key here at a newer epoch with a lower HLC version.
-        nodes.get(booter).putLocalVersioned(key, "new".getBytes(StandardCharsets.UTF_8), 100L, 0L, 2L, 2L).await();
+        nodes.get(booter).putLocalVersioned(key, "new".getBytes(StandardCharsets.UTF_8), writeVersionAt(100L), 0L, 2L, 2L).await();
 
         for (int round = 0; round < 3; round++) {
             antiEntropies.get(booter).catchUpNow();

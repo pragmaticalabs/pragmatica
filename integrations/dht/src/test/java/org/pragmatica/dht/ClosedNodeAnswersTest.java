@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -94,7 +95,7 @@ class ClosedNodeAnswersTest {
     void putRequest_closedNode_isRefusedAsFenceUnknown() {
         depart(SELF);
         var response = new AtomicReference<DHTMessage.PutResponse>();
-        members.get(SELF).node().handlePutRequest(new DHTMessage.PutRequest("put", PEER, KEY, VALUE, 1L, 0L, 0L, 0L, Long.MAX_VALUE), response::set);
+        members.get(SELF).node().handlePutRequest(new DHTMessage.PutRequest("put", PEER, KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L, Long.MAX_VALUE), response::set);
 
         assertThat(response.get().success()).isFalse();
         assertThat(response.get().fenceUnknown()).isTrue();
@@ -105,10 +106,10 @@ class ClosedNodeAnswersTest {
     /// `found = false` alone would count as a remove that is done and met no value.
     @Test
     void removeRequest_closedNode_isRefusedAsFenceUnknownAndKeepsTheValue() {
-        members.get(SELF).node().putLocalVersioned(KEY, VALUE, 1L, 0L, 0L, 0L).await();
+        members.get(SELF).node().putLocalVersioned(KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L).await();
         depart(SELF);
         var response = new AtomicReference<DHTMessage.RemoveResponse>();
-        members.get(SELF).node().handleRemoveRequest(new DHTMessage.RemoveRequest("remove", PEER, KEY, 2L, 0L, 0L, 0L, Long.MAX_VALUE), response::set);
+        members.get(SELF).node().handleRemoveRequest(new DHTMessage.RemoveRequest("remove", PEER, KEY, writeVersionAt(2L), 0L, 0L, 0L, Long.MAX_VALUE), response::set);
 
         assertThat(response.get().found()).isFalse();
         assertThat(response.get().fenceUnknown()).isTrue();
@@ -169,7 +170,7 @@ class ClosedNodeAnswersTest {
     @Timeout(20)
     void clientWrites_twoNodesOneClosed_failWithTheRetriableRefusal() {
         form(2, CONFIG);
-        members.values().forEach(member -> member.node().putLocalVersioned(KEY, VALUE, 1L, 0L, 0L, 0L).await());
+        members.values().forEach(member -> member.node().putLocalVersioned(KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L).await());
         depart(SELF);
 
         for (var writer : members.keySet()) {
@@ -214,7 +215,7 @@ class ClosedNodeAnswersTest {
     }
 
     private static DHTMessage.KeyValue entry() {
-        return new DHTMessage.KeyValue(KEY, VALUE, 1L, 0L, 0L, 0L);
+        return new DHTMessage.KeyValue(KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L);
     }
 
     private long stored(NodeId id) {

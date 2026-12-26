@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.regex.Pattern;
 
+import org.pragmatica.consensus.net.ReadmitGrace;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -89,6 +90,8 @@ public final class ConfigValidator {
         nodeErrors(config.node(), errors);
         absenceWindowErrors(config.timeouts().cluster(),
                             errors);
+        readmissionErrors(config.timeouts().cluster(),
+                          errors);
         offlineBufferCapErrors(config.timeouts().cluster(),
                                errors);
         storageMaintenanceErrors(config.timeouts().storageMaintenance(),
@@ -168,10 +171,25 @@ public final class ConfigValidator {
 
     private static void absenceWindowErrors(TimeoutsConfig.ClusterTimeouts cluster, List<String> errors) {
         if (!cluster.absenceWindowsOrdered()) {
-            errors.add(("timeouts.cluster.core_absence (%s) must be strictly less than "
-                       + "timeouts.cluster.community_absence (%s): a community has to stop serving before the core "
-                       + "re-places its slices, or both run at once").formatted(cluster.coreAbsence(),
-                                                                                cluster.communityAbsence()));
+            errors.add(("the worker stop bound (%s) must be strictly less than timeouts.cluster.community_absence (%s): a community has to stop "
+                       + "serving before the core re-places its slices, or both run at once. The bound is timeouts.cluster.core_absence (%s) + "
+                       + "2 x timeouts.cluster.ping_interval (%s) + a drain grace of %s").formatted(cluster.workerStopBound(),
+                                                                                                    cluster.communityAbsence(),
+                                                                                                    cluster.coreAbsence(),
+                                                                                                    cluster.pingInterval(),
+                                                                                                    TimeoutsConfig.ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE));
+        }
+    }
+
+    /// #3374: a worker declared Dead that is still running must fence itself before a core accepts its connection again.
+    private static void readmissionErrors(TimeoutsConfig.ClusterTimeouts cluster, List<String> errors) {
+        if (!cluster.fencedBeforeReadmission()) {
+            errors.add(("timeouts.cluster.core_absence (%s) + 2 x timeouts.cluster.ping_interval (%s) is %s and must be strictly less than %s, "
+                       + "the time after which a core accepts the connection of a removed node again: a worker declared dead has to stop "
+                       + "before that, or it keeps running beside its replacement").formatted(cluster.coreAbsence(),
+                                                                                              cluster.pingInterval(),
+                                                                                              cluster.latestFence(),
+                                                                                              ReadmitGrace.FLOOR));
         }
     }
 
