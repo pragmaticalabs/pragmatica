@@ -177,7 +177,8 @@ class SwimAccuserTest {
         network.run(CROWD_WINDOW_MS + 5 * PERIOD);
 
         assertNoOwnAccusation();
-        assertThat(toldStates()).contains(MemberState.SUSPECT).doesNotContain(MemberState.FAULTY);
+        assertThat(held()).isEqualTo("SUSPECT");
+        assertThat(toldStates()).doesNotContain(MemberState.FAULTY);
 
         gossip(MemberState.SUSPECT, 2, Option.some(WITNESS));
         network.run(2 * PERIOD);
@@ -196,7 +197,8 @@ class SwimAccuserTest {
         network.run(10 * PERIOD);
 
         assertNoOwnAccusation();
-        assertThat(toldStates()).contains(MemberState.SUSPECT).doesNotContain(MemberState.FAULTY);
+        assertThat(held()).isEqualTo("SUSPECT");
+        assertThat(toldStates()).doesNotContain(MemberState.FAULTY);
 
         network.run(7 * PERIOD);
 
