@@ -73,12 +73,21 @@ class TopologyObserverVoterQuorumTest {
 
     private static final class Source implements GenerationSnapshotSource {
         private final AtomicReference<Option<MembershipView>> view = new AtomicReference<>(Option.none());
+        private final AtomicReference<Runnable> afterRead = new AtomicReference<>(() -> {});
 
         void show(Set<NodeId> members) { view.set(Option.some(new View(members))); }
 
         void show(Set<NodeId> members, int healthy) { view.set(Option.some(new View(members, healthy))); }
 
-        @Override public Option<MembershipView> currentMembershipView() { return view.get(); }
+        /// Runs `action` once, between the next read of the view and its use by the reader.
+        void afterNextRead(Runnable action) { afterRead.set(action); }
+
+        @Override public Option<MembershipView> currentMembershipView() {
+            var read = view.get();
+
+            afterRead.getAndSet(() -> {}).run();
+            return read;
+        }
 
         @Override public long observedRabiaTerm() { return 0L; }
     }
@@ -156,6 +165,46 @@ class TopologyObserverVoterQuorumTest {
         awaitTrue(() -> !observer.inQuorum().getAsBoolean(), "the view's healthy count still bounds the quorum: neither number may inflate it");
         awaitNotification(ClusterStateNotification.State.PASSIVE, 2, "the loss is published as PASSIVE");
         observer.stop().await();
+    }
+
+    /// #4798: the view keeps a peer this node cannot reach, because its member state waits for a second accuser.
+    @Test
+    void votersThisNodeCannotReach_areNotCounted_thoughTheViewKeepsThem() {
+        var observer = startedObserverWithFiveVotersAndAFullView();
+
+        observer.setUnreachableForMe(Set.of(A, B)::contains);
+        awaitTicks(8);
+        assertThat(observer.inQuorum().getAsBoolean()).as("three of five voters left: quorum holds").isTrue();
+
+        observer.setUnreachableForMe(Set.of(A, B, C)::contains);
+        observer.reevaluateQuorumPresence();
+        assertThat(observer.inQuorum().getAsBoolean()).as("two of five voters left").isFalse();
+        awaitNotification(ClusterStateNotification.State.PASSIVE, 2, "the loss is published as PASSIVE");
+        observer.stop().await();
+    }
+
+    /// #4798: the SWIM thread and the reconcile tick both evaluate. The loss happens, and a second thread evaluates it, after the
+    /// first one has read the full view and before it decides. Without the lock in `nextQuorumEdge` the first one latches its old
+    /// answer over the loss and publishes a second ACTIVE.
+    @Test
+    void majorityReadBeforeALoss_isNotPublishedAfterIt() {
+        var observer = startedObserverWithFiveVotersAndAFullView();
+
+        source.afterNextRead(() -> loseThreeVotersAndEvaluateElsewhere(observer));
+        observer.reevaluateQuorumPresence();
+
+        awaitNotification(ClusterStateNotification.State.PASSIVE, 2, "the loss is published as PASSIVE");
+        awaitTicks(8);
+        assertThat(notifications).extracting(ClusterStateNotification::state)
+                                 .containsExactly(ClusterStateNotification.State.ACTIVE, ClusterStateNotification.State.PASSIVE);
+        observer.stop().await();
+    }
+
+    /// The bounded wait lets the other evaluation finish where nothing holds it back; under the lock it waits for this reader.
+    private void loseThreeVotersAndEvaluateElsewhere(TopologyObserver observer) {
+        source.show(Set.of(SELF, A));
+        Thread.ofVirtual().start(observer::reevaluateQuorumPresence);
+        sleepBriefly(300);
     }
 
     private static void awaitTrue(BooleanSupplier condition, String description) {

@@ -51,7 +51,7 @@ class QuorumCoConfirmationSeamTest {
                                                 + " while the voter set still names all five")
                                             .containsExactlyInAnyOrder(SELF, PEER_E);
 
-        var snapshot = AetherNode.buildQuorumCoConfirmation(fsm, _ -> SwimHealth.SUSPECTED, VOTERS);
+        var snapshot = AetherNode.buildQuorumCoConfirmation(fsm, _ -> SwimHealth.SUSPECTED, _ -> false, VOTERS);
 
         assertThat(snapshot.countedCount()).isEqualTo(2);
         assertThat(snapshot.swimAliveStuckMembers()).containsExactly(PEER_E);
@@ -65,7 +65,7 @@ class QuorumCoConfirmationSeamTest {
     void buildQuorumCoConfirmation_countedCoreOutsideVoters_notCounted() {
         var fsm = isolatedCoreFsm();
 
-        var snapshot = AetherNode.buildQuorumCoConfirmation(fsm, _ -> SwimHealth.HEALTHY, Set.of(SELF, PEER_B, PEER_C));
+        var snapshot = AetherNode.buildQuorumCoConfirmation(fsm, _ -> SwimHealth.HEALTHY, _ -> false, Set.of(SELF, PEER_B, PEER_C));
 
         assertThat(snapshot.countedCount()).isEqualTo(1);
         assertThat(snapshot.swimAliveStuckMembers()).isEmpty();
@@ -92,6 +92,7 @@ class QuorumCoConfirmationSeamTest {
         detector.setQuorumLossListener(intents::add);
         detector.setCoConfirmationSupplier(() -> AetherNode.buildQuorumCoConfirmation(fsm,
                                                                                       _ -> SwimHealth.SUSPECTED,
+                                                                                      _ -> false,
                                                                                       VOTERS));
         fsm.seed(VOTERS);
         detector.reevaluate();

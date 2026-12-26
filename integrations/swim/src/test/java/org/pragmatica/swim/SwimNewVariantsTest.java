@@ -114,6 +114,7 @@ class SwimNewVariantsTest {
                 case SwimObservation.DepartedObserved _ -> handled.add("departed");
                 case SwimObservation.UnknownObserved _ -> handled.add("unknown");
                 case SwimObservation.MemberDiscovered _ -> handled.add("member-discovered");
+                case SwimObservation.UnreachableForMeChanged _ -> handled.add("unreachable-for-me-changed");
                 case JoinAnnounced ja -> handled.add("join-announced:" + ja.clusterName());
             }
 

@@ -275,6 +275,7 @@ public sealed interface DrainAssembly {
         // self-fence is never masked.
         quorumLossDetector.setCoConfirmationSupplier(() -> buildQuorumCoConfirmation(membershipFsm,
                                                                                      swimHealthDetector::healthOf,
+                                                                                     swimHealthDetector::isUnreachableForMe,
                                                                                      installedVoterIds(clusterNode)));
         // A6: gate the quorum-loss self-drain with the SAME cold-boot window the SWIM FAULTY-suppression
         // uses. On a simultaneous full-cluster restart SWIM's first probe-acks lag the QUIC attach, so the

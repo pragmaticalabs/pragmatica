@@ -576,6 +576,10 @@ public final class SwimProtocol implements SwimMessageHandler {
                              Set<NodeId> confirmers,
                              AtomicBoolean heldReported) {}
 
+    /// The suspicions that made their peer unreachable for this node at the last tick ([#isUnreachableForMe]).
+    /// Replaced whole, only by [#publishUnreachableForMe].
+    private volatile Map<NodeId, Suspicion> unreachableForMe = Map.of();
+
     /// Death-record for a PROVEN-HEALTHY id that died and was cleaned up. `incarnation`
     /// is the incarnation at which the id was tombstoned; a strictly-higher incoming
     /// incarnation supersedes it. `createdAtMs` bounds map growth via the TTL sweep.
@@ -1452,6 +1456,42 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         pendingRelays.entrySet().removeIf(entry -> now - entry.getValue()
                                                               .createdAt() > relayTimeoutMillis);
+        publishUnreachableForMe(now);
+    }
+
+    /// Re-read who is unreachable for this node and tell the listeners about each peer whose answer changed (#4798).
+    /// It runs on the tick because the answer also changes by time alone, when a suspicion reaches the floor. After the
+    /// expiry above, so a peer that has just become FAULTY has left the membership before it leaves this set.
+    private void publishUnreachableForMe(long now) {
+        requireConfined("publishUnreachableForMe");
+        var before = unreachableForMe;
+        var current = suspicions.entrySet()
+                                .stream()
+                                .filter(entry -> hasAgedOwnEvidence(entry.getKey(),
+                                                                    entry.getValue(),
+                                                                    now))
+                                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+
+        unreachableForMe = current;
+        Stream.concat(before.keySet().stream(),
+                      current.keySet().stream())
+              .filter(peer -> before.containsKey(peer) != current.containsKey(peer))
+              .forEach(this::reportUnreachableForMeChanged);
+    }
+
+    private boolean hasAgedOwnEvidence(NodeId peer, Suspicion suspicion, long now) {
+        return now - suspicion.startedAtMs() >= TRANSPORT_HINT_SUSPECT_FLOOR_MS && hasOwnEvidence(peer, suspicion);
+    }
+
+    private void reportUnreachableForMeChanged(NodeId peer) {
+        LOG.info("SWIM: peer {} is {} for this node (own probe and link); its member state is unchanged",
+                 peer.id(),
+                 unreachableForMe.containsKey(peer)
+                 ? "unreachable"
+                 : "no longer unreachable");
+        deliverObservation(new SwimObservation.UnreachableForMeChanged(peer,
+                                                                       option(members.get(peer)).map(SwimMember::incarnation)
+                                                                             .or(0L)));
     }
 
     /// Remove FAULTY members after the H8 residency window to prevent unbounded growth.
@@ -1940,8 +1980,12 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// One accuser with the link up is this node's lone say-so and decides nothing. A never-HEALTHY peer needs no
     /// second accuser: it may be a seed that never existed, and its own deferrals are in [#emitFaultyOrUnknown].
     private boolean hasDeathEvidence(NodeId peer, Suspicion suspicion) {
-        return ! everSeenHealthy.contains(peer) || hasTwoAccusers(suspicion) || (suspicion.confirmers()
-                                                                                          .contains(selfId) && hasCurrentTransportDeathHint(peer));
+        return ! everSeenHealthy.contains(peer) || hasTwoAccusers(suspicion) || hasOwnEvidence(peer, suspicion);
+    }
+
+    private boolean hasOwnEvidence(NodeId peer, Suspicion suspicion) {
+        return suspicion.confirmers()
+                        .contains(selfId) && hasCurrentTransportDeathHint(peer);
     }
 
     private static boolean hasTwoAccusers(Suspicion suspicion) {
@@ -3272,6 +3316,17 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// Whether `peer` was retired by a boot-token conflict (a different process reused its NodeId).
     public boolean isRetiredIdentity(NodeId peer) {
         return isRetired(peer);
+    }
+
+    /// Whether this node itself cannot reach `peer`: its own probe failed, its transport holds current death evidence
+    /// and the suspicion is at least [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] old (#4798). A statement about THIS node, for
+    /// its own decision to stop: with one accuser `peer` stays SUSPECT and nothing is gossiped, so never use it to act
+    /// on `peer`. It becomes true at a tick; an ack or the link coming back ends it at once, and the next tick reports
+    /// that ([`SwimObservation.UnreachableForMeChanged`]).
+    public boolean isUnreachableForMe(NodeId peer) {
+        return option(unreachableForMe.get(peer)).filter(suspicion -> suspicions.get(peer) == suspicion)
+                     .filter(_ -> hasCurrentTransportDeathHint(peer))
+                     .isPresent();
     }
 
     /// Per-peer health view used by transport-side gates (e.g. `swimHealthGate`

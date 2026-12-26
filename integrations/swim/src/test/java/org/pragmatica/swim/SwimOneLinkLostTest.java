@@ -33,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.swim.SwimMember.MemberState;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -72,14 +73,43 @@ class SwimOneLinkLostTest {
     }
 
     /// Node 0 is the one cut off: when it held each peer FAULTY (in the order of time), when itself and the peers it
-    /// holds neither FAULTY nor gone became less than a majority, and when it called itself isolated (-1: never).
-    private record OwnRound(List<Long> faultyAt, long minorityAt, long isolatedAt, boolean allSuspectAtEnd) {
+    /// counts became less than a majority, when they were a majority again after that, when it would have been without
+    /// one by FAULTY alone (the rule before #4798), and when it called itself isolated (-1: never).
+    private record OwnRound(List<Long> faultyAt,
+                            long minorityAt,
+                            long majorityBackAt,
+                            long minorityByFaultyAt,
+                            long isolatedAt,
+                            boolean allSuspectAtEnd) {
         boolean allHeldSuspect() {
             return faultyAt.isEmpty() && allSuspectAtEnd;
         }
 
         long faultyAt(int rank) {
             return rank < faultyAt.size() ? faultyAt.get(rank) : -1;
+        }
+    }
+
+    /// Looks at the majority of node 0 after every step and at each of its observations, that is also inside a tick:
+    /// another thread of a real node can ask at that moment.
+    private static final class MajorityWatch {
+        private final Scene scene;
+        private final long sinceMs;
+        private long lostAt = -1;
+        private long backAt = -1;
+
+        private MajorityWatch(Scene scene) {
+            this.scene = scene;
+            this.sinceMs = scene.network().passedMs();
+            scene.cutNode().addObservationListener(_ -> look());
+        }
+
+        void look() {
+            var minority = scene.isMinority();
+            var now = scene.network().passedMs() - sinceMs;
+
+            backAt = firstMoment(backAt, lostAt >= 0 && !minority, now);
+            lostAt = firstMoment(lostAt, minority, now);
         }
     }
 
@@ -153,13 +183,77 @@ class SwimOneLinkLostTest {
         assertThat(rounds).allMatch(Round::dropped);
     }
 
-    /// The links of node 0 are gone and its transport says so: it must find out by itself, nobody can tell it.
+    /// One link of node 0 is gone, the others work: it keeps its majority.
+    @ParameterizedTest
+    @ValueSource(ints = {3, 4, 5, 7})
+    void oneOwnLinkLost_neverLosesTheMajority(int size) {
+        var rounds = playOwn("self, one link lost", size, SwimOneLinkLostTest::cutLeader, 0);
+
+        assertThat(rounds).allMatch(round -> round.minorityAt() < 0);
+    }
+
+    /// Eight seconds are shorter than any window for FAULTY: the peers were only set aside, and the first step after the
+    /// links are back counts all of them again.
+    @ParameterizedTest
+    @ValueSource(ints = {3, 4, 5, 7})
+    void ownLinksHealedAfter8s_majorityIsBackAndNobodyIsSetAside(int size) {
+        var lostRounds = LongStream.range(0, ROUNDS).filter(seed -> losesMajorityUntilHealed(size, seed)).count();
+
+        TRACES.add("TRACE self, healed after 8 s size=" + size + " had lost the majority=" + lostRounds + "/" + ROUNDS);
+        assertThat(lostRounds).as("control: the majority was lost before the heal").isPositive();
+    }
+
+    private static boolean losesMajorityUntilHealed(int size, long seed) {
+        var scene = settledScene(size, seed);
+
+        scene.loseOwnLinks();
+        scene.network().run(8_000);
+
+        var lost = scene.isMinority();
+
+        scene.healOwnLinks();
+        scene.network().run(STEP_MS);
+        assertThat(scene.setAside()).as("set aside after the heal, seed %d", seed).isEmpty();
+
+        var watch = new MajorityWatch(scene);
+
+        for (long passed = 0; passed < WATCHED_MS; passed += STEP_MS) {
+            watch.look();
+            scene.network().run(STEP_MS);
+        }
+
+        assertThat(watch.lostAt).as("majority lost after the heal, seed %d", seed).isNegative();
+        assertThat(scene.setAside()).as("set aside at the end, seed %d", seed).isEmpty();
+
+        return lost;
+    }
+
+    /// Setting a peer aside is no verdict about it: the node has stopped counting a majority and has still told nobody
+    /// FAULTY. Every suspicion began after the cut, so no window has ended after [#SUSPECT_MS].
+    @ParameterizedTest
+    @ValueSource(ints = {3, 4, 5, 7})
+    void ownLinksLost_nodeStopsCounting_withoutTellingAnybodyFaulty(int size) {
+        for (long seed = 0; seed < ROUNDS; seed++) {
+            var scene = settledScene(size, seed);
+
+            scene.loseOwnLinks();
+            scene.network().run(SUSPECT_MS);
+
+            assertThat(scene.isMinority()).as("without majority, seed %d", seed).isTrue();
+            assertThat(scene.toldFaultyByCutNode()).as("told FAULTY, seed %d", seed).isEmpty();
+        }
+    }
+
+    /// The links of node 0 are gone and its transport says so: it must find out by itself, nobody can tell it. Later each
+    /// peer goes from set aside to FAULTY; no moment of majority may show in between.
     @ParameterizedTest
     @ValueSource(ints = {2, 3, 4, 5, 7})
     void ownLinksLost_nodeCutOff_findsItselfInMinority(int size) {
         var rounds = playOwn("self, links lost", size, Scene::loseOwnLinks, 0);
 
         assertThat(rounds).allMatch(round -> round.minorityAt() >= 0);
+        assertThat(rounds).as("control: every peer became FAULTY").allMatch(round -> round.faultyAt().size() == size - 1);
+        assertThat(rounds).as("majority again before a heal").allMatch(round -> round.majorityBackAt() < 0);
     }
 
     /// Only the SWIM port of node 0 is blocked: its links work and its transport has nothing to say against anybody. Its
@@ -170,10 +264,11 @@ class SwimOneLinkLostTest {
         var rounds = playOwn("self, only SWIM blocked", size, scene -> scene.network().silence(wire(0)), 0);
 
         assertThat(rounds).allMatch(OwnRound::allHeldSuspect);
+        assertThat(rounds).as("without a hint the node never leaves the majority").allMatch(round -> round.minorityAt() < 0);
     }
 
     /// The links are open but silent: a real transport drops such a link after 8 to 13 s and only then gives the hint.
-    /// The times are recorded; no limit is asserted, the rule for the node that is cut off itself is not built yet.
+    /// The times are recorded for every size; the limit is asserted for 5 nodes below.
     @ParameterizedTest
     @CsvSource({"2, 8", "3, 8", "4, 8", "5, 8", "7, 8", "2, 13", "3, 13", "4, 13", "5, 13", "7, 13"})
     void linksOpenButSilent_lateHint_findsItselfInMinority(int size, int hintAfterSeconds) {
@@ -183,6 +278,22 @@ class SwimOneLinkLostTest {
                              hintAfterSeconds * 1_000L);
 
         assertThat(rounds).allMatch(round -> round.minorityAt() >= 0);
+        assertThat(rounds).as("majority again before a heal").allMatch(round -> round.majorityBackAt() < 0);
+    }
+
+    /// The bound is the time before the two-witness rule (at most 1 s after the hint, temper h1lci4rge2ns) plus 1 s.
+    @ParameterizedTest
+    @ValueSource(ints = {8, 13})
+    void linksOpenButSilent_lateHint_losesMajorityWithin2sOfTheHint(int hintAfterSeconds) {
+        var hintAfterMs = hintAfterSeconds * 1_000L;
+        var rounds = playOwn("self, bound, links silent, hint at " + hintAfterSeconds + " s",
+                             5,
+                             scene -> scene.network().silence(wire(0)),
+                             hintAfterMs);
+
+        assertThat(rounds).as("ms from the cut until the node counts fewer than a majority")
+                          .extracting(OwnRound::minorityAt)
+                          .allMatch(at -> at >= hintAfterMs && at <= hintAfterMs + 2_000);
     }
 
     private record Scene(SwimManualNetwork network, Map<NodeId, SwimProtocol> nodes) {
@@ -203,12 +314,44 @@ class SwimOneLinkLostTest {
             return peersOfCutNode().allMatch(i -> "SUSPECT".equals(SwimManualNetwork.stateOf(nodes.get(id(0)), id(i))));
         }
 
-        boolean isMinority() {
-            var counted = 1 + peersOfCutNode().filter(i -> !holdsFaulty(i))
-                                              .filter(i -> !"ABSENT".equals(SwimManualNetwork.stateOf(nodes.get(id(0)), id(i))))
-                                              .count();
+        SwimProtocol cutNode() {
+            return nodes.get(id(0));
+        }
 
-            return counted <= nodes.size() / 2;
+        /// As the quorum question of a node counts since #4798: a peer it cannot reach itself does not count.
+        boolean isMinority() {
+            return isLessThanMajority(countedByState().filter(i -> !cutNode().isUnreachableForMe(id(i))));
+        }
+
+        boolean isMinorityByFaulty() {
+            return isLessThanMajority(countedByState());
+        }
+
+        private IntStream countedByState() {
+            return peersOfCutNode().filter(i -> !holdsFaulty(i))
+                                   .filter(i -> !"ABSENT".equals(SwimManualNetwork.stateOf(cutNode(), id(i))));
+        }
+
+        private boolean isLessThanMajority(IntStream countedPeers) {
+            return 1 + countedPeers.count() <= nodes.size() / 2;
+        }
+
+        List<Integer> setAside() {
+            return peersOfCutNode().filter(i -> cutNode().isUnreachableForMe(id(i))).boxed().toList();
+        }
+
+        List<Integer> toldFaultyByCutNode() {
+            return peersOfCutNode().filter(i -> network.toldBy(wire(0), id(i))
+                                                       .stream()
+                                                       .anyMatch(update -> update.state() == MemberState.FAULTY))
+                                   .boxed()
+                                   .toList();
+        }
+
+        void healOwnLinks() {
+            network.healAll();
+            peersOfCutNode().forEach(i -> SwimManualNetwork.reportReconnected(cutNode(), id(i), wire(i)));
+            peersOfCutNode().forEach(i -> SwimManualNetwork.reportReconnected(nodes.get(id(i)), id(0), wire(0)));
         }
 
         IntStream peersOfCutNode() {
@@ -256,6 +399,7 @@ class SwimOneLinkLostTest {
 
         TRACES.add("TRACE " + name + " size=" + size + perPeer
                            + " minority" + spread(rounds, OwnRound::minorityAt)
+                           + " minorityByFaulty" + spread(rounds, OwnRound::minorityByFaultyAt)
                            + " isolated" + spread(rounds, OwnRound::isolatedAt));
 
         return rounds;
@@ -270,19 +414,17 @@ class SwimOneLinkLostTest {
 
     /// `hintAfterMs`: when the transport of node 0 reports every peer as unresponsive (0: never).
     private static OwnRound ownRound(int size, Consumer<Scene> cut, long hintAfterMs, long seed) {
-        var random = new Random(seed);
-        var network = new SwimManualNetwork();
-        var scene = new Scene(network, start(network, size, random));
+        var scene = settledScene(size, seed);
+        var watch = new MajorityWatch(scene);
 
-        network.run(2L * size * PERIOD + 2_000 + random.nextInt((int) PERIOD));
         cut.accept(scene);
 
         var faultyAt = new HashMap<Integer, Long>();
-        long minorityAt = -1;
+        long minorityByFaultyAt = -1;
         long isolatedAt = -1;
 
         for (long passed = STEP_MS; passed <= OWN_WATCHED_MS; passed += STEP_MS) {
-            network.run(STEP_MS);
+            scene.network().run(STEP_MS);
 
             if (passed == hintAfterMs) {
                 scene.reportAllUnresponsive();
@@ -291,11 +433,28 @@ class SwimOneLinkLostTest {
             var now = passed;
 
             scene.peersOfCutNode().filter(scene::holdsFaulty).forEach(i -> faultyAt.putIfAbsent(i, now));
-            minorityAt = firstMoment(minorityAt, scene.isMinority(), now);
-            isolatedAt = firstMoment(isolatedAt, scene.nodes().get(id(0)).selfIsolatedForTest(), now);
+            watch.look();
+            minorityByFaultyAt = firstMoment(minorityByFaultyAt, scene.isMinorityByFaulty(), now);
+            isolatedAt = firstMoment(isolatedAt, scene.cutNode().selfIsolatedForTest(), now);
         }
 
-        return new OwnRound(faultyAt.values().stream().sorted().toList(), minorityAt, isolatedAt, scene.holdsAllSuspect());
+        return new OwnRound(faultyAt.values().stream().sorted().toList(),
+                            watch.lostAt,
+                            watch.backAt,
+                            minorityByFaultyAt,
+                            isolatedAt,
+                            scene.holdsAllSuspect());
+    }
+
+    /// A cluster of `size` that has run long enough for every node to know every other as healthy.
+    private static Scene settledScene(int size, long seed) {
+        var random = new Random(seed);
+        var network = new SwimManualNetwork();
+        var scene = new Scene(network, start(network, size, random));
+
+        network.run(2L * size * PERIOD + 2_000 + random.nextInt((int) PERIOD));
+
+        return scene;
     }
 
     private static long firstMoment(long known, boolean now, long at) {
