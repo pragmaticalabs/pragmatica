@@ -22,6 +22,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -185,7 +186,7 @@ class ConfiguredKeyVisibilityTest {
     }
 
     private static ApiKeyRoutes.RevokeKeyRequest revokeRequest() {
-        return new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test");
+        return new ApiKeyRoutes.RevokeKeyRequest(true, 0L, Option.some("test"));
     }
 
     private static <T> T await(Promise<T> promise) {

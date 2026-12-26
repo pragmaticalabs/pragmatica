@@ -47,7 +47,11 @@ public final class ObservabilityRoutes implements RouteSource {
 
     record SetDepthRequest(String artifact, String method, int depthThreshold) {}
 
-    record InjectTraceRequest(String operation, Long durationMs, Integer depth, String requestId, String traceId) {}
+    record InjectTraceRequest(String operation,
+                              Option<Long> durationMs,
+                              Option<Integer> depth,
+                              Option<String> requestId,
+                              Option<String> traceId) {}
 
     /// Public view record for `/api/traces*` endpoints. Replaces the previous pre-serialized
     /// JSON String pathway (`tracesAsJson(...)`): wrapping a String in an `Object`-typed
@@ -155,10 +159,10 @@ public final class ObservabilityRoutes implements RouteSource {
 
     private Promise<TraceInjectResponse> handleInjectTrace(InjectTraceRequest req) {
         return traceStore.inject(req.operation(),
-                                 Option.option(req.durationMs()),
-                                 Option.option(req.depth()),
-                                 Option.option(req.requestId()),
-                                 Option.option(req.traceId()))
+                                 req.durationMs(),
+                                 req.depth(),
+                                 req.requestId(),
+                                 req.traceId())
                          .map(ObservabilityRoutes::toTraceInjectResponse)
                          .async();
     }
