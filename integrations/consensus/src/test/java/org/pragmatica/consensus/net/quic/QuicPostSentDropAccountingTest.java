@@ -222,6 +222,28 @@ class QuicPostSentDropAccountingTest {
         assertThat(markers(state)).as("frames still buffered, in order").containsExactly("k0", "k1", "k2");
     }
 
+    /// #4801: nothing but the keepalive tick runs a drain again whose lane open failed.
+    @Test
+    void drain_laneOpenFailedOnce_theKeepaliveTickOpensItAgain_andTheFramesGoOut() {
+        var network = network(SHORT);
+        var state = threeKvFramesBuffered(network);
+        var kv = stream(true);
+        var opener = new AtomicReference<>(QuicPeerConnection.LaneOpener.noop());
+        var connection = connection(PEER, (lane, onResult) -> opener.get().open(lane, onResult));
+
+        connection.registerStream(StreamType.CONTROL, stream(true));
+        network.backoffAllowsReconnect(PEER);
+        network.drainOfflineBufferForTests(state, connection);
+        assertThat(state.offlineBufferSize()).as("precondition: the open failed").isEqualTo(3);
+
+        opener.set((lane, onResult) -> onResult.accept(Option.some(connection.registerStream(lane, kv))));
+        network.sendKeepalivesForTests();
+
+        verify(kv, times(3)).writeAndFlush(any());
+        assertThat(state.offlineBufferSize()).isZero();
+        assertThat(network.quicMetrics().droppedAfterSentSnapshot()).isEmpty();
+    }
+
     /// #4801: a link that died before its drain takes nothing out of the buffer, so the next link gets the frames in order.
     @Test
     void drain_deadLink_keepsTheOrderOfTheBuffer() {

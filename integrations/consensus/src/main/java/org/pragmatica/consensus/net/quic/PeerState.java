@@ -178,8 +178,8 @@ public final class PeerState {
     sealed interface HeldFrame {
         record Next(Buffered frame) implements HeldFrame {}
 
-        /// No lane with a buffered frame takes one now; the frames stay in the buffer.
-        record Blocked() implements HeldFrame {}
+        /// No lane with a buffered frame takes one now; the frames stay in the buffer. `lanes` are the lanes they wait for.
+        record Blocked(Set<StreamType> lanes) implements HeldFrame {}
 
         /// The buffer is empty and no lane is held, or the link is no longer the bound one.
         record Finished() implements HeldFrame {}
@@ -769,7 +769,7 @@ public final class PeerState {
                ? new HeldFrame.Finished()
                : offlineBuffer.pollOldest(takes)
                               .<HeldFrame> map(HeldFrame.Next::new)
-                              .or(HeldFrame.Blocked::new);
+                              .or(() -> new HeldFrame.Blocked(heldLanes));
     }
 
     /// Removes the buffered frames whose callers had given up by `nowNanos` and returns them, so the caller can report them.

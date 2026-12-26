@@ -282,13 +282,16 @@ public final class QuicPeerConnection {
         }
     }
 
-    /// #4801: whether a write to `lane` is taken now rather than refused or queued. A lane that is missing takes the one frame
-    /// that opens it; the next frame waits until that open has completed.
+    /// #4801: whether a write to `lane` is taken now rather than refused or queued. A lane without a stream takes nothing: the
+    /// drain opens it first ([#beginLaneOpen(StreamType)]).
     synchronized boolean takesFrame(StreamType lane) {
-        return ! inFlightLaneOpens.containsKey(lane) && stream(lane).fold(() -> stream(StreamType.CONSENSUS),
-                                                                          Option::some)
-                                                              .map(QuicStreamChannel::isWritable)
-                                                              .or(true);
+        return ! inFlightLaneOpens.containsKey(lane) && usableStream(lane).map(QuicStreamChannel::isWritable)
+                                                                    .or(false);
+    }
+
+    /// The stream a write to `lane` goes to: its own, or CONSENSUS while it has none.
+    private Option<QuicStreamChannel> usableStream(StreamType lane) {
+        return stream(lane).fold(() -> stream(StreamType.CONSENSUS), Option::some);
     }
 
     /// #1727 (M2) — install the activity kick: after a lane data write ([#noteLaneWrite]) a CONTROL-lane
@@ -437,6 +440,18 @@ public final class QuicPeerConnection {
         pending.offerLast(bytes);
 
         return new LaneOpenAdmission.Coalesced(wasFull);
+    }
+
+    /// #4801 — as [#beginLaneOpen(StreamType, byte\[\])], with no message waiting on the open: the frames stay in the offline
+    /// buffer until the lane is there. False when a write to the lane already has a stream or an open is in flight.
+    synchronized boolean beginLaneOpen(StreamType lane) {
+        if (inFlightLaneOpens.containsKey(lane) || usableStream(lane).isPresent()) {
+            return false;
+        }
+
+        inFlightLaneOpens.put(lane, new ArrayDeque<>());
+
+        return true;
     }
 
     /// #718 — release the in-flight marker for `lane` and hand back every message that was waiting on

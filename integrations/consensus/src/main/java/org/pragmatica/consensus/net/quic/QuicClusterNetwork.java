@@ -990,12 +990,20 @@ public class QuicClusterNetwork implements ClusterNetwork {
             // #4801: a dialer that has not taken the link yet would drop it.
             state.activeConnection()
                  .filter(conn -> !conn.awaitsPeerFrame())
-                 .onPresent(conn -> sendKeepaliveTo(state.peerId(),
-                                                    keepalive,
-                                                    conn));
+                 .onPresent(conn -> keepAliveAndResumeDrain(state.peerId(),
+                                                            keepalive,
+                                                            conn));
         }
 
         return unit();
+    }
+
+    /// #4801: a drain that stopped because a lane could not be opened has no lane event to wait for, so the tick runs it again. It
+    /// opens the lane anew; once the backoff window is over, a failure evicts the link and the frames wait for the next one.
+    @Contract
+    private void keepAliveAndResumeDrain(NodeId peerId, Message.Wired keepalive, QuicPeerConnection connection) {
+        sendKeepaliveTo(peerId, keepalive, connection);
+        onEventLoop(connection, connection::laneReady);
     }
 
     @Contract
@@ -2306,9 +2314,12 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// drain finding it blocked and asking for its next event. A connection without an event loop (unit fixtures) drains here.
     @Contract
     private void drainOnEventLoop(PeerState state, QuicPeerConnection connection) {
-        Option.option(connection.connection().eventLoop())
-              .onPresent(loop -> loop.execute(() -> drainOfflineBufferInto(state, connection)))
-              .onEmpty(() -> drainOfflineBufferInto(state, connection));
+        onEventLoop(connection, () -> drainOfflineBufferInto(state, connection));
+    }
+
+    @Contract
+    private static void onEventLoop(QuicPeerConnection connection, Runnable action) {
+        Option.option(connection.connection().eventLoop()).onPresent(loop -> loop.execute(action)).onEmpty(action);
     }
 
     /// #4801, dialer side: this node has attached the link, so it tells the acceptor at once instead of at the next keepalive
@@ -2339,8 +2350,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
                 case PeerState.HeldFrame.Next(PeerState.Buffered frame) -> writeHeldFrame(state.peerId(),
                                                                                           frame,
                                                                                           connection);
-                case PeerState.HeldFrame.Blocked _ -> {
+                case PeerState.HeldFrame.Blocked(Set<StreamType> lanes) -> {
                     connection.onNextLaneReady(() -> drainOfflineBufferInto(state, connection));
+                    lanes.forEach(lane -> openMissingLane(state.peerId(), lane, connection));
 
                     return;
                 }
@@ -2348,6 +2360,14 @@ public class QuicClusterNetwork implements ClusterNetwork {
                     return;
                 }
             }
+        }
+    }
+
+    /// #4801: the lane is opened before a frame leaves the buffer for it, so a failed open loses nothing.
+    @Contract
+    private void openMissingLane(NodeId peerId, StreamType lane, QuicPeerConnection connection) {
+        if (connection.beginLaneOpen(lane)) {
+            var _ = startLaneOpen(peerId, lane, connection);
         }
     }
 
@@ -2807,6 +2827,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// Lazy-open callback: write every message that waited on this open to the freshly-opened stream,
     /// or engage the BACKSTOP when the open could not heal the lane. The marker is released on BOTH
     /// outcomes — a leak here would make the lane unhealable for the rest of the connection's life.
+    /// Only an open that succeeded makes the lane ready (#4801): after a failed one a stopped drain would open it again at once.
     private void onLaneOpened(NodeId peerId,
                               StreamType lane,
                               QuicPeerConnection connection,
@@ -2814,8 +2835,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var pending = connection.completeLaneOpen(lane);
 
         opened.onPresent(stream -> writeLaneOpened(stream, pending, peerId, lane))
+              .onPresent(_ -> connection.laneReady())
               .onEmpty(() -> laneOpenFailed(peerId, lane, connection, pending));
-        connection.laneReady();
     }
 
     /// #1578 — a lane open fails when its connection is dead. If that connection is still the bound
@@ -2848,6 +2869,10 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                          StreamType lane,
                                          QuicPeerConnection bound,
                                          List<byte[]> pending) {
+        if (pending.isEmpty()) {
+            return;
+        }
+
         laneStream(bound, lane).filter(stream -> stream.isActive() && !bound.awaitsPeerFrame())
                   .onPresent(stream -> pending.forEach(bytes -> resendOnKeptStream(stream, bytes, peerId, lane)))
                   .onEmpty(() -> warnPendingDropped(peerId,
@@ -4550,6 +4575,12 @@ public class QuicClusterNetwork implements ClusterNetwork {
         }
 
         drainOfflineBufferInto(state, connection);
+    }
+
+    /// Package-private test seam — one round of the keepalive tick on a network that was never started.
+    @Contract
+    void sendKeepalivesForTests() {
+        var _ = sendKeepalivesUnsafe();
     }
 
     /// Package-private test seam — the write of a frame the drain has already taken out of the buffer, for a connection that
