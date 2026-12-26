@@ -81,7 +81,7 @@ class StreamForwardLifeReadsHandlerTest {
 
     /// The intended contract, disabled until the owner honours the life of a linearizable read: the answer carries the epoch
     /// the read was served under.
-    @Disabled("M-9a2: LinearizableOwnerServe/StreamForwardHandler must honour the consumer epoch of a linearizable read and stamp the served epoch (handler answers Epoch.ZERO today, StreamForwardHandler.java:400)")
+    @Disabled("#3999: enable when the answer to a linearizable read carries the epoch it was served under")
     @Test
     void linearizableLifeRead_throughTheRealHandler_resolvesWithTheEpochItWasServedUnder() {
         var result = client.readRemoteLinearizable(OWNER, STREAM, PARTITION, 0L, 10, OWNER_EPOCH).await();
