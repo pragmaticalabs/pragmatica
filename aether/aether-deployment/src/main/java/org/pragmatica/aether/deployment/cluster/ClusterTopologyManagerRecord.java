@@ -471,7 +471,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     public Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
         orderedDrains.set(drains);
 
-        return Unit.unit();
+        return lifecycleManager.setOrderedDrains(drains);
     }
 
     @Override
@@ -2884,7 +2884,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           REAP_CHAIN,
                                                           node,
                                                           () -> confirmedUnlessJoined(node, carried)))
-                               .mapError(cause -> ReapFailed.reapFailed(node, cause));
+                               .mapError(cause -> isDrainHold(cause)
+                                                  ? cause
+                                                  : ReapFailed.reapFailed(node, cause));
+    }
+
+    /// The gate at the provider call answered "not yet" (#4761). It passes unwrapped, so that every caller can tell it from a failure.
+    private static boolean isDrainHold(Cause cause) {
+        return cause instanceof FenceFailure.DrainMayStillRun;
     }
 
     /// Row 5 of the am1 facts (C-CTM4138-1.am2 (4), mechanism: REORDER). The departure from the membership IS the confirmation of an EXTERNAL node, so its
@@ -5279,8 +5286,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// id would be "confirmed gone" while it is a member, and its instance and slot would leak.
     private void forgetIncarnation(NodeId nodeId) {
         incarnations.merge(nodeId, 1L, Long::sum);
-        orderedDrains.get().forget(nodeId);
         cancelPendingDrain(nodeId);
+        // After the clear: an order still pinned keeps its time. The clear goes through the ledger, so the pin may still be there and the old
+        // time stays; it can then only delay a deletion, never release one, because a queued drain is asked for whatever time is left (#4761).
+        orderedDrains.get().forget(nodeId);
         // Detached on purpose: the join handler discards the chain; the drain command and the operator event are its
         // terminal effects, and nothing in this process is sequenced after the readmission.
         lifecycleManager.readmitExternal(nodeId).onFailure(cause -> rejoinNotReconciled(nodeId, cause));
@@ -5390,11 +5399,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> attemptFailed(nodeId, epoch, carried, retriesLeft, cause));
     }
 
+    /// A hold of the drain gate spends no retry (#4761): the next ask is given the retry it takes. It ends with the drain or its bound.
     Promise<Unit> attemptFailed(NodeId nodeId,
                                 long epoch,
                                 Attempt carried,
-                                int retriesLeft,
+                                int budget,
                                 org.pragmatica.lang.Cause cause) {
+        var retriesLeft = isDrainHold(cause)
+                          ? budget + 1
+                          : budget;
         var before = retriesLeft <= 0
                      ? raiseMark(nodeId,
                                  carried,

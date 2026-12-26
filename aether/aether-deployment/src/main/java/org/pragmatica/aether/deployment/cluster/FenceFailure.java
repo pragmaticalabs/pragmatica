@@ -60,6 +60,19 @@ public sealed interface FenceFailure extends Cause {
         }
     }
 
+    /// The node was ordered to drain and the drain may still run (#4761): "not yet", never a failed deletion. The caller asks again and
+    /// spends no retry on it.
+    record DrainMayStillRun(NodeId node) implements FenceFailure {
+        public static DrainMayStillRun drainMayStillRun(NodeId node) {
+            return new DrainMayStillRun(node);
+        }
+
+        @Override
+        public String message() {
+            return "Deletion of the machine of " + node.id() + " waits: its drain may still be running";
+        }
+    }
+
     /// A request's own gate answered `false`: its attempt was cancelled while the witness was in flight.
     record AttemptCancelled() implements FenceFailure {
         public static AttemptCancelled attemptCancelled() {

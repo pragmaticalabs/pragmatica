@@ -47,6 +47,11 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         return Unit.unit();
     }
 
+    /// #4761: the ordered drains the deletion of a node's machine waits for. Default: this lifecycle asks none.
+    default Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
+        return Unit.unit();
+    }
+
     /// Source inventory reconciliation: adopts what the providers list and confirms the absence of observed allocations.
     default Promise<Unit> reconcileInventory() {
         return Promise.unitPromise();

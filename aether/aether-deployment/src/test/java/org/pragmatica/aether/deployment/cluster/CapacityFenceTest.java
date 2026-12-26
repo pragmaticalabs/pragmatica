@@ -42,6 +42,7 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.testing.Pause;
 
+import org.pragmatica.utility.warning.OperatorWarningSink;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.testing.PollUntil.pollUntil;
 
@@ -76,6 +77,8 @@ class CapacityFenceTest {
         @Override public <T> T read(ByteBuf buffer) { return null; }
     });
     private final AtomicInteger creates = new AtomicInteger();
+    private static final InstanceId INSTANCE = InstanceId.instanceId("i-1").unwrap();
+
     private final AtomicInteger terminates = new AtomicInteger();
     private final AtomicInteger listings = new AtomicInteger();
     private final AtomicBoolean leading = new AtomicBoolean(true);
@@ -100,6 +103,10 @@ class CapacityFenceTest {
             terminates.incrementAndGet();
             return Promise.unitPromise();
         }
+        @Override public Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName source, String binding) {
+            return Promise.success(List.of(new InstanceInfo(INSTANCE, InstanceStatus.RUNNING, List.of(), InstanceType.ON_DEMAND, Map.of())));
+        }
+        @Override public Promise<Unit> terminateInstance(InstanceId instance, SourceName source, String binding) { return terminateNode(NODE); }
         @Override public Promise<ActionResult> executeAction(NodeAction action) { return Causes.<ActionResult>cause("unused").promise(); }
         @Override public Result<String> sourceBinding(SourceName source) { return Result.success("binding"); }
         @Override public boolean isCloudManaged() { return true; }
@@ -523,6 +530,49 @@ class CapacityFenceTest {
 
         assertFailsWith(late, FenceFailure.WitnessExpired.class);
         assertThat(terminates.get()).as("the late witness issued nothing").isEqualTo(1);
+    }
+
+    // ---- #4761: the drain gate ----
+
+    /// Holds `NODE` while the flag stands; asked of another node it would answer false.
+    private static ClusterTopologyManager.OrderedDrains holding(AtomicBoolean mayStillRun) {
+        return new ClusterTopologyManager.OrderedDrains() {
+            @Override public boolean mayStillRun(NodeId node) { return node.equals(NODE) && mayStillRun.get(); }
+            @Override public void forget(NodeId node) {}
+        };
+    }
+
+    /// The gate is set on the lifecycle and must hold on the copy the node assembly makes with the engine's timeout.
+    @Test
+    void terminate_whileTheDrainMayStillRun_failsWithDrainMayStillRun_andTerminatesOnceItEnded() {
+        var mayStillRun = new AtomicBoolean(true);
+
+        terminableTwice();
+        lifecycle.setOrderedDrains(holding(mayStillRun));
+        lifecycle = lifecycle.withApplyTimeout(FIVE_SECONDS);
+        assertFailsWith(terminate(), FenceFailure.DrainMayStillRun.class);
+        assertThat(terminates.get()).as("no provider call").isZero();
+        assertThat(reservation().isPresent()).as("the reservation is kept").isTrue();
+
+        mayStillRun.set(false);
+        assertThat(terminate().isSuccess()).isTrue();
+        assertThat(terminates.get()).isEqualTo(1);
+    }
+
+    /// A hold does not spend the ticket: the same one is issued once the drain ended.
+    @Test
+    void ticketedTerminate_whileTheDrainMayStillRun_failsWithDrainMayStillRun_andTheTicketStaysGood() {
+        var mayStillRun = new AtomicBoolean(true);
+        var ticket = IncarnationGate.incarnationGate(nano::get, (_, _) -> {}, OperatorWarningSink::logOnly).decide(NODE, Option.none());
+
+        terminableTwice();
+        lifecycle.setOrderedDrains(holding(mayStillRun));
+        assertFailsWith(lifecycle.terminateNode(ticket, EAST).await(), FenceFailure.DrainMayStillRun.class);
+        assertThat(terminates.get()).as("no provider call").isZero();
+
+        mayStillRun.set(false);
+        assertThat(lifecycle.terminateNode(ticket, EAST).await().isSuccess()).isTrue();
+        assertThat(terminates.get()).isEqualTo(1);
     }
 
     // ---- TA6, TA6c, TA7: the create's dispatch ----
