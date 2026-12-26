@@ -86,7 +86,8 @@ import static org.pragmatica.lang.Option.some;
 ///   `FaultyObserved` / `DepartedObserved` ABSENT. Authoritative liveness still comes from
 ///   the snapshot supplier on the tick; this only sharpens the very next sample.
 /// - [`#onQuicReconnect`] — up-bias for the next sample (the resurrection signal per I7).
-/// - [`#onQuicDisconnect`] — down-bias for the next sample (fast "likely gone" signal).
+/// - [`#onQuicDisconnect`] — down-bias for the next sample (fast "likely gone" signal). After a PRESENT
+///   bias in the same sample the node still counts as seen (#4835); alone it never makes a node known.
 ///
 /// **Concurrency.** Each [`#sample`] tick runs under `sampleLock`; presence-set and streak
 /// state use concurrent collections so QUIC/SWIM bias writes are lock-free. The periodic
@@ -103,10 +104,12 @@ public final class PresenceSampler {
 
     private static final Consumer<NodeId> NOOP_DOWN_CROSSING = id -> {};
 
-    /// Transient per-sample QUIC/SWIM bias for a node.
+    /// Transient per-sample QUIC/SWIM bias for a node. `PRESENT_THEN_ABSENT` samples as absent, but keeps
+    /// the fact that the node was present since the last sample, so that its absence is counted (#4835).
     private enum SampleBias {
         PRESENT,
-        ABSENT
+        ABSENT,
+        PRESENT_THEN_ABSENT
     }
 
     private final NodeId self;
@@ -116,8 +119,8 @@ public final class PresenceSampler {
     private final int downHysteresis;
     private final LongSupplier nowNanos;
     private final Runnable onReconcileNeeded;
-    /// Injected callback fired at the DOWN-hysteresis crossing for a node; for a node never admitted
-    /// to the stable set it re-fires once per `downHysteresis` window (see [`#crossDownHysteresis`]).
+    /// Injected callback fired at the DOWN-hysteresis crossing for a node; for a node seen but not
+    /// admitted to the stable set since, it re-fires once per `downHysteresis` window (see [`#crossDownHysteresis`]).
     /// Routes the crossing to the membership FSM; defaults to a no-op so callers/tests that
     /// don't supply it are unaffected. Additive to — not a replacement for — the
     /// presence-sensor `stableMembers.remove(node)` at that edge.
@@ -135,8 +138,9 @@ public final class PresenceSampler {
     private final Map<NodeId, SampleBias> biases = new ConcurrentHashMap<>();
     /// Stable member set (debounced). Always contains self.
     private final Set<NodeId> stableMembers = ConcurrentHashMap.newKeySet();
-    /// Every node that has ever entered `stableMembers`; separates a node whose absence has its own
-    /// removal edge from one the sampler never admitted (see [`#crossDownHysteresis`]).
+    /// Every node that entered `stableMembers` and was not seen again after its removal from there; separates a
+    /// node whose absence has (or had) its own removal edge from one seen but not admitted since (see
+    /// [`#crossDownHysteresis`] and [`#markSeen`]).
     private final Set<NodeId> everAdmitted = ConcurrentHashMap.newKeySet();
     /// Last-emitted set — the delta baseline. Distinct from `stableMembers` so the
     /// reconcile trigger fires exactly once per transition.
@@ -337,8 +341,14 @@ public final class PresenceSampler {
     @Contract
     private void biasAbsent(NodeId peer) {
         if (!peer.equals(self)) {
-            biases.put(peer, SampleBias.ABSENT);
+            biases.merge(peer, SampleBias.ABSENT, (pending, _) -> absentAfter(pending));
         }
+    }
+
+    private static SampleBias absentAfter(SampleBias pending) {
+        return pending == SampleBias.ABSENT
+               ? SampleBias.ABSENT
+               : SampleBias.PRESENT_THEN_ABSENT;
     }
 
     /// One deterministic sample tick: recompute the candidate live set, advance per-node
@@ -359,7 +369,7 @@ public final class PresenceSampler {
     }
 
     /// Candidate live set for this sample = self ∪ SWIM-healthy peers, then overridden by
-    /// any pending bias (PRESENT forces in, ABSENT forces out). Bias is consumed.
+    /// any pending bias (PRESENT forces in, ABSENT and PRESENT_THEN_ABSENT force out). Bias is consumed.
     private Set<NodeId> candidateLiveSet() {
         var live = new HashSet<NodeId>();
 
@@ -380,13 +390,32 @@ public final class PresenceSampler {
         var pending = Map.copyOf(biases);
 
         pending.forEach((peer, bias) -> applyOneBias(live, peer, bias));
-        pending.keySet().forEach(biases::remove);
+        // Remove only the bias that was applied: one written meanwhile belongs to the next sample.
+        pending.forEach(biases::remove);
     }
 
     private void applyOneBias(Set<NodeId> live, NodeId peer, SampleBias bias) {
         switch (bias) {
             case PRESENT -> live.add(peer);
             case ABSENT -> removeUnlessSelf(live, peer);
+            case PRESENT_THEN_ABSENT -> removeSeen(live, peer);
+        }
+    }
+
+    private void removeSeen(Set<NodeId> live, NodeId peer) {
+        markSeen(peer);
+        removeUnlessSelf(live, peer);
+    }
+
+    /// `node` was present at some moment since the last sample, so its absence counts from here on. Only the first
+    /// sight of a node, or the first after its removal from the stable set (#4508), starts a new count; otherwise a
+    /// running streak is left alone, so that a link that opens and closes within one sample neither hastens nor
+    /// delays a removal.
+    private void markSeen(NodeId node) {
+        if (!stableMembers.contains(node) && everAdmitted.remove(node)) {
+            streaks.put(node, 0);
+        } else {
+            streaks.putIfAbsent(node, 0);
         }
     }
 
@@ -409,6 +438,10 @@ public final class PresenceSampler {
     }
 
     private void advanceOne(NodeId node, boolean present) {
+        if (present) {
+            markSeen(node);
+        }
+
         var next = nextStreak(streaks.getOrDefault(node, 0), present);
 
         streaks.put(node, next);
@@ -422,13 +455,13 @@ public final class PresenceSampler {
 
     /// DOWN-hysteresis crossing. A node that was in the stable set keeps the single-edge behaviour:
     /// it is removed (presence-sensor removal, unchanged) and the crossing is routed to the FSM
-    /// callback once, at the removal. A node the sampler NEVER admitted has no such edge, yet the FSM
+    /// callback once, at the removal. A node seen but NOT admitted since has no such edge, yet the FSM
     /// promotes on one healthy sample while this sampler admits on `upHysteresis`, so a peer that dies
     /// inside that window must still reach the FSM: for it the crossing fires at the threshold and then
     /// once per `downHysteresis` window while the absence continues, because the FSM consumes the event
     /// only in SUSPECT and ignores it elsewhere (`MembershipState`: MEMBER, OBSERVED, DEPARTING and DEAD
     /// absorb it), so a single edge that landed on a MEMBER would be lost. The callback is idempotent.
-    /// Re-firing is deliberately NOT extended to admitted nodes: it would move a killed stable owner to
+    /// Re-firing is deliberately NOT extended to admitted nodes that were not seen again: it would move a killed stable owner to
     /// DEPARTING before SWIM marks it faulty and shorten failover.
     private void crossDownHysteresis(NodeId node, int absentStreak) {
         if (stableMembers.remove(node)) {
