@@ -140,11 +140,20 @@ class EmberDrainAcknowledgementWiringTest {
         assertThat(fsm.memberStates()).describedAs("arming: the sweep landed before expiry")
                                       .containsEntry(acknowledged, "Departing");
 
-        awaitCondition("the acknowledged drainee terminalizes and the unacknowledged one is withdrawn at expiry",
+        awaitCondition("the unacknowledged drainee is withdrawn at the departure timeout",
                        drainedAtMs + DEPARTING_TIMEOUT_MS + 10_000,
-                       () -> "Dead".equals(fsm.memberStates().get(acknowledged))
-                             && "Member".equals(fsm.memberStates().get(unacknowledged)),
+                       () -> "Member".equals(fsm.memberStates().get(unacknowledged)),
                        () -> fsm.memberStates().toString());
+        assertThat(fsm.memberStates()).describedAs("the acknowledged drainee may still push: its drain grace has not passed (#4457)")
+                                      .containsEntry(acknowledged, "Departing");
+        awaitCondition("the acknowledged drainee terminalizes after the drain grace and the departure timeout",
+                       drainedAtMs + fsm.drainWindow().millis() + 10_000,
+                       () -> "Dead".equals(fsm.memberStates().get(acknowledged)),
+                       () -> fsm.memberStates().toString());
+        assertThat(System.currentTimeMillis() - drainedAtMs).describedAs("milliseconds from the drain to the death")
+                                                            .isGreaterThanOrEqualTo(fsm.drainWindow().millis());
+        assertThat(fsm.memberStates()).describedAs("the withdrawn drainee is still a member")
+                                      .containsEntry(unacknowledged, "Member");
         assertThat(ingress.await(STOP_BOUND).isSuccess()).as("actual pong callback completed").isTrue();
         assertThat(fsm.countedMembers()).doesNotContain(acknowledged)
                                         .contains(unacknowledged);

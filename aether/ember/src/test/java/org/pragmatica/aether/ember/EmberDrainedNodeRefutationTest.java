@@ -91,7 +91,7 @@ class EmberDrainedNodeRefutationTest {
     @Test
     @Timeout(480)
     void refutationWhileLeaving_drainStillEnds() {
-        var scene = drainingScene("Departing", "drleave");
+        var scene = drainingScene("drleave");
 
         scene.cutFromBoth();
         awaitTrue(scene, "both others suspect the core", EXIT_DEADLINE, scene::isSuspectedByBoth);
@@ -104,15 +104,18 @@ class EmberDrainedNodeRefutationTest {
     @Test
     @Timeout(480)
     void refutationWhileGone_drainStillEnds() {
-        var scene = drainingScene("Dead", "drgone");
+        var scene = drainingScene("drgone");
         var suspected = scene.incarnationAtLeader();
+
+        scene.reportDeadToLeader(suspected);
+        awaitTrue(scene, "the core drains and the leader holds it Dead", EXIT_DEADLINE, () -> scene.isDrainingAndHeldAs("Dead"));
 
         scene.cutFromLeader();
         drainEndsAfterRefutation(scene, suspected);
     }
 
-    /// A formed cluster with one core draining, held in the drain by one request, once the leader's record of it is `leaderRecord`.
-    private Scene drainingScene(String leaderRecord, String prefix) {
+    /// A formed cluster with one core draining, held in the drain by one request, once the leader's record of it is Departing.
+    private Scene drainingScene(String prefix) {
         var running = formedCluster(prefix);
         var scene = Scene.scene(running);
         // Before its first sighting a core is held at incarnation 0, and that sighting alone withdraws a departure.
@@ -130,10 +133,9 @@ class EmberDrainedNodeRefutationTest {
                   EXIT_DEADLINE,
                   () -> option(scene.reported()).filter(NodeReportedState::isDraining).isPresent());
         awaitTrue(scene,
-                  "the core drains and the leader holds it " + leaderRecord,
+                  "the core drains and the leader holds it Departing",
                   EXIT_DEADLINE,
-                  () -> scene.drain()
-                             .state() == DrainState.DRAINING && leaderRecord.equals(scene.leaderRecord()));
+                  () -> scene.isDrainingAndHeldAs("Departing"));
         scene.note(HELD);
 
         return scene;
@@ -207,6 +209,14 @@ class EmberDrainedNodeRefutationTest {
             note("cut from the leader");
         }
 
+        /// Death evidence for the core reaches the leader's membership, as the pair SWIM reports for a death. The leader's timer cannot make
+        /// the core gone while it drains: it runs for the whole drain grace and longer (#4457).
+        void reportDeadToLeader(long incarnation) {
+            leader.membershipFsm().onSwimFaulty(drained.self(), incarnation);
+            leader.membershipFsm().onSwimDeparted(drained.self(), incarnation);
+            note("reported dead to the leader");
+        }
+
         void healTowardsFollower() {
             follower.partitionFrom(Set.of());
             drained.partitionFrom(Set.of(leader.self()));
@@ -221,6 +231,10 @@ class EmberDrainedNodeRefutationTest {
 
         String leaderRecord() {
             return String.valueOf(leader.membershipFsm().memberStates().get(drained.self()));
+        }
+
+        boolean isDrainingAndHeldAs(String record) {
+            return drain.state() == DrainState.DRAINING && record.equals(leaderRecord());
         }
 
         boolean hasExited() {
