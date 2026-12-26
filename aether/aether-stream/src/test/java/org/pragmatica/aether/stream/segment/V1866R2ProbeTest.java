@@ -37,7 +37,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
-import static org.pragmatica.aether.stream.segment.SegmentSealer.segmentSealer;
+import static org.pragmatica.aether.stream.segment.ShortRunAgeSealer.shortRunAgeSealer;
 import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSegmentSink;
 
 /// v1866 round 2 probes, adapted to the incarnation model (#1278 review round 3). Each probe asserts what a recreated
@@ -356,7 +356,7 @@ class V1866R2ProbeTest {
 
     private StreamPartitionManager manager(StorageInstance storage, SegmentIndex index, StreamFootprint footprint) {
         var manager = streamPartitionManager(Long.MAX_VALUE,
-                                             segmentSealer(storageSegmentSink(storage, index)),
+                                             shortRunAgeSealer(storageSegmentSink(storage, index)),
                                              Option.some(walDir),
                                              index::lastSealedOffset);
 
