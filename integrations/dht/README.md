@@ -55,10 +55,10 @@ Replication factor is not the same as consistency — choose a mode by the guara
 | Mode | Quorum | Consistency | Notes |
 |------|--------|-------------|-------|
 | `DEFAULT` / `dhtConfig(n, w, r)` | `DEFAULT`: RF=3, W=R=2 | **Not linearizable.** A read collects R responses and returns the entry newest by (owner epoch, version), tombstones included | `hasQuorumOverlap()` is a config check, not a runtime guarantee: nothing at runtime enforces `W+R > N`, so the R replicas read can all miss the latest acked write. On a quorum miss, a bounded fallback probes ring members outside the read set and read-repairs a stranded copy back; there is no read-repair on the normal hit path |
-| `FULL` | RF=N (cluster size), W=N/2+1, R=N-W+1 | **Not linearizable** | A write acks after a majority of the cluster; a read returns the newest of R responses, and R+W=N+1, so the read set meets every acked write set. `FULL` also disables anti-entropy and rebalancing — a replica that missed the asynchronous copy is not repaired |
+| `FULL` | RF=N, R=W=N/2+1 (N = ring size at the operation) | **Not linearizable** | A write acks after a majority; a read collects a majority and returns the newest response. An acknowledged write is read after any single node joins or leaves. The claim covers one membership change between the write and the read; two or more without repair (a jump such as 2 to 5 nodes) are not covered. `FULL` also disables anti-entropy and rebalancing — a replica that missed the asynchronous copy is not repaired |
 | `SINGLE_NODE` | W=R=1, RF=1 | Single-replica | Testing only |
 
-The mechanisms are `DistributedDHTClient.get` with `QuorumCollector.newestEntryCollector`, and `DHTConfig.hasQuorumOverlap()` / `DHTConfig.FULL` for the configuration side. Callers that need freshness or crash-durability from `FULL` must not assume it — see the downstream consumer's own guarantees (e.g. Aether's system maps run over `FULL` and are documented as eventual + not crash-durable).
+The mechanisms are `DistributedDHTClient.get` with `QuorumCollector.newestEntryCollector`, and `DHTConfig.hasQuorumOverlap()` / `DHTConfig.FULL` for the configuration side. Callers that need freshness or crash-durability from `FULL` must not assume it — see the downstream consumer's own guarantees (e.g. Aether's Ember in-process harness and Forge run `FULL`, documented as not linearizable and not crash-durable).
 
 ## API surface & compatibility
 

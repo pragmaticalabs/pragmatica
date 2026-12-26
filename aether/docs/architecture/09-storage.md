@@ -45,13 +45,13 @@ graph TB
 
 | Mode | Write quorum | Read quorum | Use case |
 |------|-------------|------------|----------|
-| **Full** | Majority of the cluster (N/2+1) | N − W + 1 nodes | Development (Forge) |
+| **Full** | Majority of the cluster (N/2+1) | Majority of the cluster (N/2+1) | Development (Forge) |
 | **Quorum** | W=2, R=2 (for RF=3) | W=2, R=2 | Production (default) |
 | **Single** | 1 node | 1 node | Non-critical data |
 
 Production default: 3 replicas with quorum consistency (W=2, R=2).
 
-> **Not all DHT-hosted data uses the quorum default.** The quorum modes above apply to the artifact repository and cache. `DHTConfig.FULL` (the Ember in-process harness) makes every node a replica: a write is confirmed by a majority (W = N/2+1) and a read collects N − W + 1 responses; it is not linearizable. Slice-node, HTTP-route and endpoint state are not DHT data — they are served by the consensus KV; see [Consistency and Durability](#consistency-and-durability).
+> **Not all DHT-hosted data uses the quorum default.** The quorum modes above apply to the artifact repository and cache. `DHTConfig.FULL` (the Ember in-process harness) makes every node a replica: a write is confirmed by a majority and a read collects a majority (R = W = N/2+1, N = ring size at the operation); the read sees an acknowledged write across one membership change between the write and the read; two or more without repair (a jump such as 2 to 5 nodes) are not covered. It is not linearizable. Slice-node, HTTP-route and endpoint state are not DHT data — they are served by the consensus KV; see [Consistency and Durability](#consistency-and-durability).
 
 ## Artifact Storage
 
@@ -228,7 +228,7 @@ The DHT hosts two classes of data with **different** guarantees. The distinction
 
 The same DHT storage engine also **enforces** the cluster's ownership fence: `HighWaterOwnerEpochGate` rejects a deposed writer's entity-keyed put by reading a node-local high-water whose **authority is the consensus KV** — an enforcement point inside the engine, not a DHT keyspace (neither FULL nor quorum). See [`../reference/guarantees.md`](../reference/guarantees.md) §2 (`dht.epoch-gate`).
 
-The precise per-operation rows (`dht.write` / `dht.read`, system maps vs. artifact repo) are in [`../reference/guarantees.md`](../reference/guarantees.md) §2 and §7; the architecture-level summary and the partition contract are in [`14-consistency-and-partitions.md`](14-consistency-and-partitions.md); the scope statement is in [`../reference/known-limitations.md`](../reference/known-limitations.md). This section does not restate those — it points to them. *Tracking: [#384](https://github.com/pragmaticalabs/pragmatica/issues/384); the `FULL` docstring honesty fix was [#380](https://github.com/pragmaticalabs/pragmatica/issues/380).*
+The precise per-operation rows (`dht.write` / `dht.read`, FULL replication vs. artifact repo) are in [`../reference/guarantees.md`](../reference/guarantees.md) §2 and §7; the architecture-level summary and the partition contract are in [`14-consistency-and-partitions.md`](14-consistency-and-partitions.md); the scope statement is in [`../reference/known-limitations.md`](../reference/known-limitations.md). This section does not restate those — it points to them. *Tracking: [#384](https://github.com/pragmaticalabs/pragmatica/issues/384); the `FULL` docstring honesty fix was [#380](https://github.com/pragmaticalabs/pragmatica/issues/380).*
 
 ## Related Documents
 
