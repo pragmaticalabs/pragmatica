@@ -6,6 +6,8 @@ package org.pragmatica.aether.deployment.cluster;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.pragmatica.aether.environment.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -1654,6 +1656,67 @@ class CapacityControlledLifecycleTest {
 
         assertThat(phaseOf("ext")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
         assertThat(recordedInstance("ext")).isEqualTo(Option.none());
+    }
+
+    /// The first listing writes a new reservation over the one of the create: every admission is carried over (#4778).
+    @ParameterizedTest
+    @EnumSource(AetherValue.AdmissionState.class)
+    void theFirstListingOfACreate_keepsTheRecordedAdmission(AetherValue.AdmissionState admission) {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.DISPATCHED, admission);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(phaseOf("first")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
+        assertThat(admissionOf("first")).isEqualTo(admission);
+    }
+
+    @ParameterizedTest
+    @EnumSource(AetherValue.AdmissionState.class)
+    void aListingThatRecordsTheMissingInstance_keepsTheRecordedAdmission(AetherValue.AdmissionState admission) {
+        initialize(1);
+        seedReservationInState("first", AetherValue.CapacityReservationPhase.OBSERVED, admission);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-first"));
+        assertThat(admissionOf("first")).isEqualTo(admission);
+    }
+
+    /// Nothing but the provider's listing speaks for this node, so its reservation does not say that it was never admitted.
+    @Test
+    void aReservationBuiltFromTheListingAlone_isNotNotAdmitted() {
+        initialize(0);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.UNKNOWN);
+    }
+
+    private AetherValue.AdmissionState admissionOf(String node) {
+        return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)), AetherValue.CapacityReservationValue.class)
+                    .unwrap()
+                    .admission();
+    }
+
+    /// Reaches `admission` by the steps the store accepts: the first write is a reservation whose admission is not known, or NOT_ADMITTED itself.
+    private void seedReservationInState(String node, AetherValue.CapacityReservationPhase phase, AetherValue.AdmissionState admission) {
+        var unrecorded = new AetherValue.CapacityReservationValue("east", "binding", "core", phase);
+
+        if (admission == AetherValue.AdmissionState.NOT_ADMITTED) {
+            seedReservation(node, unrecorded.withAdmission(admission));
+            return;
+        }
+
+        var key = new AetherKey.CapacityReservationKey(new NodeId(node));
+
+        seedReservation(node, unrecorded);
+        seed(new KVCommand.LeaderTransaction<>(key, UUID.randomUUID().toString(), LEADER, List.of(), List.of(
+            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.some(unrecorded), Option.some(unrecorded.withAdmission(admission))))));
+        assertThat(admissionOf(node)).as("the seeded admission").isEqualTo(admission);
     }
 
     /// The registry refuses an external binding, so the clear of an external node asks the provider nothing: a provider that is down does not hold its slot.

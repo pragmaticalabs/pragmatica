@@ -31,6 +31,7 @@ import org.pragmatica.aether.config.cluster.SourceType;
 import org.pragmatica.aether.environment.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
@@ -989,12 +990,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                      new CapacityReservationValue(source.value(),
                                                                                                   binding,
                                                                                                   intendedRole.toLowerCase(java.util.Locale.ROOT),
-                                                                                                  CapacityReservationPhase.DISPATCHED)))));
+                                                                                                  CapacityReservationPhase.DISPATCHED).withAdmission(AdmissionState.NOT_ADMITTED)))));
     }
 
     /// Confirms the reservation of every listed instance and records the instance's id in it (#2146). An OBSERVED reservation without an id gets it here and
     /// is not counted again; one that has an id keeps it, whatever else is listed for the node. The reservation of a node the operator started
-    /// ([#isExternalBinding]) records no instance: its machine is not ours.
+    /// ([#isExternalBinding]) records no instance: its machine is not ours. The recorded admission is carried over; a reservation built here from the
+    /// listing alone has none (UNKNOWN).
     private Promise<Unit> observeBound(List<InstanceInfo> instances, SourceName source, String binding) {
         var current = ledger();
         var before = current.or(new CapacityLedgerValue(0, 0, false));
@@ -1036,7 +1038,9 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                      existing.map(CapacityReservationValue::intendedRole)
                                                                              .or(""),
                                                                      CapacityReservationPhase.OBSERVED,
-                                                                     recordableInstance(instance, binding))));
+                                                                     recordableInstance(instance, binding),
+                                                                     existing.map(CapacityReservationValue::admission)
+                                                                             .or(AdmissionState.UNKNOWN))));
         }
 
         if (mutations.isEmpty()) {
@@ -1528,9 +1532,10 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     /// The release of the previous incarnation committed first: the node is a member with no reservation and no slot. It is admitted again, as a new
     /// admission (an expected-absent reservation and, when counted, its slot in the ledger), keeping the invariant that the ledger counts the live
-    /// reservations. A counted reservation the ledger cannot count again is a REFUSAL.
+    /// reservations. A counted reservation the ledger cannot count again is a REFUSAL. The node has joined, so its new reservation is ADMITTED,
+    /// whatever the released one said.
     private Promise<Unit> admitAgain(NodeId node, CapacityReservationValue released) {
-        var reservation = records().create(node, released);
+        var reservation = records().create(node, released.withAdmission(AdmissionState.ADMITTED));
         var bump = bumpMarker(node, marker(node));
         var counted = !UNCOUNTED_BINDING.equals(released.sourceBinding());
         var accepted = counted

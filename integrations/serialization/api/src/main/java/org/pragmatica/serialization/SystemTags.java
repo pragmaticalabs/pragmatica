@@ -1076,6 +1076,8 @@ public interface SystemTags {
         // #4617: the version of one DHT write and its HLC reading, inside the 3380..3389 reservation of wire-tag-ranges.txt.
         pin(table, 3380, "org.pragmatica.dht.version.WriteVersion");
         pin(table, 3381, "org.pragmatica.dht.version.WriteVersion.Reading");
+        // #4778: the admission of a capacity reservation, inside the 3390..3399 reservation of wire-tag-ranges.txt.
+        pin(table, 3390, "org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 
