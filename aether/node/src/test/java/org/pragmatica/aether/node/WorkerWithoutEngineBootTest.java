@@ -173,11 +173,40 @@ class WorkerWithoutEngineBootTest {
                                  .contains("none is known now");
     }
 
+    /// The core in the roster never answers, so the forwarded level ends as an unknown outcome when the forwarder's own 30 s wait ends. That is
+    /// not 503: a 503 invites a repeat of a write that may have been applied (ruling C-RHA2-L2 F).
+    @Test
+    @Timeout(value = 180, unit = SECONDS)
+    void logLevelRoute_onAWorkerWithASilentCore_answers500UnknownOutcome() {
+        var port = ClusterTestPorts.freeTcpAndUdpPort();
+
+        node = boot(MessageRouter.DelegateRouter.delegate(), port);
+        node.start();
+
+        var answer = pollUntil(() -> postLogLevel(port), Option::isPresent, HTTP_BOUND.multipliedBy(2), Duration.ofMillis(200)).assertMet("the management server answers")
+                                                                                                                             .finalValue()
+                                                                                                                             .unwrap();
+
+        assertThat(answer.statusCode()).as(answer.body())
+                                       .isEqualTo(500);
+        assertThat(answer.body()).contains(ABSENT_CORE.id())
+                                 .contains("they may have been applied");
+    }
+
     private static Option<HttpResponse<String>> postConfig(int port) {
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/config"))
+        return post(port, "/api/v1/config", "{\"key\":\"k\",\"value\":\"v\"}");
+    }
+
+    private static Option<HttpResponse<String>> postLogLevel(int port) {
+        return post(port, "/api/v1/logging/levels", "{\"logger\":\"org.example.silent\",\"level\":\"DEBUG\"}");
+    }
+
+    /// Empty while the server does not listen yet. The request waits longer than the forwarder does.
+    private static Option<HttpResponse<String>> post(int port, String path, String body) {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                                  .header("Content-Type", "application/json")
-                                 .timeout(Duration.ofSeconds(20))
-                                 .POST(HttpRequest.BodyPublishers.ofString("{\"key\":\"k\",\"value\":\"v\"}"))
+                                 .timeout(HTTP_BOUND)
+                                 .POST(HttpRequest.BodyPublishers.ofString(body))
                                  .build();
 
         try (var client = HttpClient.newHttpClient()) {
