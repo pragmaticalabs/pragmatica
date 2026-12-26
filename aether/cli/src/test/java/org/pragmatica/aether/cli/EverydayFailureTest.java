@@ -4,6 +4,7 @@
 package org.pragmatica.aether.cli;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -230,5 +231,69 @@ class EverydayFailureTest {
     void refusalOfTheServer_clusterCommand_namesTheReason() throws IOException {
         assertNamed(refused(403, "cluster", "list-keys"), "403");
         assertNamed(refused(500, "cluster", "list-keys"), "500", "refused for key");
+    }
+
+    private static final String UNNAMED = "the configured server";
+
+    /// Addresses holding an `@`, each placing it somewhere else.
+    private static final List<String> REACHING_THE_TRANSPORT = List.of("http://" + MARK + "/x@127.0.0.1:1",
+                                                                       "http://op:4711/x@127.0.0.1:1",
+                                                                       "http://op:4711#x@127.0.0.1:1");
+
+    private static final List<String> REFUSED_AS_ADDRESSES = List.of("http://op:" + MARK + "/x@127.0.0.1:1",
+                                                                     "http://op:qz mark@127.0.0.1:1");
+
+    private void assertUnnamed(InProcessCli.Outcome outcome, String... named) {
+        softly.assertThat(outcome.exit()).as(outcome.output()).isNotZero();
+        assertNoPiece(outcome);
+        softly.assertThat(outcome.output()).contains(named);
+    }
+
+    private void assertNoPiece(InProcessCli.Outcome outcome) {
+        softly.assertThat(outcome.output())
+              .doesNotContain(MARK, "qz mark", "op:4711", "//op", "127.0.0.1");
+    }
+
+    @Test
+    void addressHoldingAtSign_isNotNamedInConnectionErrors() throws IOException {
+        for (var address : REACHING_THE_TRANSPORT) {
+            assertUnnamed(run("", "--connect", address, "status"), "Connection failed: " + UNNAMED);
+            assertUnnamed(run("", "--connect", address, "cluster", "list-keys"), "Connection failed: " + UNNAMED);
+            assertUnnamed(run("", "-vvv", "--connect", address, "status"), UNNAMED);
+        }
+    }
+
+    @Test
+    void addressHoldingAtSign_refusedAsAnAddress_isNotShown() throws IOException {
+        for (var address : REFUSED_AS_ADDRESSES) {
+            assertUnnamed(run("", "--connect", address, "status"));
+            assertUnnamed(run("", "--connect", address, "cluster", "list-keys"));
+            assertUnnamed(run("", "-vvv", "--connect", address, "status"));
+        }
+    }
+
+    @Test
+    void addressHoldingAtSign_isNotNamedByEndpointLineOrBanner() throws IOException {
+        var address = REACHING_THE_TRANSPORT.get(1);
+        var banner = run("exit\n", "--connect", address);
+
+        assertUnnamed(deploy(address, jar()), "Endpoint: " + UNNAMED);
+        assertNoPiece(banner);
+        softly.assertThat(banner.output()).contains("Connected to " + UNNAMED);
+        assertNoPiece(run("status\ncluster list-keys\nexit\n", "--connect", address));
+    }
+
+    @Test
+    void addressHoldingAtSign_silentServer_isNotNamed() throws IOException {
+        try (var silent = HeldPort.tcp(50, InetAddress.getLoopbackAddress())) {
+            var listening = "127.0.0.1:" + silent.getLocalPort();
+
+            for (var address : List.of("http://op:" + MARK + "@" + listening, "http://" + listening + "/" + MARK + "@x")) {
+                assertUnnamed(run("", "--connect", address, "--request-timeout", "1", "status"),
+                              "no answer from " + UNNAMED);
+                assertUnnamed(run("", "--connect", address, "--request-timeout", "1", "cluster", "list-keys"),
+                              "no answer from " + UNNAMED);
+            }
+        }
     }
 }
