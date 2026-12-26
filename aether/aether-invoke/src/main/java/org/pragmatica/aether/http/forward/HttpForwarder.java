@@ -1039,7 +1039,6 @@ public interface HttpForwarder {
                 var shapeKey = shapeIdx == -1
                                ? ""
                                : routeIdentity.substring(shapeIdx);
-
                 // #3941: a retry stays with the route that was picked and authorized. When its last node left, there is no
                 // candidate; the broader route's nodes would serve the request by another slice.
                 return routeRegistry.routeAt(method, prefix)

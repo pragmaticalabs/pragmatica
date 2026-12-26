@@ -30,7 +30,6 @@ public record RouteTable(Set<HttpNodeRouteKey> localRoutes, List<HttpRouteRegist
         return Option.from(remoteRoutes.stream()
                                        .filter(remote -> remote.routeIdentity()
                                                                .equals(route.routeIdentity()))
-                                       .findFirst())
-                     .map(remote -> remote.servingShape(path));
+                                       .findFirst()).map(remote -> remote.servingShape(path));
     }
 }

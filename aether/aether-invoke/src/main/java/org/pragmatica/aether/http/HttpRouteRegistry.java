@@ -487,7 +487,6 @@ public interface HttpRouteRegistry {
 
             private Option<RouteInfo> findMatchingRoute(TreeMap<String, RouteInfo> routes, String path) {
                 var normalizedPath = normalizePath(path);
-
                 // #3941: descending from the path, the first prefix that admits it is the longest. The nearest key alone is
                 // not enough: `/a/b/` sorts between `/a/` and `/a/c/`, and does not admit `/a/c/`.
                 return Option.from(routes.headMap(normalizedPath, true)

@@ -1338,7 +1338,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     private SecurityPolicy resolveEffectivePolicy(RoutePick pick) {
         return routeSecurityPolicy(pick).filter(AppHttpServerAdapter::isExplicitPolicy)
-                                        .or(this::globalSecurityPolicy);
+                                  .or(this::globalSecurityPolicy);
     }
 
     /// #3941: the policy of the picked route, and of no other: the pick that authorizes a request is the one that dispatches
@@ -1543,9 +1543,13 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                              normalizedPath,
                                                              local,
                                                              requestId);
-            case RoutePick.Remote remote -> routeTable.forwardable(remote.route(), normalizedPath)
-                                                      .onPresent(route -> dispatchRemoteRoute(request, response, route, requestId))
-                                                      .onEmpty(() -> sendNoRouteFound(response, request, method, requestId));
+            case RoutePick.Remote remote -> routeTable.forwardable(remote.route(), normalizedPath).onPresent(route -> dispatchRemoteRoute(request,
+                                                                                                                                          response,
+                                                                                                                                          route,
+                                                                                                                                          requestId)).onEmpty(() -> sendNoRouteFound(response,
+                                                                                                                                                                                     request,
+                                                                                                                                                                                     method,
+                                                                                                                                                                                     requestId));
             case RoutePick.Unrouted _ -> sendNoRouteFound(response, request, method, requestId);
         }
     }
@@ -1706,8 +1710,9 @@ class AppHttpServerAdapter implements AppHttpServer {
     private record RoutingDecision(Artifact artifact, ActiveRouting activeRouting) {}
 
     private boolean shouldForwardForStrategy(RoutePick.Local local, String normalizedPath, RouteTable routeTable) {
-        return strategyTarget(local, normalizedPath, routeTable).isPresent()
-               && resolveRoutingDecision(local.resolution().route()).map(AppHttpServerAdapter::evaluateRoutingDecision).or(false);
+        return strategyTarget(local, normalizedPath, routeTable).isPresent() && resolveRoutingDecision(local.resolution()
+                                                                                                            .route()).map(AppHttpServerAdapter::evaluateRoutingDecision)
+                                                                                                      .or(false);
     }
 
     /// #1678 (C1), #3941: a deployment strategy chooses the version, never the route, so it forwards only to a node serving
@@ -1745,7 +1750,9 @@ class AppHttpServerAdapter implements AppHttpServer {
         return evaluateWeightedRouting(localVersion, activeRouting, routing);
     }
 
-    private static boolean evaluateWeightedRouting(Version localVersion, ActiveRouting activeRouting, VersionRouting routing) {
+    private static boolean evaluateWeightedRouting(Version localVersion,
+                                                   ActiveRouting activeRouting,
+                                                   VersionRouting routing) {
         boolean localIsNew = localVersion.equals(activeRouting.newVersion());
         int random = ThreadLocalRandom.current().nextInt(routing.totalWeight());
         boolean shouldRouteToNew = random < routing.newWeight();
@@ -2215,13 +2222,13 @@ class AppHttpServerAdapter implements AppHttpServer {
         }
 
         reauthorizeForwarded(httpCtx, request, network, ser, method, pick).onPresent(securityContext -> serveAuthenticatedForwarded(securityContext,
-                                                                                                                                                     httpCtx,
-                                                                                                                                                     request,
-                                                                                                                                                     network,
-                                                                                                                                                     ser,
-                                                                                                                                                     routerOpt.unwrap(),
-                                                                                                                                                     method,
-                                                                                                                                                     normalizedPath));
+                                                                                                                                    httpCtx,
+                                                                                                                                    request,
+                                                                                                                                    network,
+                                                                                                                                    ser,
+                                                                                                                                    routerOpt.unwrap(),
+                                                                                                                                    method,
+                                                                                                                                    normalizedPath));
     }
 
     private static Option<SliceRouter> localRouter(RoutePick pick) {

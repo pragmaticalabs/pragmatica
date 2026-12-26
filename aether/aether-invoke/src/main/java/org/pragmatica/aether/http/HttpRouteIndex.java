@@ -59,31 +59,43 @@ public record HttpRouteIndex(HttpRouteRegistry registry, Option<HttpRoutePublish
     }
 
     private RoutePick pickNearest(LocalResolution local, Option<RouteInfo> published, String path) {
-        return published.filter(route -> isServedElsewhere(local.route(), route, path))
+        return published.filter(route -> isServedElsewhere(local.route(),
+                                                           route,
+                                                           path))
                         .map(route -> RoutePick.Remote.remote(route.servingShape(path)))
-                        .or(() -> RoutePick.Local.local(local, publishedAs(local.route(), published, path)));
+                        .or(() -> RoutePick.Local.local(local,
+                                                        publishedAs(local.route(),
+                                                                    published,
+                                                                    path)));
     }
 
     /// Both prefixes admit the same path, so the longer one is the more specific and equal lengths are the same base.
     private boolean isServedElsewhere(LocalRouteInfo local, RouteInfo published, String path) {
         return isSameBase(local, published)
                ? isSiblingServedElsewhere(published, path)
-               : published.pathPrefix().length() > local.pathPrefix().length();
+               : published.pathPrefix()
+                          .length() > local.pathPrefix()
+                                           .length();
     }
 
     /// The base is shared: the sibling the shape rule picks across the cluster is remote when this node does not serve it.
     /// A publisher that cannot name its shapes serves the whole base (#1678, C1).
     private boolean isSiblingServedElsewhere(RouteInfo published, String path) {
-        return publisher.flatMap(pub -> pub.localShapeKeys(published.httpMethod(), published.pathPrefix()))
-                        .flatMap(localKeys -> published.matchingShape(path).filter(sibling -> !localKeys.contains(sibling.shapeKey())))
+        return publisher.flatMap(pub -> pub.localShapeKeys(published.httpMethod(),
+                                                           published.pathPrefix()))
+                        .flatMap(localKeys -> published.matchingShape(path)
+                                                       .filter(sibling -> !localKeys.contains(sibling.shapeKey())))
                         .isPresent();
     }
 
     private static Option<RouteInfo> publishedAs(LocalRouteInfo local, Option<RouteInfo> published, String path) {
-        return published.filter(route -> isSameBase(local, route)).flatMap(route -> route.matchingShape(path));
+        return published.filter(route -> isSameBase(local, route))
+                        .flatMap(route -> route.matchingShape(path));
     }
 
     private static boolean isSameBase(LocalRouteInfo local, RouteInfo published) {
-        return local.pathPrefix().length() == published.pathPrefix().length();
+        return local.pathPrefix()
+                    .length() == published.pathPrefix()
+                                          .length();
     }
 }
