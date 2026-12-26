@@ -105,7 +105,7 @@ class OnePlaneEvictionWiringBootTest {
 
         return AetherNodeConfig.builder()
                                .self(self)
-                               .coreNodes(List.of(selfInfo))
+                               .coreNodes(roster(selfInfo))
                                .managementPort(AetherNodeConfig.MANAGEMENT_DISABLED)
                                .sliceConfig(SliceConfig.sliceConfig())
                                .artifactRepo(DHTConfig.FULL)
@@ -119,5 +119,15 @@ class OnePlaneEvictionWiringBootTest {
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(storageRoot, false))
                                .build();
+    }
+
+    /// A worker whose roster names no core is refused at boot (#4810), so the worker's roster carries one that nobody runs.
+    private static List<NodeInfo> roster(NodeInfo selfInfo) {
+        return selfInfo.labels().containsKey(NodeInfo.LABEL_ROLE)
+               ? List.of(selfInfo,
+                         NodeInfo.nodeInfo(NodeId.nodeId("absent-core").unwrap(),
+                                           nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap(),
+                                           Map.of(NodeInfo.LABEL_ROLE, "core")))
+               : List.of(selfInfo);
     }
 }
