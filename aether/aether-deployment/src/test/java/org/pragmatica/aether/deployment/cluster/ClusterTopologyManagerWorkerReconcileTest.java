@@ -1977,6 +1977,28 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.provisionedNodeIds()).as("no termination was accepted").isEmpty();
     }
 
+    /// The first chain waits for a termination past the limit, so the next pass replaces it. When its call is answered at last, it takes no further step:
+    /// only the second chain, still waiting for its own call, may ask for the other expired worker.
+    @Test
+    void reconcile_replacedChain_takesNoFurtherStep() {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        ctm.activate();
+        lifecycleManager.holdTerminations = true;
+        passAfter(PAST_THE_LIMIT_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        passAfter(PAST_THE_LIMIT_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 2);
+
+        lifecycleManager.terminationGates.getFirst().succeed(unit());
+        await().pollDelay(java.time.Duration.ofMillis(500)).until(() -> true);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the replaced chain is over").containsExactly(X, X);
+
+        lifecycleManager.terminationGates.getLast().succeed(unit());
+        await().untilAsserted(() -> assertThat(lifecycleManager.terminatedNodeIds()).as("CONTROL: the running one goes on")
+                                                                                   .containsExactly(X, X, "primary-worker-1"));
+    }
+
     /// The listing call throws once instead of answering: the next pass lists again.
     @Test
     void reconcile_listingThrowsOnce_theEntryIsListedAgain() {
