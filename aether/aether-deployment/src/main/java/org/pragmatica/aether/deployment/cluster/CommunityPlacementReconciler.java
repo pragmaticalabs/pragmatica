@@ -167,11 +167,9 @@ public interface CommunityPlacementReconciler {
         Promise<Unit> create(CommunityPlacementOperationValue operation);
         Promise<Boolean> retirementSafe(CommunityPlacementOperationValue operation);
         Promise<Unit> drain(CommunityPlacementOperationValue operation);
-
         /// The terminate gate the topology manager bumps on every join (#4284, design-4226 2.1). It must be that very instance: a ticket of
         /// another gate never sees a join.
         IncarnationGate gate();
-
         /// Terminates the previous node under `ticket`: the provider is asked only while the ticket is still the gate's (I-T).
         Promise<Unit> terminate(CommunityPlacementOperationValue operation, ReapTicket ticket);
         Promise<Boolean> previousInstanceExists(CommunityPlacementOperationValue operation);
@@ -1051,7 +1049,8 @@ record PlacementReconciler(NodeId self,
     private Promise<Unit> commitDrain(CommunityPlacementOperationValue operation, LeaderValue leader) {
         var draining = operation.withPhase(PlacementOperationPhase.DRAIN_REQUESTED, leader, "", clock.getAsLong());
         var ticket = operation.previousNode().map(node -> actuator.gate()
-                                                                  .decide(node, Option.none()));
+                                                                  .decide(node,
+                                                                          Option.none()));
 
         return transition(operation, draining).withSuccess(accepted -> holdTicket(accepted, operation, ticket))
                          .flatMap(accepted -> accepted && targetReady(operation) && currentLeader().filter(leader::equals)
@@ -1063,20 +1062,20 @@ record PlacementReconciler(NodeId self,
     /// Held only for the accepted decision, under the operation's id: no other operation can use it, a later one of the same node included.
     @Contract
     private void holdTicket(boolean accepted, CommunityPlacementOperationValue operation, Option<ReapTicket> ticket) {
-        ticket.filter(_ -> accepted)
-              .onPresent(minted -> drainTickets.put(operation.operationId(), minted));
+        ticket.filter(_ -> accepted).onPresent(minted -> drainTickets.put(operation.operationId(), minted));
     }
 
     /// The one place a held ticket is dropped: its operation is no longer active (completed, cleared by an operator, or superseded).
     @Contract
     private void dropSettledTickets(Map<AetherKey, AetherValue> snapshot) {
-        drainTickets.keySet().retainAll(snapshot.values()
-                                                .stream()
-                                                .filter(CommunityPlacementOperationValue.class::isInstance)
-                                                .map(CommunityPlacementOperationValue.class::cast)
-                                                .filter(CommunityPlacementOperationValue::active)
-                                                .map(CommunityPlacementOperationValue::operationId)
-                                                .collect(Collectors.toSet()));
+        drainTickets.keySet()
+                    .retainAll(snapshot.values()
+                                       .stream()
+                                       .filter(CommunityPlacementOperationValue.class::isInstance)
+                                       .map(CommunityPlacementOperationValue.class::cast)
+                                       .filter(CommunityPlacementOperationValue::active)
+                                       .map(CommunityPlacementOperationValue::operationId)
+                                       .collect(Collectors.toSet()));
     }
 
     /// The ticket minted at the decision while its tenure lasts, otherwise the baseline of the current tenure (design-4226 2.2): a ticket of
@@ -1094,7 +1093,8 @@ record PlacementReconciler(NodeId self,
     private Promise<Unit> terminatePrevious(CommunityPlacementOperationValue operation) {
         return operation.previousNode()
                         .fold(Promise::unitPromise,
-                              previous -> actuator.terminate(operation, terminateTicket(operation, previous)));
+                              previous -> actuator.terminate(operation,
+                                                             terminateTicket(operation, previous)));
     }
 
     private Promise<Unit> beginTerminate(CommunityPlacementOperationValue operation, LeaderValue leader) {
