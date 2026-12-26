@@ -35,10 +35,12 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -270,6 +272,19 @@ class RabiaRestoreRefusalTest {
         assertThat(published(CONSENSUS_RESTORE_RECOVERED)).as("exactly once").hasSize(1);
         assertThat(published(CONSENSUS_RESTORE_REFUSED)).as("and the refusal was never raised again").hasSize(1);
         assertThat(engine.voterReconfigurationStatus().failure()).as("the status is cleared").doesNotContain(UNDECODABLE.message());
+    }
+
+    /// #1020: every failed attempt writes the operator ERROR, from the first one, before the three-round refusal.
+    @Test
+    void undecodableResponderSnapshot_oneRound_logsAtErrorThatTheNodeIsNotActive() {
+        try (var log = LogCapture.capture(RabiaEngine.class, Level.ERROR, false)) {
+            var engine = coldStarted();
+
+            failingRounds(engine, 1);
+
+            assertThat(log.messages(Level.ERROR)).anyMatch(message -> message.contains("FAILED to restore state and is NOT active")
+                                                                      && message.contains(UNDECODABLE.message()));
+        }
     }
 
     /// One round that restores the bad snapshot and fails, waited for by its attempt count. The count rises inside

@@ -2952,10 +2952,10 @@ public class RabiaEngine<C extends Command> {
                  voterCount(),
                  responsesRequiredWithALiveResponder(voterCount()),
                  selfCanVouchForItsOwnHistory()
-                 ? "counts (it holds durable state)"
+                 ? "counts (it has history of its own)"
                  : selfProvablyNeverVoted()
                    ? "counts (marker proves it never participated, #1212)"
-                   : "does NOT count (no durable state, and no marker proving it is new)",
+                   : "does NOT count (no history of its own, and no marker proving it is new)",
                  syncPeerResponsesRequired());
     }
 
@@ -3792,7 +3792,7 @@ public class RabiaEngine<C extends Command> {
     ///   without leaning on self's history (the #667 hole was exactly a self restarted at
     ///   phase 0, unable to refuse). [#ownStateFloor] stays as the belt.
     /// - no LIVE responder: #660's cold rule, unchanged — `clusterSize / 2` responses with self as the
-    ///   floor. Nothing durable answered live, so this is the full-cluster cold bootstrap.
+    ///   floor. Nothing answered live, so this is the full-cluster cold bootstrap.
     ///
     /// A response minority still waits, which is the arm the live bound existed to protect: a stale
     /// LIVE responder in a minority partition cannot by itself authorize adoption.
@@ -3826,7 +3826,7 @@ public class RabiaEngine<C extends Command> {
             return newerEpochCandidates(responses);
         }
         // An observer is outside the electorate: its own state cannot supply the missing
-        // member of a response majority, even on a cold start or with durable history.
+        // member of a response majority, even on a cold start or with history of its own.
         if (role().observes()) {
             return responses.size() >= clusterSize / 2 + 1
                    ? Option.some(responses)
@@ -3926,7 +3926,7 @@ public class RabiaEngine<C extends Command> {
     /// never a majority of three — so in a degraded 3-node cluster #667's safety property and joiner
     /// liveness are incompatible, and the owner chose liveness. The property being spent is one the
     /// system does not in fact hold: #660's cold rule, shipping today and untouched by #667, already
-    /// activates a self whose durable snapshot is STALE relative to a commit it witnessed — verified
+    /// activates a self whose own snapshot is STALE relative to a commit it witnessed — verified
     /// against rc4 `4af02125c`, where 2 of 5 minority responses activate and install the stale state
     /// while a 1-of-5 control stays inactive. This makes the live arm consistent with the cold arm
     /// rather than introducing a new exposure.
@@ -3944,8 +3944,8 @@ public class RabiaEngine<C extends Command> {
     /// `{responders} ∪ {self}` intersects at a RESPONDER that holds the commit. Admitting it on
     /// `clusterSize / 2` spends nothing.
     ///
-    /// The two disjuncts are independent and neither subsumes the other: a returning node with
-    /// durable state vouches for its own history, a brand-new node has no history TO vouch for. Both
+    /// The two disjuncts are independent and neither subsumes the other: a node that has already advanced
+    /// past phase zero vouches for its own history, a brand-new node has no history TO vouch for. Both
     /// reach the cold bound, for opposite reasons.
     private int responsesRequiredWithALiveResponder(int clusterSize) {
         return selfCanVouchForItsOwnHistory() || selfProvablyNeverVoted()

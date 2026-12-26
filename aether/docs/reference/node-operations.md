@@ -40,9 +40,6 @@ A supervisor should treat these codes as follows:
   token, and peers that saw the old one refuse it, after which it exits `78`. Alert on the code and keep the FATAL line
   and the thread dump before it: they name the handler that failed, and a defect that stopped one node can stop the next
   on the same input.
-- `75`: **replace the node under a fresh NodeId,** for the same reason as `70`. There is no storage to repair: the failure
-  is the in-memory snapshot of the restored state (an encode error or an out-of-memory). If replacements fail the same
-  way, give the nodes more heap; keep the FATAL line that names the cause.
 - `78`: **do NOT restart under the same identity.** A restart draws a new boot token and is refused
   again for as long as any running peer remembers the old one. Replace the node with a new one under a
   fresh NodeId. With every process of the old cluster stopped no peer remembers the old tokens, but a

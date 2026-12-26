@@ -191,6 +191,14 @@ class RabiaVoterReconfigurationTest {
         assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(0, GENESIS_ROSTER));
     }
 
+    @Test void startedEngineThatHasNotJoinedARound_refusesAGenesisInstall() {
+        engine = create(A);
+        engine.start();
+
+        assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isFailure())
+            .as("a started engine refuses a genesis install").isTrue();
+    }
+
     @Test void syncResponse_withADifferentRosterAtTheSameEpoch_isRefused() {
         engine = create(A);
         engine.clusterState(ClusterStateNotification.active());
