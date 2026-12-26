@@ -205,10 +205,10 @@ class DiscardedFailureCountTest {
 
     private static void collect(Cursor root, Names names) {
         findAll(root, node -> isRule(node, RuleKind.METHOD_DECL) || isRule(node, RuleKind.RECORD_COMP))
-            .forEach(decl -> childByRule(decl, RuleKind.TYPE).onPresent(type -> collect(type, names)));
+            .forEach(decl -> childByRule(decl, RuleKind.TYPE).onPresent(type -> addName(type, names)));
     }
 
-    private static void collect(Cursor type, Names names) {
+    private static void addName(Cursor type, Names names) {
         var tokens = type.cst().tokens();
         var name = type.lastTokenIdx();
 
