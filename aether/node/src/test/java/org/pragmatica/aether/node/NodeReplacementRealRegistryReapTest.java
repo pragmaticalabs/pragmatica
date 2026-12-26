@@ -663,9 +663,12 @@ class NodeReplacementRealRegistryReapTest {
         registry.projectExactly(Option.none(), 1L);
         passes(replacements);
 
+        var listedBefore = lists.get();
+
         now.addAndGet(NodeReplacementWiring.DRAIN_BOUND_MS - 3_001L);
         passes(replacements);
         assertThat(terminates.get()).as("the drain may still run").isZero();
+        assertThat(lists.get()).as("a held node costs no provider listing").isEqualTo(listedBefore);
 
         now.addAndGet(1L);
         passes(replacements);

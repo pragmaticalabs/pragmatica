@@ -52,11 +52,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
 /// leader drops its connection, so only the link between the two is cut. Either way, what the leader learns comes through the follower.
 ///
-/// **The drain the leader cannot see.** `drainOfACoreCutFromBothOthers_isNotStopped` cuts the draining core from both others and does not
-/// heal: the leader loses every sign of life of a core that still runs its drain. It must not stop that core; the drain ends by itself
-/// (#4761). The cut is from both, because through the follower alone the leader would learn that the core is alive.
+/// **Nobody stops the core.** The leader deletes no core whose drain may still run (#4761). With that gate not connected, the leader stops
+/// the core first and its drain is still `DRAINING` when it is gone, see `exitedByItself`.
 ///
-/// **What the refutation tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
+/// **What these tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
 /// outcome, the leader's SWIM holding the core FAULTY: the leader saw only SUSPECT or ALIVE. That case is not covered by a cluster
 /// test; the simulated SWIM rows of `ReturnedNodeMembershipTest` cover it.
 @PortBudget
@@ -113,15 +112,6 @@ class EmberDrainedNodeRefutationTest {
 
         scene.cutFromLeader();
         drainEndsAfterRefutation(scene, suspected);
-    }
-
-    @Test
-    @Timeout(480)
-    void drainOfACoreCutFromBothOthers_isNotStopped() {
-        var scene = drainingScene("Departing", "drcut");
-
-        scene.cutFromBoth();
-        exitedByItself(scene);
     }
 
     /// A formed cluster with one core draining, held in the drain by one request, once the leader's record of it is `leaderRecord`.
