@@ -44,7 +44,7 @@ class UnreachableNodeSignOfLifeTest {
     /// Five probe periods: with two peers the observer probes each of them at least twice.
     private static final long SILENCE_MS = 5 * SwimManualNetwork.PERIOD_MS;
     /// Shorter than the residency of a faulty SWIM entry (3 x SUSPECT_MS), so a return here does not come from the sweep.
-    private static final long RETURN_MS = 6_000;
+    private static final long RETURN_LIMIT_MS = 6_000;
 
     private final SwimManualNetwork network = new SwimManualNetwork();
     private final MembershipFsm record = MembershipFsm.membershipFsm();
@@ -77,7 +77,7 @@ class UnreachableNodeSignOfLifeTest {
         var probes = probesDuringTheSilence();
 
         network.passIndirectProbesOf(HEALTHY);
-        network.run(RETURN_MS);
+        runUntilTheNodeIsAMember();
 
         assertThat(incarnationAtTheObserver()).as("instrument: no higher incarnation reached the observer").isEqualTo(INCARNATION);
         assertProbedAndReturnedFrom("Unreachable", probes);
@@ -90,7 +90,7 @@ class UnreachableNodeSignOfLifeTest {
         var probes = probesDuringTheSilence();
 
         network.passIndirectProbesOf(HEALTHY);
-        network.run(RETURN_MS);
+        runUntilTheNodeIsAMember();
 
         assertThat(incarnationAtTheObserver()).as("instrument: no higher incarnation reached the observer").isEqualTo(INCARNATION);
         assertProbedAndReturnedFrom("Suspect", probes);
@@ -102,7 +102,7 @@ class UnreachableNodeSignOfLifeTest {
         var probes = probesDuringTheSilence();
 
         network.showAccusationsTo(HEALTHY);
-        network.run(RETURN_MS);
+        runUntilTheNodeIsAMember();
 
         assertThat(incarnationAtTheObserver()).as("instrument: a higher incarnation reached the observer").isGreaterThan(INCARNATION);
         assertProbedAndReturnedFrom("Unreachable", probes);
@@ -115,7 +115,7 @@ class UnreachableNodeSignOfLifeTest {
         var probes = probesDuringTheSilence();
 
         network.showAccusationsTo(HEALTHY);
-        network.run(RETURN_MS);
+        runUntilTheNodeIsAMember();
 
         assertThat(incarnationAtTheObserver()).as("instrument: a higher incarnation reached the observer").isGreaterThan(INCARNATION);
         assertProbedAndReturnedFrom("Suspect", probes);
@@ -137,6 +137,13 @@ class UnreachableNodeSignOfLifeTest {
         }
 
         assertThat(stateOf(observer, HEALTHY)).as("precondition: what the observer holds about the node").isEqualTo(state);
+    }
+
+    /// Stops at the return: the direct link stays cut, so a node that only gossip vouches for is suspected again later.
+    private void runUntilTheNodeIsAMember() {
+        for (long passed = 0; passed < RETURN_LIMIT_MS && !record.memberStates().get(HEALTHY).equals("Member"); passed += SwimManualNetwork.PERIOD_MS) {
+            network.run(SwimManualNetwork.PERIOD_MS);
+        }
     }
 
     private long probesDuringTheSilence() {
