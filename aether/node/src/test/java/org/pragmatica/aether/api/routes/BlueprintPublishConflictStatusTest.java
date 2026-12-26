@@ -8,8 +8,10 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.schema.SchemaError;
 import org.pragmatica.aether.management.route.ManagementRoute;
@@ -19,6 +21,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.update.DeploymentError;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.RequestContext;
@@ -32,6 +35,8 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -55,6 +60,11 @@ class BlueprintPublishConflictStatusTest {
     private static final Cause CONFLICT = SchemaError.DatasourceOwnershipConflict.datasourceOwnershipConflict(DATASOURCE,
                                                                                                                CURRENT_OWNER,
                                                                                                                REJECTED);
+
+    private static final ArtifactBase SLICE = ArtifactBase.artifactBase("org.example:payments").unwrap();
+    private static final Cause SLICE_OWNED_BY_ANOTHER = DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict(REJECTED,
+                                                                                                                     Map.of(SLICE,
+                                                                                                                            CURRENT_OWNER));
 
     /// Both blueprint entry points run the gate — `/api/v1/blueprints/deploy` and
     /// `/api/v1/blueprints/publish` share `publishFromArtifact`, so both must answer 409.
@@ -120,14 +130,36 @@ class BlueprintPublishConflictStatusTest {
         assertThat(recorder.status.get()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
+    /// A blueprint that declares a slice another blueprint owns is refused by every publish route, and the body says which slice and who owns it.
+    @ParameterizedTest
+    @EnumSource(value = ManagementRoute.class, names = {"BLUEPRINT_PUBLISH_BODY", "BLUEPRINT_DEPLOY", "BLUEPRINT_PUBLISH_ARTIFACT"})
+    void publishRoutes_respondConflictNamingTheSliceAndItsOwner_whenAnotherBlueprintOwnsTheSlice(ManagementRoute route) {
+        var response = responseTo(causeFrom(route, SLICE_OWNED_BY_ANOTHER));
+
+        assertThat(response.status.get()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.body()).contains(REJECTED.asString(), SLICE.asString(), CURRENT_OWNER.asString(), "409");
+    }
+
     // --- helpers ---
+
+    private static RecordingResponseWriter responseTo(Cause cause) {
+        var recorder = new RecordingResponseWriter();
+
+        ProblemResponses.writeProblem(recorder, cause, "/api/v1/blueprints", "req-1");
+
+        return recorder;
+    }
 
     /// Runs the REAL route handler over a `BlueprintService` whose gate refused the publish, and
     /// returns the cause the routing layer would hand to `ManagementRouter.writeError`.
     private static Cause causeFrom(ManagementRoute route) {
+        return causeFrom(route, CONFLICT);
+    }
+
+    private static Cause causeFrom(ManagementRoute route, Cause refusal) {
         var holder = new AtomicReference<Cause>();
 
-        publishRoute(route).handler()
+        publishRoute(route, refusal).handler()
                            .handle(requestContext())
                            .await()
                            .onSuccess(value -> fail("Publish must be refused, got: " + value))
@@ -136,8 +168,8 @@ class BlueprintPublishConflictStatusTest {
         return holder.get();
     }
 
-    private static Route<?> publishRoute(ManagementRoute route) {
-        return SliceRoutes.sliceRoutes(BlueprintPublishConflictStatusTest::nodeWithRefusingBlueprintService)
+    private static Route<?> publishRoute(ManagementRoute route, Cause refusal) {
+        return SliceRoutes.sliceRoutes(() -> nodeWithRefusingBlueprintService(refusal))
                           .routes()
                           .filter(candidate -> candidate.name()
                                                         .equals(route.name()))
@@ -145,11 +177,11 @@ class BlueprintPublishConflictStatusTest {
                           .orElseThrow();
     }
 
-    private static ManageableNode nodeWithRefusingBlueprintService() {
+    private static ManageableNode nodeWithRefusingBlueprintService(Cause refusal) {
         return (ManageableNode) Proxy.newProxyInstance(ManageableNode.class.getClassLoader(),
                                                        new Class[]{ManageableNode.class},
                                                        (_, method, _) -> "blueprintService".equals(method.getName())
-                                                                         ? refusingBlueprintService()
+                                                                         ? refusingBlueprintService(refusal)
                                                                          : unsupported(method.getName()));
     }
 
@@ -159,19 +191,19 @@ class BlueprintPublishConflictStatusTest {
 
     /// The gate lives inside `publishFromArtifact`; this stands in for a store whose
     /// `SchemaVersionKey("database")` record is already owned by `billing-app`.
-    private static BlueprintService refusingBlueprintService() {
+    private static BlueprintService refusingBlueprintService(Cause refusal) {
         return new BlueprintService() {
             @Override public Promise<PublishedBlueprint> publish(String dsl) {
-                return CONFLICT.promise();
+                return refusal.promise();
             }
 
             @Override public Promise<PublishedBlueprint> publishFromArtifact(String artifactCoords) {
-                return CONFLICT.promise();
+                return refusal.promise();
             }
 
             @Override public Promise<PublishedBlueprint> publishFromArtifact(String artifactCoords,
                                                                             boolean registerOnly) {
-                return CONFLICT.promise();
+                return refusal.promise();
             }
 
             @Override public Option<ExpandedBlueprint> get(BlueprintId id) {
@@ -196,7 +228,7 @@ class BlueprintPublishConflictStatusTest {
             }
 
             @Override public Result<Blueprint> validate(String dsl) {
-                return CONFLICT.result();
+                return refusal.result();
             }
         };
     }
@@ -206,12 +238,14 @@ class BlueprintPublishConflictStatusTest {
     /// methods included, so any other default method (`jsonBody` today, whichever comes next)
     /// must be forwarded to its real body via [InvocationHandler#invokeDefault] rather than
     /// enumerated by name here — the point of this test double is that only `fromJson` is
-    /// stubbed, everything else on `RequestContext` behaves exactly as it does in production.
+    /// (and the raw body the DSL route reads) stubbed, everything else on `RequestContext` behaves exactly as it does in production.
     private static RequestContext requestContext() {
         return (RequestContext) Proxy.newProxyInstance(RequestContext.class.getClassLoader(),
                                                        new Class[]{RequestContext.class},
                                                        (proxy, method, args) -> "fromJson".equals(method.getName())
                                                                                  ? Result.success(new SliceRoutes.BlueprintDeployRequest(COORDS, Option.none()))
+                                                                                 : "bodyAsString".equals(method.getName())
+                                                                                   ? "blueprint text"
                                                                                  : method.isDefault()
                                                                                    ? InvocationHandler.invokeDefault(proxy, method, args)
                                                                                    : unsupported(method.getName()));

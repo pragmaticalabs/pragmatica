@@ -96,7 +96,8 @@ public final class LocalDiskTier implements StorageTier {
     private final AhseDiskGuard diskGuard;
     /// Every change to the volume holds a permit of this gate while it runs; [WriterGate#unguarded] unless built with one.
     private final WriterGate writerGate;
-    private final AtomicReference<Option<MountClaim>> claim = new AtomicReference<>(none());
+    /// The claim that `writerGate` gives up; empty unless opened with [#openClaiming].
+    private final Option<MountClaim> claim;
     /// The smallest put refused for want of space in the current full episode; [#NO_REFUSAL] when none is open.
     private final AtomicLong smallestRefused = new AtomicLong(NO_REFUSAL);
 
@@ -110,7 +111,8 @@ public final class LocalDiskTier implements StorageTier {
                           Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
                           Fn1<Unit, Path> listingObserver,
                           AhseDiskGuard diskGuard,
-                          WriterGate writerGate) {
+                          WriterGate writerGate,
+                          Option<MountClaim> claim) {
         this.basePath = basePath;
         this.maxBytes = maxBytes;
         this.readTimeout = readTimeout;
@@ -120,6 +122,7 @@ public final class LocalDiskTier implements StorageTier {
         this.listingObserver = listingObserver;
         this.diskGuard = diskGuard;
         this.writerGate = writerGate;
+        this.claim = claim;
     }
 
     public static Result<LocalDiskTier> localDiskTier(Path basePath, long maxBytes) {
@@ -244,7 +247,8 @@ public final class LocalDiskTier implements StorageTier {
                                                 directoryForcerOverride,
                                                 listingObserver,
                                                 diskGuard,
-                                                writerGate)).onSuccess(LocalDiskTier::countUsedBytes);
+                                                writerGate,
+                                                none())).onSuccess(LocalDiskTier::countUsedBytes);
     }
 
     /// Take the tier's directory into use: create the base directory durably if it is missing, remove the
@@ -275,18 +279,44 @@ public final class LocalDiskTier implements StorageTier {
     /// removes anything, so a node refused here has touched nothing on the mount. A claim held by another live node
     /// fails with [MountClaim.Held], and so does one this JVM holds for the same `nodeId` that is not released within
     /// `restartWait`. The claim is given up by [#release], and at once when the open itself fails.
+    ///
+    /// The tier to use is the returned one: its changes hold permits of the claim's [MountClaim#writerGate], those of this tier do not.
     public Result<LocalDiskTier> openClaiming(String nodeId, TimeSpan restartWait) {
         return MountClaim.claim(basePath, nodeId, restartWait)
-                         .onSuccess(held -> claim.set(some(held)))
-                         .flatMap(_ -> open())
-                         .onFailure(_ -> release());
+                         .map(this::holding)
+                         .flatMap(LocalDiskTier::openOrRelease);
+    }
+
+    private LocalDiskTier holding(MountClaim held) {
+        return new LocalDiskTier(basePath,
+                                 maxBytes,
+                                 readTimeout,
+                                 readerOverride,
+                                 some(writer),
+                                 some(directoryForcer),
+                                 listingObserver,
+                                 diskGuard,
+                                 held.writerGate(),
+                                 some(held));
+    }
+
+    private Result<LocalDiskTier> openOrRelease() {
+        return open().onFailure(_ -> release());
+    }
+
+    /// Refuses every later change to the directory and gives the claim up when the last running one has ended, at once when none runs. A
+    /// change that never ends keeps the directory claimed until the process ends. The gate of a tier that holds no claim is its owner's to
+    /// close.
+    @Override
+    public Unit release() {
+        claim.onPresent(_ -> writerGate.close());
+
+        return unit();
     }
 
     @Override
-    public Unit release() {
-        claim.getAndSet(none()).onPresent(MountClaim::release);
-
-        return unit();
+    public Promise<Unit> released() {
+        return claim.fold(Promise::unitPromise, MountClaim::released);
     }
 
     @Override
@@ -596,9 +626,15 @@ public final class LocalDiskTier implements StorageTier {
     /// An ordinary write for the disk guard: the guard's refusal comes before any file of the version exists.
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, AhseDiskGuard.NORMAL);
+    }
+
+    /// [#putAnchor] as a write of class `writeClass` (#4212): package-private, as for a block, so only this package can pass
+    /// [AhseDiskGuard.ReclaimProgress] (through [TierWrites]).
+    Promise<Unit> putAnchor(AnchorName name, long version, byte[] value, AhseDiskGuard.WriteClass writeClass) {
         return version < 0
                ? AnchorError.NegativeVersion.negativeVersion(name, version).promise()
-               : diskGuard.admit(AhseDiskGuard.NORMAL, value.length)
+               : diskGuard.admit(writeClass, value.length)
                           .async()
                           .flatMap(reservation -> reservation.settle(writeAnchorAsync(name, version, value)));
     }
@@ -767,7 +803,14 @@ public final class LocalDiskTier implements StorageTier {
             return Result.success(unit());
         }
 
-        return FileOps.size(path).flatMap(fileSize -> FileOps.delete(path).onSuccess(_ -> usedBytes.addAndGet(-fileSize)));
+        return FileOps.size(path).flatMap(fileSize -> FileOps.delete(path).onSuccess(_ -> recordDeleted(path, fileSize)));
+    }
+
+    private Unit recordDeleted(Path path, long fileSize) {
+        usedBytes.addAndGet(-fileSize);
+        log.debug("Deleted block file {} ({} bytes)", path, fileSize);
+
+        return unit();
     }
 
     private Path blockPath(BlockId id) {

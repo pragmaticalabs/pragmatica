@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.config.AlertConfig;
 import org.pragmatica.aether.config.AlertConfig.WebhookConfig;
 import org.pragmatica.http.HttpOperations;
+import org.pragmatica.http.HttpResult;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -187,16 +188,22 @@ public class AlertForwarder implements AsyncCloseable {
         return retryOrFail(ops, url, payload, attempt, cause.message());
     }
 
+    /// A URL that does not parse is a failed delivery, not a throw: `forward` runs on the membership DEAD edge, which
+    /// must go on to publish its event (#4061).
     private Promise<Integer> doSend(HttpOperations ops, String url, String payload) {
-        var request = HttpRequest.newBuilder()
-                                 .uri(URI.create(url))
-                                 .timeout(Duration.ofMillis(config.timeout().millis()))
-                                 .header("Content-Type", "application/json")
-                                 .POST(HttpRequest.BodyPublishers.ofString(payload))
-                                 .build();
+        return Result.lift(() -> webhookRequest(url, payload))
+                     .fold(cause -> cause.<HttpResult<String>> promise(),
+                           ops::sendString)
+                     .map(HttpResult::statusCode);
+    }
 
-        return ops.sendString(request)
-                  .map(org.pragmatica.http.HttpResult::statusCode);
+    private HttpRequest webhookRequest(String url, String payload) {
+        return HttpRequest.newBuilder()
+                          .uri(URI.create(url))
+                          .timeout(Duration.ofMillis(config.timeout().millis()))
+                          .header("Content-Type", "application/json")
+                          .POST(HttpRequest.BodyPublishers.ofString(payload))
+                          .build();
     }
 
     private Promise<Unit> handleStatusCode(HttpOperations ops,
@@ -264,7 +271,7 @@ public class AlertForwarder implements AsyncCloseable {
         var sb = new StringBuilder();
 
         sb.append("{");
-        sb.append("\"alertId\":\"").append(event.alertId()).append("\",");
+        sb.append("\"alertId\":\"").append(escapeJson(event.alertId())).append("\",");
         sb.append("\"timestamp\":").append(event.timestamp()).append(",");
         sb.append("\"severity\":\"").append(event.severity()).append("\",");
         switch (event) {
@@ -281,16 +288,16 @@ public class AlertForwarder implements AsyncCloseable {
 
     private void appendSliceFailureFields(StringBuilder sb, AlertEvent.SliceFailureAlert sfa) {
         sb.append("\"type\":\"SLICE_ALL_INSTANCES_FAILED\",");
-        sb.append("\"artifact\":\"").append(sfa.artifact().asString()).append("\",");
-        sb.append("\"method\":\"").append(sfa.method().name()).append("\",");
-        sb.append("\"requestId\":\"").append(sfa.requestId()).append("\",");
+        sb.append("\"artifact\":\"").append(escapeJson(sfa.artifact().asString())).append("\",");
+        sb.append("\"method\":\"").append(escapeJson(sfa.method().name())).append("\",");
+        sb.append("\"requestId\":\"").append(escapeJson(sfa.requestId())).append("\",");
         sb.append("\"attemptedNodes\":[");
         var first = true;
 
         for (var nodeId : sfa.attemptedNodes()) {
             if (!first) sb.append(",");
 
-            sb.append("\"").append(nodeId.id()).append("\"");
+            sb.append("\"").append(escapeJson(nodeId.id())).append("\"");
             first = false;
         }
 
@@ -298,20 +305,20 @@ public class AlertForwarder implements AsyncCloseable {
         sb.append("\"lastError\":\"").append(escapeJson(sfa.lastError())).append("\"");
     }
 
-    /// #926: node-health alerts forward to the configured webhooks like every other alert kind. This is
-    /// the one alerting surface that leaves the cluster entirely, so it is the surface least affected by
-    /// the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
+    /// #926: node-health alerts forward to the configured webhooks, as threshold and slice-failure alerts do.
+    /// A webhook is the one alerting surface that leaves the cluster entirely, so it is the surface least
+    /// affected by the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
     private void appendNodeHealthFields(StringBuilder sb, AlertEvent.NodeHealthAlert nha) {
         sb.append("\"type\":\"NODE_FAILED\",");
-        sb.append("\"nodeId\":\"").append(nha.nodeId().id()).append("\",");
-        sb.append("\"observedBy\":\"").append(nha.observedBy().id()).append("\",");
+        sb.append("\"nodeId\":\"").append(escapeJson(nha.nodeId().id())).append("\",");
+        sb.append("\"observedBy\":\"").append(escapeJson(nha.observedBy().id())).append("\",");
         sb.append("\"reason\":\"").append(escapeJson(nha.reason())).append("\"");
     }
 
     private void appendThresholdFields(StringBuilder sb, AlertEvent.ThresholdAlert ta) {
         sb.append("\"type\":\"THRESHOLD_EXCEEDED\",");
-        sb.append("\"metric\":\"").append(ta.metric()).append("\",");
-        sb.append("\"nodeId\":\"").append(ta.nodeId().id()).append("\",");
+        sb.append("\"metric\":\"").append(escapeJson(ta.metric())).append("\",");
+        sb.append("\"nodeId\":\"").append(escapeJson(ta.nodeId().id())).append("\",");
         sb.append("\"value\":").append(ta.value()).append(",");
         sb.append("\"threshold\":").append(ta.threshold());
     }
@@ -322,13 +329,7 @@ public class AlertForwarder implements AsyncCloseable {
     }
 
     private String escapeJson(String s) {
-        return Option.option(s)
-                     .map(str -> str.replace("\\", "\\\\")
-                                    .replace("\"", "\\\"")
-                                    .replace("\n", "\\n")
-                                    .replace("\r", "\\r")
-                                    .replace("\t", "\\t"))
-                     .or("");
+        return JsonText.escape(s);
     }
 
     public void shutdown() {

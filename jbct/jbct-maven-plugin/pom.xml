@@ -49,6 +49,10 @@
         </dependency>
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
+            <artifactId>processor-inputs</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
             <artifactId>peglib-runtime</artifactId>
             <version>${peglib.version}</version>
         </dependency>
@@ -116,6 +120,7 @@
                             <include>org.pragmatica-lite:jbct-format</include>
                             <include>org.pragmatica-lite:jbct-lint</include>
                             <include>org.pragmatica-lite:jbct-parser</include>
+                            <include>org.pragmatica-lite:processor-inputs</include>
                             <include>org.pragmatica-lite:toml</include>
                             <include>org.pragmatica-lite:http-client</include>
                         </includes>
@@ -136,9 +141,10 @@
                     <goalPrefix>jbct</goalPrefix>
                 </configuration>
                 <executions>
+                    <!-- compile, not the default process-classes: the reactor runs this plugin, so a bare `mvn compile` needs plugin.xml (#827) -->
                     <execution>
                         <id>default-descriptor</id>
-                        <phase>process-classes</phase>
+                        <phase>compile</phase>
                     </execution>
                 </executions>
             </plugin>

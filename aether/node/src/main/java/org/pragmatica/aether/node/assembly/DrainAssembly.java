@@ -15,7 +15,6 @@ import java.util.function.Supplier;
 
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.DrainSink;
@@ -58,6 +57,7 @@ import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushObserver;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -286,6 +286,9 @@ public sealed interface DrainAssembly {
         // #2315: the registry pins each drain to the target's boot token and incarnation, and compares an FSM edge against them.
         drainCommandRegistry.bindSubject(drainSubject(membershipFsm));
         metricsCollector.setDrainCommandHandler(() -> commandedDrain(drainProcedure, nodeReportedStateHolder));
+        // #4715: a drained node halts only once a leader ping has had its SETTLED report, or after two ping intervals.
+        drainProcedure.awaitSettledReport(TimeSpan.timeSpan(config.timeouts().cluster().pingInterval().nanos() * 2).nanos());
+        metricsCollector.setSettledAnsweredListener(drainProcedure::onSettledReportAnswered);
         // #2014: the leader is the only node that saw DrainRequested, so its FSM edge is the only place the
         // announced-departure mark was set. The leader's broadcast ping carries the global drain set to every
         // peer: mark each commanded node here so a follower's DEAD edge reads a planned departure as one.
@@ -383,10 +386,10 @@ public sealed interface DrainAssembly {
     ///   life's ([DrainLedgerWriter#clearPriorLives]).
     /// - into MEMBER: no edge clears. A restarted process never reaches MEMBER under the id it drained under: the real `BootTokens`
     ///   keeps the first token of an id, refuses the restarted process and retires its id, so the drain of that life ends at its
-    ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW refuting or
-    ///   withdrawing the drain (a higher-incarnation `SwimHealthy` from a live SWIM refutation, or the #1054 undelivered-drain
-    ///   withdrawal) while the command is still in flight and the target is still to be told to drain; its entry stays, or the
-    ///   leader stops pinging the DRAIN and the node never leaves.
+    ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW withdrawing
+    ///   the drain (the #1054 undelivered-drain withdrawal, the only way back for an ordered departure: a higher-incarnation
+    ///   `SwimHealthy` does not take it back, #4648) while the command is still in flight and the target is still to be told
+    ///   to drain; its entry stays, or the leader stops pinging the DRAIN and the node never leaves.
     @Contract
     static void clearOperatorDrainOnDeath(DrainLedgerWriter writer, MembershipTransitionRecord record) {
         if ("Dead".equals(record.toState())) {
@@ -498,15 +501,10 @@ public sealed interface DrainAssembly {
     }
 
     /// #688: one DRAINING report feeds both halves of a drain — the membership FSM's acknowledgement
-    /// (#1054) and the leader-side eviction loop. The CDM's `MembershipDecision.NodeDraining` arm is
-    /// never emitted (membership-v2 finale), so this listener is the ONLY production entry to
-    /// `startDrainEviction`. Package-private so the composition is pinned without booting a node.
-    static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm,
-                                                ClusterDeploymentManager clusterDeploymentManager) {
-        return drainReportListener(membershipFsm, clusterDeploymentManager::onNodeDraining);
-    }
-
-    /// The same composition with the eviction half given as a target, which the deployment wiring binds per engine (B12).
+    /// (#1054) and the leader-side eviction loop, given as a target which the deployment wiring binds (B12).
+    /// The `MembershipDecision.NodeDraining` arm is never emitted (membership-v2 finale), so this listener
+    /// is the ONLY production entry to `startDrainEviction`. Package-private so the composition is pinned
+    /// without booting a node.
     static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm, Consumer<NodeId> eviction) {
         return drainingNode -> {
             membershipFsm.onDrainAcknowledged(drainingNode);

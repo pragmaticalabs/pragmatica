@@ -102,7 +102,7 @@ await_generation_quiesced() {
 
     # Preferred: aether CLI
     if command -v aether >/dev/null 2>&1; then
-        aether -c "$host_port" --api-key "${API_KEY}" cluster await-quiesced \
+        AETHER_API_KEY="${API_KEY}" aether -c "$host_port" cluster await-quiesced \
             --epoch "$target_epoch" --timeout "${timeout}s" >/dev/null 2>&1
         local rc=$?
         local elapsed=$(( $(_now_ms) - start_ns ))
@@ -225,7 +225,7 @@ _resolve_with_retry() {
     local now
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         now=$(generation_current "$endpoint") && { printf '%s' "$now"; return 0; }
-        sleep 1
+        sleep 1  # sleep-ok: retry pause, generation read; ten attempts
     done
     return 1
 }

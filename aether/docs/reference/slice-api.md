@@ -96,6 +96,51 @@ public interface BadService {
 }
 ```
 
+### Types in Signatures and Records
+
+A slice signature and the records it reaches travel between nodes, so each type needs a codec on the receiving node.
+
+| Use | Types |
+|-----|-------|
+| Java language | primitives and their boxes, `String`, `byte[]`, your own `enum`, records and sealed interfaces |
+| Numbers | `java.math.BigInteger`, `java.math.BigDecimal` |
+| Time | `Instant`, `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `ZonedDateTime`, `ZoneId`, `ZoneOffset`, `Duration`, `Period` (all in `java.time`) |
+| Identifiers and locale | `java.util.UUID`, `java.net.URI`, `java.util.Locale`, `java.util.Currency` |
+| Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
+
+The sending node refuses a `Locale` that its language tag cannot carry, and a `URI` whose string does not read back
+equal (such as a relativized `b:c`). The receiving node refuses a `Set` or `Map` that holds fewer elements or keys on
+arrival than were sent, which happens when two of them arrive equal. A `String` with an unpaired surrogate arrives with
+`?` in its place, and a `java.net.InetSocketAddress` arrives unresolved (below); every other `String` arrives equal.
+
+These have no codec on purpose. Declare the replacement:
+
+| Not supported | Declare |
+|---------------|---------|
+| `java.util.Date`, `java.sql.Timestamp` | `java.time.Instant` |
+| `java.util.Optional`, `OptionalInt`, `OptionalLong`, `OptionalDouble` | `org.pragmatica.lang.Option` |
+| `java.net.URL` (its `equals` resolves host names) | `java.net.URI` |
+| `java.net.InetAddress` | `String` |
+
+A `java.net.InetSocketAddress` arrives unresolved, so not equal to a resolved one that was sent: send the host and the
+port instead (the build warns).
+
+The build warns for a type without a codec that a signature names or reaches, and names the type and the path to it.
+It does not warn for:
+
+- `Object`, an unbounded `?` and a method's own type variable;
+- `Patch<T>`, which is not covered and has no codec;
+- an interface or abstract class that a supported type implements, such as `Number`, `CharSequence` or `Collection`: a
+  value crosses only if its class is supported;
+- interfaces and abstract classes from `org.pragmatica` packages, such as `Cause`;
+- your own types, and `org.pragmatica` ones, that a signature names directly: the slice fails to load if the node has no
+  codec for a concrete class, and an interface or abstract class is not checked;
+- `SecurityContext` and `Principal` parameters, which do not travel.
+
+Declare a collection as `List`, `Set` or `Map`. A subtype (`ArrayList`, `TreeMap`, `SortedSet`, your own subclass) is
+written by the interface's codec and read back as its value, so a call that crosses nodes fails. The build warns and
+names the type and the path to it.
+
 ## @ResourceQualifier Meta-Annotation
 
 ```java
@@ -316,6 +361,28 @@ impl.interface=org.example.order.OrderService
 | `dependency.N.artifact` | Maven coordinates (groupId:artifactId) |
 | `dependency.N.version` | Version |
 | `dependency.N.external` | `true` if external dependency |
+
+### Message Properties
+
+Written for each binding `P`: `publish.topic.N`, `stream.publisher.N`, `stream.access.N`, and `reactive.N` of a topic
+subscriber or stream consumer.
+
+| Property | Description |
+|----------|-------------|
+| `P.config` | Config section of the topic or stream |
+| `P.messageType` | Message type of a topic, if the binding names one |
+| `P.eventType` | Event type of a stream, if the binding names one |
+| `P.format.fingerprint` | Hash of the written format of the message type and of every type reachable from it |
+| `P.format.lines` | The named lines the fingerprint is made from, separated by line breaks |
+
+A component whose content the build cannot see is a build warning that names the topic or stream, the path and the reason:
+a change in it does not change the fingerprint.
+The warning never fails the build.
+
+The lines name the message type as the binding spells it, and each declaration reachable from it once, as written: a type
+variable by its position (`Pair#0`), a variant of a generic sealed type with the parent it implements. A changed variant
+changes the fingerprint also where the type arguments of this message type rule that variant out.
+A type named only in a bound (`T extends Base`) is not described: the bound's name is in a line, its declaration is not.
 
 ## Blueprint Format
 

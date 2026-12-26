@@ -44,6 +44,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -365,10 +367,6 @@ class SchemaRoutesUndoBaselineTimeoutTest {
                 return STUB_CONFIG;
             }
 
-            @Override public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
-            }
-
             @Override public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
                 return Causes.cause("Not supported in this stub").promise();
             }
@@ -441,9 +439,9 @@ class SchemaRoutesUndoBaselineTimeoutTest {
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
-            batch.forEach(kvStore::apply);
+            List<R> results = kvStore.apply(batch);
 
-            return Promise.success(List.of());
+            return Promise.success(results);
         }
     }
 
@@ -494,10 +492,21 @@ class SchemaRoutesUndoBaselineTimeoutTest {
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
             apply(new KVCommand.Put<>(key, value));
+        }
+
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
 
         void apply(KVCommand<AetherKey> command) {

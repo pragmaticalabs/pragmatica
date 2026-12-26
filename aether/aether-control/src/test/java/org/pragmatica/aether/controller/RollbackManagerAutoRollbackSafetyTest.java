@@ -22,14 +22,18 @@ import org.pragmatica.aether.controller.RollbackManagerOverridePreservationTest.
 import org.pragmatica.aether.controller.RollbackManagerGuardedRecordTest.HeldClusterNode;
 import org.pragmatica.aether.controller.RollbackManagerOverridePreservationTest.CapturingClusterNode;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
-import org.pragmatica.aether.slice.blueprint.SliceSpec;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.PreviousVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.PreviousVersionValue;
@@ -56,11 +60,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// condition under test holds.
 @Timeout(value = 60, unit = SECONDS)
 class RollbackManagerAutoRollbackSafetyTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final ArtifactBase BASE = Artifact.artifact("org.test:my-slice:2.0.0").unwrap().base();
     private static final Version V1 = Version.version("1.0.0").unwrap();
     private static final Version V2 = Version.version("2.0.0").unwrap();
     private static final Version V3 = Version.version("3.0.0").unwrap();
+    private static final BlueprintId SHOP_V1 = BlueprintId.blueprintId("org.test:shop:1.0.0").unwrap();
     private static final RollbackConfig CONFIG = RollbackConfig.rollbackConfig(true,
                                                                                true,
                                                                                TimeSpan.timeSpan(5).minutes(),
@@ -76,7 +82,7 @@ class RollbackManagerAutoRollbackSafetyTest {
     void setUp() {
         clusterNode = new CapturingClusterNode(SELF);
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
-        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V2, 3));
+        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V2, 3, TARGET_OWNER));
         RollbackManagerOverridePreservationTest.seedCommittedLeader(kvStore, SELF);
     }
 
@@ -253,7 +259,7 @@ class RollbackManagerAutoRollbackSafetyTest {
         seed(PreviousVersionKey.previousVersionKey(BASE), record(V1, V2, now(), 0, 0, List.of()));
         var racing = new CapturingClusterNode(SELF,
                                               kvStore,
-                                              () -> seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3)));
+                                              () -> seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3, TARGET_OWNER)));
 
         RollbackManager.rollbackManager(SELF, () -> CONFIG, racing, kvStore, new AlwaysLeaderManager(SELF), reported::add, OperatorWarningSink.logOnly())
                        .onAllInstancesFailed(failure(V2));
@@ -272,7 +278,7 @@ class RollbackManagerAutoRollbackSafetyTest {
         var direct = new CapturingClusterNode(SELF, kvStore, () -> {});
         var manager = RollbackManager.rollbackManager(SELF, () -> CONFIG, direct, kvStore, new AlwaysLeaderManager(SELF), reported::add, OperatorWarningSink.logOnly());
 
-        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3));
+        seed(SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V3, 3, TARGET_OWNER));
         manager.onAllInstancesFailed(failure(V2));
 
         assertThat(direct.appliedCommands).as("nothing is submitted against a target that already names V3").isEmpty();
@@ -295,21 +301,28 @@ class RollbackManagerAutoRollbackSafetyTest {
         assertThat(clusterNode.appliedCommands).isEmpty();
     }
 
-    /// #1495 (owner ruling: the instance floor holds at runtime): a rollback that finds no committed target
-    /// writes a fresh one at the floor, never at a single instance.
+    /// A slice without a target runs nowhere, so there is nothing to roll back. Red when: the rollback creates a target for it.
     @Test
-    void rollbackWithNoCommittedTarget_writesAFreshTargetAtTheInstanceFloor() {
-        kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Remove<>(SliceTargetKey.sliceTargetKey(BASE)))));
+    void rollbackWithNoCommittedTarget_writesNothing() {
+        remove(SliceTargetKey.sliceTargetKey(BASE));
+        seedBlueprint(SHOP_V1, V1);
         seed(PreviousVersionKey.previousVersionKey(BASE), record(V1, V2, now(), 0, 0, List.of()));
 
         manager().onAllInstancesFailed(failure(V2));
 
-        assertThat(clusterNode.appliedCommands).as("the rollback must have committed, or the floor below is vacuous")
-                                               .hasSize(1);
-        var target = (SliceTargetValue) value(1);
+        assertThat(clusterNode.appliedCommands).as("the rollback creates no target").isEmpty();
+        assertThat(reported).isEmpty();
+    }
 
-        assertThat(target.currentVersion()).isEqualTo(V1);
-        assertThat(target.targetInstances()).isEqualTo(SliceSpec.MIN_INSTANCES);
+    private void seedBlueprint(BlueprintId id, Version sliceVersion) {
+        var slice = ResolvedSlice.resolvedSlice(Artifact.artifact(BASE, sliceVersion), 3, false).unwrap();
+
+        seed(AppBlueprintKey.appBlueprintKey(id),
+             AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(slice)), 1L));
+    }
+
+    private void remove(AetherKey key) {
+        kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Remove<>(key))));
     }
 
     /// The store-backed control for the two races above: with no interleaved write the same fixture commits.
@@ -437,7 +450,8 @@ class RollbackManagerAutoRollbackSafetyTest {
                                                "CANARY",
                                                state,
                                                "",
-                                               "",
+                                               List.of(),
+                                               List.of(),
                                                "",
                                                "IMMEDIATE",
                                                BASE.asString(),

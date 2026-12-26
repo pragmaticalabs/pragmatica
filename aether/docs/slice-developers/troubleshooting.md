@@ -152,6 +152,40 @@ rm -rf target/classes/META-INF/slice/
 mvn clean compile
 ```
 
+### "The generated code does not match the project files"
+
+**Error:**
+```
+The generated code does not match the project files: [orders: org/example/orders/routes.toml was changed]. Run `mvn clean package`.
+```
+
+**Cause:** The annotation processors turn `routes.toml`, `routes-base.toml`, the topic durability in `resources.toml` and the
+`schema/` migrations into Java code. Maven compiles again when a Java file changes, not when one of these files does, so
+the class output still holds the code, and the route security, of the old contents. Packaging refuses it.
+
+**Fix:** Run `mvn clean package`. If the message says a file was removed but a build plugin generates it straight into
+`target/classes`, declare the directory it comes from as a `<resource>` of the project.
+
+**`no record of the files <slice> was generated from`** in this message means that an earlier `slice-processor` compiled the
+slice. After an upgrade, run `mvn clean package` once. If the message stays, the project still uses the earlier processor:
+`slice-processor` and `jbct-maven-plugin` must have the same version.
+
+**With `-pl` or `-rf`** the check also covers the modules you left out, when the project depends on them. If the message names such a
+module, build it too: `mvn clean package -pl <module> -am` with every named module, or the whole project.
+
+**What the check does not see:**
+- A build started inside a module directory does not know the other modules. It takes their jars from the local repository
+  unchecked, so start builds in the root directory of the project.
+- A module that you left out and whose `target` directory is missing, or newer than its installed jar, is not detected: the check reads
+  `target/classes`, not the jar.
+- The same file in two resource directories: the copy in `target/classes` has to match one of them, not a particular one.
+- A file that contains `${` or `@`, in a directory that is declared twice, once with `<filtering>` and once without: only its copy is
+  compared, because filtering changes such a file by design. If Maven copies it without filtering, an older project file is not noticed.
+- Other delimiters than `${...}` and `@...@` in the configuration of `maven-resources-plugin` are not recognised: a file that is filtered
+  with them is refused in every build.
+- A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it
+  in every build, also after `mvn clean`. Use resource filtering instead, or let the plugin write into a directory declared as a `<resource>`.
+
 ### "Circular dependency detected"
 
 **Error:**
@@ -300,13 +334,7 @@ TimeoutException: Timeout after 30000ms waiting for org.example:inventory-servic
 
 **Fix:**
 1. Check target slice health: `curl http://localhost:5150/api/v1/slices/status`
-2. Increase timeout if needed:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-timeout_ms = 60000
-```
-3. Check for blocking operations in slice code
+2. Check for blocking operations in slice code
 
 ### "Circuit breaker open"
 

@@ -107,7 +107,7 @@ class SliceTargetOverridePreservationTest {
                 assertThat(target.scaleUpThreshold()).isEqualTo(Option.some(0.8));
                 assertThat(target.scaleDownThreshold()).isEqualTo(Option.some(0.2));
                 assertThat(target.owningBlueprint()).as("#698: the deployment-update writer must not erase the slice's owner")
-                                                    .isEqualTo(Option.some(OWNER));
+                                                    .isEqualTo(OWNER);
             });
         }
 
@@ -149,14 +149,15 @@ class SliceTargetOverridePreservationTest {
             var now = System.currentTimeMillis();
 
             return DeploymentValue.deploymentValue(DEPLOYMENT_ID,
-                                                   "org.test:my-slice:2.0.0",
+                                                   OWNER.asString(),
                                                    V1.bareVersion(),
                                                    V2.bareVersion(),
                                                    DeploymentStrategy.ROLLING.name(),
                                                    DeploymentState.DEPLOYED.name(),
                                                    VersionRouting.ALL_OLD.toString(),
-                                                   "",
-                                                   "",
+                                                   List.of(),
+                                                   List.of(),
+                                                   "0.01:500:false",
                                                    CleanupPolicy.GRACE_PERIOD.name(),
                                                    BASE.asString(),
                                                    3,
@@ -173,7 +174,7 @@ class SliceTargetOverridePreservationTest {
         return SliceTargetValue.sliceTargetValue(version,
                                                  3,
                                                  1,
-                                                 Option.some(OWNER),
+                                                 OWNER,
                                                  Option.some(5),
                                                  Option.some(0.8),
                                                  Option.some(0.2))
@@ -195,7 +196,7 @@ class SliceTargetOverridePreservationTest {
     static AppBlueprintValue ownerBlueprint(Version sliceVersion) {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(sliceVersion), 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)), 1L);
     }
 
     static void seed(KVStore<AetherKey, AetherValue> kvStore, AetherKey key, AetherValue value) {

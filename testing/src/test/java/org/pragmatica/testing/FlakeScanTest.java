@@ -51,7 +51,7 @@ class FlakeScanTest {
     @Test
     void repository_hasNoFlakePatternOutsideTheAllowList() throws IOException {
         var root = repositoryRoot();
-        var scan = FlakeScan.scan(root);
+        var scan = FlakeScan.repositoryScan(root);
 
         assertThat(Files.isRegularFile(root.resolve(ALLOW_LIST))).as("repository root %s must hold %s (else the scan examines nothing)", root, ALLOW_LIST).isTrue();
         assertThat(scan.examinedFiles()).as("positive controls: the scan reached the whole repository, including this test")
@@ -226,6 +226,7 @@ class FlakeScanTest {
         planted.put("config.udpPort" + "(8085);", FlakeScan.Kind.FIXED_PORT);
         planted.put("config.tcpPort" + "(8086);", FlakeScan.Kind.FIXED_PORT);
         planted.put("config.httpPort" + "(8087);", FlakeScan.Kind.FIXED_PORT);
+        planted.put("var cluster = ember" + "Cluster(3, 5000, 5100, \"n\");", FlakeScan.Kind.FIXED_PORT);
         planted.put("assertThat(elapsedMs).isLess" + "Than(500);", FlakeScan.Kind.WALL_CLOCK_BOUND);
         planted.put("assertThat(elapsedMs).isLessThan" + "OrEqualTo(500);", FlakeScan.Kind.WALL_CLOCK_BOUND);
         planted.put("assertThat(elapsedMs).is" + "Between(1, 500);", FlakeScan.Kind.WALL_CLOCK_BOUND);
@@ -348,6 +349,33 @@ class FlakeScanTest {
                                  "   .isLessThan(5); */");
 
         assertThat(FlakeScan.scan(plant("A.java", source)).hits()).isEmpty();
+    }
+
+    @Test
+    void scan_hitsAreOrderedByFileThenLine_whateverFoundThem() throws IOException {
+        plant("B.java", sleepLine());
+        var root = plant("A.java", String.join("\n", methodBody("LockSupport.park" + "Nanos(1_000_000L);"), sleepLine()));
+
+        assertThat(FlakeScan.scan(root).hits()).extracting(FlakeScan.Hit::file, FlakeScan.Hit::kind)
+                  .containsExactly(tuple("m/src/test/java/A.java", FlakeScan.Kind.PARK_SLEEP),
+                                   tuple("m/src/test/java/A.java", FlakeScan.Kind.SLEEP),
+                                   tuple("m/src/test/java/B.java", FlakeScan.Kind.SLEEP));
+    }
+
+    /// Each alternative of a pattern has to be listed among the literals that let the pattern run at all (#4507).
+    @Test
+    void scan_everyAlternativeSpellingOfAPattern_isFound() throws IOException {
+        var planted = List.of("server.bi" + "nd(28000);",
+                              "server.lis" + "ten(28000);",
+                              "assertThat(returnedAfter)" + ".isLessThan(500);",
+                              "assertTrue(to" + "ok < 500);",
+                              "Files.fi" + "nd(root, 1, filter);",
+                              "TimeUnit.SECONDS.sle" + "ep(1);",
+                              "LockSupport.\\u0070arkNanos(1_000_000L);");
+
+        for (var line : planted) {
+            assertThat(FlakeScan.scan(plant("A.java", methodBody(line))).hits()).as(line).isNotEmpty();
+        }
     }
 
     @Test

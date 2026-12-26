@@ -52,7 +52,6 @@ import org.pragmatica.testlogging.LogCapture;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +67,8 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.apache.logging.log4j.Level;
+import org.pragmatica.testing.ControlledTime;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -76,7 +77,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.membership.fsm.MembershipDeltaProjector.membershipDeltaProjector;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 import static org.pragmatica.consensus.NodeId.nodeId;
@@ -118,6 +118,7 @@ class ClusterTopologyManagerActuatorTest {
     private static final Set<NodeId> SPARE_FIVE = Set.of(SELF, PEER_A, PEER_B, PEER_C, PEER_E);
     private static final Set<NodeId> ALL_SIX = Set.of(SELF, PEER_A, PEER_B, PEER_C, PEER_D, PEER_E);
     private static final String CLUSTER = "c1050";
+    private static final TimeSpan PATIENCE = timeSpan(5).seconds();
     private static final TimeSpan HOUR = timeSpan(1).hours();
     private static final HlcTimestamp HLC = new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF);
     /// #1050 / #1062 — the membership and liveness evidence the CTM consults before an irreversible reap.
@@ -132,6 +133,10 @@ class ClusterTopologyManagerActuatorTest {
     private final AtomicInteger transportReads = new AtomicInteger();
     /// Same for the raw-SWIM evidence: a reap that stopped reading it was ABANDONED, not merely deferred.
     private final AtomicInteger swimReads = new AtomicInteger();
+
+    /// Timers, retries and awaits run on this clock; it moves only inside a call of the test.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     @BeforeEach
     void setUp() {
@@ -218,15 +223,12 @@ class ClusterTopologyManagerActuatorTest {
 
     /// Lets scheduled work run for `window` before an ABSENCE is asserted. Used only where no positive signal
     /// exists; each such test states the margin it relies on.
-    private static void settleFor(Duration window) {
-        await().pollDelay(window)
-               .atMost(window.plusSeconds(5))
-               .until(() -> true);
+    private void settleFor(TimeSpan window) {
+        time.advance(window);
     }
 
     private void awaitClearedExactlyOnce(NodeId target) {
-        await().atMost(Duration.ofSeconds(5))
-               .until(() -> drainCommandClearCalls.contains(target));
+        time.until(() -> drainCommandClearCalls.contains(target), PATIENCE);
         assertThat(drainCommandClearCalls).as("the backstop clears the DRAIN command exactly once, in every branch")
                                           .containsExactly(target);
     }
@@ -317,14 +319,14 @@ class ClusterTopologyManagerActuatorTest {
         ctm.activate();
         var manager = (ClusterTopologyManagerRecord) ctm;
         manager.startWorkerTopologyPolling(timeSpan(20).millis());
-        await().atMost(Duration.ofSeconds(5)).until(() -> calls.get() >= 3);
+        time.until(() -> calls.get() >= 3, PATIENCE);
         ctm.deactivate();
         var stopped = calls.get();
-        settleFor(Duration.ofMillis(100));
+        settleFor(timeSpan(100).millis());
         assertThat(calls.get()).isEqualTo(stopped);
         ctm.activate();
         manager.startWorkerTopologyPolling(timeSpan(20).millis());
-        await().atMost(Duration.ofSeconds(5)).until(() -> calls.get() > stopped + 1);
+        time.until(() -> calls.get() > stopped + 1, PATIENCE);
         ctm.deactivate();
     }
 
@@ -339,10 +341,10 @@ class ClusterTopologyManagerActuatorTest {
         });
         ctm.activate();
         ((ClusterTopologyManagerRecord) ctm).startWorkerTopologyPolling(timeSpan(20).millis());
-        settleFor(Duration.ofMillis(100));
+        settleFor(timeSpan(100).millis());
         assertThat(calls.get()).isEqualTo(1);
         held.succeed(Unit.unit());
-        await().atMost(Duration.ofSeconds(5)).until(() -> calls.get() >= 2);
+        time.until(() -> calls.get() >= 2, PATIENCE);
         ctm.deactivate();
     }
 
@@ -376,7 +378,7 @@ class ClusterTopologyManagerActuatorTest {
         }
         assertThat(drainCommandSinkCalls).containsExactly(PEER_D);
         awaitClearedExactlyOnce(PEER_D);
-        settleFor(Duration.ofMillis(300));
+        settleFor(timeSpan(300).millis());
         assertThat(lifecycleManager.terminateCount.get()).isEqualTo(1);
         assertThat(drainCommandClearCalls).containsExactly(PEER_D);
     }
@@ -390,8 +392,8 @@ class ClusterTopologyManagerActuatorTest {
         assertThat(drainCommandClearCalls).as("G43: a deactivating manager ends nothing").isEmpty();
         manager.activate();
         manager.drainNode(PEER_D, DrainReason.JOIN_GRACE_REAP).await().unwrap();
-        await().atMost(Duration.ofSeconds(5)).until(() -> drainCommandClearCalls.size() == 1);
-        settleFor(Duration.ofMillis(300));
+        time.until(() -> drainCommandClearCalls.size() == 1, PATIENCE);
+        settleFor(timeSpan(300).millis());
         assertThat(lifecycleManager.terminateCount.get()).as("the old activation's timer reaps nothing, the new drain's grace reaps once").isEqualTo(1);
         assertThat(drainCommandSinkCalls).containsExactly(PEER_D, PEER_D);
         assertThat(drainCommandClearCalls).as("the old activation's timer clears nothing, the new drain's grace clears once").containsExactly(PEER_D);
@@ -527,7 +529,7 @@ class ClusterTopologyManagerActuatorTest {
         assertThat(List.of(first, second)).allSatisfy(result -> assertThat(result.<Object> fold(cause -> cause, _ -> "success"))
                                                                     .isEqualTo(new ClusterTopologyManager.LeaderCannotDrainItself(SELF)));
         assertThat(drainCommandSinkCalls).as("no DRAIN command, so no DEPARTING, for the leader's own id").isEmpty();
-        settleFor(Duration.ofMillis(300));
+        settleFor(timeSpan(300).millis());
         assertThat(lifecycleManager.terminateCount.get()).as("no grace-terminate backstop reaps the leader").isZero();
         assertThat(drainCommandClearCalls).isEmpty();
         shortGrace.deactivate();
@@ -602,18 +604,17 @@ class ClusterTopologyManagerActuatorTest {
     /// is queued. The operator warning is raised after the eviction for both, so its arrival is the signal both ran.
     @Test
     void rejoinEviction_ownId_isNotQueued_peerIs() {
-        var raised = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        ctm.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(warning -> raised.add(warning.code().code())));
+        var raised = new RecordedWarnings();
+        ctm.setOperatorWarningSink(raised.sink());
         lifecycleManager.failReadmission(new NodeLifecycleManager.RetiredIdentityRejoined("rejoined", "its-replacement"));
         ctm.activate();
 
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(SELF, "worker", HLC));
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(PEER_D, "worker", HLC));
 
-        await().atMost(Duration.ofSeconds(5))
-               .until(() -> raised.stream()
-                                  .filter(org.pragmatica.utility.warning.OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED.code()::equals)
-                                  .count() == 2);
+        time.until(() -> raised.delivered().stream()
+                                  .filter(warning -> warning.code() == org.pragmatica.utility.warning.OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED)
+                                  .count() == 2, PATIENCE);
         assertThat(drainCommandSinkCalls).as("the peer is evicted, the leader's own id is not").containsExactly(PEER_D);
     }
 
@@ -621,18 +622,17 @@ class ClusterTopologyManagerActuatorTest {
     /// of this manager's own node. The operator warning is raised after the eviction for both, so its arrival is the signal both ran.
     @Test
     void readmissionRefusedEviction_ownId_isNotQueued_peerIs() {
-        var raised = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        ctm.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(warning -> raised.add(warning.code().code())));
+        var raised = new RecordedWarnings();
+        ctm.setOperatorWarningSink(raised.sink());
         lifecycleManager.failReadmission(new NodeLifecycleManager.ReadmissionRefused("the ledger cannot count the slot"));
         ctm.activate();
 
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(SELF, "worker", HLC));
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(PEER_D, "worker", HLC));
 
-        await().atMost(Duration.ofSeconds(5))
-               .until(() -> raised.stream()
-                                  .filter(org.pragmatica.utility.warning.OperatorWarningCode.EXTERNAL_REJOIN_UNRECONCILED.code()::equals)
-                                  .count() == 2);
+        time.until(() -> raised.delivered().stream()
+                                  .filter(warning -> warning.code() == org.pragmatica.utility.warning.OperatorWarningCode.EXTERNAL_REJOIN_UNRECONCILED)
+                                  .count() == 2, PATIENCE);
         assertThat(drainCommandSinkCalls).as("the peer is evicted, the leader's own id is not").containsExactly(PEER_D);
     }
 
@@ -694,25 +694,25 @@ class ClusterTopologyManagerActuatorTest {
     /// The deferral is an operator event, raised once per run of deferrals, and its recovery follows when a replacement is dispatched.
     @Test
     void sourceAdmissionDeferral_raisesOneOperatorEvent_andRecoversOnDispatch() {
-        var events = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var events = new RecordedWarnings();
         var members = Set.of(SELF, PEER_A, PEER_B);
         var clock = new AtomicLong(1_000L);
         var timed = ctmWithDrainGrace(timeSpan(10).seconds(), drainCommandSinkCalls::add, stubLiveness(), clock::get);
 
-        timed.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(warning -> events.add(warning.code().code())));
+        timed.setOperatorWarningSink(events.sink());
         timed.activate();
         lifecycleManager.deferProvision = true;
         timed.provisionReplacement(NodeId.randomNodeId(), Option.none(), members, NodeRole.CORE).await();
         clock.addAndGet(10_000);
         timed.provisionReplacement(NodeId.randomNodeId(), Option.none(), members, NodeRole.CORE).await();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> !events.isEmpty());
-        assertThat(events).as("one event for the run, not one per deferral").containsExactly("provision-admission-deferred");
+        time.until(() -> !events.delivered().isEmpty(), PATIENCE);
+        assertThat(events.delivered()).extracting(warning -> warning.code().code()).as("one event for the run, not one per deferral").containsExactly("provision-admission-deferred");
 
         lifecycleManager.deferProvision = false;
         clock.addAndGet(10_000);
         timed.provisionReplacement(NodeId.randomNodeId(), Option.none(), members, NodeRole.CORE).await();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> events.size() == 2);
-        assertThat(events).containsExactly("provision-admission-deferred", "provision-admission-resumed");
+        time.until(() -> events.delivered().size() == 2, PATIENCE);
+        assertThat(events.delivered()).extracting(warning -> warning.code().code()).containsExactly("provision-admission-deferred", "provision-admission-resumed");
     }
 
     /// A complete inventory that is not available yet is a transient wait: visible (counted, held as the current wait) but not a failure
@@ -1105,6 +1105,68 @@ class ClusterTopologyManagerActuatorTest {
                 .containsExactly(PEER_C);
     }
 
+    /// #4761: the leader's view of a draining node is gone before the drain is; the order holds the reap until it no longer may run.
+    @Test
+    void departedReap_waitsWhileAnOrderedDrainMayStillRun() {
+        var mayStillRun = new AtomicBoolean(true);
+
+        ctm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_C, List.of(SELF, PEER_A, PEER_B)));
+        settleFor(timeSpan(1).seconds());
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the drain may still be running").isEmpty();
+
+        mayStillRun.set(false);
+
+        time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_C), PATIENCE);
+    }
+
+    /// #4761: a later holder of the id starts without the order, whether the machine was deleted or the node joined again.
+    @Test
+    void orderedDrain_isForgotten_whenTheMachineIsGoneOrTheNodeJoinsAgain() {
+        var forgotten = new CopyOnWriteArrayList<NodeId>();
+
+        ctm.setOrderedDrains(orderedDrains(new AtomicBoolean(false), forgotten));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_C, List.of(SELF, PEER_A, PEER_B)));
+        time.until(() -> forgotten.contains(PEER_C), PATIENCE);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(PEER_D, List.of(SELF, PEER_A, PEER_B)));
+
+        time.until(() -> forgotten.contains(PEER_D), PATIENCE);
+    }
+
+    @Test
+    void decommissionReap_waitsWhileAnOrderedDrainMayStillRun() {
+        var mayStillRun = new AtomicBoolean(true);
+
+        ctm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeDecommissioned(PEER_D, List.of(SELF, PEER_A, PEER_B)));
+        settleFor(timeSpan(1).seconds());
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the drain may still be running").isEmpty();
+
+        mayStillRun.set(false);
+
+        time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+    }
+
+    private static ClusterTopologyManager.OrderedDrains orderedDrains(AtomicBoolean mayStillRun, List<NodeId> forgotten) {
+        return new ClusterTopologyManager.OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                return mayStillRun.get();
+            }
+
+            @Override
+            public void forget(NodeId node) {
+                forgotten.add(node);
+            }
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
+        };
+    }
+
     /// #166 — a `NodeDecommissioned` decision (permanent departure) reaps the container for the
     /// same phantom-prevention reason as `NodeRemoved`.
     @Test
@@ -1311,6 +1373,36 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
 
+        @Test
+        void surplusDrain_graceExpiry_waitsWhileAnOrderedDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            coreCountedMembers.set(SPARE_FIVE);
+            shortGraceCtm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            shortGraceCtm.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+        }
+
+        @Test
+        void operatorDrain_graceExpiry_waitsWhileTheDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            shortGraceCtm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            shortGraceCtm.drainNode(PEER_D, DrainReason.OPERATOR_COMMAND).await();
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+            assertThat(drainCommandSinkCalls).contains(PEER_D);
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+        }
+
         /// R1′(b): a deficit no longer blocks the reap of a node that is NOT live — terminating it removes no
         /// capacity. Four of five remain, which is quorum-safe.
         @Test
@@ -1355,8 +1447,7 @@ class ClusterTopologyManagerActuatorTest {
                                                             .isEmpty();
 
             coreCountedMembers.set(SPARE_FIVE);
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
@@ -1375,7 +1466,7 @@ class ClusterTopologyManagerActuatorTest {
             awaitClearedExactlyOnce(PEER_D);
             coreCountedMembers.set(SPARE_FIVE);
             swimAliveNodes.set(SPARE_FIVE);
-            settleFor(Duration.ofMillis(500));
+            settleFor(timeSpan(500).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -1396,7 +1487,7 @@ class ClusterTopologyManagerActuatorTest {
             awaitClearedExactlyOnce(PEER_D);
             swimAliveNodes.set(SPARE_FIVE);
             transportConnectedNodes.set(Set.of());
-            settleFor(Duration.ofMillis(500));
+            settleFor(timeSpan(500).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("a DEPARTING-but-alive target is live: the backstop skips it outright")
                                                             .isEmpty();
@@ -1409,7 +1500,7 @@ class ClusterTopologyManagerActuatorTest {
 
             shortGraceCtm.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             shortGraceCtm.deactivate();
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing, its grace finds no attempt").isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
@@ -1564,6 +1655,7 @@ class ClusterTopologyManagerActuatorTest {
         /// reaped here — but a live counted node is never killed by a surplus trim.
         @Test
         void surplusDrain_realMembership_targetReturnedToMember_isNeverReaped_evenWithSpareCapacity() {
+            fsm = withdrawingFsm();
             var issuer = issuerCtm();
 
             swimAliveNodes.set(ALL_SIX);
@@ -1571,6 +1663,7 @@ class ClusterTopologyManagerActuatorTest {
             issuer.activate();
             issuer.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             fsm.onSwimHealthy(PEER_D, 5L);
+            awaitWithdrawn(PEER_D);
             awaitClearedExactlyOnce(PEER_D);
 
             assertThat(fsm.coreCountedMembers()).as("arming: the target is back in the counted set, beside spare capacity")
@@ -1579,9 +1672,10 @@ class ClusterTopologyManagerActuatorTest {
                                                             .isEmpty();
         }
 
-        /// A peer died during the grace AND the target refuted its drain: live and counted, so never reaped.
+        /// A peer died during the grace AND the target's undelivered drain was withdrawn: live and counted, so never reaped.
         @Test
         void surplusDrain_realMembership_targetStillLiveCountedMember_clusterNeedsIt_notReaped() {
+            fsm = withdrawingFsm();
             var issuer = issuerCtm();
 
             swimAliveNodes.set(Set.of(SELF, PEER_A, PEER_B, PEER_C, PEER_D));
@@ -1590,6 +1684,7 @@ class ClusterTopologyManagerActuatorTest {
             issuer.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             fsm.onSwimDeparted(PEER_E, 1L);
             fsm.onSwimHealthy(PEER_D, 5L);
+            awaitWithdrawn(PEER_D);
             awaitClearedExactlyOnce(PEER_D);
 
             assertThat(fsm.coreCountedMembers()).as("arming: the target is a live counted member again")
@@ -1627,7 +1722,7 @@ class ClusterTopologyManagerActuatorTest {
             issuer.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             issuer.deactivate();
             newLeader.activate();
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing").isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).as("a deposed issuer's backstop refused")
@@ -1638,8 +1733,8 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
 
-        /// The CTO-required case on REAL membership (verify-1058). The drained target is withdrawn to MEMBER, as #1058's
-        /// DrainUnacknowledged does, and the reconciler re-drains it, so it is DEPARTING at grace expiry. It is still
+        /// The CTO-required case on REAL membership (verify-1058). The drained target refutes a suspicion, which leaves the ordered
+        /// departure as it is (#4648), and the reconciler re-drains it, so it is DEPARTING at grace expiry. It is still
         /// SWIM-alive, and the leader's transport to it is connected. It is NOT reaped, and the backstop leaves it alone
         /// even after it halts. A verdict keyed on counted membership reddens this test.
         @Test
@@ -1663,7 +1758,7 @@ class ClusterTopologyManagerActuatorTest {
 
             swimAliveNodes.set(SPARE_FIVE);
             transportConnectedNodes.set(Set.of());
-            settleFor(Duration.ofMillis(500));
+            settleFor(timeSpan(500).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("live at expiry: the backstop never schedules a reap of it")
                                                             .isEmpty();
@@ -1671,6 +1766,20 @@ class ClusterTopologyManagerActuatorTest {
 
         private ClusterTopologyManager issuerCtm() {
             return ctmWithDrainGrace(timeSpan(150).millis(), fsmRoutedDrainSink(), fsmLiveness());
+        }
+
+        /// An FSM that withdraws an undelivered drain before the drain grace of [#issuerCtm] expires.
+        private MembershipFsm withdrawingFsm() {
+            return MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                               System::currentTimeMillis,
+                                               Long.MAX_VALUE,
+                                               HOUR,
+                                               timeSpan(50).millis(),
+                                               HOUR);
+        }
+
+        private void awaitWithdrawn(NodeId target) {
+            time.until(() -> "Member".equals(fsm.memberStates().get(target)), PATIENCE);
         }
 
         private MembershipLiveness fsmLiveness() {
@@ -1755,7 +1864,7 @@ class ClusterTopologyManagerActuatorTest {
             issuer.deactivate();
             swimAliveNodes.set(SPARE_FIVE);
             fsm.onSwimDeparted(PEER_D, 2L);
-            settleFor(Duration.ofMillis(1000));
+            settleFor(timeSpan(1000).millis());
 
             assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing").isEmpty();
             assertThat(removedDelivered).as("arming: the REMOVED edge is still queued while non-quorate")
@@ -1764,15 +1873,13 @@ class ClusterTopologyManagerActuatorTest {
                                                             .isEmpty();
 
             quorate.set(true);
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> removedDelivered.contains(PEER_D));
+            time.until(() -> removedDelivered.contains(PEER_D), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: NodeRemoved reached only inactive CTMs and was dropped")
                                                             .isEmpty();
 
             successor.activate();
-            await().atMost(Duration.ofSeconds(10))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), timeSpan(10).seconds());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("the successor's activation replay reaps the orphan exactly once")
                                                             .containsExactly(PEER_D);
@@ -1798,8 +1905,7 @@ class ClusterTopologyManagerActuatorTest {
             successor.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_D, List.of(SELF, PEER_A, PEER_B, PEER_C, PEER_E)));
             issuer.deactivate();
             successor.activate();
-            await().atMost(Duration.ofSeconds(10))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), timeSpan(10).seconds());
 
             assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing").isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).as("the successor's activation replay reaps the orphan exactly once")
@@ -1852,12 +1958,28 @@ class ClusterTopologyManagerActuatorTest {
             inFlightNodes.set(Set.of(BOOTING));
 
             ctmWithDrainGrace(GRACE).activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
             assertThat(lifecycleManager.lastListFilter()).as("the listing is scoped to THIS cluster's core instances")
                                                          .isEqualTo(Map.of("aether-cluster", CLUSTER, "aether-role", "core"));
+        }
+
+        @Test
+        void activationReplay_waitsWhileAnOrderedDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            lifecycleManager.addInstance(DEAD, CLUSTER, "core");
+            var replayCtm = ctmWithDrainGrace(GRACE);
+
+            replayCtm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            replayCtm.activate();
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
         }
 
         /// #1543 E (v-1970 gap): a replacement still booting across a leader change is not tracked, not in flight on the NEW
@@ -1874,7 +1996,7 @@ class ClusterTopologyManagerActuatorTest {
             paired.setNodeReplacements(pairings);
             paired.activate();
             assertThat(lifecycleManager.listCalls.get()).as("control: the inventory read happened").isEqualTo(1);
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("a booting paired replacement is not an orphan").isEmpty();
         }
@@ -1891,7 +2013,7 @@ class ClusterTopologyManagerActuatorTest {
 
             ended.setNodeReplacements(pairings);
             ended.activate();
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
         }
@@ -1907,9 +2029,8 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.listCalls.get()).as("arming: the first read ran at activation").isEqualTo(1);
 
             trackedMembers.set(Set.of(DEAD));
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.listCalls.get() >= 2);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.listCalls.get() >= 2, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -1922,7 +2043,7 @@ class ClusterTopologyManagerActuatorTest {
             coreCountedMembers.set(Set.of(SELF, PEER_A));
 
             ctmWithDrainGrace(GRACE).activate();
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.listCalls.get()).isZero();
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
@@ -1948,7 +2069,7 @@ class ClusterTopologyManagerActuatorTest {
 
             replayCtm.activate();
             replayCtm.deactivate();
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -1963,9 +2084,8 @@ class ClusterTopologyManagerActuatorTest {
             replayCtm.activate();
             replayCtm.deactivate();
             replayCtm.activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
         }
@@ -1980,14 +2100,13 @@ class ClusterTopologyManagerActuatorTest {
             var replayCtm = ctmWithDrainGrace(GRACE);
 
             replayCtm.activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(lifecycleManager::listingHeld);
+            time.until(lifecycleManager::listingHeld, PATIENCE);
 
             assertThat(lifecycleManager.listCalls.get()).as("arming: the second read was issued while active").isEqualTo(2);
 
             replayCtm.deactivate();
             lifecycleManager.releaseHeldListing();
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("a listing that resolves on a deposed CTM terminates nothing")
                                                             .isEmpty();
@@ -2002,14 +2121,12 @@ class ClusterTopologyManagerActuatorTest {
             var replayCtm = ctmWithDrainGrace(GRACE);
 
             replayCtm.activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(lifecycleManager::listingHeld);
+            time.until(lifecycleManager::listingHeld, PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: nothing terminated while the read is pending").isEmpty();
 
             lifecycleManager.releaseHeldListing();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
         }
@@ -2035,23 +2152,21 @@ class ClusterTopologyManagerActuatorTest {
             sweeper.installCommunityPlacement(idlePlacement());
             sweeper.activate();
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.listCalls.get() >= 1);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.listCalls.get() >= 1, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.inventoryReconciliations.get()).as("activation starts the interval; the polls that follow do not sweep").isZero();
             assertThat(lifecycleManager.listCalls.get()).as("the activation replay listed once").isEqualTo(1);
 
             clock.addAndGet(749);
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.inventoryReconciliations.get()).as("one millisecond short of five windows").isZero();
             assertThat(lifecycleManager.listCalls.get()).isEqualTo(1);
 
             clock.addAndGet(1);
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.inventoryReconciliations.get() == 1 && lifecycleManager.listCalls.get() == 2);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.inventoryReconciliations.get() == 1 && lifecycleManager.listCalls.get() == 2, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.inventoryReconciliations.get()).as("the first periodic sweep, and no second until another five windows pass").isEqualTo(1);
             assertThat(lifecycleManager.listCalls.get()).isEqualTo(2);
@@ -2072,7 +2187,7 @@ class ClusterTopologyManagerActuatorTest {
             sweeper.activate();
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(100);
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.inventoryReconciliations.get()).as("800ms after the first activation but 100ms after the second").isZero();
             sweeper.deactivate();
@@ -2090,10 +2205,10 @@ class ClusterTopologyManagerActuatorTest {
             sweeper.installCommunityPlacement(idlePlacement());
             sweeper.activate();
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
-            await().atMost(Duration.ofSeconds(5)).until(lifecycleManager::listingHeld);
+            time.until(lifecycleManager::listingHeld, PATIENCE);
             clock.addAndGet(750);
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.inventoryReconciliations.get() == 1);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.inventoryReconciliations.get() == 1, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.listCalls.get()).as("the sweep came due while the first was outstanding and listed nothing").isEqualTo(2);
             lifecycleManager.releaseHeldListing();
@@ -2110,17 +2225,17 @@ class ClusterTopologyManagerActuatorTest {
 
             sweeper.installCommunityPlacement(idlePlacement());
             sweeper.activate();
-            await().atMost(Duration.ofSeconds(5)).until(lifecycleManager::listingHeld);
+            time.until(lifecycleManager::listingHeld, PATIENCE);
             sweeper.deactivate();
             sweeper.activate();
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.listCalls.get() == 3);
+            time.until(() -> lifecycleManager.listCalls.get() == 3, PATIENCE);
             assertThat(lifecycleManager.listCalls.get()).as("the successor sweeps although the prior activation's sweep never finished").isEqualTo(3);
 
             assertThat(lifecycleManager.releaseOldestHeldListing()).as("the prior activation's second read resolves late").isTrue();
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(750);
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.inventoryReconciliations.get() == 1);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.inventoryReconciliations.get() == 1, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.listCalls.get()).as("the successor's sweep is still outstanding: its guard was not cleared by the old one").isEqualTo(3);
             lifecycleManager.releaseHeldListing();
@@ -2135,9 +2250,8 @@ class ClusterTopologyManagerActuatorTest {
 
             held.activate();
             held.setAutoHealEnabled(false, "operator hold").await().unwrap();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.listCalls.get() >= 2);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.listCalls.get() >= 2, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("both reads ran and the orphan was found; the held deletion did not happen").isEmpty();
             held.deactivate();
@@ -2152,12 +2266,12 @@ class ClusterTopologyManagerActuatorTest {
 
             sweeper.installCommunityPlacement(idlePlacement());
             sweeper.activate();
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.listCalls.get() >= 1);
+            time.until(() -> lifecycleManager.listCalls.get() >= 1, PATIENCE);
             lifecycleManager.addInstance(DEAD, CLUSTER, "core");
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(750);
 
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
             sweeper.deactivate();
         }
 
@@ -2170,14 +2284,16 @@ class ClusterTopologyManagerActuatorTest {
 
             sweeper.installCommunityPlacement(idlePlacement());
             sweeper.activate();
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.listCalls.get() >= 1);
+            time.until(() -> lifecycleManager.listCalls.get() >= 1, PATIENCE);
             lifecycleManager.addInstance(DEAD, CLUSTER, "core");
-            ((ClusterTopologyManagerRecord) sweeper).unconfirmedReaps().add(DEAD);
+            var record = (ClusterTopologyManagerRecord) sweeper;
+
+            record.marks().asked(DEAD, record.tenure().current(), MarkRecord::raised);
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(2_000);
 
-            await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.listCalls.get() >= 3);
-            settleFor(Duration.ofMillis(600));
+            time.until(() -> lifecycleManager.listCalls.get() >= 3, PATIENCE);
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("the sweep read the orphan twice and left it to its mark").isEmpty();
             sweeper.deactivate();
@@ -2196,7 +2312,7 @@ class ClusterTopologyManagerActuatorTest {
 
             oldLeader.activate();
             oldLeader.onMembershipDecision(MembershipDecision.nodeRemoved(DEAD, List.of(SELF, PEER_A, PEER_B)));
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
             oldLeader.deactivate();
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: the old leader abandoned the reap").isEmpty();
@@ -2204,18 +2320,16 @@ class ClusterTopologyManagerActuatorTest {
             var newLeader = ctmWithDrainGrace(GRACE);
 
             newLeader.activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.listCalls.get() >= 2);
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.listCalls.get() >= 2, PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: still SUSPECTED at the new leader's reads — protected, not terminated")
                                                             .isEmpty();
 
             swimAliveNodes.set(Set.of());
             newLeader.onSwimFaulty(DEAD);
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
         }
@@ -2231,12 +2345,11 @@ class ClusterTopologyManagerActuatorTest {
             var replayCtm = ctmWithDrainGrace(GRACE);
 
             replayCtm.activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.listCalls.get() >= 1);
+            time.until(() -> lifecycleManager.listCalls.get() >= 1, PATIENCE);
 
             swimAliveNodes.set(Set.of());
             replayCtm.onSwimFaulty(DEAD);
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2274,14 +2387,13 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).as("a node the leader still reaches is not reaped on a DEAD verdict")
                                                             .isEmpty();
 
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("still deferred across several re-checks").isEmpty();
 
             transportConnectedNodes.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
@@ -2293,13 +2405,12 @@ class ClusterTopologyManagerActuatorTest {
             var reaper = activeCtm(SLOW_GRACE);
 
             reaper.onMembershipDecision(removedD());
-            settleFor(Duration.ofMillis(250));
+            settleFor(timeSpan(250).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
 
             swimAliveNodes.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
         }
 
         /// A counted membership defers the reap the same way.
@@ -2309,13 +2420,12 @@ class ClusterTopologyManagerActuatorTest {
             var reaper = activeCtm(SLOW_GRACE);
 
             reaper.onMembershipDecision(removedD());
-            settleFor(Duration.ofMillis(250));
+            settleFor(timeSpan(250).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
 
             coreCountedMembers.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
         }
 
         @Test
@@ -2344,13 +2454,13 @@ class ClusterTopologyManagerActuatorTest {
             var reaper = activeCtm(FAST_GRACE);
 
             reaper.onMembershipDecision(removedD());
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
 
             var readsAfterBound = transportReads.get();
 
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(transportReads.get()).as("the re-checks stop once exhausted; the deferral is bounded")
                                             .isEqualTo(readsAfterBound);
@@ -2366,7 +2476,7 @@ class ClusterTopologyManagerActuatorTest {
             reaper.onMembershipDecision(removedD());
             reaper.deactivate();
             transportConnectedNodes.set(Set.of());
-            settleFor(Duration.ofMillis(400));
+            settleFor(timeSpan(400).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2384,7 +2494,7 @@ class ClusterTopologyManagerActuatorTest {
             reaper.deactivate();
             reaper.activate();
             transportConnectedNodes.set(Set.of());
-            settleFor(Duration.ofMillis(400));
+            settleFor(timeSpan(400).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2392,14 +2502,14 @@ class ClusterTopologyManagerActuatorTest {
         /// Waits until the reap of `PEER_D` has been ABANDONED: the re-checks stop reading the evidence. Margin: the
         /// 12 re-checks span the 150ms grace; the wait is four times that, then a quiet interval twice the grace.
         private void awaitAbandoned() {
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: still live at every re-check, never terminated")
                                                             .isEmpty();
 
             var readsAfterBound = swimReads.get();
 
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(swimReads.get()).as("arming: the re-checks have stopped — the reap is ABANDONED, not deferred")
                                        .isEqualTo(readsAfterBound);
@@ -2419,11 +2529,30 @@ class ClusterTopologyManagerActuatorTest {
 
             swimAliveNodes.set(Set.of());
             reaper.onSwimFaulty(PEER_D);
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
-            settleFor(Duration.ofMillis(300));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
+        }
+
+        @Test
+        void swimFaulty_reArmedReap_waitsWhileAnOrderedDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            swimAliveNodes.set(Set.of(PEER_D));
+            var reaper = activeCtm(FAST_GRACE);
+
+            reaper.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            reaper.onMembershipDecision(removedD());
+            settleFor(timeSpan(1).seconds());
+            swimAliveNodes.set(Set.of());
+            reaper.onSwimFaulty(PEER_D);
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
         }
 
         /// The control (72e179cfe: "not live" needs POSITIVE evidence): a node SWIM keeps reporting SUSPECTED, with no
@@ -2435,7 +2564,7 @@ class ClusterTopologyManagerActuatorTest {
 
             reaper.onMembershipDecision(removedD());
             awaitAbandoned();
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2449,7 +2578,7 @@ class ClusterTopologyManagerActuatorTest {
             var readsBefore = swimReads.get() + transportReads.get();
 
             reaper.onSwimFaulty(PEER_D);
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
             assertThat(swimReads.get() + transportReads.get()).as("no reap chain was started").isEqualTo(readsBefore);
@@ -2468,13 +2597,12 @@ class ClusterTopologyManagerActuatorTest {
             swimAliveNodes.set(Set.of());
             transportConnectedNodes.set(Set.of(PEER_D));
             reaper.onSwimFaulty(PEER_D);
-            settleFor(Duration.ofMillis(100));
+            settleFor(timeSpan(100).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("FAULTY alone, link still up: deferred").isEmpty();
 
             transportConnectedNodes.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
@@ -2493,7 +2621,7 @@ class ClusterTopologyManagerActuatorTest {
             reaper.activate();
             swimAliveNodes.set(Set.of());
             reaper.onSwimFaulty(PEER_D);
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2511,7 +2639,7 @@ class ClusterTopologyManagerActuatorTest {
             reaper.onMembershipDecision(MembershipDecision.nodeJoined(PEER_D, List.of(SELF, PEER_A, PEER_B, PEER_D)));
             swimAliveNodes.set(Set.of());
             reaper.onSwimFaulty(PEER_D);
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2533,8 +2661,7 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: deferred on the live link").isEmpty();
 
             transportConnectedNodes.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
@@ -2592,15 +2719,14 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            settleFor(Duration.ofMillis(450));
+            settleFor(timeSpan(450).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: still a voter, so the reap is refused")
                                                             .isEmpty();
 
             voters.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
-            settleFor(Duration.ofMillis(450));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+            settleFor(timeSpan(450).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("terminated once voted out, and only once")
                                                             .containsExactly(DEAD);
@@ -2615,10 +2741,10 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            settleFor(Duration.ofMillis(250));
+            settleFor(timeSpan(250).millis());
             manager.setAutoHealEnabled(false, "operator hold").await().unwrap();
             voters.set(Set.of());
-            settleFor(Duration.ofMillis(600));
+            settleFor(timeSpan(600).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("voted out, retried, but auto-heal is disabled").isEmpty();
         }
@@ -2632,16 +2758,14 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            settleFor(Duration.ofMillis(250));
+            settleFor(timeSpan(250).millis());
             manager.setAutoHealEnabled(false, "operator hold").await().unwrap();
             voters.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("held")));
+            time.until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("held")), PATIENCE);
             manager.setAutoHealEnabled(true, "operator resume").await().unwrap();
             manager.onSwimFaulty(DEAD);
 
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
         }
 
         @Test
@@ -2666,11 +2790,66 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            settleFor(Duration.ofMillis(900));
+            settleFor(timeSpan(900).millis());
 
             assertThat(appender.messages()).as("arming: the retries ran and re-read the verdict")
                                                 .anyMatch(msg -> msg.contains("still REFUSED"));
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        }
+
+        /// A retry belongs to the tenure that parked the refusal. Once that tenure ended, its tick asks nothing, writes
+        /// nothing, provisions nothing and arms no further tick, while the same kind of chain in a running tenure
+        /// terminates its node. Both managers are built here, so no chain left by another test takes part.
+        @Test
+        void refusedRetry_ofAnEndedTenure_doesNothing_whileARunningTenuresRetryActs() {
+            var second = nodeId("node-second").unwrap();
+            var consults = new AtomicInteger();
+            var writes = new AtomicInteger();
+            var ended = voterAwareCtm(GRACE);
+            var running = voterAwareCtm(GRACE);
+
+            ended.setRetirementRefusal(node -> {
+                consults.incrementAndGet();
+
+                return voters.get().contains(node)
+                       ? Option.some("still an installed voter")
+                       : Option.none();
+            });
+            ended.setHierarchyStateWriter(countingWriter(writes));
+            voters.set(Set.of(DEAD, second));
+            ended.activate();
+            running.activate();
+            removed(ended, DEAD);
+            removed(running, second);
+            settleFor(timeSpan(250).millis());
+            assertThat(consults.get()).as("arming: the chain of the tenure to be ended ticked").isGreaterThan(1);
+
+            ended.deactivate();
+            var consultsAtEnd = consults.get();
+            var writesAtEnd = writes.get();
+            var provisionsAtEnd = lifecycleManager.provisionCount.get();
+
+            settleFor(timeSpan(450).millis());
+            voters.set(Set.of());
+            settleFor(timeSpan(450).millis());
+
+            assertThat(consults.get()).as("no tick after the first of an ended tenure asks again").isEqualTo(consultsAtEnd);
+            assertThat(writes.get()).as("an ended tenure writes nothing").isEqualTo(writesAtEnd);
+            assertThat(lifecycleManager.provisionCount.get()).as("nothing is provisioned").isEqualTo(provisionsAtEnd);
+            assertThat(lifecycleManager.terminatedNodeIds()).as("only the running tenure's retry terminates")
+                                                            .containsExactly(second);
+        }
+
+        private HierarchyStateWriter countingWriter(AtomicInteger writes) {
+            return HierarchyStateWriter.hierarchyStateWriter(
+                () -> Option.some(new org.pragmatica.cluster.state.kvstore.LeaderValue(SELF, 1)),
+                key -> key instanceof AutoHealStateKey ? clusterStore.autoHealState().map(value -> (AetherValue) value)
+                    : clusterStore.current().map(value -> (AetherValue) value),
+                command -> {
+                    writes.incrementAndGet();
+
+                    return clusterStore.apply(command);
+                });
         }
 
         /// Control: a refused reap whose node shows life while the chain waits is dropped, not executed — even once
@@ -2683,10 +2862,9 @@ class ClusterTopologyManagerActuatorTest {
             manager.activate();
             removed(manager, DEAD);
             swimAliveNodes.set(Set.of(DEAD));
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("stopped")));
+            time.until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("stopped")), PATIENCE);
             voters.set(Set.of());
-            settleFor(Duration.ofMillis(450));
+            settleFor(timeSpan(450).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2700,10 +2878,9 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            await().atMost(Duration.ofSeconds(10))
-                   .until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("instance-termination-unconfirmed") && msg.contains("refused:")));
+            time.until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("instance-termination-unconfirmed") && msg.contains("refused:")), timeSpan(10).seconds());
             voters.set(Set.of());
-            settleFor(Duration.ofMillis(300));
+            settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2728,10 +2905,9 @@ class ClusterTopologyManagerActuatorTest {
             manager.activate();
             removed(manager, DEAD);
             protect.run();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("stopped")));
+            time.until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("stopped")), PATIENCE);
             voters.set(Set.of());
-            settleFor(Duration.ofMillis(450));
+            settleFor(timeSpan(450).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2747,7 +2923,7 @@ class ClusterTopologyManagerActuatorTest {
             removed(manager, DEAD);
             manager.deactivate();
             voters.set(Set.of());
-            settleFor(Duration.ofMillis(450));
+            settleFor(timeSpan(450).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2764,7 +2940,7 @@ class ClusterTopologyManagerActuatorTest {
             manager.deactivate();
             manager.activate();
             voters.set(Set.of());
-            settleFor(Duration.ofMillis(450));
+            settleFor(timeSpan(450).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
@@ -2778,9 +2954,9 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            settleFor(Duration.ofMillis(50));
+            settleFor(timeSpan(50).millis());
             removed(manager, DEAD);
-            settleFor(Duration.ofMillis(650));
+            settleFor(timeSpan(650).millis());
 
             var ticks = appender.messages().stream()
                                 .filter(msg -> msg.contains("still REFUSED"))
@@ -2815,15 +2991,13 @@ class ClusterTopologyManagerActuatorTest {
             voters.set(Set.of(DEAD));
 
             voterAwareCtm(GRACE).activate();
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("REFUSED")));
+            time.until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("REFUSED")), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: refused while it is a voter")
                                                             .isEmpty();
 
             voters.set(Set.of());
-            await().atMost(Duration.ofSeconds(5))
-                   .until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD));
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
         }

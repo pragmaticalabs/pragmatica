@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import org.apache.logging.log4j.Level;
@@ -28,6 +29,8 @@ import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.ReplaceWriteCheck;
 import org.pragmatica.aether.node.backup.BackupRestoreCoordinator.RestoreError.Blocked.Step;
 import org.pragmatica.aether.node.backup.BackupWarning.Code;
+import org.pragmatica.aether.slice.ConsistencyMode;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
@@ -35,6 +38,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentEngineKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GossipKeyRotationKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
@@ -62,9 +66,9 @@ import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.aether.slice.kvstore.StorageId;
-import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -94,6 +98,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.backup.GitFixtures.bareRemote;
+import static org.pragmatica.aether.node.backup.GitFixtures.damagedDocument;
 import static org.pragmatica.aether.node.backup.GitFixtures.git;
 
 /// #1533 — the restore decision against a real KV applier, real git and bare remotes. The applier runs every
@@ -140,8 +145,6 @@ class BackupRestoreCoordinatorTest {
     /// the finish); nothing by default.
     private Runnable whileRestoring = () -> {};
     private int markerMints;
-    /// The engine the coordinator's node runs: what a markerless backup restores into (FSM replacement plan 3.2 delta (a)).
-    private DeploymentEngine runningEngine = DeploymentEngine.FSM2;
     private long slot;
     /// Tears the next two-transaction finish once (`aTornFinish_isRetried_andConverges`).
     private boolean tearFinishOnce;
@@ -336,7 +339,7 @@ class BackupRestoreCoordinatorTest {
             // the same drive as runToCompletion, which completes the unfenced decision well inside this bound
             coordinator.activate();
             for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             assertThat(submitted).as("no restore transaction under another node's leader record").isEmpty();
@@ -355,7 +358,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             coordinator.deactivate();
-            settleUntilRetryScheduled();
+            settleUntilRetryScheduled(() -> false);
 
             assertThat(submitted).as("no restore transaction after this node stopped leading").isEmpty();
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.UNKNOWN);
@@ -650,18 +653,24 @@ class BackupRestoreCoordinatorTest {
                                                                                                                             20L)));
         }
 
-        /// FSM replacement plan 3.2 delta (a): a pre-phase-3 backup restored where no marker exists ends with the marker of the engine the
-        /// restoring node runs, minted by that node in the finish. Red when the finish leaves the marker absent (which reads LEGACY), and red
-        /// for one of the two engines when the minted engine is fixed rather than the running one.
+        /// FSM replacement plan 3.2 delta (a): a pre-phase-3 backup restored where no marker exists ends with the FSM2 marker (the only engine a
+        /// node runs), minted by the restoring node in the finish. Red when the finish leaves the marker absent (which reads LEGACY).
         @Test
         void aPrePhase3Backup_restoredWithNoLocalMarker_mintsTheFsm2Marker_onAnFsm2Node() {
-            restoresMarkerlessBackupInto(DeploymentEngine.FSM2);
-        }
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var self = NodeId.nodeId("node-1").unwrap();
 
-        /// The same rule on a node still running LEGACY (selectable until F7): the minted marker names LEGACY, never a fixed engine.
-        @Test
-        void aPrePhase3Backup_restoredWithNoLocalMarker_mintsTheLegacyMarker_onALegacyNode() {
-            restoresMarkerlessBackupInto(DeploymentEngine.LEGACY);
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA));
+
+            runToCompletion(coordinator(self, Option.some(source(Option.some(remote), RestoreMode.AUTO))));
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ALPHA));
+            assertThat(kvStore.get(DeploymentEngineKey.deploymentEngineKey())
+                              .map(DeploymentEngineValue.class::cast)
+                              .map(marker -> marker.engine() + "/" + marker.mintedBy())).as("the FSM2 marker, minted by the restoring node")
+                                                                                       .isEqualTo(Option.some(DeploymentEngine.FSM2 + "/" + self));
+            assertThat(ReplaceWriteCheck.unimpliedPreconditions(finishBatch())).as("T1 witnesses the marker T2 puts").isEmpty();
         }
 
         /// A backup shaped like an rc4 one (no engine marker, an IN_PROGRESS deployment outcome) restored into an FSM2 node `[instrument: a synthetic
@@ -674,7 +683,6 @@ class BackupRestoreCoordinatorTest {
             var self = NodeId.nodeId("node-1").unwrap();
             var outcomeKey = DeploymentOutcomeKey.deploymentOutcomeKey(BLUEPRINT);
 
-            runningEngine = DeploymentEngine.FSM2;
             seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA,
                                                                                   outcomeKey, DeploymentOutcomeValue.inProgress(77L)));
 
@@ -686,24 +694,6 @@ class BackupRestoreCoordinatorTest {
             assertThat(kvStore.get(DeploymentEngineKey.deploymentEngineKey())
                               .map(DeploymentEngineValue.class::cast)
                               .map(DeploymentEngineValue::engine)).isEqualTo(Option.some(DeploymentEngine.FSM2));
-        }
-
-        private void restoresMarkerlessBackupInto(DeploymentEngine engine) {
-            var remote = bareRemote(temp.resolve("remote.git"));
-            var self = NodeId.nodeId("node-1").unwrap();
-
-            runningEngine = engine;
-            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA));
-
-            runToCompletion(coordinator(self, Option.some(source(Option.some(remote), RestoreMode.AUTO))));
-
-            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
-            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ALPHA));
-            assertThat(kvStore.get(DeploymentEngineKey.deploymentEngineKey())
-                              .map(DeploymentEngineValue.class::cast)
-                              .map(marker -> marker.engine() + "/" + marker.mintedBy())).as("the running engine's marker, minted by the restoring node")
-                                                                                       .isEqualTo(Option.some(engine + "/" + self));
-            assertThat(ReplaceWriteCheck.unimpliedPreconditions(finishBatch())).as("T1 witnesses the marker T2 puts").isEmpty();
         }
 
         /// The same constructed state over a phase-3 backup. Red when the finish leaves the local marker instead of the backup's.
@@ -939,6 +929,32 @@ class BackupRestoreCoordinatorTest {
                                 .satisfies(warning -> assertThat(warning.detail()).contains(checkpointKey.asString()));
         }
 
+        /// The checkpoint of a stream identified by its uid carries its owner epoch, and is withheld and named all the same: at restore time no
+        /// epoch start of the present term is committed, so nothing can tell whether its log is the one the fresh cluster runs.
+        @Test
+        void aBackedUpStreamEntityCheckpoint_isNotRestored_andTheWithholdingIsWarned() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var checkpointKey = AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(StreamUid.streamUid(11L, 22L), 3).unwrap();
+            var checkpoint = AetherValue.Streams.EntityCheckpointValue.entityCheckpointValue(500L,
+                                                                                             OwnerEpoch.ownerEpoch(1, 2).unwrap(),
+                                                                                             AetherValue.Streams.CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap(),
+                                                                                             1_000L);
+
+            seedRemote(remote,
+                       BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40),
+                       Map.of(ConfigKey.forKey("alpha"), ALPHA, checkpointKey, checkpoint));
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            runToCompletion(coordinator);
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ALPHA));
+            assertThat(kvStore.get(checkpointKey)).as("the checkpoint pointer is not installed").isEqualTo(Option.none());
+            assertThat(warnings).filteredOn(warning -> warning.code() == Code.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED)
+                                .singleElement()
+                                .satisfies(warning -> assertThat(warning.detail()).contains(checkpointKey.asString()));
+        }
+
         @Test
         void chunks_stayUnderTheLimit_andAnOversizedEntryTravelsAlone() {
             var sized = List.of(sized("a", 4),
@@ -965,7 +981,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(RestoreGate.decision(kvStore)).isEqualTo(Option.none());
             assertThat(RestoreGate.isOpen(kvStore)).isFalse();
@@ -975,7 +991,7 @@ class BackupRestoreCoordinatorTest {
                                .detail()).contains("restore = \"fresh\"", remotePath.toString());
 
             bareRemote(remotePath);
-            fireRetries(1);
+            fireRetries(coordinator, 1);
 
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.FRESH);
             assertThat(warnings).extracting(BackupWarning::code)
@@ -991,7 +1007,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
             assertThat(warnings).extracting(BackupWarning::code).as("CONTROL: blocked and still blocked").containsExactly(Code.BACKUP_RESTORE_BLOCKED);
 
             coordinator.onNodeStopping();
@@ -1008,7 +1024,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(1);
+            fireRetries(coordinator, 1);
             coordinator.onNodeStopping();
 
             assertThat(warnings).extracting(BackupWarning::code).doesNotContain(Code.BACKUP_RESTORE_BLOCKED, Code.BACKUP_RESTORE_UNBLOCKED);
@@ -1023,7 +1039,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(RestoreGate.decision(kvStore)).isEqualTo(Option.none());
             assertThat(warnings).extracting(BackupWarning::code)
@@ -1069,7 +1085,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(RestoreGate.decision(kvStore)).as("CONTROL: no marker").isEqualTo(Option.none());
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
@@ -1107,7 +1123,7 @@ class BackupRestoreCoordinatorTest {
 
             first.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(first, 2);
             assertThat(outcome()).as("CONTROL: the marker committed before the block").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
             first.deactivate();
             warnings.clear();
@@ -1116,7 +1132,7 @@ class BackupRestoreCoordinatorTest {
 
             restarted.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(restarted, 2);
 
             assertThat(outcome()).as("#3300 tripwire: restore = fresh did not leave the blocked restore").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
@@ -1139,16 +1155,16 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(outcome()).as("CONTROL: blocked over the marker while the source is gone").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
             assertThat(warnings.getFirst().detail()).contains(RESUME_EXIT);
 
             Files.move(aside, Path.of(remote));
-            fireRetries(1);
+            fireRetries(coordinator, 1);
             for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
@@ -1216,6 +1232,32 @@ class BackupRestoreCoordinatorTest {
             assertNamesStepAndAdvice(Step.DOCUMENT_UNDECODABLE, false);
         }
 
+        /// The entry line of the document is damaged: the warning, its log line and its client text name the line, not its content.
+        @Test
+        void documentUndecodable_overADamagedEntry_namesTheLine_notItsContent() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRaw(remote, damagedDocument("planted-content"));
+            blockOver(remote, Option.none());
+
+            assertNamesStepAndAdvice(Step.DOCUMENT_UNDECODABLE, false);
+
+            try (var log = LogCapture.capture("org.pragmatica.aether.node.backup", Level.DEBUG, false)) {
+                warnings.forEach(BackupWarning.Sink.logging()::emit);
+
+                assertThat(warnings.getFirst().detail()).contains("Line 8: malformed entry").doesNotContain("planted-content");
+                assertThat(warnings.getFirst().clientDetail()).contains("Line 8: malformed entry").doesNotContain("planted-content");
+                assertThat(log.messages()).anyMatch(line -> line.contains("Line 8: malformed entry"))
+                                          .noneMatch(line -> line.contains("planted-content"));
+            }
+        }
+
+        @Test
+        void theRemote_isPrintedWithoutTheUserPartOfItsUrl() {
+            assertThat(BackupRestoreCoordinator.printedRemote("https://ops:planted-content@backup.example/r.git")).isEqualTo("remote https://backup.example/r.git");
+            assertThat(BackupRestoreCoordinator.printedRemote("/srv/backup@1.git")).isEqualTo("remote /srv/backup@1.git");
+        }
+
         @Test
         void documentUndecodable_underAMarker_namesTheStep_andTheMarkedAdvice() {
             var remote = bareRemote(temp.resolve("remote.git"));
@@ -1258,18 +1300,18 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(warnings).as("CONTROL: source down, one warning").hasSize(1);
             assertThat(warnings.getFirst().detail()).contains(Step.SOURCE_UNREACHABLE.label());
 
             Files.move(aside, Path.of(remote));
-            fireRetries(4);
+            fireRetries(coordinator, 4);
 
             assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED, Code.BACKUP_RESTORE_BLOCKED);
             assertThat(warnings.get(1).detail()).contains(Step.DOCUMENT_UNDECODABLE.label(), RESUME_EXIT);
 
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(warnings).as("the same step repeats: no new warning").hasSize(2);
         }
@@ -1289,7 +1331,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(outcome()).as("CONTROL: no marker").isEqualTo(BackupRestoreOutcome.UNKNOWN);
             assertThat(warnings).as("CONTROL: one warning, unmarked").hasSize(1);
@@ -1299,7 +1341,7 @@ class BackupRestoreCoordinatorTest {
 
             whileRestoring = () -> takeTheSourceDownAndChangeTheLeader(sourceTakenDown, remote, aside);
             Files.move(aside, Path.of(remote));
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(sourceTakenDown).as("CONTROL: the pass committed the marker and then lost the source").isTrue();
             assertThat(outcome()).as("CONTROL: the marker is committed").isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
@@ -1307,7 +1349,7 @@ class BackupRestoreCoordinatorTest {
             assertThat(warnings.get(1).detail()).contains(Step.SOURCE_UNREACHABLE.label(), "is in progress", RESUME_EXIT)
                                                 .doesNotContain("No restore marker", FRESH_EXIT);
 
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(warnings).as("the same step under the same marker state repeats: no new warning").hasSize(2);
         }
@@ -1337,7 +1379,7 @@ class BackupRestoreCoordinatorTest {
             coordinator.activate();
             commitAuthority(BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.RESTORED, LINEAGE, 3, 40, ABSENT_COMMIT));
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(outcome()).as("CONTROL: the terminal decision stands").isEqualTo(BackupRestoreOutcome.RESTORED);
             assertThat(warnings).as("no warning, in particular none with an in-progress or no-marker advice").isEmpty();
@@ -1357,7 +1399,7 @@ class BackupRestoreCoordinatorTest {
             coordinator.activate();
             commitAuthority(BackupRestoreValue.backupRestoreValue(outcome, LINEAGE, 3, 40, ABSENT_COMMIT));
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(outcome()).as("CONTROL: the committed decision stands").isEqualTo(outcome);
             assertThat(warnings).extracting(BackupWarning::code).isEqualTo(announcedFor(outcome));
@@ -1388,7 +1430,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
             coordinator.deactivate();
             assertThat(warnings).extracting(BackupWarning::code)
                                 .as("CONTROL: blocked, then closed")
@@ -1397,7 +1439,7 @@ class BackupRestoreCoordinatorTest {
             retries.clear();
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
 
             assertThat(warnings).extracting(BackupWarning::code)
                                 .containsExactly(Code.BACKUP_RESTORE_BLOCKED, Code.BACKUP_RESTORE_UNBLOCKED, Code.BACKUP_RESTORE_BLOCKED);
@@ -1415,11 +1457,11 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(2);
+            fireRetries(coordinator, 2);
             Files.move(aside, Path.of(remote));
-            fireRetries(1);
+            fireRetries(coordinator, 1);
             for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             assertThat(warnings).extracting(BackupWarning::code)
@@ -1545,7 +1587,6 @@ class BackupRestoreCoordinatorTest {
 
         private void productionCoordinator(Map<String, String> environment) {
             BackupRestoreCoordinator.backupRestoreCoordinator(NodeId.nodeId("node-1").unwrap(),
-                                                              runningEngine,
                                                               kvStore,
                                                               BackupRestoreCoordinatorTest.this::gatedApply,
                                                               Option.some(BackupRestoreCoordinator.Source.source(shimmedService(Option.none(), environment),
@@ -1564,7 +1605,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
         }
 
         private KvBackupService shimmedService(Option<String> remote, Map<String, String> environment) {
@@ -1615,7 +1656,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
         }
 
         private String remoteWithADamagedHistory() {
@@ -1697,7 +1738,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             worker.advance(0);
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             return coordinator;
         }
@@ -1905,7 +1946,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
         }
 
@@ -2073,7 +2114,7 @@ class BackupRestoreCoordinatorTest {
 
             assertBlockedBeforeTheRestoreStarted();
             seedRemote(remote, HEADER, Map.of(DEF_KEY, definition(4, StreamLifecycleState.TOMBSTONED)));
-            fireRetries(3);
+            fireRetries(coordinator, 3);
 
             assertThat(coordinator.isComplete()).isTrue();
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
@@ -2136,7 +2177,7 @@ class BackupRestoreCoordinatorTest {
 
             coordinator.activate();
             for (int i = 0; i < rounds && !coordinator.isComplete(); i++) {
-                fireRetries(1);
+                fireRetries(coordinator, 1);
             }
 
             return coordinator;
@@ -2212,14 +2253,16 @@ class BackupRestoreCoordinatorTest {
         }
 
         private static StreamDefValue definition(int partitions, StreamLifecycleState state) {
-            return StreamDefValue.streamDefValue(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap(),
+            return StreamDefValue.streamDefValue(StreamAddress.streamAddress("orders:events:1.0.0").unwrap(),
                                                  partitions,
                                                  3,
                                                  2,
                                                  "streams",
                                                  RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(100L), false, RetentionCombinator.ANY),
                                                  state,
-                                                 1_700_000_000_000L);
+                                                 1_700_000_000_000L,
+                                                 7L,
+                                                 StreamSettings.streamSettings(1_048_576L, ConsistencyMode.EVENTUAL, StreamCompression.NONE, Option.none(), Option.none()));
         }
 
         private void restore(AetherValue.Streams.PartitionMetaValue value) {
@@ -2264,7 +2307,6 @@ class BackupRestoreCoordinatorTest {
 
     private BackupRestoreCoordinator coordinator(NodeId self, Option<BackupRestoreCoordinator.Source> source) {
         return BackupRestoreCoordinator.backupRestoreCoordinator(self,
-                                                                 runningEngine,
                                                                  kvStore,
                                                                  this::gatedApply,
                                                                  source,
@@ -2290,28 +2332,37 @@ class BackupRestoreCoordinatorTest {
     private void runToCompletion(BackupRestoreCoordinator coordinator) {
         coordinator.activate();
         for (int i = 0; i < 200 && !coordinator.isComplete(); i++) {
-            fireRetries(1);
+            fireRetries(coordinator, 1);
         }
 
         assertThat(coordinator.isComplete()).as("the decision completed").isTrue();
     }
 
-    /// Settle the in-flight pass (until it has scheduled its retry, or a bound passes), then fire the retry.
-    private void fireRetries(int rounds) {
+    /// Settle the in-flight pass, then fire the retry, `rounds` times. A completed coordinator schedules no retry, so completion
+    /// ends a settle as a scheduled retry does.
+    private void fireRetries(BackupRestoreCoordinator coordinator, int rounds) {
         for (int i = 0; i < rounds; i++) {
-            settleUntilRetryScheduled();
-            var due = List.copyOf(retries);
-
-            retries.clear();
-            due.forEach(Runnable::run);
+            settleUntilRetryScheduled(coordinator::isComplete);
+            fireScheduledRetries();
         }
-        settleUntilRetryScheduled();
+        settleUntilRetryScheduled(coordinator::isComplete);
     }
 
-    private void settleUntilRetryScheduled() {
+    private void fireScheduledRetries() {
+        var due = List.copyOf(retries);
+
+        retries.clear();
+        due.forEach(Runnable::run);
+    }
+
+    /// `done` is read after a round, never before the first: what the pass still does as it completes gets that round.
+    private void settleUntilRetryScheduled(BooleanSupplier done) {
         for (int i = 0; i < 100 && retries.isEmpty(); i++) {
             worker.advance(0);
             pause();
+            if (done.getAsBoolean()) {
+                return;
+            }
         }
     }
 

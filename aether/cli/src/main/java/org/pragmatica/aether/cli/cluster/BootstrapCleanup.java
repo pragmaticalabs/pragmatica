@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.ComputeProvider;
 import org.pragmatica.aether.environment.InstanceInfo;
@@ -69,7 +70,7 @@ sealed interface BootstrapCleanup {
             return new CleanupResolvers(ProviderResolver::resolveCloudComputeForCleanup,
                                         ProviderResolver::resolveCloudComputeFromHandle,
                                         BootstrapCleanup::defaultHetznerClient,
-                                        System::getenv,
+                                        CliEnvironment::variableOrNull,
                                         BootstrapCleanup::hetznerClientFromToken,
                                         BootstrapCleanup::sleepQuietly,
                                         BootstrapStatePersistence::appendResource);
@@ -137,7 +138,7 @@ sealed interface BootstrapCleanup {
         }
 
         /// #1022 test seam. The default writes the REAL `~/.aether/clusters/<name>/bootstrap-state.json`,
-        /// resolved from `user.home` at class load, so a sweep test running under a borrowed cluster name
+        /// resolved from the home directory of the current run, so a sweep test under a borrowed cluster name
         /// would append records to an operator's genuine ledger. Injecting the recorder keeps the
         /// assertion on WHAT the sweep offers the ledger without any test touching the owner's home.
         CleanupResolvers withLedgerRecorder(Fn2<Result<Unit>, ClusterName, CreatedResource> recorder) {
@@ -390,8 +391,8 @@ sealed interface BootstrapCleanup {
     /// never raw `HCLOUD_TOKEN`.
     ///
     /// #1022 — `ledgerRecorder` is a REQUIRED parameter here rather than defaulting, because the default
-    /// writes the real `~/.aether/clusters/<name>/bootstrap-state.json` (`AETHER_DIR` is resolved from
-    /// `user.home` at class load and cannot be redirected). These tests sweep under borrowed cluster
+    /// writes the real `~/.aether/clusters/<name>/bootstrap-state.json` (under the home directory of the
+    /// current run). These tests sweep under borrowed cluster
     /// names like `prod`; a default would let a green test append records to an operator's genuine
     /// ledger on any machine that happens to have one. Making it explicit removes that by construction
     /// instead of by nobody having such a ledger today.
@@ -484,7 +485,7 @@ sealed interface BootstrapCleanup {
             return Result.unitResult();
         }
 
-        printVmInventory(servers);
+        printVmInventory(servers, recordedVmIds);
         recordSweptVms(servers, clusterName, recordedVmIds, resolvers);
         var failures = new ArrayList<ReapFailure>();
 
@@ -585,11 +586,32 @@ sealed interface BootstrapCleanup {
     /// transcript must be able to see EXACTLY what the sweep deleted — #572's lesson is that a
     /// dry-run inventory is an inventory of what you can LOSE.
     @Contract
-    private static void printVmInventory(List<Server> servers) {
+    private static void printVmInventory(List<Server> servers, Set<String> recordedVmIds) {
         System.out.printf("  Sweep inventory (%d VM(s)):%n", servers.size());
         for (var server : servers) {
-            System.out.printf("    - %s (id=%d)%n", server.name(), server.id());
+            System.out.printf("    - %s (id=%d, address %s)%s%n",
+                              server.name(),
+                              server.id(),
+                              addressOf(server),
+                              recordedVmIds.contains(String.valueOf(server.id()))
+                              ? ""
+                              : " NOT in the cleanup ledger");
         }
+    }
+
+    /// The public IPv4, else the first private address.
+    private static String addressOf(Server server) {
+        return Option.option(server.publicNet())
+                     .flatMap(net -> Option.option(net.ipv4()))
+                     .map(Server.Ipv4::ip)
+                     .orElse(() -> privateAddressOf(server))
+                     .or("unknown");
+    }
+
+    private static Option<String> privateAddressOf(Server server) {
+        return Option.option(server.privateNet())
+                     .flatMap(nets -> Option.from(nets.stream().findFirst()))
+                     .map(Server.PrivateNet::ip);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -761,11 +783,9 @@ sealed interface BootstrapCleanup {
     @SuppressWarnings("JBCT-PAT-01")
     static int destructionRank(CreatedResource resource) {
         return switch (resource) {
-            case CreatedResource.SshDeployedConfig ignored -> 0;
             case CreatedResource.ProvisionedVm ignored -> 1;
             case CreatedResource.DockerContainer ignored -> 1;
             case CreatedResource.DockerNetwork ignored -> 2;
-            case CreatedResource.FloatingIpAssignment ignored -> 2;
             case CreatedResource.CloudFirewall ignored -> 3;
             case CreatedResource.SshKeyResource ignored -> 4;
         };
@@ -843,10 +863,8 @@ sealed interface BootstrapCleanup {
                                                                                resolvers,
                                                                                reapedSoFar,
                                                                                sweep);
-            case CreatedResource.FloatingIpAssignment ip -> detachFloatingIp(ip);
             case CreatedResource.DockerContainer container -> removeContainer(state.clusterName(), container);
             case CreatedResource.DockerNetwork network -> removeNetwork(state, network);
-            case CreatedResource.SshDeployedConfig config -> removeRemoteConfig(config);
             case CreatedResource.SshKeyResource key -> deleteSshKey(state, key, resolvers);
         };
     }
@@ -1097,7 +1115,7 @@ sealed interface BootstrapCleanup {
             return new UnsupportedSshKeyProvider(providerName).result();
         }
 
-        var token = System.getenv("HCLOUD_TOKEN");
+        var token = CliEnvironment.variableOrNull("HCLOUD_TOKEN");
 
         if (token == null || token.isBlank()) {
             return HetznerCredentialsMissing.INSTANCE.result();
@@ -1253,12 +1271,6 @@ sealed interface BootstrapCleanup {
         return cause.result();
     }
 
-    private static Result<Unit> detachFloatingIp(CreatedResource.FloatingIpAssignment ip) {
-        System.out.printf("  Detaching floating IP %s from %s...%n", ip.floatingIp(), ip.targetNodeId());
-
-        return Result.unitResult();
-    }
-
     @SuppressWarnings("JBCT-EX-01")
     private static Result<Unit> removeContainer(ClusterName cluster, CreatedResource.DockerContainer container) {
         System.out.printf("  Removing container %s...%n", container.containerId());
@@ -1293,12 +1305,6 @@ sealed interface BootstrapCleanup {
         }
 
         return Unit.unit();
-    }
-
-    private static Result<Unit> removeRemoteConfig(CreatedResource.SshDeployedConfig config) {
-        System.out.printf("  Removing config %s from %s...%n", config.remotePath(), config.host());
-
-        return Result.unitResult();
     }
 
     /// #994 — `notReaped` is the enumeration, not a restatement of `detail`: it carries type + id for every

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
@@ -27,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #2310: a management route reads the trailers of the server request it was dispatched for; the router's adapter
 /// passes them on rather than answering the empty default.
 class ManagementRouterTrailersTest {
-    private static final Route<String> PROBE = Route.<String>post("/probe/trailers")
+    private static final Route<String> PROBE = ManagementRoutes.<String>route(ManagementRoute.LOG_LEVEL_SET)
                                                     .toImmediate(context -> Result.success(context.trailers()
                                                                                                   .get("x-checksum")
                                                                                                   .or("none")))
@@ -55,7 +56,7 @@ class ManagementRouterTrailersTest {
     private record TrailerRequest(Headers trailers) implements HttpRequest {
         @Override public String requestId() {return "req-mgmt-trailers";}
         @Override public HttpMethod method() {return HttpMethod.POST;}
-        @Override public String path() {return "/probe/trailers";}
+        @Override public String path() {return ManagementRoute.LOG_LEVEL_SET.prefix();}
         @Override public Headers headers() {return Headers.headers(Map.of("x-checksum", List.of("in-the-headers")));}
         @Override public QueryParams queryParams() {return QueryParams.empty();}
         @Override public byte[] body() {return new byte[0];}

@@ -1523,7 +1523,7 @@ class TomlParserTest {
                 .onSuccess(_ -> fail("Should fail for invalid escape"))
                 .onFailure(error -> {
                     assertInstanceOf(TomlError.InvalidEscapeSequence.class, error);
-                    assertTrue(error.message().contains("\\x"));
+                    assertTrue(error.message().contains("line 1"));
                 });
         }
 
@@ -1774,7 +1774,7 @@ class TomlParserTest {
                 .onSuccess(_ -> fail("Should fail for surrogate"))
                 .onFailure(error -> {
                     assertInstanceOf(TomlError.InvalidSurrogate.class, error);
-                    assertTrue(error.message().contains("D800"));
+                    assertTrue(error.message().contains("line 1"));
                 });
         }
 

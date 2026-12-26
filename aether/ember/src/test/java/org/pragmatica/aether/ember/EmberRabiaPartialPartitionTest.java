@@ -71,14 +71,16 @@ class EmberRabiaPartialPartitionTest {
     private static final long STALL_MS = 10_000L;
     private static final long WRITE_PERIOD_MS = 50L;
     private static final long DRAIN_BOUND_MS = 45_000L;
-    private static final long PRE_MS = 4_000L;
-    private static final long CUT_MS = 20_000L;
+    /// Before the cut: the workload is flowing (about 40 writes acknowledged). After the heal: writes sent on a whole cluster are answered too.
+    private static final long PRE_MS = 1_000L;
+    /// 4 s above the stall bound: a stall that starts up to 4 s into the cut is still seen in full.
+    private static final long CUT_MS = 14_000L;
     /// E2 keeps the realistic cut longer: membership reacts and the stall must outlast the bound.
     private static final long E2_CUT_MS = 26_000L;
-    private static final long CLEAN_CUT_MS = 6_000L;
-    private static final long POST_MS = 4_000L;
-    private static final long CONTROL_CUT_MS = 10_000L;
-    private static final long CONTROL_POST_MS = 2_000L;
+    private static final long CLEAN_CUT_MS = 4_000L;
+    private static final long POST_MS = 1_000L;
+    /// 2 s above the stall bound, so the control reads a stall by the same rule as the cut cells.
+    private static final long CONTROL_CUT_MS = 12_000L;
 
     private EmberCluster cluster;
 
@@ -105,11 +107,11 @@ class EmberRabiaPartialPartitionTest {
         var failures = new ArrayList<String>();
 
         // E00: the true clean control, every message delivered. Green at head AND under C2: a C2 red elsewhere then comes from the mechanism, not the harness.
-        record(failures, runCell("E00-clean", List.of(nodes.get(0), nodes.get(2)), () -> {}, 3_000L, CLEAN_CUT_MS, CONTROL_POST_MS, new Drops()));
+        record(failures, runCell("E00-clean", List.of(nodes.get(0), nodes.get(2)), () -> {}, PRE_MS, CLEAN_CUT_MS, POST_MS, new Drops()));
         // E0: divergence without a cut (every NewBatch dropped, all else delivered): isolates the queue divergence from the cut.
-        record(failures, runConsensusOnly("E0-divergence-nocut", nodes, List.of(0, 2), Set.of(), CONTROL_CUT_MS, CONTROL_POST_MS));
+        record(failures, runConsensusOnly("E0-divergence-nocut", nodes, List.of(0, 2), Set.of(), CONTROL_CUT_MS));
         // E1: Q1's shape on cores 0-2 (cut 0<->2) behind the consensus-only filter.
-        record(failures, runConsensusOnly("E1-Q1", nodes, List.of(0, 2), edges(nodes, List.of(0), List.of(2), true), CUT_MS, POST_MS));
+        record(failures, runConsensusOnly("E1-Q1", nodes, List.of(0, 2), edges(nodes, List.of(0), List.of(2), true), CUT_MS));
         // E2: the same pair through partitionFrom on both sides (membership reacts). Q1, not Q3: under C2 Q3 kept a 4 s ack gap
         // (NewBatch still reaches the bridge), while Q1 stalls past the bound.
         record(failures, runCell("E2-Q1", List.of(nodes.get(0), nodes.get(2)), () -> partition(nodes, List.of(0), List.of(2)), PRE_MS, E2_CUT_MS, POST_MS, new Drops(ids(nodes, 0, 2))));
@@ -128,10 +130,10 @@ class EmberRabiaPartialPartitionTest {
 
     // ------------------------------------------------------------------ cells
 
-    private CellResult runConsensusOnly(String cell, List<AetherNode> nodes, List<Integer> submitters, Set<Edge> cutEdges, long cutMs, long postMs) {
+    private CellResult runConsensusOnly(String cell, List<AetherNode> nodes, List<Integer> submitters, Set<Edge> cutEdges, long cutMs) {
         var drops = new Drops(cutEdges.stream().map(Edge::to).collect(java.util.stream.Collectors.toSet()));
 
-        return runCell(cell, submitters.stream().map(nodes::get).toList(), () -> installConsensusFilter(nodes, cutEdges, drops), PRE_MS, cutMs, postMs, drops, cutEdges);
+        return runCell(cell, submitters.stream().map(nodes::get).toList(), () -> installConsensusFilter(nodes, cutEdges, drops), PRE_MS, cutMs, POST_MS, drops, cutEdges);
     }
 
     private CellResult runCell(String cell, List<AetherNode> submitters, Runnable cut, long preMs, long cutMs, long postMs, Drops drops) {

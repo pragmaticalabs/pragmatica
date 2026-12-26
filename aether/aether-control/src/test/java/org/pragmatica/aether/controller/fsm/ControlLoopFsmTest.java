@@ -7,6 +7,7 @@ package org.pragmatica.aether.controller.fsm;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
 import org.pragmatica.aether.controller.ClusterController.ControlDecisions;
@@ -54,6 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Single-threaded and CAS-contention tests for the [`ControlLoop`] FSM. All tests use stubbed
 /// collaborators and drive transitions via direct event dispatch — no wall-clock waits for timer
 /// fires.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopFsmTest {
 
     private static final NodeId SELF = NodeId.nodeId("ctl-loop-test").unwrap();

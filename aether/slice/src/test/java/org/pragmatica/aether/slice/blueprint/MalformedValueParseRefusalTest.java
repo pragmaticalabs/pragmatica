@@ -16,11 +16,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #1455 at the blueprint level: `StreamConfigParser` and `BlueprintParser` read through
 /// `TomlDocument`'s typed getters, whose `.or(default)` applied the default to a mistyped value
-/// (`batch_size = "many"`, `max_latency_ms = "fast"`). Each parse must refuse naming key and value.
+/// (`batch_size = "many"`, `max_latency_ms = "fast"`). Each parse must refuse naming the key.
 /// The `partitions` cases pin the stream declaration's own refusal (#1336), which this fix does not
 /// touch: they stay green with the type-mismatch gate removed.
 class MalformedValueParseRefusalTest {
     private static void assertRefused(Result<?> result, String key, String raw) {
+        assertThat(result.isFailure()).describedAs("%s = \"%s\" must refuse the parse, parsed %s", key, raw, result)
+                                      .isTrue();
+        result.onFailure(cause -> assertThat(cause.message()).contains(key)
+                                                             .doesNotContain(raw));
+    }
+
+    /// The stream declaration's own refusal of `partitions`, not the document's typed read: it still repeats the value.
+    private static void assertRefusedRepeating(Result<?> result, String key, String raw) {
         assertThat(result.isFailure()).describedAs("%s = \"%s\" must refuse the parse, parsed %s", key, raw, result)
                                       .isTrue();
         result.onFailure(cause -> assertThat(cause.message()).contains(key)
@@ -41,13 +49,13 @@ class MalformedValueParseRefusalTest {
 
     @Test
     void streamConfigParser_parseResources_malformedPartitions_refusesNamingKeyAndValue() {
-        assertRefused(StreamConfigParser.parseResources(STREAM_MALFORMED, ReplicationFactors.BUILT_IN), "partitions", "8x");
+        assertRefusedRepeating(StreamConfigParser.parseResources(STREAM_MALFORMED, ReplicationFactors.BUILT_IN), "partitions", "8x");
         assertThat(StreamConfigParser.parseResources(STREAM_WELL_FORMED, ReplicationFactors.BUILT_IN).isSuccess()).isTrue();
     }
 
     @Test
     void streamConfigParser_parseResourcesAggregating_malformedPartitions_refuses() {
-        assertRefused(StreamConfigParser.parseResourcesAggregating(STREAM_MALFORMED, Map.of(), ReplicationFactors.BUILT_IN), "partitions", "8x");
+        assertRefusedRepeating(StreamConfigParser.parseResourcesAggregating(STREAM_MALFORMED, Map.of(), ReplicationFactors.BUILT_IN), "partitions", "8x");
         assertThat(StreamConfigParser.parseResourcesAggregating(STREAM_WELL_FORMED, Map.of(), ReplicationFactors.BUILT_IN).isSuccess()).isTrue();
     }
 
@@ -68,9 +76,9 @@ class MalformedValueParseRefusalTest {
     }
 
     /// Consumer keys are read through the document's typed reads, which default a wrong-typed value;
-    /// the document records the read and the parse refuses naming key and value (#1455).
+    /// the document records the read and the parse refuses naming the key (#1455).
     @Test
-    void streamConfigParser_parseConsumers_malformedBatchSize_refusesNamingKeyAndValue() {
+    void streamConfigParser_parseConsumers_malformedBatchSize_refusesNamingTheKeyOnly() {
         assertRefused(StreamConfigParser.parseConsumers("""
             [streams.orders.consumers.billing]
             batch_size = "many"
@@ -82,7 +90,7 @@ class MalformedValueParseRefusalTest {
     }
 
     @Test
-    void blueprintParser_malformedDeploymentLatency_refusesNamingKeyAndValue() {
+    void blueprintParser_malformedDeploymentLatency_refusesNamingTheKeyOnly() {
         assertRefused(BlueprintParser.parse("""
             id = "org.example:minimal:1.0.0"
 
@@ -117,7 +125,7 @@ class MalformedValueParseRefusalTest {
     /// Invalid VALUES are refused like invalid types (#1455): an unknown strategy used to read as
     /// ROLLING, an unknown override policy as STRENGTHEN_ONLY, an unknown consumer token as its default.
     @Test
-    void blueprintParser_unknownStrategy_refusesNamingKeyValueAndAllowed() {
+    void blueprintParser_unknownStrategy_refusesNamingKeyAndAllowed() {
         var blueprint = """
             id = "org.example:minimal:1.0.0"
 
@@ -138,7 +146,7 @@ class MalformedValueParseRefusalTest {
     }
 
     @Test
-    void blueprintParser_unknownOverridePolicy_refusesNamingKeyValueAndAllowed() {
+    void blueprintParser_unknownOverridePolicy_refusesNamingKeyAndAllowed() {
         var blueprint = """
             id = "org.example:minimal:1.0.0"
 
@@ -149,9 +157,9 @@ class MalformedValueParseRefusalTest {
             artifact = "org.example:service:1.0.0"
             """;
 
-        assertRefusedWithAllowed(BlueprintParser.parse(blueprint.formatted("ful")),
+        assertRefusedWithAllowed(BlueprintParser.parse(blueprint.formatted("loose")),
                                  "security.override_policy",
-                                 "ful",
+                                 "loose",
                                  "one of: strengthen_only, full, none");
         assertThat(BlueprintParser.parse(blueprint.formatted("full")).isSuccess()).isTrue();
         assertThat(BlueprintParser.parse(blueprint.formatted("none")).isSuccess()).describedAs("none policy").isTrue();
@@ -159,7 +167,7 @@ class MalformedValueParseRefusalTest {
     }
 
     @Test
-    void streamConfigParser_unknownConsumerTokens_areRefusedNamingKeyValueAndAllowed() {
+    void streamConfigParser_unknownConsumerTokens_areRefusedNamingKeyAndAllowed() {
         var consumer = """
             [streams.orders.consumers.billing]
             %s = "%s"

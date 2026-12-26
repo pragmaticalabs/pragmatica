@@ -6,19 +6,19 @@ package org.pragmatica.aether.cli.cluster;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.SecureRandom;
-import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.stream.IntStream;
 
+import org.pragmatica.aether.cli.CliJson;
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.Verify;
 
 import picocli.CommandLine;
@@ -36,10 +36,8 @@ import static org.pragmatica.lang.Option.option;
 @Command(name = "rotate-key", description = "Rotate the cluster API key")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterRotateKeyCommand implements Callable<Integer> {
-    private static final int KEY_BYTES = 32;
     private static final String ACTIVE_STATUS = "ACTIVE";
     private static final String DEFAULT_ROLE = "VIEWER";
-    private static final JsonMapper KEYS_MAPPER = JsonMapper.defaultJsonMapper();
 
     private static final Cause NOT_A_KEY_LISTING = new RotateKeyError.KeyListUnreadable("the key listing was not a JSON array of key records");
 
@@ -60,14 +58,18 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
-        return clusterTarget.applyOverrides()
-                            .flatMap(_ -> findKeyToRetire())
-                            .flatMap(this::rotateFrom)
-                            .fold(ClusterRotateKeyCommand::onFailure, this::onSuccess);
+        var cluster = option(clusterTarget.clusterName());
+
+        return parent.requireOneTarget(cluster)
+                     .flatMap(_ -> parent.requireConfigAgrees(cluster))
+                     .flatMap(_ -> clusterTarget.applyOverrides())
+                     .flatMap(_ -> findKeyToRetire())
+                     .flatMap(this::rotateFrom)
+                     .fold(ClusterRotateKeyCommand::onFailure, this::onSuccess);
     }
 
     private Result<RotationOutcome> rotateFrom(String oldKeyId) {
-        var newKey = generateApiKey();
+        var newKey = RandomToken.randomToken();
         var newKeyHash = KvStoreApiKeyHasher.hashKey(newKey);
         var newKeyId = "ak_" + newKeyHash.substring(0, 8);
         var gracePeriodMs = parseDurationMs(gracePeriod);
@@ -115,10 +117,11 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
     }
 
     static Result<List<String>> parseActiveKeyIds(String keysJson) {
-        return KEYS_MAPPER.readTree(keysJson)
-                          .mapError(ClusterRotateKeyCommand::unreadableListing)
-                          .flatMap(ClusterRotateKeyCommand::readKeyEntries)
-                          .map(ClusterRotateKeyCommand::activeKeyIds);
+        return CliJson.mapper()
+                      .readTree(keysJson)
+                      .mapError(ClusterRotateKeyCommand::unreadableListing)
+                      .flatMap(ClusterRotateKeyCommand::readKeyEntries)
+                      .map(ClusterRotateKeyCommand::activeKeyIds);
     }
 
     static Result<String> selectKeyToRetire(String requestedKeyId, List<String> activeKeyIds) {
@@ -206,10 +209,15 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
         return ClusterHttpClient.post(CLUSTER_KEYS_REVOKE, List.of(oldKeyId), json);
     }
 
-    private static Result<String> persistLocalKey(String newKey) {
-        return ClusterRegistry.load()
-                              .flatMap(ClusterRotateKeyCommand::currentClusterName)
-                              .flatMap(clusterName -> writeKeyFile(clusterName, newKey));
+    /// The key belongs to the cluster that was rotated: the one `--cluster` names, else the active context.
+    private Result<String> persistLocalKey(String newKey) {
+        return option(clusterTarget.clusterName()).map(ClusterName::clusterName)
+                     .or(ClusterRotateKeyCommand::activeClusterName)
+                     .flatMap(clusterName -> writeKeyFile(clusterName, newKey));
+    }
+
+    private static Result<ClusterName> activeClusterName() {
+        return ClusterRegistry.load().flatMap(ClusterRotateKeyCommand::currentClusterName);
     }
 
     /// The registry keeps section-key cluster names as `String`; parse at this boundary so the
@@ -223,7 +231,7 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
 
     @SuppressWarnings("JBCT-EX-01")
     private static Result<String> writeKeyFile(ClusterName clusterName, String newKey) {
-        var keyFile = Path.of(System.getProperty("user.home"), ".aether", "clusters", clusterName.value(), "api-key");
+        var keyFile = CliEnvironment.underHome(".aether", "clusters", clusterName.value(), "api-key");
 
         try {
             Files.createDirectories(keyFile.getParent());
@@ -257,16 +265,6 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
         System.err.println("Error: " + cause.message());
 
         return ExitCode.ERROR;
-    }
-
-    private static String generateApiKey() {
-        var bytes = new byte[KEY_BYTES];
-
-        new SecureRandom().nextBytes(bytes);
-
-        return Base64.getUrlEncoder()
-                     .withoutPadding()
-                     .encodeToString(bytes);
     }
 
     // RET-06: `duration` is the picocli `--grace-period` option value; the null/empty coalesce to a

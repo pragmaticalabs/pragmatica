@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /// #3334 (section 2.5), deploy path: a redeploy that changes an immutable key of a COMMITTED stream is refused at deploy
 /// validation, before any command is applied, by a named rule; the committed `StreamConfigKey` row is unchanged.
-/// `StreamConfigChangeNotApplied` stays the backstop for a local KV that lags a commit.
+/// A local KV that lags a commit passes validation; the KV applier then refuses the write.
 ///
 /// The committed row is looked up by engine key (`namespace:alias:version`) in the node's KV store and threaded into
 /// [StreamResourceValidator#partition] by `BlueprintService` on BOTH publish paths: the artifact path (T-154, T-155,
@@ -82,6 +82,7 @@ class BlueprintStreamImmutableRefusalTest {
     @BeforeEach
     void setUp() {
         store = new TestKVStore();
+        store.commitLeader();
         cluster = new TestClusterNode(store);
     }
 
@@ -123,7 +124,7 @@ class BlueprintStreamImmutableRefusalTest {
         }
     }
 
-    /// T-155: durability only increases.
+    /// T-155: the factors of a committed stream cannot change, in either direction.
     @Nested
     class Durability {
         @Test
@@ -131,18 +132,19 @@ class BlueprintStreamImmutableRefusalTest {
             var row = seed(factors(3, 2));
 
             assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 2\nconfirmation_factor = 2")),
-                          StreamResourceValidator.RULE_DURABILITY_ONLY_INCREASES);
+                          StreamResourceValidator.RULE_FACTORS_IMMUTABLE);
             assertThat(committedRow()).isEqualTo(row);
             assertThat(cluster.batches).isEmpty();
         }
 
         @Test
-        void aRaisedReplicationFactor_isCommitted() {
-            seed(factors(2, 2));
+        void aRaisedReplicationFactor_isRefusedBeforeCommit_andTheRowIsUnchanged() {
+            var row = seed(factors(2, 2));
 
-            publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")).onFailure(BlueprintStreamImmutableRefusalTest::failOnRefusal);
-
-            assertThat(cluster.batches).isNotEmpty();
+            assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")),
+                          StreamResourceValidator.RULE_FACTORS_IMMUTABLE);
+            assertThat(committedRow()).isEqualTo(row);
+            assertThat(cluster.batches).isEmpty();
         }
     }
 
@@ -159,18 +161,19 @@ class BlueprintStreamImmutableRefusalTest {
             assertThat(cluster.batches).isEmpty();
         }
 
-        /// R-12 tripwire: `encryption_key_id` is an inert key (#253), so the inert gate refuses it first and the
+        /// R-12 tripwire: `encryption_key_id` is an inert key (#4772), so the inert gate refuses it first and the
         /// immutable comparison never runs. This test goes red when the key is wired; enable the design arm below then.
         @Test
         void aChangedEncryptionKey_isRefusedAsInert_andTheRowIsUnchanged() {
             var row = seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
 
-            assertRefused(publishArtifact(stream("partitions = 4\nencryption_key_id = \"key-b\"")), StreamResourceValidator.RULE_INERT_STREAM_CONFIG);
+            assertRefused(publishArtifact(stream("partitions = 4\nencryption_key_id = \"key-b\"")), StreamResourceValidator.RULE_INERT_STREAM_CONFIG)
+                    .contains("#4772");
             assertThat(committedRow()).isEqualTo(row);
             assertThat(cluster.batches).isEmpty();
         }
 
-        @Disabled("#253: encryption_key_id is inert, so the inert gate refuses it first (R-12); enable when the key is wired")
+        @Disabled("#4772: encryption_key_id is inert, so the inert gate refuses it first (R-12); enable when the key is wired")
         @Test
         void aChangedEncryptionKey_isRefusedAsStorageKeyImmutable_namingTheKey() {
             var row = seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
@@ -181,27 +184,16 @@ class BlueprintStreamImmutableRefusalTest {
         }
     }
 
-    /// T-252: a `compression` change applies online and has no immutable rule.
+    /// `compression` is not part of 1.0 (#677): a declaration that carries it is refused.
     @Nested
     class Compression {
-        /// Tripwire: `compression` is inert (#677), so a change off -> on is refused as inert today and the row is
-        /// unchanged. Goes red when compression is wired; enable the design arm below then.
+        /// `compression` is inert (#677), so a change off -> on is refused as inert and the row is unchanged.
         @Test
         void aChangedCompression_isRefusedAsInert_andTheRowIsUnchanged() {
             var row = seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
 
             assertRefused(publishArtifact(stream("partitions = 4\ncompression = \"lz4\"")), StreamResourceValidator.RULE_INERT_STREAM_CONFIG);
             assertThat(committedRow()).isEqualTo(row);
-        }
-
-        @Disabled("#677: compression is inert and descoped in 1.0; enable when compression is wired (an online change)")
-        @Test
-        void aChangedCompression_isAccepted_asAnOnlineChange() {
-            seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
-
-            publishArtifact(stream("partitions = 4\ncompression = \"lz4\"")).onFailure(BlueprintStreamImmutableRefusalTest::failOnRefusal);
-
-            assertThat(cluster.batches).isNotEmpty();
         }
     }
 

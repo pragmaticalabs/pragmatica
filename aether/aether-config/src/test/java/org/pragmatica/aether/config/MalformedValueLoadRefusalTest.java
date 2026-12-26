@@ -13,9 +13,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #1455 at the node/worker/cluster config level: every bespoke parser here reads through
 /// `TomlDocument`'s typed getters, whose `.or(default)` applied the default to a value the operator
-/// wrote but mistyped (`port = "80x"`). Each load must refuse naming the key and the raw value.
+/// wrote but mistyped (`port = "80x"`). Each load must refuse naming the key, without the value.
 class MalformedValueLoadRefusalTest {
     private static void assertRefused(Result<?> result, String key, String raw) {
+        assertThat(result.isFailure()).describedAs("%s = \"%s\" must refuse the load, loaded %s", key, raw, result)
+                                      .isTrue();
+        result.onFailure(cause -> assertThat(cause.message()).contains(key)
+                                                             .doesNotContain(raw));
+    }
+
+    /// A refusal the loader words itself, not the document's typed read: it still repeats the value.
+    private static void assertRefusedRepeating(Result<?> result, String key, String raw) {
         assertThat(result.isFailure()).describedAs("%s = \"%s\" must refuse the load, loaded %s", key, raw, result)
                                       .isTrue();
         result.onFailure(cause -> assertThat(cause.message()).contains(key)
@@ -23,7 +31,7 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void configLoader_malformedAppHttpPort_refusesNamingKeyAndValue() {
+    void configLoader_malformedAppHttpPort_refusesNamingTheKeyOnly() {
         assertRefused(ConfigLoader.loadFromString("""
             [cluster]
             environment = "docker"
@@ -51,7 +59,7 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void clusterBootstrapConfigParser_malformedCoreMin_refusesNamingKeyAndValue() {
+    void clusterBootstrapConfigParser_malformedCoreMin_refusesNamingTheKeyOnly() {
         assertRefused(ClusterBootstrapConfigParser.parse("""
             config_version = "1.0.0"
 
@@ -109,7 +117,7 @@ class MalformedValueLoadRefusalTest {
     /// Invalid VALUES are refused like invalid types (#1455): an enumeration token, a boolean, a
     /// duration or a size that does not parse used to take the reader's default.
     @Test
-    void configLoader_unknownHttpProtocol_refusesNamingKeyValueAndAllowed() {
+    void configLoader_unknownHttpProtocol_refusesNamingKeyAndAllowed() {
         assertRefusedWithAllowed(ConfigLoader.loadFromString(http("protocol = \"h2\"\n")),
                                  "app-http.protocol",
                                  "h2",
@@ -118,7 +126,7 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void configLoader_unknownManagementProtocol_refusesNamingKeyValueAndAllowed() {
+    void configLoader_unknownManagementProtocol_refusesNamingKeyAndAllowed() {
         assertRefusedWithAllowed(ConfigLoader.loadFromString("""
             [cluster]
             environment = "docker"
@@ -130,7 +138,7 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void configLoader_unknownApiVersioningDetection_refusesNamingKeyValueAndAllowed() {
+    void configLoader_unknownApiVersioningDetection_refusesNamingKeyAndAllowed() {
         assertRefusedWithAllowed(ConfigLoader.loadFromString(http("api_versioning_detection = \"cookie\"\n")),
                                  "app-http.api_versioning_detection",
                                  "cookie",
@@ -187,7 +195,7 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void clusterBootstrapConfigParser_unknownLoadBalancerMode_refusesNamingKeyValueAndAllowed() {
+    void clusterBootstrapConfigParser_unknownLoadBalancerMode_refusesNamingKeyAndAllowed() {
         var base = """
             config_version = "1.0.0"
 
@@ -212,7 +220,7 @@ class MalformedValueLoadRefusalTest {
 
     @Test
     void configLoader_nonBooleanBackupEnabled_isRefusedNamingKeyAndValue() {
-        assertRefused(ConfigLoader.loadFromString("""
+        assertRefusedRepeating(ConfigLoader.loadFromString("""
             [cluster]
             environment = "docker"
             nodes = 3
@@ -236,7 +244,7 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void unparseableByteSize_isRefusedNamingKeyAndValue() {
+    void unparseableByteSize_isRefusedNamingTheKeyOnly() {
         assertRefused(ConfigLoader.loadFromString("""
             [cluster]
             environment = "docker"
@@ -261,8 +269,8 @@ class MalformedValueLoadRefusalTest {
 
         java.nio.file.Files.writeString(file, "[cluster]\nenvironment = \"docker\"\nnodes = 3\n");
 
-        assertRefused(ConfigLoader.loadWithOverrides(file, java.util.Map.of("tls", "yes")), "--tls", "yes");
-        assertRefused(ConfigLoader.loadWithOverrides(file, java.util.Map.of("nodes", "abc")), "--nodes", "abc");
+        assertRefusedRepeating(ConfigLoader.loadWithOverrides(file, java.util.Map.of("tls", "yes")), "--tls", "yes");
+        assertRefusedRepeating(ConfigLoader.loadWithOverrides(file, java.util.Map.of("nodes", "abc")), "--nodes", "abc");
         assertThat(ConfigLoader.loadWithOverrides(file, java.util.Map.of("tls", "false")).unwrap().cluster().tls()).isFalse();
         assertThat(ConfigLoader.loadWithOverrides(file, java.util.Map.of("tls", "TRUE")).isSuccess()).isTrue();
         assertThat(ConfigLoader.loadWithOverrides(file, java.util.Map.of("nodes", "5")).unwrap().cluster().nodes()).isEqualTo(5);

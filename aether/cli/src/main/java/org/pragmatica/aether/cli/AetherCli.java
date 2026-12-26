@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -23,6 +24,7 @@ import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.cli.cluster.ApiKey;
 import org.pragmatica.aether.cli.cluster.ClusterHttpClient;
 import org.pragmatica.aether.cli.cluster.ClusterRegistry;
 import org.pragmatica.aether.cli.cluster.ClusterTargetMixin;
@@ -41,6 +43,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
@@ -51,7 +54,8 @@ import picocli.CommandLine.Parameters;
 import static org.pragmatica.aether.management.route.ManagementRoute.*;
 import static org.pragmatica.lang.Option.empty;
 import static org.pragmatica.lang.Option.option;
-import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.config.RuntimeSecretKeys.printedValue;
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 @Command(name = "aether", versionProvider = AetherVersionProvider.class, description = "Command-line interface for Aether cluster management", subcommands = {AetherCli.StatusCommand.class, AetherCli.NodesCommand.class, AetherCli.SlicesCommand.class, AetherCli.MetricsCommand.class, AetherCli.HealthCommand.class, AetherCli.ScaleCommand.class, AetherCli.BlueprintCommand.class, AetherCli.ArtifactCommand.class, AetherCli.InvocationMetricsCommand.class, AetherCli.ControllerCommand.class, AetherCli.AlertsCommand.class, AetherCli.ThresholdsCommand.class, AetherCli.TracesCommand.class, AetherCli.ObservabilityCommand.class, AetherCli.LoggingCommand.class, AetherCli.ConfigCommand.class, AetherCli.ScheduledTasksCommand.class, AetherCli.EventsCommand.class, AetherCli.WorkersCommand.class, AetherCli.SchemaCommand.class, AetherCli.TopicsCommand.class, org.pragmatica.aether.cli.stream.StreamCommand.class, AetherCli.CertCommand.class, AetherCli.RoutesCommand.class, AetherCli.VersionsCommand.class, AetherCli.DhtCommand.class, AetherCli.EntityCommand.class, org.pragmatica.aether.cli.deploy.DeployCommand.class, org.pragmatica.aether.cli.cluster.ClusterCommand.class, org.pragmatica.aether.cli.backup.BackupCommand.class, org.pragmatica.aether.cli.storage.StorageCommand.class, org.pragmatica.aether.cli.whoami.WhoamiCommand.class, org.pragmatica.aether.cli.warnings.WarningsCommand.class, GenerateCompletionCommand.class})
@@ -59,8 +63,19 @@ import static org.pragmatica.lang.Option.some;
 public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
+    private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
+    /// Where a key was given, as its refusal names it.
+    private static final String KEY_OPTION = "--api-key";
+    private static final String SESSION_KEY = "the session's --api-key";
+    private static final String KEY_VARIABLE = "AETHER_API_KEY";
+
     /// The options a REPL session is started with, by their shortest names.
-    private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k");
+    private static final Set<String> SESSION_OPTIONS = Set.of("-c",
+                                                              "--config",
+                                                              "--api-key",
+                                                              "-k",
+                                                              "--request-timeout",
+                                                              "--no-color");
 
     /// #2261 — declared here with `scope = INHERIT` instead of `mixinStandardHelpOptions = true`, which
     /// puts `-h`/`--help` on the root command only. A subcommand with a required parameter (e.g.
@@ -76,18 +91,19 @@ public class AetherCli implements Runnable {
     @CommandLine.Option(names = {"-c", "--connect", "--endpoint"}, converter = NonBlankTarget.class, description = "Node address to connect to (host:port)")
     private String nodeAddress;
 
-    /// #584 — true only when [#setAddressFromContextOrDefault] took the endpoint from the active
-    /// context; the context's `api_key_env` is consulted only then (the credential follows the
-    /// endpoint's source, never the other way round).
-    private boolean endpointFromContext;
-    /// True when neither `--connect` nor `--config` pinned the endpoint, so a REPL session moves with the context.
-    private boolean sessionFollowsContext;
+    /// Where the session's endpoint came from. #584: the active context's `api_key_env` is consulted only for
+    /// [EndpointSource#CONTEXT] (the credential follows the endpoint's source, never the other way round).
+    private EndpointSource endpointSource = EndpointSource.DEFAULT;
 
-    @CommandLine.Option(names = {"--config"}, description = "Path to aether.toml config file")
-    private Path configPath;
+    @CommandLine.Option(names = {"--config"}, converter = NonBlankTarget.class, description = "Path to aether.toml config file")
+    private String configPath;
 
-    @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure)")
+    @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure). A key that begins with '-' can be read as an option here; AETHER_API_KEY takes any key.")
     private String apiKey;
+
+    /// The `--api-key` a session was started with. It stays out of a REPL line's arguments, where picocli would read a
+    /// value such as `-k...` as an option (#4734).
+    private Option<String> sessionKey = Option.empty();
 
     /// The explicit default is what `-k` is the opposite of. Without it picocli takes the field's value at its first parse,
     /// which [#start] has already set to `true`, so `-k` would turn TLS off and send the key over plain http (#2745).
@@ -115,6 +131,9 @@ public class AetherCli implements Runnable {
     private OutputOptions outputOptions = new OutputOptions();
 
     private HttpOperations httpOps;
+    /// What a session was started with beyond its endpoint and key: each line runs under these unless it says otherwise.
+    private Option<Integer> sessionRequestTimeout = Option.empty();
+    private boolean sessionWithoutColor;
 
     public OutputOptions outputOptions() {
         return outputOptions;
@@ -122,13 +141,34 @@ public class AetherCli implements Runnable {
 
     @Contract
     public static void main(String[] args) {
+        var process = CliEnvironment.processEnvironment();
+
+        System.exit(run(args, process.variables(), process.home()));
+    }
+
+    /// One CLI run in this JVM: these arguments, environment variables and home directory, and the exit code. No
+    /// connection setting of this run is left for the next one. Standard streams are the JVM's, so runs must not overlap.
+    public static int run(String[] args, Map<String, String> variables, Path home) {
+        return CliEnvironment.cliEnvironment(variables, home).during(() -> ClusterHttpClient.fromPristineConnection(() -> execute(args)));
+    }
+
+    private static int execute(String[] args) {
         var cli = new AetherCli();
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
+        // Before picocli executes: a usage error is printed by `execute` too.
+        var parsed = parseArguments(args);
+
+        cli.sessionWithoutColor = withoutColor(parsed, args, false);
+        cmd.setColorScheme(colorScheme(cli.sessionWithoutColor));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        parseArguments(args).onSuccess(arguments -> cli.start(cmd, args, arguments))
-                      .onFailure(_ -> System.exit(cmd.execute(args)));
+        int code = parsed.map(arguments -> cli.start(cmd, args, arguments))
+                         .or(() -> UsageErrors.execute(cmd, args, args));
+
+        DeferredHttpOperations.release(cli.httpOps);
+
+        return code;
     }
 
     /// #2745 — what one argument vector says, read by picocli's own option model, so every spelling it accepts
@@ -143,30 +183,61 @@ public class AetherCli implements Runnable {
         return option(arguments.<T> matchedOptionValue(name, null));
     }
 
+    /// The command object picocli filled while parsing these arguments: its fields hold what they say.
+    private static AetherCli parsedBy(CommandLine.ParseResult arguments) {
+        return (AetherCli) arguments.commandSpec()
+                                    .userObject();
+    }
+
+    /// #4069 — the CLI's colour is picocli's, on help and usage errors. These arguments say what picocli parses from
+    /// them, else `otherwise`; a vector picocli refuses parses to nothing and is read as it is written.
+    private static boolean withoutColor(Result<CommandLine.ParseResult> parsed, String[] args, boolean otherwise) {
+        return parsed.option()
+                     .flatMap(arguments -> parsedBy(arguments).outputOptions()
+                                                   .noColor())
+                     .or(() -> otherwise || Arrays.stream(args).anyMatch(AetherCli::refusesColor));
+    }
+
+    private static boolean refusesColor(String arg) {
+        return arg.equals("--no-color") || arg.startsWith("--no-color=") && !arg.equalsIgnoreCase("--no-color=false");
+    }
+
+    /// `AUTO` is picocli's own default: colour on a terminal, none when `NO_COLOR` is set.
+    private static CommandLine.Help.ColorScheme colorScheme(boolean withoutColor) {
+        return CommandLine.Help.defaultColorScheme(withoutColor
+                                                   ? CommandLine.Help.Ansi.OFF
+                                                   : CommandLine.Help.Ansi.AUTO);
+    }
+
     /// Endpoint, its source and the session's key all come from `arguments`, the one parse of the process arguments.
-    @Contract
-    private void start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
+    private int start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
         Option<String> processKey = given(arguments, "--api-key");
 
         lookupConnection(arguments);
         tlsSkipVerify = arguments.matchedOptionValue("-k", false);
-        httpOps = JdkHttpOperations.jdkHttpOperations();
+        httpOps = DeferredHttpOperations.deferredHttpOperations(JdkHttpOperations::jdkHttpOperations);
         if (tlsSkipVerify) {
             skipTlsVerification();
         }
 
         installSessionEndpoint();
         // The session's key: what every REPL line without its own is sent with.
-        processKey.onPresent(key -> apiKey = key);
-        processKey.orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
-                  .onPresent(ClusterHttpClient::setExplicitApiKey);
+        sessionKey = processKey;
+        processKey.onPresent(key -> ClusterHttpClient.setExplicitApiKey(isReplMode(arguments)
+                                                                        ? SESSION_KEY
+                                                                        : KEY_OPTION,
+                                                                        key))
+                  .onEmpty(() -> variableKey().onPresent(key -> ClusterHttpClient.setExplicitApiKey(KEY_VARIABLE, key)));
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
+        sessionRequestTimeout = given(arguments, "--request-timeout");
         if (isReplMode(arguments)) {
             runRepl(cmd);
-        } else {
-            System.exit(cmd.execute(args));
+
+            return 0;
         }
+
+        return UsageErrors.execute(cmd, args, args);
     }
 
     private String resolveEndpointUrl() {
@@ -206,16 +277,38 @@ public class AetherCli implements Runnable {
         ClusterHttpClient.enableTlsSkipVerify();
     }
 
+    /// The one place the CLI picks its endpoint (#3936): `-c` or `--config`, then `AETHER_ENDPOINT`, then the active
+    /// context, then the built-in default. Every command of the session dials what is chosen here, except those that
+    /// name a registry cluster (`--cluster`), work on the registered active one (`cluster destroy`, which refuses a named
+    /// address) or create one (`cluster bootstrap`).
     @SuppressWarnings("JBCT-UTIL-02")
     private void lookupConnection(CommandLine.ParseResult arguments) {
         Option<String> connectArg = given(arguments, "-c");
-        Option<Path> configArg = given(arguments, "--config");
+        var configArg = option(parsedBy(arguments).configPath).map(Path::of);
 
-        connectArg.onPresent(address -> nodeAddress = address).onEmpty(() -> setAddressFromConfigOrDefault(configArg));
+        connectArg.onPresent(this::useFlagAddress).onEmpty(() -> setAddressFromConfigOrBelow(configArg));
     }
 
-    private void setAddressFromConfigOrDefault(Option<Path> configArg) {
-        configArg.onPresent(this::readConfigIfPresent).onEmpty(this::setAddressFromContextOrDefault);
+    private void useFlagAddress(String address) {
+        useAddress(EndpointSource.FLAG, address);
+    }
+
+    private void useVariableAddress(String address) {
+        useAddress(EndpointSource.VARIABLE, address);
+    }
+
+    private void useAddress(EndpointSource source, String address) {
+        endpointSource = source;
+        nodeAddress = address;
+    }
+
+    private void setAddressFromConfigOrBelow(Option<Path> configArg) {
+        configArg.onPresent(this::readConfigIfPresent).onEmpty(this::setAddressFromVariableOrBelow);
+    }
+
+    /// A blank variable counts as unset: an unfilled `AETHER_ENDPOINT="$HOST"` in a script must not become a target.
+    private void setAddressFromVariableOrBelow() {
+        endpointVariable().onPresent(this::useVariableAddress).onEmpty(this::setAddressFromContextOrDefault);
     }
 
     /// A `--config` the operator named is an explicit, LOCAL choice: a path that does not exist takes
@@ -229,11 +322,11 @@ public class AetherCli implements Runnable {
         }
 
         System.err.println("Warning: config file not found: " + path + " — using " + DEFAULT_ADDRESS);
-        nodeAddress = DEFAULT_ADDRESS;
+        useAddress(EndpointSource.CONFIG, DEFAULT_ADDRESS);
     }
 
-    /// #584 — endpoint precedence: explicit `--connect`/`--endpoint` or `--config` > the registry's
-    /// active cluster context > the built-in localhost default. This used to install the default
+    /// #584 — the last two steps of [#lookupConnection]: the registry's active cluster context, then the
+    /// built-in localhost default. This used to install the default
     /// unconditionally, so `ClusterHttpClient.resolveEndpoint` never reached `registry.current()`
     /// and a freshly bootstrapped cluster's context routed nothing but `destroy`/`rotate-key`
     /// (which install their own override): `cluster scale` after bootstrap dialled `localhost:8080`
@@ -243,9 +336,10 @@ public class AetherCli implements Runnable {
     private void setAddressFromContextOrDefault() {
         var context = activeContext();
 
-        sessionFollowsContext = true;
-        endpointFromContext = context.isPresent();
-        nodeAddress = context.map(ClusterRegistry.ClusterEntry::endpoint).or(DEFAULT_ADDRESS);
+        useAddress(context.isPresent()
+                   ? EndpointSource.CONTEXT
+                   : EndpointSource.DEFAULT,
+                   context.map(ClusterRegistry.ClusterEntry::endpoint).or(DEFAULT_ADDRESS));
     }
 
     /// The active context, if it is usable. Each way it can be unusable is said on stderr rather
@@ -276,19 +370,27 @@ public class AetherCli implements Runnable {
 
     @Contract
     void readConfigFromPath(Path path) {
-        ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
-        configPath = path;
+        ConfigLoader.load(path)
+                    .onSuccess(this::setAddressFromConfig)
+                    .onFailure(cause -> onConfigLoadFailure(path, cause));
     }
 
     private void setAddressFromConfig(AetherConfig config) {
         var port = config.cluster().ports().management();
 
-        nodeAddress = "localhost:" + port;
+        useAddress(EndpointSource.CONFIG, "localhost:" + port);
     }
 
-    private void onConfigLoadFailure(Cause cause) {
-        System.err.println(configLoadWarning(cause));
-        nodeAddress = DEFAULT_ADDRESS;
+    private void onConfigLoadFailure(Path path, Cause cause) {
+        System.err.println(configLoadWarning(unreadableOr(path, cause)));
+        useAddress(EndpointSource.CONFIG, DEFAULT_ADDRESS);
+    }
+
+    /// A config file that cannot be read at all is reported by its path and why, not by the loader's text.
+    private static Cause unreadableOr(Path path, Cause loaded) {
+        return Result.lift(failure -> UnreadableFile.unreadableFile(path, failure),
+                           () -> Files.readAllBytes(path))
+                     .fold(unreadable -> unreadable, _ -> loaded);
     }
 
     /// The CLI keeps going on its default address when a config file fails to load (it is a client, not a node), but the warning carries the
@@ -315,13 +417,17 @@ public class AetherCli implements Runnable {
     /// [CommandLine.RunLast] is picocli's own default strategy, so an invocation with no `-v`
     /// dispatches exactly as it did before this seam was introduced.
     private int runWithVerbosity(CommandLine.ParseResult parseResult) {
+        // #4404 — the `cluster` commands read a static limit: it is this invocation's, or this line's, parsed value.
+        ClusterHttpClient.setRequestTimeout(requestTimeout(requestTimeoutSeconds));
+
         return Verbosity.verbosity(verbosity.length)
                         .apply()
                         .map(() -> new CommandLine.RunLast().execute(parseResult));
     }
 
     private void runRepl(CommandLine cmd) {
-        System.out.println("Aether v" + BuildInfo.current().displayString() + " - Connected to " + nodeAddress);
+        System.out.println("Aether v" + BuildInfo.current().displayString()
+                          + " - Connected to " + DeferredHttpOperations.shown(nodeAddress));
         System.out.println("Type 'help' for available commands, 'exit' to quit.");
         System.out.println();
         try (var reader = new BufferedReader(new InputStreamReader(System.in))) {
@@ -343,7 +449,7 @@ public class AetherCli implements Runnable {
                 sendReplCommand(cmd, line.trim());
             }
         } catch (IOException e) {
-            System.err.println("Error reading input: " + e.getMessage());
+            System.err.println("Error reading input: " + e.getClass().getName());
         }
     }
 
@@ -362,44 +468,58 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            followActiveContext();
-            runIsolatedLine(cmd, replArgs);
+            lineConfig(replArgs).onPresent(_ -> UsageErrors.refuseLineConfig(cmd))
+                      .onEmpty(() -> runSessionLine(cmd, replArgs));
         }
     }
 
-    /// A session started without `--connect`/`--config` is on the active cluster context, which `cluster use` and
+    /// `--config` is read when a session is started and by no command after that, so a line's file would be ignored and
+    /// the line would act on the session's cluster (C-4420-TARGET). A line picocli refuses carries none and runs nothing.
+    private static Option<String> lineConfig(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--config"));
+    }
+
+    @Contract
+    private void runSessionLine(CommandLine cmd, String[] replArgs) {
+        followActiveContext();
+        runIsolatedLine(cmd, replArgs);
+    }
+
+    /// A session started without `--connect`/`--config`/`AETHER_ENDPOINT` is on the active cluster context, which `cluster use` and
     /// `cluster bootstrap` switch: its endpoint is read again before each line, as its key is.
     @Contract
     private void followActiveContext() {
-        if (sessionFollowsContext) {
+        if (endpointSource.followsContext()) {
             setAddressFromContextOrDefault();
             installSessionEndpoint();
         }
     }
 
     /// Whatever a line installs is that line's alone, on both request paths: [#apiKey] and [#tlsSkipVerify], which the
-    /// next line's arguments are assembled from, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
+    /// next line would otherwise inherit, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
     @Contract
     private void runIsolatedLine(CommandLine cmd, String[] replArgs) {
-        var sessionKey = apiKey;
+        var previousKey = apiKey;
         var sessionTlsSkipVerify = tlsSkipVerify;
         var sessionHttpOps = httpOps;
 
         ClusterHttpClient.restoringConnectionState(() -> runWithLineKey(cmd, replArgs));
-        apiKey = sessionKey;
+        apiKey = previousKey;
         tlsSkipVerify = sessionTlsSkipVerify;
         httpOps = sessionHttpOps;
     }
 
     @Contract
     private void runWithLineKey(CommandLine cmd, String[] replArgs) {
-        lineApiKey(replArgs).onPresent(ClusterHttpClient::setExplicitApiKey);
+        lineApiKey(replArgs).onPresent(key -> ClusterHttpClient.setExplicitApiKey(KEY_OPTION, key));
         if (lineSkipsTlsVerification(replArgs)) {
             skipTlsVerification();
             // A bare session address takes its scheme from `-k`.
             installSessionEndpoint();
         }
 
+        cmd.setColorScheme(colorScheme(withoutColor(parseArguments(replArgs), replArgs, sessionWithoutColor)));
         runReplLine(cmd, replArgs);
     }
 
@@ -409,15 +529,50 @@ public class AetherCli implements Runnable {
                              .flatMap(line -> given(line, "--api-key"));
     }
 
+    private static Option<Integer> lineRequestTimeout(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--request-timeout"));
+    }
+
     private static boolean lineSkipsTlsVerification(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .filter(line -> line.matchedOptionValue("-k", false))
                              .isPresent();
     }
 
+    public EndpointSource endpointSource() {
+        return endpointSource;
+    }
+
+    /// The address `-c`/`--connect` gave this session, if it did.
+    public Option<String> connectAddress() {
+        return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.FLAG);
+    }
+
+    /// The address a `--config` file gave this session, if the address came from one.
+    public Option<String> configAddress() {
+        return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.CONFIG);
+    }
+
+    /// `AETHER_ENDPOINT` when set, whether or not a source above it won. A blank value counts as unset.
+    public static Option<String> endpointVariable() {
+        return CliEnvironment.variable(ENDPOINT_VARIABLE)
+                             .filter(Verify.Is::present)
+                             .map(String::trim);
+    }
+
+    /// #3936 — a deploy changes a cluster, so it says which one it is about to change and why that one. On stderr, so
+    /// that stdout stays parseable under `--format json`.
+    @Contract
+    public void announceEndpoint() {
+        System.err.println("Endpoint: " + DeferredHttpOperations.shown(resolveEndpointUrl())
+                          + " (from " + endpointSource.label()
+                          + ")");
+    }
+
     @Contract
     private void installSessionEndpoint() {
-        if (endpointFromContext) {
+        if (endpointSource == EndpointSource.CONTEXT) {
             ClusterHttpClient.setContextEndpoint(resolveEndpointUrl());
         } else {
             ClusterHttpClient.setEndpointOverride(resolveEndpointUrl());
@@ -426,7 +581,7 @@ public class AetherCli implements Runnable {
 
     @Contract
     private void runReplLine(CommandLine cmd, String[] replArgs) {
-        cmd.execute(buildReplArgs(replArgs));
+        UsageErrors.execute(cmd, replArgs, buildReplArgs(replArgs));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -435,14 +590,13 @@ public class AetherCli implements Runnable {
 
         args.add("--connect");
         args.add(nodeAddress);
-        // A broken key file is reported by the command the line runs, not while assembling it. A line that carries its own
-        // key gets no other: picocli refuses the option twice.
-        if (lineApiKey(replArgs).isEmpty()) {
-            resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
-        }
-        // As with the key: picocli refuses the option twice.
+        // picocli refuses the option twice.
         if (tlsSkipVerify && !lineSkipsTlsVerification(replArgs)) {
             args.add("--tls-skip-verify");
+        }
+        // Each parse of a line starts from the option's default, so the session's limit is restated.
+        if (lineRequestTimeout(replArgs).isEmpty()) {
+            sessionRequestTimeout.onPresent(seconds -> args.addAll(List.of("--request-timeout", String.valueOf(seconds))));
         }
 
         for (var arg : replArgs) {
@@ -450,10 +604,6 @@ public class AetherCli implements Runnable {
         }
 
         return args.toArray(String[]::new);
-    }
-
-    private static void addApiKeyArg(List<String> args, Option<String> key) {
-        key.onPresent(value -> args.addAll(List.of("--api-key", value)));
     }
 
     private URI resolveNodeUri(String path) {
@@ -638,15 +788,26 @@ public class AetherCli implements Runnable {
     /// `--api-key` > `AETHER_API_KEY` > the active context's `api_key_env` (#584: the same fallback
     /// `ClusterHttpClient.resolveApiKey` makes, so a context-routed top-level command carries the
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
-    private Result<Option<String>> resolveApiKey() {
-        return option(apiKey).filter(k -> !k.isBlank())
-                     .orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
-                     .fold(this::contextApiKey,
-                           key -> Result.success(some(key)));
+    private Result<Option<ApiKey>> resolveApiKey() {
+        return givenKey(KEY_OPTION,
+                        option(apiKey)).orElse(() -> givenKey(SESSION_KEY, sessionKey))
+                       .orElse(() -> givenKey(KEY_VARIABLE,
+                                              variableKey()))
+                       .fold(this::contextApiKey,
+                             key -> key.map(Option::some));
     }
 
-    private Result<Option<String>> contextApiKey() {
-        return endpointFromContext
+    private static Option<Result<ApiKey>> givenKey(String source, Option<String> key) {
+        return key.filter(value -> !value.isBlank())
+                  .map(value -> ApiKey.apiKey(source, value));
+    }
+
+    private static Option<String> variableKey() {
+        return CliEnvironment.variable(KEY_VARIABLE).filter(key -> !key.isBlank());
+    }
+
+    private Result<Option<ApiKey>> contextApiKey() {
+        return endpointSource == EndpointSource.CONTEXT
                ? activeContext().map(ClusterTargetMixin::apiKeyOf)
                               .or(Result.success(empty()))
                : Result.success(empty());
@@ -659,8 +820,8 @@ public class AetherCli implements Runnable {
         return resolveApiKey().map(key -> buildWithKey(builder, key));
     }
 
-    private static HttpRequest buildWithKey(HttpRequest.Builder builder, Option<String> key) {
-        key.onPresent(value -> builder.header("X-API-Key", value));
+    private static HttpRequest buildWithKey(HttpRequest.Builder builder, Option<ApiKey> key) {
+        key.onPresent(value -> value.attachTo(builder));
 
         return builder.build();
     }
@@ -1356,8 +1517,8 @@ public class AetherCli implements Runnable {
 
             while (System.currentTimeMillis() < deadline) {
                 var currentInstances = queryCurrentInstances();
-
-                if (currentInstances >= instances) {
+                // #4577: exit 0 only on the requested count itself; `>=` passes a scale-down that has not happened
+                if (currentInstances == instances) {
                     System.out.printf("Scaling complete: %s now has %d instances.%n", artifact, currentInstances);
 
                     return ExitCode.SUCCESS;
@@ -1444,6 +1605,8 @@ public class AetherCli implements Runnable {
 
                     byte[] content = Files.readAllBytes(jarPath);
                     var coordinates = groupId + ":" + artifactId + ":" + version;
+
+                    artifactParent.parent.announceEndpoint();
                     var response = artifactParent.parent.put(ARTIFACT_PUT,
                                                              artifactParams(groupId, artifactId, version),
                                                              content,
@@ -1451,7 +1614,7 @@ public class AetherCli implements Runnable {
 
                     return reportDeployResult(response, coordinates, content.length);
                 } catch (IOException e) {
-                    System.err.println("Error reading file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(jarPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2089,7 +2252,7 @@ public class AetherCli implements Runnable {
 
                     return OutputFormatter.printQuery(response, blueprintParent.parent.outputOptions());
                 } catch (IOException e) {
-                    System.err.println("Error reading blueprint file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2157,7 +2320,7 @@ public class AetherCli implements Runnable {
                     var confirmed = confirmDeletion(blueprintId);
 
                     if (!confirmed) {
-                        return ExitCode.SUCCESS;
+                        return ExitCode.CANCELLED;
                     }
                 }
 
@@ -2183,7 +2346,7 @@ public class AetherCli implements Runnable {
                                  .filter(s -> s.equalsIgnoreCase("y"))
                                  .isPresent();
                 } catch (IOException e) {
-                    System.err.println("Error reading input: " + e.getMessage());
+                    System.err.println("Error reading input: " + e.getClass().getName());
 
                     return false;
                 }
@@ -2240,7 +2403,7 @@ public class AetherCli implements Runnable {
 
                     return OutputFormatter.printQuery(response, blueprintParent.parent.outputOptions());
                 } catch (IOException e) {
-                    System.err.println("Error reading blueprint file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -2350,6 +2513,11 @@ public class AetherCli implements Runnable {
             @Override
             @SuppressWarnings("JBCT-UTIL-02")
             public Integer call() {
+                if (timeoutSeconds <= 0) {
+                    return refuseTimeout();
+                }
+
+                blueprintParent.parent.announceEndpoint();
                 var fullCoords = coords.split(":").length == 3
                                  ? coords + ":blueprint"
                                  : coords;
@@ -2374,23 +2542,27 @@ public class AetherCli implements Runnable {
                                      .or(DeployArtifactCommand::reportUnknownBlueprintId);
             }
 
+            private static int refuseTimeout() {
+                System.err.println("Error: --timeout must be a positive number of seconds");
+
+                return ExitCode.USAGE;
+            }
+
+            /// Exit 1 from the wait is returned as is: the recorded failure is already printed.
             private int pollUntilDeployed(String blueprintId) {
                 System.out.printf("Waiting for %s deployment to complete (timeout: %ds)...%n",
                                   blueprintId,
                                   timeoutSeconds);
-                var exitCode = DeploymentWait.awaitCompletion(() -> queryOverallStatus(blueprintId),
-                                                              System.currentTimeMillis() + (long) timeoutSeconds * 1000,
-                                                              POLL_INTERVAL_MS);
+                var exitCode = DeploymentWait.awaitOutcome(() -> blueprintParent.parent.fetch(BLUEPRINT_STATUS,
+                                                                                              List.of(blueprintId)),
+                                                           System.currentTimeMillis() + (long) timeoutSeconds * 1000,
+                                                           POLL_INTERVAL_MS);
 
-                return exitCode == ExitCode.SUCCESS
-                       ? reportComplete(blueprintId)
-                       : reportTimeout(blueprintId);
-            }
-
-            /// Reads the blueprint deployment status the node derives from its replicated
-            /// `DeploymentMap` — the same state `aether slices status` reports.
-            private String queryOverallStatus(String blueprintId) {
-                return DeploymentWait.overallStatus(blueprintParent.parent.fetch(BLUEPRINT_STATUS, List.of(blueprintId)));
+                return switch (exitCode) {
+                    case ExitCode.SUCCESS -> reportComplete(blueprintId);
+                    case ExitCode.TIMEOUT -> reportTimeout(blueprintId);
+                    default -> exitCode;
+                };
             }
 
             private static int reportComplete(String blueprintId) {
@@ -2538,7 +2710,7 @@ public class AetherCli implements Runnable {
                                                        blueprintParent.parent.outputOptions(),
                                                        "Uploaded and deployed " + coordinates);
                 } catch (IOException e) {
-                    System.err.println("Error reading file: " + e.getMessage());
+                    System.err.println(UnreadableFile.unreadableFile(blueprintJarPath, e).message());
 
                     return ExitCode.ERROR;
                 }
@@ -3402,7 +3574,7 @@ public class AetherCli implements Runnable {
 
                 return OutputFormatter.printAction(response,
                                                    configParent.parent.outputOptions(),
-                                                   "Config set: " + key + " = " + value);
+                                                   "Config set: " + printedKey(key) + " = " + printedValue(key, value));
             }
 
             @SuppressWarnings("JBCT-UTIL-02")
@@ -3439,7 +3611,7 @@ public class AetherCli implements Runnable {
 
                 return OutputFormatter.printAction(response,
                                                    configParent.parent.outputOptions(),
-                                                   "Config removed: " + key);
+                                                   "Config removed: " + printedKey(key));
             }
 
             @SuppressWarnings("JBCT-UTIL-02")

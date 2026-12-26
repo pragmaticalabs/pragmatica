@@ -68,6 +68,7 @@ import org.pragmatica.utility.ULID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Result.success;
 
 
@@ -116,7 +117,6 @@ public final class BackupRestoreCoordinator {
     static final long CHUNK_BYTES = 8L * 1024 * 1024;
 
     private final NodeId self;
-    private final DeploymentEngine runningEngine;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier;
     private final Option<Source> source;
@@ -289,7 +289,6 @@ public final class BackupRestoreCoordinator {
     }
 
     private BackupRestoreCoordinator(NodeId self,
-                                     DeploymentEngine runningEngine,
                                      KVStore<AetherKey, AetherValue> kvStore,
                                      Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                      Option<Source> source,
@@ -297,7 +296,6 @@ public final class BackupRestoreCoordinator {
                                      RetryScheduler scheduler,
                                      Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
         this.self = self;
-        this.runningEngine = runningEngine;
         this.kvStore = kvStore;
         this.applier = applier;
         this.source = source;
@@ -310,13 +308,11 @@ public final class BackupRestoreCoordinator {
     /// is announced here, once, because its restore source is only the local repository of whichever node
     /// leads the cold start.
     public static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                                    DeploymentEngine runningEngine,
                                                                     KVStore<AetherKey, AetherValue> kvStore,
                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                                     Option<Source> source,
                                                                     BackupWarning.Sink warnings) {
         var coordinator = new BackupRestoreCoordinator(self,
-                                                       runningEngine,
                                                        kvStore,
                                                        applier,
                                                        source,
@@ -335,14 +331,12 @@ public final class BackupRestoreCoordinator {
 
     /// Test factory with explicit warning sink and scheduler seams.
     static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                             DeploymentEngine runningEngine,
                                                              KVStore<AetherKey, AetherValue> kvStore,
                                                              Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<Source> source,
                                                              BackupWarning.Sink warnings,
                                                              RetryScheduler scheduler) {
         return backupRestoreCoordinator(self,
-                                        runningEngine,
                                         kvStore,
                                         applier,
                                         source,
@@ -353,14 +347,13 @@ public final class BackupRestoreCoordinator {
 
     /// Test factory with an explicit pre-check seam as well.
     static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                             DeploymentEngine runningEngine,
                                                              KVStore<AetherKey, AetherValue> kvStore,
                                                              Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<Source> source,
                                                              BackupWarning.Sink warnings,
                                                              RetryScheduler scheduler,
                                                              Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
-        return new BackupRestoreCoordinator(self, runningEngine, kvStore, applier, source, warnings, scheduler, preCheck);
+        return new BackupRestoreCoordinator(self, kvStore, applier, source, warnings, scheduler, preCheck);
     }
 
     /// #3303 the restore pre-check, production judge: whether the applier would admit a normalised backed-up entry over the applied
@@ -480,8 +473,8 @@ public final class BackupRestoreCoordinator {
                       .filter(AetherValue.ClusterConfigValue.class::isInstance)
                       .map(AetherValue.ClusterConfigValue.class::cast)
                       .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                      .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
-                                                                                     Option::some))
+                      .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
+                                                                                           Option::some))
                       .map(config -> config.sources()
                                            .values()
                                            .stream()
@@ -750,6 +743,9 @@ public final class BackupRestoreCoordinator {
     ///   checkpoints below it (the value is monotonic-fenced) and, once the new log passed it, seed the fold
     ///   from the OLD state and skip the new records. It stays in the backup document; [#entityCheckpointsNotRestored]
     ///   names what was withheld.
+    /// - [Streams.EntityCheckpointValue] → withheld. It carries its owner epoch, but a restore cannot judge it: whether it belongs to the
+    ///   log the fresh cluster runs is known only once the first epoch start of the present term is committed, which is after the restore
+    ///   (`StoredPosition#judge` answers "not judged" until then). It is named with the ones above.
     /// - [Streams.ConsumerGroupValue] at generation G → G+1 with every assignment removed (#4246). The assignments name
     ///   the old cluster's consumers, which a fresh cluster cannot vouch for (no member record covers a worker consumer),
     ///   and G is the token a client of the old cluster still holds: installed above G, the applier's token-equality arm
@@ -770,7 +766,7 @@ public final class BackupRestoreCoordinator {
             case DeploymentOutcomeValue outcome when outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS -> Option.none();
             case SchemaVersionValue schema when schema.status() == SchemaStatus.MIGRATING -> Option.some(Map.entry(entry.getKey(),
                                                                                                                    schema.withStatus(SchemaStatus.PENDING)));
-            case EntityFoldCheckpointValue _ -> Option.none();
+            case EntityFoldCheckpointValue _, Streams.EntityCheckpointValue _ -> Option.none();
             case Streams.ConsumerGroupValue group -> Option.some(Map.entry(entry.getKey(), installed(group)));
             case Streams.CursorValue cursor when entry.getKey() instanceof AetherKey.Streams.CursorKey key -> underInstalledGroup(key,
                                                                                                                                   cursor,
@@ -813,10 +809,14 @@ public final class BackupRestoreCoordinator {
         return document.entries()
                        .keySet()
                        .stream()
-                       .filter(EntityCheckpointKey.class::isInstance)
+                       .filter(BackupRestoreCoordinator::isEntityCheckpoint)
                        .map(AetherKey::asString)
                        .sorted()
                        .toList();
+    }
+
+    private static boolean isEntityCheckpoint(AetherKey key) {
+        return key instanceof EntityCheckpointKey || key instanceof AetherKey.Streams.EntityCheckpointKey;
     }
 
     /// The cursors a restore of `document` withholds because the document holds no group for them (see [#normalised]), by key.
@@ -963,7 +963,7 @@ public final class BackupRestoreCoordinator {
 
     /// The marker of the engine this node runs, minted by this node now: what a genesis mint would have written.
     private Option<AetherValue> runningMarker() {
-        return Option.some(new DeploymentEngineValue(runningEngine, self, System.currentTimeMillis()));
+        return Option.some(new DeploymentEngineValue(DeploymentEngine.FSM2, self, System.currentTimeMillis()));
     }
 
     /// The marker mutation rides on [ClusterIncarnation#replaceCommands]' put transaction, which carries no guard of its own
@@ -1043,7 +1043,7 @@ public final class BackupRestoreCoordinator {
 
     private static String keyName(Object key) {
         return key instanceof AetherKey aetherKey
-               ? aetherKey.asString()
+               ? printedKey(aetherKey.asString())
                : String.valueOf(key);
     }
 
@@ -1152,8 +1152,9 @@ public final class BackupRestoreCoordinator {
         if (cause instanceof RestoreError.Blocked blockedCause && !settled(decision) && announce(blockedCause, decision)) {
             // Also an OperatorWarning cluster event through the node's sink ([BackupWarning.Sink#operatorWarnings]).
             warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_BLOCKED,
-                                                      cause.message()
-                                                     + "; this cluster will not start fresh on its own, and writes to cluster state"
+                                                      "",
+                                                      cause,
+                                                      "; this cluster will not start fresh on its own, and writes to cluster state"
                                                      + " stay refused while the restore is blocked. " + incompatibleReleaseNote(blockedCause) + blockedAdvice(decision)));
         } else {
             LOG.debug("Backup restore: transient failure: {} — will retry", cause.message());
@@ -1164,7 +1165,7 @@ public final class BackupRestoreCoordinator {
 
     @Contract
     private void warnThenRetry(Cause cause) {
-        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, cause.message()));
+        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, "", cause, ""));
         scheduleRetry();
     }
 
@@ -1229,8 +1230,9 @@ public final class BackupRestoreCoordinator {
     private void warnRejected(Cause cause, boolean recorded) {
         closeBlocked("the backup restore is no longer blocked: the backup was read, and its restore stopped on a refusal (see backup-restore-rejected)");
         warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED,
-                                                  cause.message()
-                                                 + "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
+                                                  "",
+                                                  cause,
+                                                  "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
                                                  + " and is not retried, and writes to cluster state stay refused. " + markerNote(recorded)));
     }
 
@@ -1356,11 +1358,16 @@ public final class BackupRestoreCoordinator {
              + ")";
     }
 
+    /// The remote without the user part of its URL.
+    static String printedRemote(String remote) {
+        return "remote " + remote.replaceFirst("://[^/]*@", "://");
+    }
+
     private String sourceDescription() {
         return source.map(present -> present.service()
                                             .repository())
                      .map(repository -> repository.remote()
-                                                  .map(remote -> "remote " + remote)
+                                                  .map(BackupRestoreCoordinator::printedRemote)
                                                   .or(() -> "local repository " + repository.dir()))
                      .or("no backup configured");
     }

@@ -6,7 +6,6 @@ package org.pragmatica.aether.api.routes;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,8 +15,8 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.artifact.Artifact;
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
 import org.pragmatica.aether.http.security.AuditLog;
@@ -31,10 +30,8 @@ import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.blueprint.SliceSpec;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
@@ -45,8 +42,6 @@ import org.pragmatica.aether.slice.topology.SliceTopology;
 import org.pragmatica.aether.slice.topology.TopologyGraph;
 import org.pragmatica.aether.slice.topology.TopologyParser;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
-import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
-import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.LayeredConfigProvider;
@@ -55,6 +50,7 @@ import org.pragmatica.http.HttpError;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -89,7 +85,7 @@ public final class SliceRoutes implements RouteSource {
         return new SliceRoutes(nodeSupplier);
     }
 
-    record ScaleRequest(String artifact, Integer instances, String placement) {}
+    record ScaleRequest(String artifact, Integer instances, Option<String> placement) {}
 
     /// `force` (#834): accept a publish that re-applies schema versions an operator undid or baselined; absent means false.
     record BlueprintDeployRequest(String artifact, Option<Boolean> force) {}
@@ -158,18 +154,31 @@ public final class SliceRoutes implements RouteSource {
                                            .toResult(MISSING_INSTANCES)
                                            .map(inst -> new ScaleParams(art,
                                                                         inst,
-                                                                        Option.option(request.placement()))));
+                                                                        request.placement())));
     }
 
     private record ValidatedScale(ScaleParams params, Artifact artifact) {}
 
     private Promise<ScaleResponse> handleScale(ScaleRequest request) {
+        var origin = RequestOrigin.current();
+
         return validateScaleRequest(request).async()
                                    .flatMap(this::resolveScaleArtifact)
                                    .flatMap(this::guardScaleConstraints)
                                    .flatMap(this::executeScale)
+                                   .onSuccess(response -> emitSliceScaled(response, origin))
                                    .onFailure(cause -> log.warn("Scale operation failed: {}",
                                                                 cause.message()));
+    }
+
+    /// The committed write is the slice's target: instance count and placement.
+    @Contract
+    private void emitSliceScaled(ScaleResponse response, RequestOrigin origin) {
+        nodeSupplier.get()
+                    .route(OperationalEvent.ConfigChanged.configChanged(response.artifact(),
+                                                                        "slice-target",
+                                                                        "scale to " + response.instances(),
+                                                                        origin));
     }
 
     private Promise<ValidatedScale> resolveScaleArtifact(ScaleParams params) {
@@ -221,10 +230,12 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private Promise<BlueprintResponse> handleBlueprint(String body) {
+        var origin = RequestOrigin.current();
+
         return nodeSupplier.get()
                            .blueprintService()
                            .publish(body)
-                           .withSuccess(this::onBlueprintActivated)
+                           .withSuccess(published -> onBlueprintActivated(published, origin))
                            .map(published -> blueprintResponse("applied", published))
                            .onFailure(cause -> log.warn("Blueprint publish failed: {}",
                                                         cause.message()));
@@ -241,6 +252,8 @@ public final class SliceRoutes implements RouteSource {
     /// `pending` for the common case where nothing has activated yet, and `deployed` only once every
     /// target instance is already observed ACTIVE.
     private Promise<BlueprintResponse> handleBlueprintDeploy(BlueprintDeployRequest request) {
+        var origin = RequestOrigin.current();
+
         return Option.option(request.artifact())
                      .toResult(MISSING_ARTIFACT_COORDS)
                      .async()
@@ -249,7 +262,7 @@ public final class SliceRoutes implements RouteSource {
                                                     .publishFromArtifact(coords,
                                                                          false,
                                                                          request.force().or(false)))
-                     .withSuccess(this::onBlueprintActivated)
+                     .withSuccess(published -> onBlueprintActivated(published, origin))
                      .map(this::deployBlueprintResponse)
                      .onFailure(cause -> log.warn("Blueprint artifact deploy failed: {}",
                                                   cause.message()));
@@ -284,9 +297,10 @@ public final class SliceRoutes implements RouteSource {
     /// that produced the divergence, and the serving node observing the same `AppBlueprintKey`
     /// notification as its peers is what makes enforcement node-independent rather than merely
     /// node-independent-elsewhere.
-    private void onBlueprintActivated(PublishedBlueprint published) {
+    private void onBlueprintActivated(PublishedBlueprint published, RequestOrigin origin) {
         auditAndEmitBlueprintDeployed(published.blueprint().id().asString(),
-                                      published.blueprint().loadOrder().size());
+                                      published.blueprint().loadOrder().size(),
+                                      origin);
     }
 
     private record InstanceCounts(int target, int active, int failed) {}
@@ -597,6 +611,8 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private Promise<BlueprintDeleteResponse> handleDeleteBlueprint(String id) {
+        var origin = RequestOrigin.current();
+
         return RequestParse.asRequest(BlueprintId.blueprintId(id))
                            .async()
                            .flatMap(blueprintId -> nodeSupplier.get()
@@ -604,19 +620,20 @@ public final class SliceRoutes implements RouteSource {
                                                                .delete(blueprintId)
                                                                .map(_ -> new BlueprintDeleteResponse("deleted",
                                                                                                      blueprintId.asString())))
-                           .onSuccess(r -> auditAndEmitBlueprintDeleted(r.id()))
+                           .onSuccess(r -> auditAndEmitBlueprintDeleted(r.id(),
+                                                                        origin))
                            .onFailure(cause -> log.warn("Blueprint delete failed: {}",
                                                         cause.message()));
     }
 
-    private void auditAndEmitBlueprintDeployed(String blueprintId, int sliceCount) {
+    private void auditAndEmitBlueprintDeployed(String blueprintId, int sliceCount, RequestOrigin origin) {
         AuditLog.blueprintDeployed(blueprintId, sliceCount);
-        nodeSupplier.get().route(OperationalEvent.BlueprintDeployed.blueprintDeployed(blueprintId, "api"));
+        nodeSupplier.get().route(OperationalEvent.BlueprintDeployed.blueprintDeployed(blueprintId, origin));
     }
 
-    private void auditAndEmitBlueprintDeleted(String blueprintId) {
+    private void auditAndEmitBlueprintDeleted(String blueprintId, RequestOrigin origin) {
         AuditLog.blueprintDeleted(blueprintId);
-        nodeSupplier.get().route(OperationalEvent.BlueprintDeleted.blueprintDeleted(blueprintId, "api"));
+        nodeSupplier.get().route(OperationalEvent.BlueprintDeleted.blueprintDeleted(blueprintId, origin));
     }
 
     private Promise<BlueprintValidationResponse> handleValidateBlueprint(String body) {
@@ -651,10 +668,7 @@ public final class SliceRoutes implements RouteSource {
     /// [SliceTargetFence#MAX_REBUILDS]). A target the blueprint has been deleted from under, or that moved, is refused (409) rather
     /// than re-created or reverted.
     ///
-    /// A slice with no target yet is still created, unowned, as before: this is the standalone deploy of a slice a committed blueprint
-    /// declares without writing its target (a register-only publish). The creation expects the target absent and witnesses every
-    /// committed blueprint declaring the slice, so a create racing the blueprint's own target put, or its delete, is refused; its
-    /// rebuild finds the put's target (and scales it) or no declaring blueprint (409).
+    /// A slice with no target is refused (409): a scale changes the count of a deployed slice, and only a deployment creates its target.
     private Promise<Unit> applyDeployCommand(Artifact artifact, int instances, Option<String> placement) {
         var node = nodeSupplier.get();
 
@@ -673,9 +687,8 @@ public final class SliceRoutes implements RouteSource {
                                                                                       Option<String> placement) {
         var key = SliceTargetKey.sliceTargetKey(artifact.base());
 
-        return SliceTargetFence.committedTarget(store, key)
-                               .fold(() -> createWrite(store, key, artifact, instances, placement),
-                                     read -> scaleWrite(store, key, read, instances, placement))
+        return SliceTargetFence.presentTarget(store, key)
+                               .flatMap(read -> scaleWrite(store, key, read, instances, placement))
                                .flatMap(write -> SliceTargetFence.transaction(store,
                                                                               List.of(write),
                                                                               List.of()));
@@ -701,49 +714,6 @@ public final class SliceRoutes implements RouteSource {
                                                                           target.effectiveMinInstances())
                                                                    .result()
                : Result.unitResult();
-    }
-
-    /// The first write of a slice's target: expects it absent, witnessed by every committed blueprint declaring the slice.
-    private static Result<TargetWrite> createWrite(KVStore<AetherKey, AetherValue> store,
-                                                   SliceTargetKey key,
-                                                   Artifact artifact,
-                                                   int instances,
-                                                   Option<String> placement) {
-        var declarers = declaringBlueprints(store, artifact.base());
-
-        if (declarers.isEmpty()) {
-            return NOT_IN_BLUEPRINT.result();
-        }
-
-        var created = SliceTargetValue.sliceTargetValue(artifact.version(),
-                                                        instances,
-                                                        SliceTargetValue.defaultMinInstances(instances),
-                                                        placement.or("CORE_ONLY"));
-
-        return Result.success(new TargetWrite(new Mutation<>(key, Option.none(), Option.some(created)),
-                                              declarers));
-    }
-
-    private static List<ReadWitness<AetherKey>> declaringBlueprints(KVStore<AetherKey, AetherValue> store,
-                                                                    ArtifactBase base) {
-        var witnesses = new ArrayList<ReadWitness<AetherKey>>();
-
-        store.forEach(AppBlueprintKey.class,
-                      AppBlueprintValue.class,
-                      (key, value) -> addIfDeclares(witnesses, key, value, base));
-
-        return witnesses;
-    }
-
-    private static void addIfDeclares(List<ReadWitness<AetherKey>> witnesses,
-                                      AppBlueprintKey key,
-                                      AppBlueprintValue value,
-                                      ArtifactBase base) {
-        if (value.blueprint().loadOrder().stream().anyMatch(slice -> slice.artifact()
-                                                                          .base()
-                                                                          .equals(base))) {
-            witnesses.add(new ReadWitness<>(key, Option.some(value)));
-        }
     }
 
     /// A fence refusal is a state of the cluster the request lost to (409), or an election in progress (503); anything else is the apply's.

@@ -200,6 +200,31 @@ class BlueprintTargetFenceTest {
         assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).as("tick 2: exactly one removal").hasSize(1);
     }
 
+    // CF-8, the owner published again between the scan and the commit
+    // Red when: the orphan removal does not witness its owner absent, so it deletes the target of a blueprint that is present.
+    @Test
+    void orphanTarget_ownerRepublishedBeforeTheRemovalCommits_isKept() {
+        var h = orphanAtRebuild();
+        var owner = new AppBlueprintKey(blueprintId(APP));
+        var republished = app("attempt-2", ORDERS);
+
+        h.holdKinds = Set.of(SubmitKind.ORPHAN_TARGET);
+        h.advance(h.settings.timing().tick() * 2);
+        h.holdKinds = Set.of();
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).as("control: the removal is in flight").hasSize(1);
+        var removal = h.submits(SubmitKind.ORPHAN_TARGET).getFirst();
+
+        h.seedQuietly(owner, republished);
+        var verdict = h.applyHeld(removal.correlationId());
+
+        assertThat(h.store.get(ORDERS_TARGET).isPresent()).as("the target of the republished blueprint is kept").isTrue();
+        h.settleHeld(removal, verdict);
+        h.deliver(new ClusterInput.KvPut(owner, republished));
+        h.advance(h.settings.timing().tick() * 6);
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).as("the refused removal is not derived again").hasSize(1);
+        assertThat(committedTargetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
     // CF-8, the routing guard: a rolling update that names the base keeps its target until the update is gone
     // Red when: the orphan step removes the target of a base a routing record names, or never removes it once the routing is gone.
     @Test
@@ -219,15 +244,15 @@ class BlueprintTargetFenceTest {
         assertThat(h.store.get(ORDERS_TARGET)).as("control: the routing was the only holder").isEqualTo(Option.none());
     }
 
-    // CF-8, the declared-base guard (the restore guard's direct form): a present blueprint of another id declaring the base re-owns the slice
-    // Red when: the orphan step removes the target of a base a present blueprint declares (the owner id it names is absent).
+    // CF-8, the declared-base guard (the restore guard's direct form): a deployed blueprint of another id declaring the base re-owns the slice
+    // Red when: the orphan step removes the target of a base a deployed blueprint declares (the owner id it names is absent).
     @Test
     void orphanTarget_isKeptWhileAnotherBlueprintDeclaresTheBase() {
         var h = orphanAtRebuild();
         var other = blueprintId("org.example:app:2.0.0");
 
         h.seed(new AppBlueprintKey(other),
-               blueprint("org.example:app:2.0.0", true, "attempt-2", slice(ORDERS, 1, 1, Set.of())));
+               blueprint("org.example:app:2.0.0", false, "attempt-2", slice(ORDERS, 1, 1, Set.of())));
         h.drain();
         h.advance(h.settings.timing().tick() * 6);
         assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).as("no removal while a blueprint declares the base").isEmpty();

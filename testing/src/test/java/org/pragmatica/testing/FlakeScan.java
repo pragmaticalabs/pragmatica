@@ -17,18 +17,22 @@
 package org.pragmatica.testing;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import org.pragmatica.testlogging.ParallelScan;
 import org.pragmatica.testlogging.SourceWalk;
 
 /// The line scanner behind `FlakeScanTest`: finds the line patterns that past flakes were fixed by removing, in every
@@ -60,7 +64,8 @@ import org.pragmatica.testlogging.SourceWalk;
 /// The port rules narrowed with #3801: the build-time `port-bind-gate` (a bytecode scan of every test class) owns every socket-bind and
 /// port-allocation call, whatever its argument, so `PICK_THEN_REBIND` (a port-0 construction outside the shared helper or without a
 /// `// port0-held:` marker) and the literal-port constructor form of `FIXED_PORT` are retired. `FIXED_PORT` keeps what bytecode cannot
-/// see: a port constant (`int httpPort = 8080`) and a literal handed to `bind`, `listen` or a config setter.
+/// see: a port constant (`int httpPort = 8080`), a literal handed to `bind`, `listen` or a config setter, and a literal base
+/// handed to `emberCluster` (#4570).
 ///
 /// `PARK_SLEEP` is a hazard in a wait (#3386, #3850), found by [SingleParkSleep] over the whole text of every scanned file, not by a line regex: a
 /// `parkNanos` call that waits to neither a deadline nor a re-checked state (no loop around it, or a loop whose condition and guards read only a
@@ -72,25 +77,36 @@ final class FlakeScan {
     /// A pattern with a fixed flake behind it, and the fix the failure message points at.
     enum Kind {
         SLEEP("\\bThread\\s*\\.\\s*sleep\\s*\\(|\\bTimeUnit\\s*\\.\\s*[A-Z]+\\s*\\.\\s*sleep\\s*\\(",
+              List.of("sleep"),
               "wait for the condition with org.pragmatica.testing.PollUntil.pollUntil(supplier, predicate, deadline): a bounded poll that reports first and final value, elapsed time and margin; a fixed sleep guesses how long the work takes"),
         FIXED_PORT("(?i)\\b(static\\s+final\\s+int|int|long|Integer)\\s+\\w*port\\w*\\s*=\\s*[0-9][0-9_]{3,5}\\b"
-                   + "|\\.\\s*(bind|listen|withPort|port|udpPort|tcpPort|httpPort)\\s*\\(\\s*[0-9][0-9_]{3,5}\\b",
+                   + "|\\.\\s*(bind|listen|withPort|port|udpPort|tcpPort|httpPort)\\s*\\(\\s*[0-9][0-9_]{3,5}\\b"
+                   + "|\\bemberCluster\\s*\\(\\s*[^,()]+,\\s*[1-9][0-9_]{3,5}\\b",
+                   List.of("port", "bind", "listen", "embercluster"),
                    "take a free or held port at bind time (the module's ClusterTestPorts/EmberTestPorts helper, or a port-0 bind) instead of a literal: a literal collides under the module-parallel build"),
         WALL_CLOCK_BOUND("(?i)\\b\\w*(elapsed|took|returnedAfter)\\w*\\s*(\\(\\))?\\s*\\)?\\s*\\.\\s*(isLessThan|isLessThanOrEqualTo|isBetween|isGreaterThan|isGreaterThanOrEqualTo|isCloseTo)\\s*\\("
                          + "|assertTrue\\s*\\(\\s*\\w*(elapsed|took)\\w*\\s*[<>]",
+                         List.of("elapsed", "took", "returnedafter"),
                          "assert the ordering structurally (a latch, a returned-before-released flag, an injected clock), not an elapsed time against a bound: a loaded host stretches any bound"),
         SHORT_AWAIT("\\batMost\\s*\\(\\s*(Duration\\s*\\.\\s*ofMillis\\s*\\(|Duration\\s*\\.\\s*ofSeconds\\s*\\(\\s*[1-4]\\s*\\)|[0-9_]+\\s*,\\s*TimeUnit\\s*\\.\\s*MILLISECONDS|[1-4]\\s*,\\s*(TimeUnit\\s*\\.\\s*)?SECONDS)",
+                    List.of("atmost"),
                     "give the wait a deadline of at least 5 s (PollUntil.pollUntil(..., Duration.ofSeconds(10)) or atMost(Duration.ofSeconds(10))): the deadline bounds only the failure, a pass returns at once"),
         REPO_WALK("\\bFiles\\s*\\.\\s*(walk|walkFileTree|find)\\s*\\(",
+                  List.of("files"),
                   "scan source files with org.pragmatica.testlogging.SourceWalk.files(root): the java.nio walks (walk, walkFileTree, find) list and stat every entry before any filter runs, so a walk from a repository or multi-module root visits other modules' target/ while a parallel build rewrites it and fails with NoSuchFileException. A walk of a directory nothing else writes (a directory the test creates, the module's own fixed source path, a class directory complete before the forks start) is declared in RepoWalkExceptions with its reason (#3703)"),
         PARK_SLEEP("(?!)",
+                   List.of(),
                    "a test that waits for a state waits for THAT state: org.pragmatica.testing.PollUntil.pollUntil(supplier, predicate, deadline); a test that means a plain pause calls org.pragmatica.testing.Pause.pause(duration), which parks to a deadline and keeps the interrupt flag. A single LockSupport.parkNanos call returns at once whenever the thread's interrupt flag is set (the call does not clear it), and early on a spurious wakeup, so the test waits for nothing and asserts state that has not happened yet (#3384, #3386). A parkNanos inside a loop that reads a clock or re-checks a state before the park is not a hit; one inside a loop that only counts is");
 
         private final Pattern pattern;
+        private final List<String> literals;
         private final String fix;
 
-        Kind(String regex, String fix) {
+        /// `literals` (lower case): every match of `regex` contains one of them, so a text without any cannot match and the
+        /// backtracking pattern is not run on it (#4507). A new alternative in `regex` needs its literal here.
+        Kind(String regex, List<String> literals, String fix) {
             this.pattern = Pattern.compile(regex);
+            this.literals = literals;
             this.fix = fix;
         }
 
@@ -98,12 +114,20 @@ final class FlakeScan {
             return fix;
         }
 
+        boolean possibleIn(String lowerCaseText) {
+            return literals.stream().anyMatch(lowerCaseText::contains);
+        }
+
         boolean matches(String line) {
-            return pattern.matcher(line).find();
+            return possibleIn(line.toLowerCase(Locale.ROOT)) && pattern.matcher(line).find();
         }
 
         /// The matches inside `statement` that span a line break: those on one line belong to the line pass.
         long wrappedMatches(String statement) {
+            if (!possibleIn(statement.toLowerCase(Locale.ROOT))) {
+                return 0;
+            }
+
             return pattern.matcher(statement).results().filter(match -> match.group().indexOf('\n') >= 0).count();
         }
     }
@@ -119,11 +143,12 @@ final class FlakeScan {
         }
     }
 
+    private static final Map<Path, Scan> REPOSITORY_SCANS = new HashMap<>();
+
     private FlakeScan() {}
 
     /// Every hit in every `src/test/java` or `src/it/java` tree under `root`, in path then line order; also the number of files examined.
     static Scan scan(Path root) throws IOException {
-        var hits = new ArrayList<Hit>();
         var examined = new ArrayList<String>();
 
         for (var file : SourceWalk.files(root)) {
@@ -131,18 +156,35 @@ final class FlakeScan {
 
             if (relative.endsWith(".java") && isScanned("/" + relative)) {
                 examined.add(relative);
-                scanFile(relative, file, hits);
             }
         }
+
+        var hits = new ArrayList<Hit>();
+
+        ParallelScan.map(examined, relative -> scanFile(relative, root.resolve(relative))).forEach(hits::addAll);
         hits.sort(Comparator.comparing(Hit::file).thenComparingInt(Hit::line));
-        return new Scan(hits, examined);
+        return new Scan(List.copyOf(hits), List.copyOf(examined));
+    }
+
+    /// The scan of `root`, the repository root, run once per JVM: the repository does not change while its tests run, and both
+    /// `FlakeScanTest` and `SingleParkSleepTest` judge it (#4507). Planted trees use [#scan(Path)].
+    static synchronized Scan repositoryScan(Path root) throws IOException {
+        var known = REPOSITORY_SCANS.get(root);
+
+        if (known == null) {
+            known = scan(root);
+            REPOSITORY_SCANS.put(root, known);
+        }
+
+        return known;
     }
 
     /// The hits and the examined files: the latter lets a caller prove the scan reached what it claims to cover.
     record Scan(List<Hit> hits, List<String> examinedFiles) {}
 
-    private static void scanFile(String relative, Path file, List<Hit> hits) throws IOException {
-        var lines = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).split("\\R", -1);
+    private static List<Hit> scanFile(String relative, Path file) {
+        var lines = read(file).split("\\R", -1);
+        var hits = new ArrayList<Hit>();
 
         for (var i = 0; i < lines.length; i++) {
             var text = lines[i].strip();
@@ -155,7 +197,11 @@ final class FlakeScan {
                 }
             }
         }
-        var statements = Statements.of(lines);
+        var source = String.join("\n", lines);
+        var lowerCase = source.toLowerCase(Locale.ROOT);
+        var statements = Arrays.stream(Kind.values()).anyMatch(kind -> kind.possibleIn(lowerCase))
+                         ? Statements.of(lines)
+                         : List.<Statement>of();
 
         for (var statement : statements) {
             for (var kind : Kind.values()) {
@@ -164,7 +210,17 @@ final class FlakeScan {
                 }
             }
         }
-        hits.addAll(SingleParkSleep.hits(relative, lines, String.join("\n", lines)));
+        hits.addAll(SingleParkSleep.hits(relative, lines, source));
+
+        return hits;
+    }
+
+    private static String read(Path file) {
+        try {
+            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /// A statement as the statement pass sees it: its first code line (1-based) and its text, line breaks kept.

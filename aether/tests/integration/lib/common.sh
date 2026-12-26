@@ -91,9 +91,9 @@ aether_failover() {
     # cluster-B fleet died. coreutils `timeout` closes that class for EVERY CLI call site;
     # when it is not installed the invocation runs unbounded exactly as before.
     if command -v timeout >/dev/null 2>&1; then
-        timeout "$((timeout + 30))s" aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
+        AETHER_API_KEY="${API_KEY}" timeout "$((timeout + 30))s" aether -c "${MGMT_SCHEME}://${host_port}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
     else
-        aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
+        AETHER_API_KEY="${API_KEY}" aether -c "${MGMT_SCHEME}://${host_port}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
     fi
 }
 
@@ -331,30 +331,47 @@ proc_untrack() {
 
 # proc_start <cmd> [args...]: run in the background, registered. The pid is left in PROC_LAST.
 proc_start() {
+    _proc_install_trap
     "$@" &
     PROC_LAST=$!
     proc_track "$PROC_LAST"
 }
 
+_proc_rc() { return "$1"; }
+
 # Signals reap, then leave with the conventional status; the EXIT trap (ours, or the caller's if one was already set) follows.
 # An EXIT trap that was already set is kept and runs first, then the reap.
+# Call it BEFORE a fork: a child signalled before bash has reset the traps it took over runs its parent's EXIT trap (#4526),
+# so that trap does nothing in any process but the one that installed it. BASHPID is unset on bash 3.2, hence the sh.
 _proc_install_trap() {
-    local me="${BASHPID:-$$}" prev
-    [ "$PROC_TRAP_OWNER" = "$me" ] && return 0
+    local me="${BASHPID:-$$}" prev="" pid body=""
+    # A trap the caller set since is wrapped again; only the top shell can tell (a subshell's `trap -p` may be its parent's).
+    if [ "$PROC_TRAP_OWNER" = "$me" ]; then
+        [ "$me" = "$$" ] || return 0
+        case "$(trap -p EXIT)" in *_proc_rc*) return 0 ;; esac
+    fi
     PROC_TRAP_OWNER="$me"
+    pid="${BASHPID:-$(exec sh -c 'echo $PPID')}"
+    # bash 5 reports the PARENT's traps in a subshell until the subshell's first `trap` command, which forgets them (ignored
+    # signals stay, being inherited). Make one first, so that only the subshell's own traps count below.
+    [ "$me" = "$$" ] || trap - EXIT
     # A signal trap the caller already set is theirs and stays (the EXIT reap still covers a normal exit).
     [ -n "$(trap -p TERM)" ] || trap 'proc_reap_all; exit 143' TERM
     [ -n "$(trap -p INT)" ] || trap 'proc_reap_all; exit 130' INT
     [ -n "$(trap -p HUP)" ] || trap 'proc_reap_all; exit 129' HUP
-    # Chain a caller's EXIT trap only in the shell that set it: inside a subshell `trap -p` still reports the PARENT's traps,
-    # and running those again in the subshell would repeat the parent's cleanup.
-    [ "$me" = "$$" ] && prev=$(trap -p EXIT) || prev=""
+    # Chain a caller's EXIT trap only in the top shell: a subshell that took over the parent's would repeat its cleanup.
+    [ "$me" = "$$" ] && prev=$(trap -p EXIT)
     if [ -n "$prev" ]; then
         eval "set -- ${prev}"
-        trap "$3"$'\n''proc_reap_all' EXIT
-    else
-        trap 'proc_reap_all' EXIT
+        body=$3
     fi
+    # `_proc_rc ... && :` hands the caller's trap the exit status without tripping errexit.
+    trap "_proc_status=\$?
+if [ \"\${BASHPID:-$pid}\" = $pid ]; then
+_proc_rc \"\$_proc_status\" && :
+$body
+proc_reap_all
+fi" EXIT
 }
 
 _proc_alive() {
@@ -409,7 +426,7 @@ _proc_reap_body() {
     for p in ${all[@]+"${all[@]}"}; do kill -CONT "$p" 2>/dev/null; done
     for p in ${all[@]+"${all[@]}"}; do kill -TERM "$p" 2>/dev/null; done
     while [ "$ticks" -lt $(( ${PROC_REAP_TERM_WAIT_S:-2} * 10 )) ] && _proc_any_alive ${all[@]+"${all[@]}"}; do
-        sleep 0.1
+        sleep 0.1  # sleep-ok: tick of a bounded wait for TERMed processes to exit
         ticks=$((ticks + 1))
     done
     for p in ${all[@]+"${all[@]}"}; do _proc_alive "$p" && live+=("$p"); done
@@ -420,7 +437,7 @@ _proc_reap_body() {
     fi
     ticks=0
     while [ "$ticks" -lt 20 ] && _proc_any_alive "${roots[@]}"; do
-        sleep 0.1
+        sleep 0.1  # sleep-ok: tick of a bounded wait for KILLed processes to exit
         ticks=$((ticks + 1))
     done
     for p in "${roots[@]}"; do
@@ -439,7 +456,7 @@ reap_bg_job() {
     local pid="${1:-}" bound="${2:-10}" waited=0
     [ -n "$pid" ] || return 0
     while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$bound" ]; do
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for a background job to exit
         waited=$((waited + 1))
     done
     proc_reap "$pid"
@@ -487,6 +504,7 @@ _run_with_timeout() {
     local outfile errfile rc pid waited=0
     outfile=$(mktemp)
     errfile=$(mktemp)
+    _proc_install_trap
     "$@" >"$outfile" 2>"$errfile" &
     pid=$!
     proc_track "$pid"
@@ -498,7 +516,7 @@ _run_with_timeout() {
             rm -f "$outfile" "$errfile"
             return 124
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the child command to exit
         waited=$((waited + 1))
     done
     # `wait` returns the child's status, and callers of this function run under `set -e`
@@ -577,6 +595,7 @@ _fork_bounded() {
     local had_monitor=0
     case "$-" in *m*) had_monitor=1 ;; esac
     [ "$had_monitor" -eq 0 ] && set -m
+    _proc_install_trap
     ( "$@" ) &
     local cpid=$!
     # `command sleep`, not bare `sleep`: this subshell is a fork of the caller's own
@@ -588,7 +607,7 @@ _fork_bounded() {
     # Both the watched child and the watchdog are registered (proc_track) and ended by proc_reap,
     # which walks the whole tree, so the nested `command sleep` cannot outlive its owner.
     proc_track "$cpid"
-    ( command sleep "$secs"; proc_reap "$cpid" ) &
+    ( command sleep "$secs"; proc_reap "$cpid" ) &  # sleep-ok: watchdog: the duration is the timeout being enforced
     local wpid=$!
     proc_track "$wpid"
     local rc
@@ -596,7 +615,7 @@ _fork_bounded() {
     # Under `set -m`, `wait` also returns 147 (128+SIGSTOP) while the child is merely STOPPED, and the watchdog's proc_reap
     # freezes the tree before it ends it: keep waiting until the child is really gone, or the reap is cut off half-way.
     while [ "$rc" -eq 147 ] && _proc_alive "$cpid"; do
-        command sleep 0.05
+        command sleep 0.05  # sleep-ok: poll interval of a loop with a deadline, waiting for the reaped child to be gone
         wait "$cpid" 2>/dev/null && rc=0 || rc=$?
     done
     proc_untrack "$cpid"
@@ -834,7 +853,7 @@ _resolve_live_endpoint() {
             echo "$discovered"
             return 0
         fi
-        [ "$attempt" -lt "$discover_attempts" ] && sleep 1
+        [ "$attempt" -lt "$discover_attempts" ] && sleep 1  # sleep-ok: retry pause, endpoint discovery; attempts are bounded
         attempt=$((attempt + 1))
     done
     # #426 item 4: was a silent fallback (comment-only, no logged diagnostic) — a
@@ -1027,7 +1046,7 @@ connectivity_preflight() {
     fi
 
     # --- Probe 2: the `aether` CLI against the SAME endpoint. ---
-    # Mirrors aether_failover's invocation (scheme, --api-key, --request-timeout,
+    # Mirrors aether_failover's invocation (scheme, AETHER_API_KEY, --request-timeout,
     # optional --tls-skip-verify) so the comparison is apples-to-apples. The CLI execs
     # `java`; if Local Network Privacy / a proxy / IPv6 blocks java from the cluster LAN,
     # this fails while curl above succeeds — exactly the signal we want to surface.
@@ -1042,7 +1061,7 @@ connectivity_preflight() {
             cli_tls_flag="--tls-skip-verify"
         fi
         # shellcheck disable=SC2086
-        if aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" \
+        if AETHER_API_KEY="${API_KEY}" aether -c "${MGMT_SCHEME}://${host_port}" \
                 "--request-timeout=${timeout}" ${cli_tls_flag} status >/dev/null 2>&1; then
             cli_ok=true
         fi
@@ -1228,20 +1247,21 @@ poll_until() {
         # Each call runs in the background so a hanging predicate is cut at the deadline instead of overrunning it (#3424).
         # A predicate therefore cannot set variables in the caller's shell; it is judged by its exit code only.
         # It is registered, so proc_reap ends it and everything it forked (nested subshells included) on a timeout or a signal.
-        # The predicate runs at least once before the deadline is judged: a 0 deadline (TIMEOUT_SCALE=0) gives the first call 1 s.
+        # The predicate runs at least once before the deadline is judged: a 0 deadline (TIMEOUT_SCALE=0) gives the first call a full second.
+        _proc_install_trap
         "$@" > /dev/null 2>&1 < /dev/null &
         pid=$!
         proc_track "$pid"
         attempts=$((attempts + 1))
         limit=$deadline
-        [ "$attempts" -eq 1 ] && [ "$timeout" -lt 1 ] && limit=$((SECONDS + 1))
+        [ "$attempts" -eq 1 ] && [ "$timeout" -lt 1 ] && limit=$((SECONDS + 2))  # SECONDS is whole: +1 could be milliseconds
         while kill -0 "$pid" 2>/dev/null; do
             if [ "$SECONDS" -ge "$limit" ]; then
                 proc_reap "$pid"
                 [ -z "$POLL_UNTIL_FIRST" ] && POLL_UNTIL_FIRST=1
                 POLL_UNTIL_ELAPSED=$timeout; return 1
             fi
-            sleep 0.1
+            sleep 0.1  # sleep-ok: tick of poll_until while its predicate runs, cut at the deadline
         done
         { wait "$pid" && rc=0 || rc=$?; } 2>/dev/null
         proc_untrack "$pid"
@@ -1251,7 +1271,7 @@ poll_until() {
         fi
         [ -z "$POLL_UNTIL_FIRST" ] && POLL_UNTIL_FIRST=1
         if [ "$SECONDS" -ge "$deadline" ]; then POLL_UNTIL_ELAPSED=$timeout; return 1; fi
-        sleep 0.5
+        sleep 0.5  # sleep-ok: retry interval of poll_until itself
     done
 }
 
@@ -1430,7 +1450,7 @@ wait_for() {
         fi
         # Skip the final sleep once the deadline has already passed — avoids
         # overshooting the wall-clock ceiling by an extra `interval` for no reason.
-        [ "$SECONDS" -lt "$deadline" ] && sleep "$interval"
+        [ "$SECONDS" -lt "$deadline" ] && sleep "$interval"  # sleep-ok: poll interval of a loop with a deadline, waiting for the wait_for condition
     done
     local read_note=""
     if [ -n "$value_cmd" ]; then

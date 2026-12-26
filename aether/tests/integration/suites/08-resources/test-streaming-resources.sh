@@ -50,7 +50,7 @@ test_publish_notifications() {
     local success=0 failure=0 errfile
     errfile=$(mktemp)
     for i in $(seq 1 "$EVENT_COUNT"); do
-        local payload="{\"key\":\"notif-${i}\",\"data\":\"notification-${i}\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"notification-${i}\"}"
         # `2>&1` here discarded the `api ... status=NNN: <body>` diagnostic `_api_call` emits on
         # stderr — which is why the baseline's "expected '20', got '0'" carried no reason.
         if stream_publish "$STREAM_NAME" "$payload" > /dev/null 2>>"$errfile"; then
@@ -81,12 +81,12 @@ test_analytics_counts_increment() {
 
     local batch=5 failures=0
     for i in $(seq 1 "$batch"); do
-        local payload="{\"key\":\"analytics-${i}\",\"data\":\"analytics-check\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"analytics-check\"}"
         if ! stream_publish "$STREAM_NAME" "$payload" > /dev/null 2>&1; then
             failures=$((failures + 1))
         fi
     done
-    sleep 2
+    poll_until 5 stream_info "$STREAM_NAME" || true
 
     # Threshold: tolerate at most 1 transient failure out of 5 (e.g., owner
     # rebalance mid-batch). 2+ means the stream is broken — assert hard.

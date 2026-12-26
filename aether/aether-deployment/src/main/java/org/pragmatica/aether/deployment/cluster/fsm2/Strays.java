@@ -16,7 +16,8 @@ import org.pragmatica.lang.Option;
 /// Stray rows (spec R-3.3.11, step 2b): a current, non-UNLOADED observed row with no desired key, on a counting node.
 ///
 /// A stray is **adopted** when the node is not departed, departing or unresponsive for the artifact, the version is
-/// permitted, `placed(a)` is below the desired count and the observed state is live: the goal written is the row's own
+/// permitted, `placed(a)` is below the desired count (not asked of the old version of a rollout while its routing names it: the count is
+/// the new version's, `Drains.routedOld`, #4049) and the observed state is live: the goal written is the row's own
 /// (ACTIVE for ACTIVATING or ACTIVE, else LOADED) **at the row's own generation**, so the adoption settles the pair and
 /// nothing is re-issued (NT-120). Otherwise it is **condemned**: goal UNLOADED at a fresh generation, with
 /// `stray-instance`. Both are guarded on the observed value.
@@ -44,6 +45,10 @@ public sealed interface Strays {
             return m;
         }
 
+        if (isWaitingForHeld(m, ctx, pair, row)) {
+            return m;
+        }
+
         if (adoptable(m, pair, row)) {
             ctx.metric("aether_deployment_fsm_stray_total", Map.of("fsm", "cluster", "action", "adopt"));
         }
@@ -58,12 +63,21 @@ public sealed interface Strays {
                : condemn(m, ctx, pair);
     }
 
+    /// The slot this stray would be adopted into is held (#3374): it is neither adopted, which would fill the slot, nor condemned, which would
+    /// stop an instance that is wanted once the hold is over. The pass at the end of the hold decides. The old version of a rollout is adopted
+    /// whatever the count, so it fills no slot and does not wait.
+    private static boolean isWaitingForHeld(ClusterModel m, Ctx ctx, SlicePair pair, SliceObservedValue row) {
+        return ! Drains.routedOld(m, pair.artifact())
+               && adoptable(m, pair, row)
+               && Rows.placed(m, pair.artifact()) + Holds.heldSlots(m, ctx, pair.artifact()) >= desiredCount(m, pair);
+    }
+
     private static boolean adoptable(ClusterModel m, SlicePair pair, SliceObservedValue row) {
         var artifact = pair.artifact();
 
         return ! Rows.isUnresponsive(m, pair.node(), artifact)
                && Blueprints.permits(m, artifact)
-               && Rows.placed(m, artifact) < desiredCount(m, pair)
+               && (Drains.routedOld(m, artifact) || Rows.placed(m, artifact) < desiredCount(m, pair))
                && Rows.isLive(row.state());
     }
 

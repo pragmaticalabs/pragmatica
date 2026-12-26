@@ -7,26 +7,36 @@ import java.util.List;
 import java.util.concurrent.Callable;
 
 import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.cli.DeploymentWait;
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.cli.OutputOptions;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Parameters;
 
 import static org.pragmatica.aether.management.route.ManagementRoute.BLUEPRINT_DEPLOY;
+import static org.pragmatica.aether.management.route.ManagementRoute.BLUEPRINT_STATUS;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_COMPLETE;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_LIST;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_PROMOTE;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_ROLLBACK;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_START;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_STATUS;
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Option.some;
 
 
 @Command(name = "deploy", description = "Deploy and manage deployments", subcommands = {DeployCommand.ListCommand.class, DeployCommand.StatusCommand.class, DeployCommand.PromoteCommand.class, DeployCommand.RollbackCommand.class, DeployCommand.CompleteCommand.class})
 @Contract
 public class DeployCommand implements Callable<Integer> {
+    private static final int DEFAULT_WAIT_TIMEOUT_SECONDS = 300;
+    private static final long WAIT_POLL_INTERVAL_MS = 1000;
+
     @CommandLine.ParentCommand
     private AetherCli parent;
 
@@ -42,7 +52,7 @@ public class DeployCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--rolling", description = "Use rolling deployment strategy")
     private boolean rolling;
 
-    @CommandLine.Option(names = "--traffic", description = "Canary stage percentage (0-100); no effect yet: rollouts do not split traffic", defaultValue = "5")
+    @CommandLine.Option(names = "--traffic", description = "Canary stage percentage (1-100); no effect yet: rollouts do not split traffic", defaultValue = "5")
     private int trafficPercent;
 
     // Default mirrors SliceSpec.DEFAULT_INSTANCES (#1495); the server refuses fewer than 3.
@@ -61,11 +71,11 @@ public class DeployCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--manual-approval", description = "No effect: every promote is manual")
     private boolean manualApproval;
 
-    @CommandLine.Option(names = "--wait", description = "Wait for deployment to complete")
+    @CommandLine.Option(names = "--wait", description = "Wait until the deployment is reported complete: exit 1 if it is reported failed, 7 on timeout; immediate deploys only")
     private boolean waitForCompletion;
 
-    @CommandLine.Option(names = "--timeout", description = "Wait timeout in seconds", defaultValue = "300")
-    private int timeoutSeconds;
+    @CommandLine.Option(names = "--timeout", description = "Seconds --wait waits (default 300); requires --wait")
+    private Integer timeoutSeconds;
 
     @CommandLine.Option(names = "--force", description = "Accept re-applying schema versions an operator undid or baselined (refused with 409 otherwise); immediate deploys only")
     private boolean force;
@@ -76,12 +86,43 @@ public class DeployCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
+        return waitRefusal().map(DeployCommand::refuse)
+                          .or(this::deploy);
+    }
+
+    /// The wait options are checked before anything is sent.
+    private Option<String> waitRefusal() {
+        if (!waitForCompletion) {
+            return option(timeoutSeconds).map(_ -> "--timeout requires --wait");
+        }
+
+        if (canary || blueGreen || rolling) {
+            return some("--wait does not apply to --canary, --blue-green or --rolling: every promote is manual,"
+                       + " so the rollout never completes on its own");
+        }
+
+        if (coordinates == null) {
+            return some("--wait requires blueprint coordinates");
+        }
+
+        return option(timeoutSeconds).filter(seconds -> seconds <= 0)
+                     .map(_ -> "--timeout must be a positive number of seconds");
+    }
+
+    private static int refuse(String reason) {
+        System.err.println("Error: " + reason);
+
+        return ExitCode.USAGE;
+    }
+
+    private int deploy() {
         if (coordinates == null) {
             CommandLine.usage(this, System.out);
 
-            return 0;
+            return ExitCode.SUCCESS;
         }
 
+        parent.announceEndpoint();
         if (canary) {
             return deployWithStrategy("CANARY", buildCanaryBody());
         }
@@ -103,8 +144,31 @@ public class DeployCommand implements Callable<Integer> {
                                                               ? ",\"force\":true"
                                                               : "") + "}";
         var response = parent.post(BLUEPRINT_DEPLOY, body);
+        var accepted = OutputFormatter.printQuery(response, parent.outputOptions());
 
-        return OutputFormatter.printQuery(response, parent.outputOptions());
+        return accepted == ExitCode.SUCCESS && waitForCompletion
+               ? awaitDeployment(response)
+               : accepted;
+    }
+
+    private int awaitDeployment(String deployResponse) {
+        return DeploymentWait.blueprintId(deployResponse)
+                             .map(this::awaitBlueprint)
+                             .or(DeployCommand::reportUnknownBlueprintId);
+    }
+
+    private int awaitBlueprint(String blueprintId) {
+        var deadline = System.currentTimeMillis() + option(timeoutSeconds).or(DEFAULT_WAIT_TIMEOUT_SECONDS) * 1000L;
+
+        return DeploymentWait.awaitOutcome(() -> parent.fetch(BLUEPRINT_STATUS, List.of(blueprintId)),
+                                           deadline,
+                                           WAIT_POLL_INTERVAL_MS);
+    }
+
+    private static int reportUnknownBlueprintId() {
+        System.err.println("Cannot wait: deploy response did not report a blueprint id.");
+
+        return ExitCode.ERROR;
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -181,10 +245,9 @@ public class DeployCommand implements Callable<Integer> {
 
         @Override
         public Integer call() {
-            var body = trafficPercent != null
-                       ? "{\"trafficPercent\":" + trafficPercent + "}"
-                       : "{}";
-            var response = deployParent.parent.post(DEPLOY_PROMOTE, List.of(deploymentId), body);
+            // The route reads no body, and the node refuses a member it does not declare (#4578), so none is sent.
+            option(trafficPercent).onPresent(_ -> System.err.println("Warning: --traffic is ignored; promote follows the stages set at start."));
+            var response = deployParent.parent.post(DEPLOY_PROMOTE, List.of(deploymentId), "{}");
 
             return OutputFormatter.printAction(response,
                                                deployParent.parent.outputOptions(),

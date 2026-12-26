@@ -39,6 +39,17 @@ class ConfigServiceConfigFacadeNumericTest {
                                                                                                               "pool.load",
                                                                                                               "0.75")));
 
+    /// #3429: the string read goes to the key `section.key` and returns its value.
+    @Test
+    void getString_presentKey_returnsTheValueUnderSectionDotKey() {
+        assertThat(FACADE.getString("pool", "size")).isEqualTo(Option.some("twelve"));
+    }
+
+    @Test
+    void getString_absentKey_returnsNone() {
+        assertThat(FACADE.getString("pool", "missing")).isEqualTo(Option.none());
+    }
+
     @Test
     void requireLong_malformedValue_failsTheResult_doesNotThrow() {
         var result = callWithoutThrowing(() -> FACADE.requireLong("pool", "size"));
@@ -73,27 +84,35 @@ class ConfigServiceConfigFacadeNumericTest {
     }
 
     @Test
-    void getInt_malformedValue_failsNamingKeyAndValue_doesNotThrow() {
-        assertRefused(callWithoutThrowing(() -> FACADE.getInt("pool", "size")), "pool.size", "twelve");
+    void getInt_malformedValue_failsNamingTheKeyOnly_doesNotThrow() {
+        assertRefusedWithoutValue(callWithoutThrowing(() -> FACADE.getInt("pool", "size")), "pool.size", "twelve");
     }
 
     /// Before #1098 `ConfigService.getBoolean` went through `Boolean.parseBoolean`, so `"yes"` was
     /// not absent but a silent `false`.
     @Test
-    void getBoolean_malformedValue_failsNamingKeyAndValue_doesNotThrow() {
-        assertRefused(callWithoutThrowing(() -> FACADE.getBoolean("pool", "flag")), "pool.flag", "yes");
+    void getBoolean_malformedValue_failsNamingTheKeyOnly_doesNotThrow() {
+        assertRefusedWithoutValue(callWithoutThrowing(() -> FACADE.getBoolean("pool", "flag")), "pool.flag", "yes");
     }
 
     @Test
-    void requireInt_and_requireBoolean_malformedValue_failNamingKeyAndValue() {
-        assertRefused(FACADE.requireInt("pool", "size"), "pool.size", "twelve");
-        assertRefused(FACADE.requireBoolean("pool", "flag"), "pool.flag", "yes");
+    void requireInt_and_requireBoolean_malformedValue_failNamingTheKeyOnly() {
+        assertRefusedWithoutValue(FACADE.requireInt("pool", "size"), "pool.size", "twelve");
+        assertRefusedWithoutValue(FACADE.requireBoolean("pool", "flag"), "pool.flag", "yes");
     }
 
     private static void assertRefused(Result<?> read, String key, String raw) {
         assertThat(read.isFailure()).describedAs("%s=\"%s\" must be refused, read %s", key, raw, read).isTrue();
         read.onFailure(cause -> assertThat(cause.message()).contains(key)
                                           .contains(raw)
+                                          .doesNotContain("not found"));
+    }
+
+    /// The integer and boolean reads go through the configuration service, whose refusal leaves the value out.
+    private static void assertRefusedWithoutValue(Result<?> read, String key, String raw) {
+        assertThat(read.isFailure()).describedAs("%s=\"%s\" must be refused, read %s", key, raw, read).isTrue();
+        read.onFailure(cause -> assertThat(cause.message()).contains(key)
+                                          .doesNotContain(raw)
                                           .doesNotContain("not found"));
     }
 

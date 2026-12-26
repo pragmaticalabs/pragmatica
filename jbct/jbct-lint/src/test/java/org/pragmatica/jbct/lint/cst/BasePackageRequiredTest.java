@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -43,6 +44,10 @@ class BasePackageRequiredTest {
     private static final String TREE_02 = "JBCT-TREE-02";
     private static final String RET_03 = "JBCT-RET-03";
     private static final String BUSINESS = "[lint]\nmode = \"business\"\n";
+    private static final String IO_RULES_OFF =
+        "JBCT-IO-01 = \"off\"\nJBCT-IO-02 = \"off\"\nJBCT-IO-03 = \"off\"\nJBCT-IO-04 = \"off\"\n";
+    private static final String STRUCTURE_RULES_OFF =
+        "JBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n";
     private static final String NULL_RETURN = """
         package com.example.order.place;
         import com.example.order.cancel.Refund;
@@ -95,6 +100,27 @@ class BasePackageRequiredTest {
     private static Path mainSources(Path module) throws IOException {
         source(module, "main", "com.example.order.place", "PlaceOrder.java", NULL_RETURN);
         source(module, "main", "com.example.order.cancel", "Refund.java", SIBLING);
+        return module.resolve("src/main/java");
+    }
+
+    /// Two files of two packages below `parent`, one of them calling a JDK I/O type.
+    private static Path ioSources(Path module, String parent) throws IOException {
+        source(module, "main", parent + ".place", "PlaceOrder.java", """
+            package %s.place;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            class PlaceOrder {
+                String name(Path path) {
+                    Files.exists(path);
+                    return null;
+                }
+            }
+            """.formatted(parent));
+        source(module, "main", parent + ".cancel", "Refund.java", """
+            package %s.cancel;
+            class Refund {
+            }
+            """.formatted(parent));
         return module.resolve("src/main/java");
     }
 
@@ -185,6 +211,34 @@ class BasePackageRequiredTest {
         assertInstanceOf(ConfigError.BasePackageHasRole.class, refusal);
         assertTrue(refusal.message().contains("set basePackage = \"com.example.order\""), refusal.message());
         assertRefusedRun(performed(plan, Invocation.lint(Surface.CLI)), refusal);
+    }
+
+    /// A root such as `org.acme.io.app` would make every file under it I/O code, which no `JBCT-IO` rule judges: the root
+    /// is refused with the `JBCT-IO` rules as the only ones reading the key, and the message does not offer the refused
+    /// packages back as the value to set.
+    @Test
+    void basePackageReadingTheWholeTreeAsIoCode_refusesTheRoot_withOnlyTheIoRulesOn() throws IOException {
+        var module = module(BUSINESS + "[project]\nbasePackage = \"org.acme.io.app\"\n[lint.rules]\n" + STRUCTURE_RULES_OFF);
+        var plan = plan(ioSources(module, "org.acme.io.app.order"));
+        var refusal = refusalOf(plan);
+
+        assertInstanceOf(ConfigError.BasePackageHasRole.class, refusal);
+        assertTrue(refusal.message().contains("set basePackage = \"org.acme\" only if every one of them is I/O or shared code"),
+                   refusal.message());
+        assertFalse(refusal.message().contains("set basePackage = \"org.acme.io"), refusal.message());
+        assertRefusedRun(performed(plan, Invocation.lint(Surface.CLI)), refusal);
+    }
+
+    @Test
+    void absentBasePackage_withEveryFileUnderARoleSegment_suggestsNoRoleSegment() throws IOException {
+        var plan = plan(ioSources(module(BUSINESS), "com.example.checkout.io"));
+        var refusal = refusalOf(plan);
+
+        assertInstanceOf(ConfigError.BasePackageRequired.class, refusal);
+        assertTrue(refusal.message()
+                          .contains("set basePackage = \"com.example.checkout\" only if every one of them is I/O or shared code"),
+                   refusal.message());
+        assertFalse(refusal.message().contains("basePackage = \"com.example.checkout.io\""), refusal.message());
     }
 
     @Test
@@ -313,9 +367,17 @@ class BasePackageRequiredTest {
 
     @Test
     void everyRuleThatReadsTheKeyOff_theRootDoesNotReadTheKey() throws IOException {
-        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n"));
+        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n" + IO_RULES_OFF));
 
         assertNoRefusal(plan(root));
+    }
+
+    /// The `JBCT-IO` rules read the base package too: one of them left on keeps the key required.
+    @Test
+    void ioRuleLeftOn_stillReadsTheKey() throws IOException {
+        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n"));
+
+        assertInstanceOf(ConfigError.BasePackageRequired.class, refusalOf(plan(root)));
     }
 
     /// `JBCT-ANC-05` reads the base package like the TREE rules do (#2528): left on alone, it keeps the key required.

@@ -271,6 +271,8 @@ class JoinedEvidenceTest {
     void nt130a_aFreshRoster_listingW_readmitsIt() {
         var w = lostReadmission(DepartureCause.WORKER_LEAVE, COMMUNITY_WITHOUT_W1);
 
+        // The hold of an inherited departure (#3374) ends within one reconcile period.
+        run(w, TICK_MS);
         assertThat(w.counts(W1)).isFalse();
         assertThat(w.h.submits(SubmitKind.CLEANUP)).as("w is not a core, so never liveness-pending: C17b ran").isNotEmpty();
         w.announce(C, GOV, W1, M1, M2, M3, M4);
@@ -604,7 +606,7 @@ class JoinedEvidenceTest {
          .activate();
 
         assertThat(w.h.model().inherited.toList()).containsExactly(left);
-        assertThat(w.h.model().joined.isEmpty()).as("joined starts empty").isTrue();
+        assertThat(w.h.model().joined.toList()).as("joined starts with the leader only").containsExactly(FsmHarness.SELF);
     }
 
     // Red when: the notification of the very record the Rebuild snapshot already holds takes the node out of `inherited` (only a changed record does).
@@ -767,14 +769,15 @@ class JoinedEvidenceTest {
         assertThat(epochOf(w, N)).isEqualTo(Option.some(E + 1));
     }
 
-    // Red when: an id stays in `inherited` after its record was removed (R-4.3.3).
+    // Red when: an id stays in `inherited` after its record was removed (by C17b, a departed worker's one remover, #3374).
     @Test
     void inherited_leavesTheSetWhenTheRecordIsRemoved() {
         var w = lostReadmission(DepartureCause.WORKER_LEAVE, COMMUNITY_WITHOUT_W1);
 
         assertThat(w.h.model().inherited.contains(W1)).isTrue();
+        w.h.loseKinds = Set.of();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
-        w.h.drain();
+        run(w, TICK_MS);
 
         assertThat(w.recordOf(W1).isEmpty()).isTrue();
         assertThat(w.h.model().inherited.contains(W1)).isFalse();
@@ -881,7 +884,7 @@ class JoinedEvidenceTest {
          .record(N, DepartureState.DEPARTED, E, TOKEN_2, DepartureCause.NODE_REMOVED)
          .activate();
 
-        assertThat(w.h.model().joined.isEmpty()).as("not at Rebuild").isTrue();
+        assertThat(w.h.model().joined.toList()).as("not at Rebuild: only the leader itself").containsExactly(FsmHarness.SELF);
         assertThat(w.h.submits(SubmitKind.ADMISSION)).isEmpty();
         assertThat(stateOf(w, N)).isEqualTo(Option.some(DepartureState.DEPARTED));
         w.h.advance(TICK_MS + 1);

@@ -8,8 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// Wiring pins for four statements of the node assembly that no boot test reaches (F1 mutation survivors: deleting any one of them left the
-/// 4,892-case `aether/node` run green). Following `ClusterSyncWiringTest`, each pin reads the assembly source with comments stripped and
+/// Wiring pins for statements of the node assembly that no boot test reaches (the first four are F1 mutation survivors: deleting any one of them
+/// left the 4,892-case `aether/node` run green). Following `ClusterSyncWiringTest`, each pin reads the assembly source with comments stripped and
 /// whitespace removed and must match exactly once; it pins that the wiring expression is present, not that it works.
 class NodeWiringSurvivorPinsTest {
     /// anode-AetherNode-04: the node binds the pong fan's DRAINING reports to the membership FSM and the deployment manager.
@@ -39,13 +39,19 @@ class NodeWiringSurvivorPinsTest {
     /// B4 (EmberFsm2WorkerArmTest no longer pins this, #2842): the node binds B4 to the FSM2 system through the deployment wiring's passive-client switch.
     @Test
     void node_bindsB4ThroughThePassiveClientSwitch() {
-        assertThat(code()).containsOnlyOnce("varpassiveClientActivation=deploymentWiring.passiveClientSwitch(()->reconcileNodeActivation(");
+        assertThat(code()).containsOnlyOnce("varpassiveClientActivation=deploymentWiring.passiveClientSwitch();");
     }
 
     /// B4: the bound activation is the one handed to the worker assembly, not a substitute.
     @Test
     void node_handsTheB4BindingToTheWorkerAssembly() {
         assertThat(code()).containsOnlyOnce("controlLoop,passiveClientActivation,workerEndpointDirectory,");
+    }
+
+    /// #4509: the node feeds the pongs of the metrics collector to the deployment wiring's core-answer binding.
+    @Test
+    void node_feedsPongsToTheCoreAnswerBinding() {
+        assertThat(code()).containsOnlyOnce("metricsCollector.addPongListener(deploymentWiring.coreAnswer());");
     }
 
     private static String code() {

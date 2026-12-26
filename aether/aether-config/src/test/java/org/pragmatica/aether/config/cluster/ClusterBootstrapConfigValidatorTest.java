@@ -465,22 +465,6 @@ class ClusterBootstrapConfigValidatorTest {
     }
 
     @Nested
-    class CoreTopologyChecks {
-
-        @Test
-        void validate_maxUnavailableTooHigh_returnsError() {
-            var topology = coreTopology(none(), none(), 3);
-            var config = clusterBootstrapConfig(clusterIdentity("test", "1.0.0").unwrap(),
-                                                topology, validForgeConfig().sources(), Map.of(),
-                                                infrastructureConfig(),
-                                                defaultOperationsConfig(), java.util.Map.of());
-            validate(config)
-                .onSuccess(v -> Assertions.fail("Expected failure"))
-                .onFailure(cause -> assertThat(cause.message()).contains("REQ-3.3.7"));
-        }
-    }
-
-    @Nested
     class PerSource {
 
         @Test
@@ -722,7 +706,8 @@ class ClusterBootstrapConfigValidatorTest {
             validate(cloudConfigWithOverlay(Map.<String, Object>of("security_mode", "jwt", "enabled", " true ")))
                 .onSuccess(v -> Assertions.fail("Expected PF-35 for a padded enabled"))
                 .onFailure(cause -> assertThat(cause.message()).contains("PF-35")
-                                                               .contains(" true ")
+                                                               .contains("app-http.enabled: expected boolean")
+                                                               .doesNotContain(" true ")
                                                                .doesNotContain("PF-34"));
             assertThat(org.pragmatica.aether.config.ConfigLoader.loadFromString("[cluster]\nenvironment = \"docker\"\nnodes = 3\n\n[app-http]\nenabled = \" true \"\nsecurity_mode = \"jwt\"\n").isFailure())
                 .as("the node refuses the padded-enabled file").isTrue();
@@ -748,6 +733,17 @@ class ClusterBootstrapConfigValidatorTest {
                     .onSuccess(v -> Assertions.fail("Expected PF-35 for " + key))
                     .onFailure(cause -> assertThat(cause.message()).as(key).contains("PF-35").contains(key));
             }
+        }
+
+        /// The name of an `app-http.api-keys.<key>` section is the key itself, so PF-35 names the section without it.
+        @Test
+        void validate_wrongTypedApiKeyEntry_namesTheSectionWithoutTheKey() {
+            validate(cloudConfigWithOverlaySections(Map.<String, Map<String, Object>>of("app-http.api-keys.planted-secret-key",
+                                                                                         Map.<String, Object>of("roles", "planted-role"))))
+                .onSuccess(v -> Assertions.fail("Expected PF-35"))
+                .onFailure(cause -> assertThat(cause.message()).contains("PF-35")
+                                                               .contains("app-http.api-keys.<redacted>.roles: expected")
+                                                               .doesNotContain("planted-"));
         }
 
         /// PF-35 runs the node's full load path, not only its parse: values the node refuses at its VALIDATION step are refused too.
@@ -1207,7 +1203,7 @@ class ClusterBootstrapConfigValidatorTest {
                                        none(), Map.of(), Map.of(NodeRole.CORE, coreRole), List.of());
 
             return clusterBootstrapConfig(clusterIdentity("dev-local", "1.0.0").unwrap(),
-                                          coreTopology(some(5), some(max), 1), Map.of("local", source), Map.of(),
+                                          coreTopology(some(5), some(max)), Map.of("local", source), Map.of(),
                                           infrastructureConfig(), defaultOperationsConfig(), java.util.Map.of());
         }
 

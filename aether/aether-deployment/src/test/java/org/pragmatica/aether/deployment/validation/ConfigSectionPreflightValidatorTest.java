@@ -242,6 +242,11 @@ class ConfigSectionPreflightValidatorTest {
                 durability = "durable"
                 partitions = 2
                 """;
+        private static final String HEALTH_KEY_TOML = """
+                [order-events]
+                topic_name = "order-events"
+                health = "warn"
+                """;
         private static final String EPHEMERAL_WITH_KNOB_TOML = """
                 [order-events]
                 topic_name = "order-events"
@@ -315,6 +320,16 @@ class ConfigSectionPreflightValidatorTest {
                                                                   Option.some(providerWithSections()));
 
             result.onFailure(cause -> fail("control: a well-formed topic section must pass but got: " + cause.message()));
+        }
+
+        /// #3943: the key `health` is the resource provider's and allowed in every resource's section.
+        @Test
+        void validate_healthKeyInTopicSection_succeeds() {
+            var topology = topologyWithPublishTopic("orders-api", "order-events");
+            var result = ConfigSectionPreflightValidator.validate(List.of(jarShipping(ORDERS_ARTIFACT, HEALTH_KEY_TOML, topology)),
+                                                                  Option.some(providerWithSections()));
+
+            result.onFailure(cause -> fail("the key health must not refuse the deploy but got: " + cause.message()));
         }
 
         /// A declaration the [org.pragmatica.aether.resource.TopicConfig] factory refuses (a stream knob on an ephemeral

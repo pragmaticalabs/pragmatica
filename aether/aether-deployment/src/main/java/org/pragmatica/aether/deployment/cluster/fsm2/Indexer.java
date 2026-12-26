@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -65,7 +66,7 @@ public sealed interface Indexer {
     static ClusterModel indexPut(ClusterModel m, Ctx ctx, AetherKey key, AetherValue value) {
         return switch (key) {
             case AppBlueprintKey k -> value instanceof AppBlueprintValue v
-                                      ? indexBlueprint(m, k.blueprintId(), v)
+                                      ? Blueprints.admit(m, k.blueprintId(), v)
                                       : m;
             case SliceTargetKey k -> value instanceof SliceTargetValue v
                                      ? indexTarget(m, k, v)
@@ -191,9 +192,37 @@ public sealed interface Indexer {
 
     // -- blueprints, targets, routings -----------------------------------------------------------------------------
     static ClusterModel indexBlueprint(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return indexClaimed(m,
+                            id,
+                            value,
+                            value.blueprint().loadOrder());
+    }
+
+    /// The stored version of a refused blueprint ([Blueprints#isRefused]): it claims only the slices whose committed target names it.
+    static ClusterModel indexRefused(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return indexClaimed(m,
+                            id,
+                            value,
+                            value.blueprint()
+                                 .loadOrder()
+                                 .stream()
+                                 .filter(slice -> Blueprints.ownsTarget(m,
+                                                                        id,
+                                                                        slice.artifact().base()))
+                                 .toList());
+    }
+
+    private static ClusterModel indexClaimed(ClusterModel m,
+                                             BlueprintId id,
+                                             AppBlueprintValue value,
+                                             List<ResolvedSlice> claimed) {
         removeBlueprint(m, id);
         m.blueprints = m.blueprints.put(id, value);
-        value.blueprint().loadOrder().forEach(slice -> indexSlice(m, id, slice));
+        claimed.forEach(slice -> indexSlice(m, id, slice));
+        if (!value.registerOnly()) {
+            claimed.forEach(slice -> m.ownerByBase = m.ownerByBase.put(slice.artifact().base(),
+                                                                       id));
+        }
 
         return m;
     }
@@ -202,7 +231,6 @@ public sealed interface Indexer {
         var artifact = slice.artifact();
 
         m.blueprintsByArtifact = Idx.add(m.blueprintsByArtifact, artifact, id);
-        m.ownerByBase = m.ownerByBase.put(artifact.base(), id);
         m.dependencies = m.dependencies.put(artifact, setOf(slice.dependencies()));
         slice.dependencies().forEach(dependency -> m.dependents = Idx.add(m.dependents, dependency, artifact));
 
@@ -228,6 +256,7 @@ public sealed interface Indexer {
         return m;
     }
 
+    /// The dependencies belong to the artifact, so they stay while another blueprint declares it.
     private static ClusterModel unindexSlice(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
         var artifact = slice.artifact();
 
@@ -235,8 +264,10 @@ public sealed interface Indexer {
         m.ownerByBase.get(artifact.base())
                      .filter(id::equals)
                      .onPresent(_ -> m.ownerByBase = m.ownerByBase.remove(artifact.base()));
-        m.dependencies = m.dependencies.remove(artifact);
-        slice.dependencies().forEach(dependency -> m.dependents = Idx.remove(m.dependents, dependency, artifact));
+        if (!m.blueprintsByArtifact.containsKey(artifact)) {
+            m.dependencies = m.dependencies.remove(artifact);
+            slice.dependencies().forEach(dependency -> m.dependents = Idx.remove(m.dependents, dependency, artifact));
+        }
 
         return m;
     }
@@ -289,6 +320,7 @@ public sealed interface Indexer {
         m.desiredByArtifact = Idx.remove(m.desiredByArtifact, pair.artifact(), pair.node());
         clearRemovedPending(m, pair);
         m.reissues = m.reissues.remove(pair);
+        dropUnkeyedSighting(m, pair);
         trackVersion(m, pair);
 
         return refreshPair(m, pair);
@@ -311,6 +343,7 @@ public sealed interface Indexer {
         m.observedByNode = Idx.remove(m.observedByNode, pair.node(), pair.artifact());
         m.observedByArtifact = Idx.remove(m.observedByArtifact, pair.artifact(), pair.node());
         m.transitionedAt = m.transitionedAt.remove(pair);
+        dropUnkeyedSighting(m, pair);
         trackVersion(m, pair);
 
         return refreshPair(m, pair);
@@ -324,6 +357,16 @@ public sealed interface Indexer {
         m.versionsByBase = present
                            ? Idx.add(m.versionsByBase, artifact.base(), artifact)
                            : Idx.remove(m.versionsByBase, artifact.base(), artifact);
+
+        return m;
+    }
+
+    /// #4049: a pair with no key left has no sighting. Its one reader (`Divergence.ageMs`) needs a desired key, and [#indexDesired] sets the
+    /// clock again when one is committed.
+    private static ClusterModel dropUnkeyedSighting(ClusterModel m, SlicePair pair) {
+        if (!m.desired.containsKey(pair) && !m.observed.containsKey(pair)) {
+            m.seenAt = m.seenAt.remove(pair);
+        }
 
         return m;
     }
@@ -501,17 +544,19 @@ public sealed interface Indexer {
         return refreshDeparted(m, node);
     }
 
-    /// Lane L5a: the committed membership record of `node`, kept verbatim in the slice (see [MembershipSlice]).
+    /// Lane L5a: the committed membership record of `node`, kept verbatim in the slice (see [MembershipSlice]). Its phase decides whether
+    /// the node's DEPARTED row can be superseded, so `departed` is recomputed with it.
     static ClusterModel indexNodeRecord(ClusterModel m, NodeId node, AetherValue.NodeRecordValue value) {
         m.membership = m.membership.withCommitted(node, value);
+        Suspicions.recordCommitted(m, node, value);
 
-        return m;
+        return refreshDeparted(m, node);
     }
 
     static ClusterModel removeNodeRecord(ClusterModel m, NodeId node) {
         m.membership = m.membership.withoutCommitted(node);
 
-        return m;
+        return refreshDeparted(m, node);
     }
 
     /// Lane L5b2: the committed state of one ring (A-6), kept verbatim in the slice; the leader reads it at activation through
@@ -584,7 +629,7 @@ public sealed interface Indexer {
     }
 
     /// `departed` = {n : records[n] is DEPARTED and not superseded on read} (R-4.3.0). Recomputed for one node whenever its
-    /// record, its admission or its `joined` membership changes, together with that node's assignment accounting and row classification.
+    /// record, its membership record, its admission or its `joined` membership changes, together with that node's assignment accounting and row classification.
     private static PMap<String, PSet<NodeId>> assignment(ClusterModel m,
                                                          String community,
                                                          NodeId node,

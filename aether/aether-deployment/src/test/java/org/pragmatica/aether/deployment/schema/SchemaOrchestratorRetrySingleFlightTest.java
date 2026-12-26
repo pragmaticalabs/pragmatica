@@ -44,6 +44,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -61,12 +63,14 @@ import org.pragmatica.serialization.Serializer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.pragmatica.testing.ControlledTime;
 
 import io.netty.buffer.ByteBuf;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #760/#724 review, BLOCKING 2: a manual re-dispatch of a PENDING migration (the retry route, or any
@@ -75,12 +79,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// fence in sequence, running the migration scripts a second, uncoordinated time (the 23505 duplicate-key
 /// defect the reverted sweep hit).
 ///
-/// The pinning assertion has to cross the REAL backoff floor: `SharedScheduler` is a hardcoded singleton
-/// with no injectable clock, and `calculateBackoff(1) == 15_000`ms is the smallest possible first-retry
-/// delay in production — a shorter synthetic wait cannot go red on unfixed code, since even an uncancelled
-/// timer genuinely cannot fire before its real deadline. Widen the ceiling below (never shorten the
-/// backoff) if real-time scheduling ever makes this flaky, matching the precedent in
-/// `LeaderReconcilerTest#awaitDead`.
+/// The pinning assertion has to cross the backoff floor: `calculateBackoff(1) == 15_000`ms is the smallest
+/// possible first-retry delay in production, and a shorter wait cannot go red on unfixed code. The test holds
+/// the clock of `SharedScheduler` through `ControlledTime` and moves it past that deadline.
 class SchemaOrchestratorRetrySingleFlightTest {
     private static final NodeId SELF = new NodeId("node-1");
     private static final String DATASOURCE = "database.orders";
@@ -119,49 +120,55 @@ class SchemaOrchestratorRetrySingleFlightTest {
         schemaManager = new FlakySchemaManager();
     }
 
-    @Test
-    void manualRetryDuringBackoffWindow_cancelsStaleScheduledRetry_preventingDoubleDispatch() {
-        seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+    /// Holds the clock for this one case only: the other cases of this class run on real threads and real time.
+    @Nested
+    class OnControlledTime {
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
 
-        var orchestrator = orchestrator();
+        @Test
+        void manualRetryDuringBackoffWindow_cancelsStaleScheduledRetry_preventingDoubleDispatch() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
 
-        // Attempt 1 fails (transient) — schedules a real backoff timer ~15s out and leaves status PENDING.
-        orchestrator.migrateIfNeeded(DATASOURCE)
-                    .await()
-                    .onSuccess(_ -> Assertions.fail("Expected attempt 1 to fail (fake datasource is unreachable)"))
-                    .onFailure(SchemaOrchestratorRetrySingleFlightTest::assertTransientDatasourceFailure);
+            var orchestrator = orchestrator();
 
-        assertThat(schemaManager.invocations).hasSize(1);
-        assertThat(statusesWrittenToKv()).contains(SchemaStatus.PENDING);
+            // Attempt 1 fails (transient) — schedules a backoff timer ~15s out and leaves status PENDING.
+            orchestrator.migrateIfNeeded(DATASOURCE)
+                        .await()
+                        .onSuccess(_ -> Assertions.fail("Expected attempt 1 to fail (fake datasource is unreachable)"))
+                        .onFailure(SchemaOrchestratorRetrySingleFlightTest::assertTransientDatasourceFailure);
 
-        // The manual retry lands inside the backoff window, before attempt 1's timer would fire.
-        // It must cancel that stale timer as part of claiming the single-flight fence. This attempt
-        // also fails (transient), leaving status PENDING again with its OWN retry scheduled ~45s out —
-        // this is what makes the assertion below discriminating: if attempt 1's timer were merely
-        // harmless (status no longer PENDING by the time it fires), an unfixed no-op would pass too.
-        orchestrator.migrateIfNeeded(DATASOURCE)
-                    .await()
-                    .onSuccess(_ -> Assertions.fail("Expected the manual retry to also fail (fake datasource is still unreachable)"))
-                    .onFailure(SchemaOrchestratorRetrySingleFlightTest::assertTransientDatasourceFailure);
+            assertThat(schemaManager.invocations).hasSize(1);
+            assertThat(statusesWrittenToKv()).contains(SchemaStatus.PENDING);
 
-        assertThat(schemaManager.invocations).hasSize(2);
-        assertThat(statusesWrittenToKv()).contains(SchemaStatus.PENDING);
+            // The manual retry lands inside the backoff window, before attempt 1's timer would fire.
+            // It must cancel that stale timer as part of claiming the single-flight fence. This attempt
+            // also fails (transient), leaving status PENDING again with its OWN retry scheduled ~45s out —
+            // this is what makes the assertion below discriminating: if attempt 1's timer were merely
+            // harmless (status no longer PENDING by the time it fires), an unfixed no-op would pass too.
+            orchestrator.migrateIfNeeded(DATASOURCE)
+                        .await()
+                        .onSuccess(_ -> Assertions.fail("Expected the manual retry to also fail (fake datasource is still unreachable)"))
+                        .onFailure(SchemaOrchestratorRetrySingleFlightTest::assertTransientDatasourceFailure);
 
-        // Cross attempt 1's original ~15s deadline. Fixed code: that timer was cancelled above, so it
-        // never fires and the invocation count never grows past 2. Unfixed code: the stale timer fires,
-        // finds status still PENDING, and re-dispatches — a third, uncoordinated migrate() call.
-        await().pollDelay(16, TimeUnit.SECONDS)
-               .atMost(19, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(schemaManager.invocations).hasSize(2));
+            assertThat(schemaManager.invocations).hasSize(2);
+            assertThat(statusesWrittenToKv()).contains(SchemaStatus.PENDING);
 
-        // Cleanup: let the datasource succeed so attempt 2's own (legitimate) ~45s-out retry is
-        // cancelled too, leaving no scheduled task live past this test.
-        orchestrator.migrateIfNeeded(DATASOURCE)
-                    .await()
-                    .onFailure(SchemaOrchestratorRetrySingleFlightTest::failOnUnexpectedFailure);
+            // Cross attempt 1's original ~15s deadline. Fixed code: that timer was cancelled above, so it
+            // never fires and the invocation count never grows past 2. Unfixed code: the stale timer fires,
+            // finds status still PENDING, and re-dispatches — a third, uncoordinated migrate() call.
+            time.never(() -> schemaManager.invocations.size() > 2, timeSpan(19).seconds());
+            assertThat(schemaManager.invocations).hasSize(2);
 
-        assertThat(schemaManager.invocations).hasSize(3);
-        assertThat(statusesWrittenToKv()).contains(SchemaStatus.COMPLETED);
+            // Cleanup: let the datasource succeed so attempt 2's own (legitimate) ~45s-out retry is
+            // cancelled too, leaving no scheduled task live past this test.
+            orchestrator.migrateIfNeeded(DATASOURCE)
+                        .await()
+                        .onFailure(SchemaOrchestratorRetrySingleFlightTest::failOnUnexpectedFailure);
+
+            assertThat(schemaManager.invocations).hasSize(3);
+            assertThat(statusesWrittenToKv()).contains(SchemaStatus.COMPLETED);
+        }
     }
 
     /// #760/#724 review round 2 item c, part 1 — pre-fix, `executeMigrationFlow` ran `finalizeAttempt`
@@ -481,10 +488,6 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return STUB_CONFIG;
             }
 
-            @Override public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
-            }
-
             @Override public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
                 return Causes.cause("Not supported in this stub").promise();
             }
@@ -649,9 +652,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
             }
 
             commands.addAll(batch);
-            kvStore.apply(batch);
-
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
 
         private void awaitBlockedRelease() {
@@ -675,9 +676,15 @@ class SchemaOrchestratorRetrySingleFlightTest {
         }
 
         private static Option<SchemaVersionValue> schemaVersionOf(KVCommand<AetherKey> command) {
-            return command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof SchemaVersionValue value
-                   ? Option.some(value)
-                   : Option.none();
+            return switch (command) {
+                case KVCommand.Put<AetherKey, ?> put when put.value() instanceof SchemaVersionValue value -> Option.some(value);
+                case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
+                                                                                         .getFirst()
+                                                                                         .replacement()
+                                                                                         .filter(SchemaVersionValue.class::isInstance)
+                                                                                         .map(SchemaVersionValue.class::cast);
+                default -> Option.none();
+            };
         }
     }
 
@@ -704,8 +711,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return Causes.cause("Simulated consensus apply failure on the lock Put").promise();
             }
 
-            kvStore.apply(batch);
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
     }
 
@@ -732,14 +738,20 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 return Promise.promise(); // never resolves — simulates a wedged consensus round
             }
 
-            kvStore.apply(batch);
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
     }
 
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
@@ -748,8 +760,8 @@ class SchemaOrchestratorRetrySingleFlightTest {
 
         /// Mirrors production: a batch that commits through consensus becomes visible to the next
         /// `get()`. See [RecordingClusterNode#apply] for why this parity matters to the pinning test.
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
     }
 

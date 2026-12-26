@@ -9,7 +9,8 @@ import java.util.List;
 /// type carries `@Slice`, else `USE_CASE`. `methodCount` is the exact number of abstract methods the type declares
 /// (a single-method and a multi-method slice are both one use-case node, Q1; the count is what tells them apart).
 /// `line` is the line of the type declaration, inside the range an enclosing-type suppression covers.
-/// `stepFactoryBodies` are the body ranges of the static factories of the step interfaces nested directly in the type.
+/// `stepFactoryBodies` are the line ranges of the static factories (signature and body) of the step interfaces nested
+/// directly in the type.
 public record Anchor(String typeName, Kind kind, int methodCount, int line, List<LineRange> stepFactoryBodies) {
     public enum Kind {
         USE_CASE,
@@ -28,7 +29,7 @@ public record Anchor(String typeName, Kind kind, int methodCount, int line, List
         return new Anchor(typeName, kind, methodCount, line, stepFactoryBodies);
     }
 
-    /// Whether `line` lies in the body of a static factory of a step interface nested in this anchor.
+    /// Whether `line` lies in a static factory of a step interface nested in this anchor.
     public boolean inStepFactory(int line) {
         return stepFactoryBodies.stream()
                                 .anyMatch(range -> range.covers(line));

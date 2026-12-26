@@ -622,7 +622,7 @@ final class SliceLegBuilders {
                                artifact,
                                entry.method(),
                                entry.config(),
-                               cause.message());
+                               cause);
     }
 
     /// Raised only when `stream-consumer-not-registered` was raised for this same consumer and it now registers.
@@ -800,7 +800,7 @@ final class SliceLegBuilders {
                       .get(SliceTargetKey.sliceTargetKey(artifact.base()))
                       .filter(SliceTargetValue.class::isInstance)
                       .map(SliceTargetValue.class::cast)
-                      .flatMap(SliceTargetValue::owningBlueprint);
+                      .map(SliceTargetValue::owningBlueprint);
     }
 
     private List<StreamRole> streamRoleDeclarations(Artifact artifact, Slice slice) {

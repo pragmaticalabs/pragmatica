@@ -84,7 +84,7 @@ class RoutesGateTest {
         var expanded = ExpandedBlueprint.expandedBlueprint(APP_ID,
                                                            List.of(slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute())));
+        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute())), 1L);
     }
 
     private static void releaseHeld(FsmHarness h) {
@@ -291,7 +291,7 @@ class RoutesGateTest {
     void gate_aSliceNoBlueprintOwnsLoadsAsBefore() {
         var h = leaderWithOneCore();
 
-        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         assertThat(loads(h)).hasSize(1);
     }
@@ -303,9 +303,9 @@ class RoutesGateTest {
         var h = leaderWithOneCore();
         var expanded = ExpandedBlueprint.expandedBlueprint(APP_ID, List.of(slice(ORDERS, 1, 1, Set.of())));
 
-        h.seed(new AppBlueprintKey(APP_ID), AppBlueprintValue.appBlueprintValue(expanded, true, "attempt-2", Map.of(ORDERS, List.of(LIST))));
+        h.seed(new AppBlueprintKey(APP_ID), AppBlueprintValue.appBlueprintValue(expanded, true, "attempt-2", Map.of(ORDERS, List.of(LIST)), 1L));
         h.seed(key(LIST), failed("attempt-1", "boom"));
-        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, Option.some(APP_ID)));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, APP_ID));
         h.drain();
         assertThat(committed(h, LIST)).as("control: the registerOnly blueprint leaves the row as it is").isEqualTo(Option.some(failed("attempt-1", "boom")));
         assertThat(loads(h)).hasSize(1);
@@ -400,7 +400,7 @@ class RoutesGateTest {
         var goal = heldGoalOf(h, blueprintOf("attempt-1", LIST));
         var goalKey = goal.transaction().mutations().getFirst().key();
 
-        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, Option.some(blueprintId("org.example:other:1.0.0"))));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, blueprintId("org.example:other:1.0.0")));
         h.drain();
 
         assertThat(h.applyHeld(goal.correlationId())).isInstanceOf(Settlement.Refused.class);
@@ -428,7 +428,7 @@ class RoutesGateTest {
         return AppBlueprintValue.appBlueprintValue(expanded,
                                                    false,
                                                    attempt,
-                                                   Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute()), INVENTORY, List.of(DeclaredRoute.declaredRoute("GET", "/stock"))));
+                                                   Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute()), INVENTORY, List.of(DeclaredRoute.declaredRoute("GET", "/stock"))), 1L);
     }
 
     /// Red when: the pairs that stay after a refusal each bring the blueprint they share: ORDERS' row changes, BILLING and INVENTORY are resubmitted

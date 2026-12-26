@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -69,7 +70,7 @@ class DHTNodeCapacityTest {
                                              NODE_ID,
                                              key(name),
                                              new byte[size],
-                                             ++version,
+                                             writeVersionAt(++version),
                                              0L,
                                              0L,
                                              0L,
@@ -152,7 +153,7 @@ class DHTNodeCapacityTest {
     void putReplica_aboveTheCap_isStoredAndCounted() {
         assertThat(put(SEGMENT + "a", 100).success()).isTrue();
 
-        var stored = node.applyMigrationData(List.of(new KeyValue(key(SEGMENT + "migrated"), new byte[70], 50L, 0L, 0L, 0L)))
+        var stored = node.applyMigrationData(List.of(new KeyValue(key(SEGMENT + "migrated"), new byte[70], writeVersionAt(50L), 0L, 0L, 0L)))
                          .await();
 
         assertThat(stored.or(false)).isTrue();
@@ -167,7 +168,7 @@ class DHTNodeCapacityTest {
         for (var i = 0; i < 50; i++) {
             var response = new AtomicReference<DHTMessage.RemoveResponse>();
 
-            node.handleRemoveRequest(new RemoveRequest("rm-" + i, NODE_ID, key(SEGMENT + "gone-" + i), ++version, 0L, 0L, 0L, DHTNode.NO_CHANGE),
+            node.handleRemoveRequest(new RemoveRequest("rm-" + i, NODE_ID, key(SEGMENT + "gone-" + i), writeVersionAt(++version), 0L, 0L, 0L, DHTNode.NO_CHANGE),
                                      response::set);
             assertThat(response.get().fenced() || response.get().writePending()).isFalse();
         }

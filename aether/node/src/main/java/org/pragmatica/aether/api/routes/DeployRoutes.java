@@ -7,7 +7,6 @@ package org.pragmatica.aether.api.routes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -29,6 +28,7 @@ import org.pragmatica.aether.update.StrategyConfig.RollingConfig;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
@@ -43,6 +43,8 @@ public final class DeployRoutes implements RouteSource {
     // `Causes.cause(...)` constants, which `ProblemResponses.resolveStatus` cannot distinguish from a
     // node fault — every one of them answered 500. `DEPLOYMENT_NOT_FOUND` is now minted per-request
     // from the domain type so the ProblemDetail `detail` names WHICH deployment was missing.
+    /// Listed as the state of a deployment whose record cannot be read. It is no stored state: `DeploymentState` does not have it.
+    private static final String UNREADABLE = "UNREADABLE";
     private static final Cause MISSING_BLUEPRINT = DeployRouteError.MISSING_BLUEPRINT;
     private static final Cause MISSING_STRATEGY = DeployRouteError.MISSING_STRATEGY;
     private static final Cause INVALID_STRATEGY = DeployRouteError.INVALID_STRATEGY;
@@ -61,12 +63,24 @@ public final class DeployRoutes implements RouteSource {
 
     record DeployRequest(String blueprint,
                          String strategy,
-                         Integer instances,
-                         Map<String, Object> thresholds,
-                         String cleanupPolicy,
-                         Map<String, Object> canary,
-                         Map<String, Object> blueGreen,
-                         Map<String, Object> rolling) {}
+                         Option<Integer> instances,
+                         Option<ThresholdsBody> thresholds,
+                         Option<String> cleanupPolicy,
+                         Option<CanaryBody> canary,
+                         Option<BlueGreenBody> blueGreen,
+                         Option<RollingBody> rolling) {}
+
+    // #4578: the nested blocks are records, not maps, so the strict body codec refuses a member they do not declare. An
+    // absent member arrives as null and takes the default at parse time.
+    record ThresholdsBody(Option<Double> maxErrorRate, Option<Long> maxLatencyMs) {}
+
+    record CanaryBody(List<CanaryStageBody> stages) {}
+
+    record CanaryStageBody(Option<Integer> trafficPercent, Option<Integer> observationMinutes) {}
+
+    record BlueGreenBody(Option<Long> drainTimeoutMs) {}
+
+    record RollingBody(Option<Boolean> requireManualApproval) {}
 
     record DeploymentResponse(String deploymentId,
                               String blueprintId,
@@ -111,15 +125,16 @@ public final class DeployRoutes implements RouteSource {
                                  .map(DeployRoutes::toResponse);
     }
 
+    /// The readable deployments first, then those a new rollout is refused for although their record cannot be read.
     private DeploymentListResponse listDeployments() {
-        var responses = deploymentManager().list().stream().map(DeployRoutes::toResponse).toList();
+        var readable = deploymentManager().list().stream().map(DeployRoutes::toResponse);
+        var unreadable = deploymentManager().listUnreadable().stream().map(DeployRoutes::toUnreadableResponse);
 
-        return new DeploymentListResponse(responses);
+        return new DeploymentListResponse(Stream.concat(readable, unreadable).toList());
     }
 
     private Result<DeploymentResponse> getDeployment(String deploymentId) {
         return deploymentManager().status(deploymentId)
-                                .toResult(DeploymentError.DeploymentNotFound.deploymentNotFound(deploymentId))
                                 .map(DeployRoutes::toResponse);
     }
 
@@ -209,41 +224,34 @@ public final class DeployRoutes implements RouteSource {
         };
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); the null/empty coalesce is
-    // parse-don't-validate handling of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<HealthThresholds> parseThresholds(Map<String, Object> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Result.success(HealthThresholds.DEFAULT);
-        }
-
-        var maxErrorRate = toDouble(raw.get("maxErrorRate"), HealthThresholds.DEFAULT.maxErrorRate());
-        var maxLatencyMs = toLong(raw.get("maxLatencyMs"),
-                                  HealthThresholds.DEFAULT.maxLatency().millis());
-
-        return HealthThresholds.healthThresholds(maxErrorRate, maxLatencyMs, false);
+    private static Result<HealthThresholds> parseThresholds(Option<ThresholdsBody> raw) {
+        return raw.map(DeployRoutes::toHealthThresholds)
+                  .or(() -> Result.success(HealthThresholds.DEFAULT));
     }
 
-    // RET-06: `raw` is a nullable request field; the null/empty coalesce is parse-don't-validate of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<CleanupPolicy> parseCleanupPolicy(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Result.success(CleanupPolicy.GRACE_PERIOD);
-        }
+    private static Result<HealthThresholds> toHealthThresholds(ThresholdsBody body) {
+        return HealthThresholds.healthThresholds(body.maxErrorRate().or(HealthThresholds.DEFAULT.maxErrorRate()),
+                                                 body.maxLatencyMs().or(HealthThresholds.DEFAULT.maxLatency().millis()),
+                                                 false);
+    }
 
-        return switch (raw.toUpperCase(Locale.ROOT)) {
-            case "IMMEDIATE" -> Result.success(CleanupPolicy.IMMEDIATE);
-            case "GRACE_PERIOD" -> Result.success(CleanupPolicy.GRACE_PERIOD);
-            case "MANUAL" -> Result.success(CleanupPolicy.MANUAL);
-            default -> Result.success(CleanupPolicy.GRACE_PERIOD);
+    private static Result<CleanupPolicy> parseCleanupPolicy(Option<String> raw) {
+        return Result.success(raw.map(DeployRoutes::cleanupPolicyOf).or(CleanupPolicy.GRACE_PERIOD));
+    }
+
+    private static CleanupPolicy cleanupPolicyOf(String name) {
+        return switch (name.toUpperCase(Locale.ROOT)) {
+            case "IMMEDIATE" -> CleanupPolicy.IMMEDIATE;
+            case "MANUAL" -> CleanupPolicy.MANUAL;
+            default -> CleanupPolicy.GRACE_PERIOD;
         };
     }
 
     /// A rollout writes `instances` onto every slice target of the blueprint, so it carries the same floor
     /// and default as the blueprint's own `instances` (#1495): absent means [SliceSpec#DEFAULT_INSTANCES],
     /// below [SliceSpec#MIN_INSTANCES] is refused.
-    private static Result<Integer> parseInstances(Integer raw) {
-        return Verify.ensure(option(raw).or(SliceSpec.DEFAULT_INSTANCES),
+    private static Result<Integer> parseInstances(Option<Integer> raw) {
+        return Verify.ensure(raw.or(SliceSpec.DEFAULT_INSTANCES),
                              Verify.Is::greaterThanOrEqualTo,
                              SliceSpec.MIN_INSTANCES,
                              INSTANCES_BELOW_MINIMUM);
@@ -257,20 +265,13 @@ public final class DeployRoutes implements RouteSource {
         };
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); parse-don't-validate of wire input.
-    @SuppressWarnings({"unchecked", "JBCT-RET-06"})
-    private static Result<StrategyConfig> parseCanaryConfig(Map<String, Object> raw) {
-        if (raw == null) {
-            return MISSING_CANARY_STAGES.result();
-        }
-
-        var rawStages = (List<Map<String, Object>>) raw.get("stages");
-
-        if (rawStages == null || rawStages.isEmpty()) {
-            return MISSING_CANARY_STAGES.result();
-        }
-
-        return parseCanaryStages(rawStages).map(stages -> new CanaryConfig(stages, CanaryAnalysisConfig.DEFAULT));
+    private static Result<StrategyConfig> parseCanaryConfig(Option<CanaryBody> raw) {
+        return raw.flatMap(body -> option(body.stages()))
+                  .filter(stages -> !stages.isEmpty())
+                  .toResult(MISSING_CANARY_STAGES)
+                  .flatMap(DeployRoutes::parseCanaryStages)
+                  .flatMap(stages -> CanaryConfig.canaryConfig(stages, CanaryAnalysisConfig.DEFAULT))
+                  .map(StrategyConfig.class::cast);
     }
 
     /// First-failure-wins, deliberately NOT `Result.allOf` (#569). `allOf` accumulates every stage's
@@ -280,11 +281,11 @@ public final class DeployRoutes implements RouteSource {
     ///
     /// `flatMap` is what preserves the cause: on a failure it forwards the original instance untouched,
     /// so the mixin survives the hop to the response funnel.
-    private static Result<List<CanaryStage>> parseCanaryStages(List<Map<String, Object>> rawStages) {
+    private static Result<List<CanaryStage>> parseCanaryStages(List<CanaryStageBody> rawStages) {
         return parseCanaryStagesFrom(rawStages, 0, List.of());
     }
 
-    private static Result<List<CanaryStage>> parseCanaryStagesFrom(List<Map<String, Object>> rawStages,
+    private static Result<List<CanaryStage>> parseCanaryStagesFrom(List<CanaryStageBody> rawStages,
                                                                    int index,
                                                                    List<CanaryStage> accumulated) {
         if (index >= rawStages.size()) {
@@ -304,27 +305,20 @@ public final class DeployRoutes implements RouteSource {
         return List.copyOf(next);
     }
 
-    private static Result<CanaryStage> parseCanaryStage(Map<String, Object> raw) {
-        var trafficPercent = toInt(raw.get("trafficPercent"), 5);
-        var observationMinutes = toInt(raw.get("observationMinutes"), 10);
-
-        return CanaryStage.canaryStage(trafficPercent, observationMinutes);
+    private static Result<CanaryStage> parseCanaryStage(CanaryStageBody raw) {
+        return option(raw).toResult(MISSING_CANARY_STAGES)
+                     .flatMap(stage -> CanaryStage.canaryStage(stage.trafficPercent().or(5),
+                                                               stage.observationMinutes().or(10)));
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); parse-don't-validate of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<StrategyConfig> parseBlueGreenConfig(Map<String, Object> raw) {
-        var drainTimeoutMs = raw != null
-                             ? toLong(raw.get("drainTimeoutMs"), 30_000L)
-                             : 30_000L;
+    private static Result<StrategyConfig> parseBlueGreenConfig(Option<BlueGreenBody> raw) {
+        var drainTimeoutMs = raw.flatMap(BlueGreenBody::drainTimeoutMs).or(30_000L);
 
         return Result.success(new BlueGreenConfig(timeSpan(drainTimeoutMs).millis()));
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); parse-don't-validate of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<StrategyConfig> parseRollingConfig(Map<String, Object> raw) {
-        var requireManualApproval = raw != null && Boolean.TRUE.equals(raw.get("requireManualApproval"));
+    private static Result<StrategyConfig> parseRollingConfig(Option<RollingBody> raw) {
+        var requireManualApproval = raw.flatMap(RollingBody::requireManualApproval).or(false);
 
         return Result.success(new RollingConfig(requireManualApproval));
     }
@@ -340,40 +334,25 @@ public final class DeployRoutes implements RouteSource {
     }
 
     private static DeploymentResponse toResponse(Deployment d) {
+        return toResponse(d,
+                          d.state().name());
+    }
+
+    private static DeploymentResponse toUnreadableResponse(Deployment d) {
+        return toResponse(d, UNREADABLE);
+    }
+
+    private static DeploymentResponse toResponse(Deployment d, String state) {
         return new DeploymentResponse(d.deploymentId(),
                                       d.blueprintId(),
                                       d.oldVersion().toString(),
                                       d.newVersion().toString(),
-                                      d.state().name(),
+                                      state,
                                       d.strategy().name(),
                                       d.routing().newWeight(),
                                       d.routing().oldWeight(),
                                       d.createdAt(),
                                       d.updatedAt());
-    }
-
-    private static double toDouble(Object value, double defaultValue) {
-        if (value instanceof Number n) {
-            return n.doubleValue();
-        }
-
-        return defaultValue;
-    }
-
-    private static long toLong(Object value, long defaultValue) {
-        if (value instanceof Number n) {
-            return n.longValue();
-        }
-
-        return defaultValue;
-    }
-
-    private static int toInt(Object value, int defaultValue) {
-        if (value instanceof Number n) {
-            return n.intValue();
-        }
-
-        return defaultValue;
     }
 
     private DeploymentManager deploymentManager() {

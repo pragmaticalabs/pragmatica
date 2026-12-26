@@ -19,8 +19,10 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -149,7 +151,7 @@ class ConfiguredKeyVisibilityTest {
         @Test
         void revoke_stillSucceeds_forAClusterHeldKey() {
             registerClusterKey(CLUSTER_KEY_ID, "ADMIN");
-            when(node.<Object> apply(anyList())).thenReturn(Promise.success(List.of()));
+            when(node.<Object> apply(anyList())).thenAnswer(invocation -> Promise.success(applied(invocation.getArgument(0))));
 
             routesWith(oneConfiguredAdminKey()).handleRevokeKey(CLUSTER_KEY_ID, revokeRequest())
                                                .await()
@@ -184,13 +186,17 @@ class ConfiguredKeyVisibilityTest {
     }
 
     private static ApiKeyRoutes.RevokeKeyRequest revokeRequest() {
-        return new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test");
+        return new ApiKeyRoutes.RevokeKeyRequest(true, 0L, Option.some("test"));
     }
 
     private static <T> T await(Promise<T> promise) {
         return promise.await()
                       .onFailure(cause -> fail("listing failed: " + cause.message()))
                       .unwrap();
+    }
+
+    private List<Object> applied(List<KVCommand<AetherKey>> commands) {
+        return kvStore.process(kvStore.createBatch(commands));
     }
 
     private void registerClusterKey(String keyId, String role) {

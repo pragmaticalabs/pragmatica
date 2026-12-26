@@ -26,6 +26,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -51,16 +52,60 @@ public sealed interface DepartureFlow {
     /// C17: a membership departure input for `node`. The removal clears `joined[n]` whether or not a departure is recorded (R-2.11), and takes the
     /// node out of `inherited` (H-1, round 1 W4): from here on the departure is this leader's own decision, and only a `WorkerJoin` supersedes it.
     /// The guard reads the state before the clearing: a node whose record is superseded (joined, same process) is not departed, so its removal is
-    /// recorded like any other.
+    /// recorded like any other. A removal that finds an inferred departure in flight takes it over: that write may still land and record the
+    /// departure, and if it is refused or fails, it is resubmitted as this removal instead of being dropped when the node is seen again.
+    /// A recorded node whose join was open held a share of its slices ([Placement]); its removal frees that share, so it requests the pass that places
+    /// it (#4509). No pass runs here: a pass removes only nodes that still count, and a recorded one does not.
     static ClusterModel onDeparture(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause) {
         var recorded = m.departed.contains(node) || m.departing.containsKey(node);
+        var joinOpen = Liveness.isPending(m, node);
 
         Joins.clearJoined(m, node);
         m.inherited = m.inherited.remove(node);
+        if (!recorded) {
+            return depart(m, ctx, node, cause, false);
+        }
 
-        return recorded
-               ? m
-               : depart(m, ctx, node, cause, false);
+        takeOverInferred(m, ctx, node, cause);
+
+        return joinOpen
+               ? Reconcile.request(m, ctx)
+               : m;
+    }
+
+    private static ClusterModel takeOverInferred(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause) {
+        return m.departing.get(node)
+                          .filter(PendingDeparture::inferred)
+                          .map(pending -> takeOver(m, ctx, node, cause, pending))
+                          .or(m);
+    }
+
+    private static ClusterModel takeOver(ClusterModel m,
+                                         Ctx ctx,
+                                         NodeId node,
+                                         DepartureCause cause,
+                                         PendingDeparture pending) {
+        m.departing = m.departing.put(node, pending.asRemoval(cause));
+
+        return Holds.take(m, ctx, node, Option.some(cause));
+    }
+
+    /// A committed membership record. One that says `node` departed is also a removal input for it. The removal runs before the record is
+    /// indexed, because its guard asks whether the node was departed before this record: once the record is indexed, a node whose
+    /// re-admission is in flight reads as departed, and its removal would be recorded only when that admission lands (`admitted`), not now.
+    static ClusterModel onNodeRecordPut(ClusterModel m, Ctx ctx, NodeId node, NodeRecordValue value) {
+        var next = MembershipSlice.hasDeparted(value) && isRemovalOwed(m, node)
+                   ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
+                   : m;
+
+        return Indexer.indexNodeRecord(next, node, value);
+    }
+
+    /// Whether a record that says `node` departed still has something to remove: it is the first that says so, the node still counts (a refusal
+    /// can index the record before its put), or something of the node is left. A later phase of a node that departed before has not, once none
+    /// of these holds: a worker's DEPARTED row went with its last residue, and a new one would have no remover.
+    private static boolean isRemovalOwed(ClusterModel m, NodeId node) {
+        return ! m.membership.isDeparted(node) || Rows.counts(m, node) || Lifecycle.hasResidue(m, node);
     }
 
     /// C17s: the backstop records the departure its class's own signals imply. The submission stands in for the lost removal input, so
@@ -83,6 +128,7 @@ public sealed interface DepartureFlow {
                                                       inferred,
                                                       ctx.monoNs(),
                                                       admissionEpochInFlight(m, node)));
+        Holds.take(m, ctx, node, Option.some(cause));
         dropGoalsOf(m, node);
         dropPendingJoin(m, ctx, node);
         Directory.policyGone(m, ctx, node);
@@ -226,6 +272,10 @@ public sealed interface DepartureFlow {
         var previous = m.records.get(node);
 
         Indexer.indexRecord(m, node, value);
+        if (m.departed.contains(node)) {
+            Holds.onRecord(m, ctx, node, previous, value);
+        }
+
         resolveInFlight(m, ctx, node);
         if (m.departed.contains(node)) {
             departed(m, ctx, node);
@@ -303,11 +353,14 @@ public sealed interface DepartureFlow {
                                                          "node " + node.id() + " departed; its exclusion is cleared"));
     }
 
-    /// An ADMITTED record committed. If it replaced a DEPARTED(STALE), the wrong recording is reversed (C11f, R-2.16).
+    /// An ADMITTED record committed. If it replaced a DEPARTED(STALE), the wrong recording is reversed (C11f, R-2.16). If the node's committed
+    /// membership record says it departed, the admission was written before that record and landed after it: the node is removed again.
     private static ClusterModel admitted(ClusterModel m, Ctx ctx, NodeId node, Option<NodeDepartureValue> previous) {
         previous.filter(DepartureFlow::isInferred).onPresent(record -> reversed(m, ctx, node, record));
 
-        return m;
+        return m.membership.isDeparted(node)
+               ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
+               : m;
     }
 
     private static boolean isInferred(NodeDepartureValue record) {
@@ -362,7 +415,13 @@ public sealed interface DepartureFlow {
     /// this state only until the step-10 rewrite already in flight commits). That admission replaces the DEPARTED record; until it commits, or
     /// after it failed until the reconcile re-runs the pending join, a C17b would remove the rows of the process being admitted (W3', CTO ruling
     /// 2026-10-14). A removal input or a C17s clears `joined`, and C17b follows.
+    ///
+    /// Nor for a node whose slots are held (#3374): the worker may still write rows until its stop bound. The end of the hold runs a pass.
     static ClusterModel cleanup(ClusterModel m, Ctx ctx, NodeId node, int attempt) {
+        if (Holds.isHeld(m, ctx, node)) {
+            return m;
+        }
+
         if (!m.departed.contains(node) || !m.records.containsKey(node) || cleanupInFlight(m, node) || m.joined.contains(node) || Liveness.isPending(m,
                                                                                                                                                     node)) {
             return m;
@@ -387,9 +446,15 @@ public sealed interface DepartureFlow {
         return key -> Outbox.mirrored(m, key);
     }
 
-    /// R3 (#3828): an id is retirable when it is a WORKER, by its directive's role, else by its receipt's role. A CORE receipt is not
-    /// evidence of a worker.
-    private static boolean retirable(ClusterModel m, NodeId node) {
+    /// R3 (#3828), #3374: an id is retirable when it is a departed WORKER's ([RetirementUnit#isDepartedWorker]), or when this leader took its
+    /// departure as a worker's and its directive is gone, whatever role its receipt names (#4678). C17b is then the one remover of its record,
+    /// directive, receipt and rows.
+    static boolean retirable(ClusterModel m, NodeId node) {
+        return RetirementUnit.retirementUnit(mirror(m), node).isDepartedWorker() || (m.departureHolds.containsKey(node) && !m.directives.containsKey(node));
+    }
+
+    /// A WORKER by its directive's role, else by its receipt's role. A CORE receipt is not evidence of a worker.
+    static boolean isWorkerByRole(ClusterModel m, NodeId node) {
         return m.directives.get(node)
                            .map(ActivationDirectiveValue::role)
                            .orElse(() -> m.receipts.get(node)
@@ -507,6 +572,9 @@ public sealed interface DepartureFlow {
     ///   /\ \E x \in RecDom, i \in 1..Len(history) : NextEpoch(i, x) <= E_max /\ Submit(AdmitTx(L, x, NextEpoch(i, x), P, G))
     ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
     /// ```
+    ///
+    /// The one admission that does not ask [Holds#mayAdmit] (#4678): this leader has the node joined, so it is not departed and its slots were never
+    /// free. Leaving the record would silence the cores towards a running worker.
     static ClusterModel admittedRewrite(ClusterModel m, Ctx ctx, NodeId node) {
         var record = m.records.get(node);
 
@@ -719,9 +787,11 @@ public sealed interface DepartureFlow {
     /// C17b for every departed node that still has rows, desired keys or route keys (C1, the tick), except a liveness-pending core
     /// (G-4), and the ADMITTED rewrite of superseded DEPARTED records. A record is removed here only with its retirement unit, in the
     /// C17b of a WORKER told by its directive's role, else by its receipt's role (#3193, design 12 item 4b; #3828, R3); the record of a
-    /// core is never removed here (R-4.3.5 narrowed by MQ-4).
+    /// core is never removed here (R-4.3.5 narrowed by MQ-4). First, the removal of every node that counts although its membership record departed.
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
+        removeCounted(m, ctx);
         m.departed.toList().stream().sorted().forEach(node -> cleanup(m, ctx, node, 0));
+        Holds.prune(m, ctx);
         m.records.entries()
                  .stream()
                  .filter(entry -> Departures.isSuperseded(m,
@@ -734,41 +804,87 @@ public sealed interface DepartureFlow {
         return m;
     }
 
-    // -- step 10: stale topic rows (#1337 parity) ------------------------------------------------------------------
-    /// Legacy parity: `ClusterDeploymentState.sweepStaleEntries` (`:3545-3560`) runs `StaleEntryCleaner.cleanupStaleTopicRows`
-    /// (`StaleEntryCleaner.java:65-98`) on every pass, removing each topic row whose node is not a placement node: the counted cores plus the
-    /// nodes with a committed WORKER directive (`placementNodes`, `:1600`), and nothing while the core membership is unwired
-    /// (`coreMembershipResolved`, `:1614`; here an absent `coreView`). It reaches the rows no record covers: a row committed after R-4.3.3 removed
-    /// the record, or one a removal batch lost across a leader change left behind. Two narrowings: a departing node is left to its C17 draft and
-    /// a departed one to C17b (which keeps W3' and G-4), and each removal expects the row's committed value, so a row rewritten meanwhile stays.
-    /// In flight a removal is not sent again; a refused or lost one is derived again by the next pass (`Outbox.rederive`).
-    static ClusterModel sweepStaleTopicRows(ClusterModel m) {
-        return m.seams.coreView()
-                      .isEmpty()
-               ? m
-               : removeStaleTopicRows(m);
-    }
-
-    private static ClusterModel removeStaleTopicRows(ClusterModel m) {
-        m.topicRowsByNode.keys()
-                         .stream()
-                         .filter(node -> isStaleTopicRowNode(m, node))
-                         .sorted()
-                         .flatMap(node -> topicRowRemovals(m, node).stream())
-                         .filter(mutation -> !Outcomes.inFlight(m,
-                                                                SubmitKind.STALE_TOPIC_ROW,
-                                                                mutation.key()))
-                         .forEach(mutation -> Outbox.direct(m,
-                                                            TxDraft.draft(SubmitKind.STALE_TOPIC_ROW,
-                                                                          mutation.key(),
-                                                                          List.of(mutation))));
+    /// The removal of every node that still counts although its committed membership record says it departed: the record was committed before
+    /// this leader's `Rebuild`, so its put never arrives. It runs in the pass that places instances, and the removal drops the goals that pass
+    /// derived for the node, so none is submitted. It ends: a node with a DEPARTED row, or with one in flight, does not count. Keys left of a
+    /// node that does not count are no reason to remove it: the removals of one retirement arrive one by one, the row's first, and a pass
+    /// between them would write a row that nothing removes. Such keys count at `Rebuild`, whose snapshot is atomic, and on the record's put.
+    private static ClusterModel removeCounted(ClusterModel m, Ctx ctx) {
+        m.membership.departedNodes()
+                    .stream()
+                    .filter(node -> Rows.counts(m, node))
+                    .sorted()
+                    .forEach(node -> onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED));
 
         return m;
     }
 
-    private static boolean isStaleTopicRowNode(ClusterModel m, NodeId node) {
+    // -- step 10: stale rows (#1337 parity, #3374) ------------------------------------------------------------------
+    /// Legacy parity: `ClusterDeploymentState.sweepStaleEntries` (`:3545-3560`) runs `StaleEntryCleaner.cleanupStaleTopicRows`
+    /// (`StaleEntryCleaner.java:65-98`) on every pass, removing each topic row whose node is not a placement node: the counted cores plus the
+    /// nodes with a committed WORKER directive (`placementNodes`, `:1600`), and nothing while the core membership is unwired
+    /// (`coreMembershipResolved`, `:1614`; here an absent `coreView`). It reaches the rows no record covers: a row committed after R-4.3.3 removed
+    /// the record, or one a removal batch lost across a leader change left behind. Three narrowings: a departing node is left to its C17 draft and
+    /// a departed one to C17b (which keeps W3' and G-4); each removal expects the row's committed value, so a row rewritten meanwhile stays; and
+    /// a node the leader's alive view lists keeps its rows, directive or not (#3374): it still runs the instance, publishers reach its
+    /// subscribers by the topic row, and the slice floor of a drain counts it by the slice row. A dead one is not in that view, so a later pass
+    /// (the 30 s tick at the latest) removes both kinds.
+    /// In flight a removal is not sent again; a refused or lost one is derived again by the next pass (`Outbox.rederive`).
+    ///
+    /// The observed slice rows are swept by the same code (#3374): a worker that still ran could write one after C17b removed its record. A
+    /// live worker keeps them by its committed WORKER directive (`isPlacementNode`), not by the want of a record. The further conditions for
+    /// them leave work to others or leave it undone: a recorded node is left to its departure (C17b), a held or joined node is left alone,
+    /// and so is a core, counted or not: a core that is merely away keeps its rows.
+    static ClusterModel sweepStaleRows(ClusterModel m, Ctx ctx) {
+        return m.seams.coreView()
+                      .isEmpty()
+               ? m
+               : removeStaleRows(m, ctx);
+    }
+
+    private static ClusterModel removeStaleRows(ClusterModel m, Ctx ctx) {
+        var topicRows = m.topicRowsByNode.keys()
+                                         .stream()
+                                         .filter(node -> isStaleRowNode(m, node))
+                                         .sorted()
+                                         .flatMap(node -> topicRowRemovals(m, node).stream());
+        var sliceRows = m.observedByNode.keys()
+                                        .stream()
+                                        .filter(node -> isStaleRowNode(m, node) && isUnrecordedWorker(m, ctx, node))
+                                        .sorted()
+                                        .flatMap(node -> observedRemovals(m, node).stream());
+
+        Stream.concat(topicRows, sliceRows)
+              .filter(mutation -> !Outcomes.inFlight(m,
+                                                     SubmitKind.STALE_TOPIC_ROW,
+                                                     mutation.key()))
+              .toList()
+              .forEach(mutation -> Outbox.direct(m,
+                                                 TxDraft.draft(SubmitKind.STALE_TOPIC_ROW,
+                                                               mutation.key(),
+                                                               List.of(mutation))));
+
+        return m;
+    }
+
+    private static boolean isUnrecordedWorker(ClusterModel m, Ctx ctx, NodeId node) {
+        return ! m.records.containsKey(node)
+               && !m.joined.contains(node)
+               && !Holds.isHeld(m, ctx, node)
+               && Absence.classOf(m, ctx, node) != Absence.NodeClass.CORE;
+    }
+
+    private static boolean isLocallyAlive(ClusterModel m, NodeId node) {
+        return m.seams.localAlive()
+                      .filter(alive -> alive.contains(node))
+                      .isPresent();
+    }
+
+    /// The one check of whose rows, topic and slice alike, the sweep may remove.
+    private static boolean isStaleRowNode(ClusterModel m, NodeId node) {
         return ! m.departed.contains(node)
                && !m.departing.containsKey(node)
+               && !isLocallyAlive(m, node)
                && !isPlacementNode(m, node);
     }
 

@@ -456,7 +456,7 @@ put_artifact_retry_503() {
         [ "$status" = "200" ] && break
         log_warn "PUT ${url} attempt ${attempt} answered ${status}; body: $(head -c 500 "$body_file" 2>/dev/null | tr '\n' ' ')" >&2
         { [ "$status" = "503" ] && [ "$attempt" -lt 2 ]; } || break
-        sleep "${PUT_RETRY_DELAY_S:-3}"
+        sleep "${PUT_RETRY_DELAY_S:-3}"  # sleep-ok: retry pause, one retry of a PUT answered 503
     done
     printf '%s' "$status"
 }
@@ -498,7 +498,7 @@ _seed_membership_settled() {
             stable=0
         fi
         [ "$SECONDS" -ge "$deadline" ] && return 1
-        sleep "${SEED_SETTLE_POLL_S:-2}"
+        sleep "${SEED_SETTLE_POLL_S:-2}"  # sleep-ok: spacing between the two consecutive stable reads; the loop has a deadline
     done
 }
 
@@ -566,7 +566,7 @@ scale_load_retarget_to_victim() {
             done
         fi
         [ "$SECONDS" -ge "$deadline" ] && break
-        sleep "${SCALE_VICTIM_POLL_INTERVAL_S:-0.5}"
+        sleep "${SCALE_VICTIM_POLL_INTERVAL_S:-0.5}"  # sleep-ok: poll interval of a loop with a deadline, waiting for a removed node with an app endpoint
     done
     log_warn "SCALE_LOAD_TARGET_VICTIM=1: no removed node with a derivable app endpoint within ${budget}s (removed=[$(printf '%s' "${removed:-}" | tr '\n' ' ')]); the load keeps its target" >&2
     return 0
@@ -771,7 +771,7 @@ pick_non_leader() {
         if [ "$(date +%s)" -ge "$deadline" ]; then
             break
         fi
-        sleep 2
+        sleep 2  # sleep-ok: poll interval of a loop with a deadline, waiting for convergence
     done
 
     # Deadline passed: a genuine non-convergence (not a transient), surfaced loudly.
@@ -1200,7 +1200,7 @@ wait_for_sustained_node_count() {
         # observed count below target (the `elif` below) resets the window.
         if ! count=$(_cluster_member_count_checked); then
             log_info "Read failed (transport); pausing sustain window (not resetting)"
-            sleep "$interval"
+            sleep "$interval"  # sleep-ok: sample spacing of the sustain window after a failed read; the loop has a deadline
             continue
         fi
         if [ "$count" -ge "$expected" ] 2>/dev/null; then
@@ -1220,7 +1220,7 @@ wait_for_sustained_node_count() {
             log_info "Count dipped to ${count} (< ${expected}) before sustaining; resetting stability window"
             held_since=-1
         fi
-        sleep "$interval"
+        sleep "$interval"  # sleep-ok: sample spacing of the sustain window: the count must hold for that time
     done
     log_fail "wait_for_sustained_node_count: ${expected} nodes not sustained ${sustain}s within ${timeout}s (last count=${count:-?})"
     return 1
@@ -1322,7 +1322,7 @@ wait_for_node_count_fast() {
                 return 0
             fi
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the expected node count
     done
     log_fail "wait_for_node_count_fast: expected ${expected}, last seen '${last_count}' after ${timeout}s"
     return 1
@@ -1991,7 +1991,7 @@ push_blueprint() {
         # Transient leader / not-yet-ready errors → retry.
         if printf '%s%s' "$out" "$err" | grep -qiE 'NotLeader|leader unavailable|503|temporarily|timeout|connection refused'; then
             log_warn "push_blueprint ${coords}: transient error on attempt ${i}: $(printf '%s' "$err" | head -c 200)" >&2
-            sleep 2
+            sleep 2  # sleep-ok: retry pause, transient leader error; attempts are bounded
             i=$((i + 1))
             continue
         fi
@@ -2622,7 +2622,7 @@ _cloud_fw_wait_applied() {
             applied) case "$CLOUD_FW_LAST_COUNT" in ''|'?'|0) ;; *) return 0 ;; esac ;;
         esac
         [ "$SECONDS" -ge "$deadline" ] && return 1
-        sleep "$poll"
+        sleep "$poll"  # sleep-ok: poll interval of a loop with a deadline, waiting for the firewall state
     done
 }
 
@@ -2686,7 +2686,7 @@ cloud_heal_partition() {
                         return 1
                     fi
                     log_warn "cloud_heal_partition: delete '${fw_name}' (id ${fw_id}) refused resource_in_use; retrying in ${delay}s"
-                    sleep "$delay"
+                    sleep "$delay"  # sleep-ok: retry pause, backoff while the firewall is resource_in_use, within a budget
                     delay=$(awk -v d="$delay" 'BEGIN { d = d * 2; if (d > 8) d = 8; print d }')
                     continue
                 fi
@@ -2860,7 +2860,7 @@ _cloud_running_vm_ips() {
     # no longer true of the product (#1051 round 3): HetznerComputeProvider
     # stamps `aether-cluster` on every VM it provisions, CTM replacements
     # included (provision -> labelsFor -> buildLabels), which is the label the
-    # drain confirmation (_cloud_cluster_vms) and the --strict-cluster reap
+    # drain confirmation (_cloud_cluster_vms) and the --cluster reap
     # select on. This helper keeps the key-presence query below for VMs
     # provisioned before that. At the time, the empty match made
     # this function's "0 running VMs" result look trustworthy even while VMs
@@ -3027,7 +3027,7 @@ reap_cloud_cluster() {
             # convergence is only declared on 3 consecutive SUCCESSFUL empty queries.
             log_warn "reap_cloud_cluster(${cluster_name}): sweep ${sweep}/${max_sweeps}: enumeration failed (rc=${hcloud_rc}) — retrying"
             empty_streak=0
-            sleep 3
+            sleep 3  # sleep-ok: retry pause, cloud enumeration failed; sweeps are bounded
             continue
         fi
         ids=""
@@ -3070,7 +3070,7 @@ reap_cloud_cluster() {
                 log_info "reap_cloud_cluster(${cluster_name}): converged — cluster fully reaped"
                 return 0
             fi
-            sleep 2
+            sleep 2  # sleep-ok: spacing of the three consecutive empty sweeps: nothing may reappear between them
             continue
         fi
         empty_streak=0
@@ -3096,9 +3096,9 @@ reap_cloud_cluster() {
         # Brief settle before re-enumerating: deletions are async on the API
         # side, and auto-heal (if a leader briefly survives) can respawn a
         # replacement that only the NEXT sweep will see.
-        sleep 3
+        sleep 3  # sleep-ok: settle for asynchronous deletions and a late auto-heal before the next sweep
     done
-    log_fail "reap_cloud_cluster(${cluster_name}): did not converge after ${max_sweeps} sweeps — VMs may remain (sweep manually: tools/cloud-reaper.sh --cluster ${cluster_name} --strict-cluster --destroy --force)"
+    log_fail "reap_cloud_cluster(${cluster_name}): did not converge after ${max_sweeps} sweeps — VMs may remain (sweep manually: tools/cloud-reaper.sh --cluster ${cluster_name} --destroy --force)"
     return 1
 }
 
@@ -3182,7 +3182,7 @@ ensure_cloud_pg_database() {
 ## evidence before anything is reaped. An unreachable node is not a dead node:
 ## management-API silence, an empty read, or a probe that failed is never evidence
 ## of death. The VM set is exactly what the reap destroys — _cloud_full_drain_recover
-## reaps with --strict-cluster, the exact `aether-cluster=<name>` label — so every
+## reaps with --cluster, the exact `aether-cluster=<name>` label — so every
 ## VM the reap would delete is classified from a direct read:
 ##   halted     POSITIVELY drain-halted. jvm: the aether-node unit is LoadState=loaded
 ##              with ActiveState=failed or ExecMainStatus=2. container: the aether-node
@@ -3392,7 +3392,7 @@ _cloud_await_full_drain() {
         fi
         [ $((SECONDS - start)) -ge "$bound" ] && break
         log_info "full self-drain of '${cluster_name}' not yet confirmed (round ${round}, $((SECONDS - start))s of ${bound}s): $(printf '%s' "$report" | tr '\n' ';') — re-probing"
-        sleep "${CLOUD_DRAIN_PROBE_INTERVAL_S:-5}"
+        sleep "${CLOUD_DRAIN_PROBE_INTERVAL_S:-5}"  # sleep-ok: poll interval of a loop with a deadline, waiting for self-drain on every VM
     done
     log_fail "full self-drain of '${cluster_name}' NOT confirmed after ${round} round(s) in $((SECONDS - start))s (bound ${bound}s, checked between rounds) — refusing to reap. Blocking: $(printf '%s\n' "$report" | grep -vE '^(halted|stopped|notloaded|gone) |^listed:' | tr '\n' ';') Last round: $(printf '%s' "$report" | tr '\n' ';')"
     return 1
@@ -3451,22 +3451,47 @@ _cloud_unregister_reaped_cluster() {
     return 0
 }
 
-## End-of-run teardown reap of one named cluster (run-tests.sh cloud teardown), then unregister it. The reap is
-## the planned destruction of a finished run's cluster, so unlike _cloud_full_drain_recover it is not gated on
-## drain evidence. rc 0 (clean) and rc 2 (orphans left) both leave the cluster gone, so both unregister; rc 1 is
-## a usage/setup error (e.g. no HCLOUD_TOKEN) that deleted nothing, so the registry entry is kept. Always returns
-## 0 (teardown is best effort). AETHER_CLOUD_REAPER overrides the reaper path (same test seam as above).
+## tools/cloud-reaper.sh, located relative to THIS file (lib/ -> integration -> tests -> aether -> pragmatica ->
+## tools), not the caller's SCRIPT_DIR, which is a suite's own directory. AETHER_CLOUD_REAPER overrides it
+## (test seam).
+_cloud_reaper_path() {
+    printf '%s\n' "${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"
+}
+
+## End-of-run teardown reap of one named cluster (run-tests.sh cloud teardown). The reap is the planned
+## destruction of a finished run's cluster, so unlike _cloud_full_drain_recover it is not gated on drain
+## evidence. Only reaper rc 0 (a listing that shows nothing of the cluster left) unregisters it (#4604). Any
+## other code keeps the registry entry and bootstrap state, prints the commands that finish the job, sets
+## CLOUD_TEARDOWN_REAP_FAILED (run-tests.sh on_exit turns the run red) and returns 1.
 _cloud_teardown_reap_cluster() {
-    local name="$1" reaper out rc
-    reaper="${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"
-    out=$("$reaper" --cluster "$name" --destroy --force 2>&1)
-    rc=$?
-    printf '%s\n' "$out" | tail -3
-    case "$rc" in
-        0|2) _cloud_unregister_reaped_cluster "$name" ;;
-        *) log_warn "_cloud_teardown_reap_cluster: reaper failed for '${name}' (rc=${rc}) — registry entry kept" ;;
-    esac
-    return 0
+    local name="$1" reaper out rc=0
+    reaper=$(_cloud_reaper_path)
+    out=$("$reaper" --cluster "$name" --destroy --force 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$out" | tail -3
+        _cloud_unregister_reaped_cluster "$name"
+        return 0
+    fi
+    printf '%s\n' "$out"
+    CLOUD_TEARDOWN_REAP_FAILED=true
+    log_fail "_cloud_teardown_reap_cluster: reap of '${name}' did not show it gone (rc=${rc}) — registry entry and bootstrap state kept. Repeat: with-hcloud ${reaper} --cluster ${name} --destroy --force ; once it exits 0: aether cluster remove ${name} && mv ~/.aether/clusters/${name} ~/.aether/clusters/${name}.reaped-manual"
+    return 1
+}
+
+## The end-of-run sweep with no --cluster, for orphans carrying a different or no cluster label. A non-zero
+## reaper rc sets CLOUD_TEARDOWN_REAP_FAILED, like a per-cluster reap (#4604).
+_cloud_teardown_sweep_orphans() {
+    local reaper out rc=0
+    reaper=$(_cloud_reaper_path)
+    out=$("$reaper" --destroy --force 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$out" | tail -3
+        return 0
+    fi
+    printf '%s\n' "$out"
+    CLOUD_TEARDOWN_REAP_FAILED=true
+    log_fail "_cloud_teardown_sweep_orphans: sweep failed (rc=${rc}) — cloud resources may still exist. Repeat, only while no other run is live: with-hcloud ${reaper} --destroy --force"
+    return 1
 }
 
 ## #441 S20: cluster-scoped reap + fresh bootstrap — the cloud analog of the
@@ -3481,22 +3506,15 @@ _cloud_teardown_reap_cluster() {
 ## an already-provisioned VM, so there is no lighter-weight recovery available.
 ##
 ## NEVER touches the shared test-PG VM or its firewall (tools/pg-firewall.sh):
-## the reap call below passes --strict-cluster, which restricts cloud-reaper.sh's
-## Hetzner label selector to an EXACT `aether-cluster=<name>` match only — no
-## `aether-node-id` orphan-capture query at all. The PG VM's aether-cluster
-## label (whatever it is, even empty) can never equal this cluster's exact
-## name, so it is excluded by construction. (#441 review fix: an earlier
-## revision of this comment claimed the PG VM "carries neither label" — that
-## was WRONG, contradicted by a documented incident where an UNSCOPED
-## catch-all reap DID delete the PG VM+firewall, proving it carries at least
-## one aether-* label. Without --strict-cluster, cloud-reaper.sh's
-## orphan-capture post-filter keeps any aether-node-id-labeled row whose
-## aether-cluster label is EMPTY — exactly the shape a mislabeled PG resource
-## could take — so --strict-cluster is required here, not optional.)
+## `cloud-reaper.sh --cluster <name>` selects only what is labelled for that
+## cluster (#4604; unlabelled resources need --include-unlabelled, not passed
+## here), so the PG VM, whatever its labels, is excluded unless it is labelled
+## with this cluster's exact name. (A catch-all reap without --cluster once DID
+## delete the PG VM and its firewall, #441.)
 ##
 ## #1051 round 3: called ONLY through _cloud_reap_after_confirmed_drain, which first
 ## confirms the full drain from per-VM evidence. rc 2 = refused in preflight, nothing
-## destroyed; rc 1 = the reap or the bootstrap failed. AETHER_CLOUD_REAPER overrides
+## destroyed; rc 1 = the reap (any reaper rc but 0, #4604) or the bootstrap failed. AETHER_CLOUD_REAPER overrides
 ## the reaper path (test seam: test/test-chaos-harness.sh points it at a recording
 ## stub; real runs leave it unset).
 _cloud_full_drain_recover() {
@@ -3523,14 +3541,8 @@ _cloud_full_drain_recover() {
         return 2
     fi
 
-    # Locate tools/cloud-reaper.sh relative to THIS file (lib/cluster.sh), not the
-    # caller's SCRIPT_DIR — SCRIPT_DIR points at the calling suite's own
-    # suites/NN-name/ directory, not aether/tests/integration, so it cannot be
-    # used to reach the top-level tools/ dir. Same BASH_SOURCE-relative pattern
-    # as _cloud_transport_ports above. lib/ -> integration -> tests -> aether ->
-    # pragmatica -> tools.
     local reaper
-    reaper="${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"
+    reaper=$(_cloud_reaper_path)
     if [ ! -x "$reaper" ]; then
         log_fail "_cloud_full_drain_recover: tools/cloud-reaper.sh not found or not executable (resolved path: ${reaper}) — nothing destroyed"
         return 2
@@ -3539,18 +3551,15 @@ _cloud_full_drain_recover() {
     capture_before_destructive "cloud-reap"
     log_warn "_cloud_full_drain_recover: full self-drain confirmed from per-VM evidence (_cloud_reap_after_confirmed_drain) — reaping all VMs for cluster '${cluster_name}' (no partial-recovery path exists once every core has halted)"
     local reap_out reap_rc
-    reap_out=$("$reaper" --cluster "$cluster_name" --strict-cluster --destroy --force 2>&1)
+    reap_out=$("$reaper" --cluster "$cluster_name" --destroy --force 2>&1)
     reap_rc=$?
-    # Reaper rc contract: 0=clean, 1=usage/setup error (fatal — e.g. missing
-    # HCLOUD_TOKEN, bad invocation), 2=one-or-more-deletions-failed (orphans
-    # remain, but the reap otherwise ran — fresh VMs from the rebootstrap below
-    # get new IDs and won't collide with lingering orphans, so this is a
-    # degraded-but-proceedable state, not fatal).
-    case "$reap_rc" in
-        0) log_info "_cloud_full_drain_recover: reap of '${cluster_name}' clean" ;;
-        2) log_warn "_cloud_full_drain_recover: reap of '${cluster_name}' left orphan resources behind (rc=2) — proceeding to rebootstrap anyway: ${reap_out}" ;;
-        *) log_fail "_cloud_full_drain_recover: cloud-reaper.sh --cluster ${cluster_name} --strict-cluster --destroy --force failed (rc=${reap_rc}): ${reap_out}"; return 1 ;;
-    esac
+    # Only rc 0 shows the cluster gone. With anything left (rc 2) or unknown, the registry entry stays, so no
+    # fresh bootstrap can take the name, and the recovery fails (#4604).
+    if [ "$reap_rc" -ne 0 ]; then
+        log_fail "_cloud_full_drain_recover: cleanup failed, not the drain: cluster '${cluster_name}' is not shown gone (reaper rc=${reap_rc}), its resources may still be billed. Registry entry kept, no rebootstrap. List what is left: with-hcloud ${reaper} --cluster ${cluster_name} ; reaper output: ${reap_out}"
+        return 1
+    fi
+    log_info "_cloud_full_drain_recover: reap of '${cluster_name}' clean"
 
     # #2213: the fresh bootstrap below is refused while the registry or local state still holds this name.
     _cloud_unregister_reaped_cluster "$cluster_name"
@@ -3604,7 +3613,7 @@ _await_backup_head_settled() {
             return 0
         fi
         previous="$head"
-        sleep "${BACKUP_SETTLE_POLL_S:-6}"
+        sleep "${BACKUP_SETTLE_POLL_S:-6}"  # sleep-ok: the backup head must stay unchanged across this interval
         waited=$((waited + ${BACKUP_SETTLE_POLL_S:-6}))
     done
     return 1
@@ -4426,7 +4435,7 @@ _restore_active_counted_gate() {
             return 0
         fi
         [ "$SECONDS" -ge "$deadline" ] && break
-        sleep "$poll"
+        sleep "$poll"  # sleep-ok: poll interval of a loop with a deadline, waiting for active and counted cores to equal the target
     done
     log_fail "restore_cluster_baseline: active core count and the leader's counted core members do not both equal the target ${target} after ${budget}s: active=${active:-<unreadable>} counted=${counted:-<unreadable>}. Active core ids (the leader does not count at least one of them when active > counted; counted ids are not exposed by /api/v1/cluster/provisioning): $(_active_core_ids | tr '\n' ' ')"
     return 1
@@ -4551,13 +4560,13 @@ _restore_slices_gate() {
                     return 1
                 fi
                 # confirm quickly rather than after a full poll interval
-                sleep 1
+                sleep 1  # sleep-ok: short gap before the second read that confirms a failed migration
                 continue
             fi
             failed_streak=0
         fi
         [ "$SECONDS" -ge "$deadline" ] && break
-        sleep "$poll"
+        sleep "$poll"  # sleep-ok: poll interval of a loop with a deadline, waiting for every slice to have an ACTIVE instance
     done
     log_fail "restore_cluster_baseline: deployed slice artifact(s) (SliceTarget-backed: 'version' set) with NO ACTIVE instance after ${budget}s — $(printf '%s' "$missing" | tr '\n' ' ')"
     return 1
@@ -4738,7 +4747,7 @@ restore_cluster_baseline() {
     local _ready_deadline=$(( _ready_start + _ready_budget ))
     log_info "Advisory wait: ${floor}+ cores reporting READY (target=${target}, budget ${_ready_budget}s, NON-FATAL — leader deficit gate is authoritative)"
     while [ "$(ready_core_count)" -lt "${floor}" ] && [ "$SECONDS" -lt "${_ready_deadline}" ]; do
-        sleep 5
+        sleep 5  # sleep-ok: poll interval of a loop with a deadline, waiting for READY cores (advisory)
     done
     local _ready_waited=$(( SECONDS - _ready_start ))
     local _ready_now; _ready_now=$(ready_core_count)
@@ -5189,7 +5198,7 @@ stream_publish_status() {
         if [ "$status" = "503" ] && printf '%s' "$resp_body" | grep -qi 'refused before writing'; then
             if [ "$SECONDS" -lt "$deadline" ]; then
                 log_warn "stream_publish ${name}: attempt ${attempt} got 503 ($(printf '%s' "$resp_body" | head -c 120)); retrying in ${delay}s" >&2
-                sleep "$delay"
+                sleep "$delay"  # sleep-ok: retry pause, backoff after a 503 refused before writing, within a deadline
                 delay=$(awk -v d="$delay" -v m="$max_delay" 'BEGIN { d = d * 2; if (d > m) d = m; print d }')
                 continue
             fi
@@ -5483,7 +5492,7 @@ deploy_cleanup() {
         complete_err=$(deploy_complete "$did" 2>&1 >/dev/null) && continue
         log_warn "deploy_cleanup: deployment ${did} stuck — rollback failed (${rollback_err}); complete failed (${complete_err})"
     done
-    sleep 1
+    sleep 1  # sleep-ok: settle after rollback/complete requests; a stuck deployment has no end condition (guess)
     return 0
 }
 

@@ -165,7 +165,7 @@ public final class StreamApiRoutes implements RouteSource {
     /// Management-API publish writes UNTYPED bytes — there is no event class to read an
     /// `@PartitionKey` from, so unlike the app publish path (#507) an explicit partition here is the
     /// operator choosing a target directly, never key-based routing.
-    public record PublishRequest(String data, Integer partition) {}
+    public record PublishRequest(String data, Option<Integer> partition) {}
 
     public record PublishResponse(String address, long offset) {}
 
@@ -200,7 +200,7 @@ public final class StreamApiRoutes implements RouteSource {
         NOT_ATTEMPTED
     }
 
-    public record GroupCreateRequest(String groupId, String initialPosition) {}
+    public record GroupCreateRequest(String groupId, Option<String> initialPosition) {}
 
     public record GroupResponse(String address, String groupId, String status) {}
 
@@ -214,19 +214,26 @@ public final class StreamApiRoutes implements RouteSource {
     /// #3334 (G36): the optional declaration fields `maxAge` (a time span, `"24h"`), `maxBytes` and `maxCount` bound the
     /// stream's retention like `[retention]` does in TOML; absent keeps the declaration defaults
     /// ([DeclarationDefaults]), and a field given is DECLARED so `RetentionEnforcer` cuts by it.
-    public record CreateRequest(Integer partitions, String maxAge, Long maxBytes, Long maxCount) {
+    public record CreateRequest(Option<Integer> partitions,
+                                Option<String> maxAge,
+                                Option<Long> maxBytes,
+                                Option<Long> maxCount) {
         /// The pre-#3334 shape: partitions only, every declaration field at its default.
         public CreateRequest(Integer partitions) {
-            this(partitions, null, null, null);
+            this(Option.option(partitions), Option.none(), Option.none(), Option.none());
         }
     }
 
     /// Legacy body-carried `POST /streams` (#968): `name` is a catalog address `namespace:stream:version`.
     /// The declaration fields are those of [CreateRequest] (#3334).
-    public record StreamCreateRequest(String name, Integer partitions, String maxAge, Long maxBytes, Long maxCount) {
+    public record StreamCreateRequest(String name,
+                                      Option<Integer> partitions,
+                                      Option<String> maxAge,
+                                      Option<Long> maxBytes,
+                                      Option<Long> maxCount) {
         /// The pre-#3334 shape: name and partitions only.
         public StreamCreateRequest(String name, Integer partitions) {
-            this(name, partitions, null, null, null);
+            this(name, Option.option(partitions), Option.none(), Option.none(), Option.none());
         }
     }
 
@@ -989,7 +996,7 @@ public final class StreamApiRoutes implements RouteSource {
     /// the refusal may follow the append (#1236).
     private Promise<PublishOutcome> publishOneOutcome(ResourceAddress addr, PublishRequest request) {
         var streamName = StreamManager.engineKey(addr);
-        var partition = Option.option(request.partition()).or(DEFAULT_PUBLISH_PARTITION);
+        var partition = request.partition().or(DEFAULT_PUBLISH_PARTITION);
 
         return validatePartition(streamName, partition).fold(cause -> Promise.success(new PublishOutcome.NotAttempted(cause)),
                                                              _ -> write(streamName, partition, request).fold(result -> Promise.success(PublishOutcome.attempted(result))));
@@ -1006,7 +1013,7 @@ public final class StreamApiRoutes implements RouteSource {
     /// materializes a stream under a different key than the one STREAM_CREATE minted.
     private Promise<Long> publishOne(ResourceAddress addr, PublishRequest request) {
         var streamName = StreamManager.engineKey(addr);
-        var partition = Option.option(request.partition()).or(DEFAULT_PUBLISH_PARTITION);
+        var partition = request.partition().or(DEFAULT_PUBLISH_PARTITION);
 
         return admit(streamName, partition).async()
                     .flatMap(_ -> write(streamName, partition, request))
@@ -1220,7 +1227,8 @@ public final class StreamApiRoutes implements RouteSource {
                                                 CreateResponse response) {
         var partitions = streamManager().streamInfo(StreamManager.engineKey(addr))
                                       .map(StreamPartitionManager.StreamInfo::partitions)
-                                      .or(() -> Option.option(request.partitions()).or(DEFAULT_PARTITIONS));
+                                      .or(() -> request.partitions()
+                                                       .or(DEFAULT_PARTITIONS));
 
         return new StreamCreateResponse(request.name(), partitions, response.status());
     }
@@ -1256,17 +1264,32 @@ public final class StreamApiRoutes implements RouteSource {
                                                           String engineKey,
                                                           CreateRequest request) {
         return namespacesService.lookup(addr)
-                                .map(entry -> existsOrConflict(addr, entry, request))
+                                .map(entry -> existsOrConflict(addr, engineKey, entry, request))
                                 .or(() -> materializeAndRegister(addr, engineKey, request));
     }
 
-    /// A repeat create answers `"exists"`, unless its body DECLARES a retention that differs from the committed one
-    /// (the registered retention is the enforced one): that is refused with 409 naming both, because an online change
-    /// goes through the declaration path (ST §2.5), never through a repeat create. A repeat with no retention field
-    /// declares nothing and so changes nothing.
+    /// A repeat create answers `"exists"`, unless its body names a partition count or DECLARES a retention that differs
+    /// from the committed one (the registered retention is the enforced one): that is refused with 409 naming both. The
+    /// partition count is fixed ([#requireNamedPartitions]); retention changes online through the declaration path
+    /// (ST §2.5), never through a repeat create. A repeat naming neither declares nothing and so changes nothing.
     private Result<CreateResponse> existsOrConflict(ResourceAddress addr,
+                                                    String engineKey,
                                                     StreamRegistryEntry entry,
                                                     CreateRequest request) {
+        return requireNamedPartitions(engineKey, request).flatMap(_ -> sameRetentionAsEntry(addr, entry, request));
+    }
+
+    /// #3564: a count the body names must be the committed one; a body naming none takes the committed count.
+    private Result<Unit> requireNamedPartitions(String engineKey, CreateRequest request) {
+        return request.partitions()
+                      .map(requested -> StreamErrorStatus.typed(streamManager().requireCommittedPartitions(engineKey,
+                                                                                                           requested)))
+                      .or(Result.unitResult());
+    }
+
+    private Result<CreateResponse> sameRetentionAsEntry(ResourceAddress addr,
+                                                        StreamRegistryEntry entry,
+                                                        CreateRequest request) {
         return declaresRetention(request)
                ? declaredRetention(partitionsOf(request), request).flatMap(requested -> sameRetentionOrConflict(addr,
                                                                                                                 entry.retention(),
@@ -1297,27 +1320,29 @@ public final class StreamApiRoutes implements RouteSource {
     private Result<CreateResponse> materializeAndRegister(ResourceAddress addr,
                                                           String engineKey,
                                                           CreateRequest request) {
-        var partitions = partitionsOf(request);
-
-        return declaredRetention(partitions, request).flatMap(retention -> mintAndRegister(addr,
-                                                                                           engineKey,
-                                                                                           partitions,
-                                                                                           retention))
+        return declaredRetention(partitionsOf(request),
+                                 request).flatMap(retention -> mintAndRegister(addr, engineKey, request, retention))
                                 .map(_ -> new CreateResponse(addr.asString(),
                                                              "created"));
     }
 
     private static int partitionsOf(CreateRequest request) {
-        return Option.option(request.partitions()).or(DEFAULT_PARTITIONS);
+        return request.partitions()
+                      .or(DEFAULT_PARTITIONS);
     }
 
+    /// The named partition count is checked AFTER the mint, which leaves the stream committed whether this create
+    /// minted it or found it (an earlier publish auto-created it), and BEFORE the catalog registration, so a refused
+    /// create registers nothing.
     private Result<StreamRegistryEntry> mintAndRegister(ResourceAddress addr,
                                                         String engineKey,
-                                                        int partitions,
+                                                        CreateRequest request,
                                                         RetentionPolicy retention) {
-        return mintWithRetention(engineKey, partitions, retention).flatMap(_ -> registerCatalogEntry(addr,
-                                                                                                     enforcedRetention(engineKey,
-                                                                                                                       retention)));
+        return mintWithRetention(engineKey,
+                                 partitionsOf(request),
+                                 retention).flatMap(_ -> requireNamedPartitions(engineKey, request))
+                                .flatMap(_ -> registerCatalogEntry(addr,
+                                                                   enforcedRetention(engineKey, retention)));
     }
 
     /// What the engine enforces for the stream: the retention it holds when the stream already existed (an
@@ -1349,7 +1374,10 @@ public final class StreamApiRoutes implements RouteSource {
     }
 
     private static boolean declaresRetention(CreateRequest request) {
-        return Option.option(request.maxAge()).isPresent() || Option.option(request.maxBytes()).isPresent() || Option.option(request.maxCount()).isPresent();
+        return request.maxAge()
+                      .isPresent() || request.maxBytes()
+                                             .isPresent() || request.maxCount()
+                                                                    .isPresent();
     }
 
     /// The declaration defaults of a stream minted without a retention declaration: `max_age` 24 h and
@@ -1369,17 +1397,17 @@ public final class StreamApiRoutes implements RouteSource {
     }
 
     private static Result<Option<Long>> parsedAgeMs(CreateRequest request) {
-        return Option.option(request.maxAge())
-                     .map(age -> TimeSpan.timeSpan(age)
-                                         .map(TimeSpan::toMillis)
-                                         .map(Option::option))
-                     .or(() -> Result.success(Option.none()));
+        return request.maxAge()
+                      .map(age -> TimeSpan.timeSpan(age)
+                                          .map(TimeSpan::toMillis)
+                                          .map(Option::option))
+                      .or(() -> Result.success(Option.none()));
     }
 
     private static RetentionPolicy retentionOf(CreateRequest request, Option<Long> ageMs) {
         var sizingDefaults = RetentionPolicy.retentionPolicy();
-        var count = Option.option(request.maxCount());
-        var bytes = Option.option(request.maxBytes());
+        var count = request.maxCount();
+        var bytes = request.maxBytes();
 
         return RetentionPolicy.retentionPolicy(count.or(sizingDefaults.maxCount()),
                                                bytes.or(sizingDefaults.maxBytes()),

@@ -21,6 +21,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.PinnedSessionBound;
+import org.pragmatica.aether.resource.db.RowDecodeError;
 import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.lang.Cause;
@@ -105,11 +106,6 @@ public final class JdbcSqlConnector implements SqlConnector {
     @Override
     public DatabaseType databaseType() {
         return config.effectiveType(DatabaseConnectorConfig.Transport.JDBC);
-    }
-
-    @Override
-    public Promise<Boolean> isHealthy() {
-        return Promise.lift(DatabaseConnectorError::databaseFailure, this::checkHealth).recover(_ -> false);
     }
 
     @Override
@@ -285,7 +281,7 @@ public final class JdbcSqlConnector implements SqlConnector {
             return DatabaseConnectorError.ResultNotFound.INSTANCE.result();
         }
 
-        var result = mapper.map(new JdbcRowAccessor(rs));
+        var result = mapper.map(new JdbcRowAccessor(rs)).mapError(RowDecodeError::rejected);
 
         if (rs.next()) {
             return DatabaseConnectorError.multipleResults(countRemaining(rs) + 2).result();
@@ -300,6 +296,7 @@ public final class JdbcSqlConnector implements SqlConnector {
         }
 
         return mapper.map(new JdbcRowAccessor(rs))
+                     .mapError(RowDecodeError::rejected)
                      .map(Option::some);
     }
 
@@ -308,7 +305,7 @@ public final class JdbcSqlConnector implements SqlConnector {
         var accessor = new JdbcRowAccessor(rs);
 
         while (rs.next()) {
-            results.add(mapper.map(accessor));
+            results.add(mapper.map(accessor).mapError(RowDecodeError::rejected));
         }
 
         return Result.firstFailureOf(results);
@@ -332,12 +329,6 @@ public final class JdbcSqlConnector implements SqlConnector {
         }
 
         return unit();
-    }
-
-    private boolean checkHealth() throws Exception {
-        try (var conn = dataSource.getConnection()) {
-            return conn.isValid(5);
-        }
     }
 
     private Unit closeDataSource() throws Exception {
@@ -407,11 +398,6 @@ public final class JdbcSqlConnector implements SqlConnector {
             return config().effectiveType(DatabaseConnectorConfig.Transport.JDBC);
         }
 
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return statements.isHealthy();
-        }
-
         private <T> Result<T> runPinnedTransaction(SqlConnector.TransactionCallback<T> callback) throws Exception {
             conn.setAutoCommit(false);
             try {
@@ -479,13 +465,6 @@ public final class JdbcSqlConnector implements SqlConnector {
         @Override
         public <T> Promise<T> transactional(SqlConnector.TransactionCallback<T> callback) {
             return callback.execute(this);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.lift(DatabaseConnectorError::databaseFailure,
-                                () -> conn.isValid(5))
-                          .recover(_ -> false);
         }
 
         private <T> Result<T> txQueryOne(String sql, Object[] params, RowMapper<T> mapper) throws Exception {

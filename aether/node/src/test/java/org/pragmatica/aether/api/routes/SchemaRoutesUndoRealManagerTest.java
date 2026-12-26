@@ -44,6 +44,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -83,7 +85,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// Red-before (recorded per the review's Process section): reverting `SchemaOrchestratorService
 /// .undoTo` to a no-op stub (`return Promise.unitPromise();`, skipping the call into
-/// `schemaManager.undo`) fails this test — `executedSql()` and `deletedVersions()` are both
+/// `schemaManager.undo`) fails this test — `executedSql()` and `deletedKeys()` are both
 /// empty because nothing ever reaches the connector. Restoring the real body turns it green
 /// again. See PR #832 for the verified revert transcript.
 class SchemaRoutesUndoRealManagerTest {
@@ -110,7 +112,7 @@ class SchemaRoutesUndoRealManagerTest {
     /// into that class's internals.
     private static final String QUERY_APPLIED_SQL = "SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms "
                                                    + "FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version";
-    private static final String DELETE_SQL = "DELETE FROM aether_schema_history WHERE version = ? AND type = ?";
+    private static final String DELETE_SQL = "DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?";
 
     private static final String UNDO_V3_SQL = "DROP INDEX idx_orders_v3;";
     private static final String UNDO_V2_SQL = "DROP INDEX idx_orders_v2;";
@@ -154,8 +156,11 @@ class SchemaRoutesUndoRealManagerTest {
               .await()
               .onFailure(SchemaRoutesUndoRealManagerTest::failOnUnexpectedFailure);
 
-        assertThat(connector.deletedVersions).as("one DELETE per undone version, descending — mirrors the undo script order")
-                                             .containsExactly(3, 2, 1);
+        assertThat(connector.deletedKeys).as("one DELETE per undone version, descending — mirrors the undo script order —"
+                                             + " each bound to the full key (version, type, script_key) of that version's row")
+                                         .containsExactly(List.of(3, "VERSIONED", "-"),
+                                                          List.of(2, "VERSIONED", "-"),
+                                                          List.of(1, "VERSIONED", "-"));
     }
 
     // --- helpers ---
@@ -286,8 +291,8 @@ class SchemaRoutesUndoRealManagerTest {
     }
 
     /// Records every `update` statement in execution order (`executedSql`) and every
-    /// `DELETE FROM aether_schema_history` call's version parameter, in order
-    /// (`deletedVersions`) — the two observables review round 1 BLOCKING 1 requires. `queryList`
+    /// `DELETE FROM aether_schema_history` call's key parameters, in order
+    /// (`deletedKeys`) — the two observables review round 1 BLOCKING 1 requires. `queryList`
     /// answers `QUERY_APPLIED_SQL` with three already-applied VERSIONED migrations (versions
     /// 1-3), matching the KV record seeded at version 3 in [#setUp]; every other query returns
     /// empty, so `claimOwnership`/`bootstrap` take their fresh-database branch (insert, not
@@ -303,7 +308,7 @@ class SchemaRoutesUndoRealManagerTest {
         }
 
         private final List<String> executedSql = new ArrayList<>();
-        private final List<Integer> deletedVersions = new ArrayList<>();
+        private final List<List<Object>> deletedKeys = new ArrayList<>();
 
         private static List<AppliedMigration> seededApplied() {
             return List.of(AppliedMigration.appliedMigration(1, MigrationType.VERSIONED, "init", "V001__init.sql", 1L, "node-a", 1L, 1),
@@ -313,10 +318,6 @@ class SchemaRoutesUndoRealManagerTest {
 
         @Override public DatabaseConnectorConfig config() {
             return STUB_CONFIG;
-        }
-
-        @Override public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
         }
 
         @Override public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
@@ -338,7 +339,7 @@ class SchemaRoutesUndoRealManagerTest {
             executedSql.add(sql);
 
             if (sql.equals(DELETE_SQL)) {
-                deletedVersions.add((Integer) params[0]);
+                deletedKeys.add(List.of(params));
             }
 
             return Promise.success(1);
@@ -373,9 +374,9 @@ class SchemaRoutesUndoRealManagerTest {
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
-            batch.forEach(kvStore::apply);
+            List<R> results = kvStore.apply(batch);
 
-            return Promise.success(List.of());
+            return Promise.success(results);
         }
     }
 
@@ -426,10 +427,21 @@ class SchemaRoutesUndoRealManagerTest {
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
             apply(new KVCommand.Put<>(key, value));
+        }
+
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
 
         void apply(KVCommand<AetherKey> command) {

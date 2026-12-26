@@ -9,15 +9,13 @@ import org.objectweb.asm.Type;
 import org.pragmatica.aether.resource.ScheduleConfig;
 import org.pragmatica.aether.resource.TopicConfig;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
-import org.pragmatica.aether.slice.StreamConfig;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// Commissioning-time-only evidence that [BytecodeReachability] and [ReflectiveConfigExemptions]
-/// classify known-dead and known-reflectively-bound code correctly, run once against real production
-/// history before the permanent gate ([ConfigKeyLivenessTest]) was trusted to bind on it.
+/// Evidence that [ReflectiveConfigExemptions] classifies known reflectively bound production code
+/// correctly, first run before the permanent gate ([ConfigKeyLivenessTest]) was trusted to bind on it.
 ///
 /// The positive control this class used to carry is gone, and deliberately not replaced. It had two
 /// candidate subjects and BOTH were resolved: #503 deleted `WorkerCodecs`, and #381 wired
@@ -29,12 +27,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// specifically the assertion is now inverted and enabled — [ConfigChangePushLivenessTest] pins
 /// `notifyChange` as LIVE, reachable from production code.
 ///
-/// `@Disabled` deliberately, and NOT part of the CI gate: coupling CI to a ticket's eventual
-/// resolution (this test would start failing the moment it is fixed, for reasons that have nothing to
-/// do with #519) is wrong. Re-run by hand whenever
-/// the scanner's core logic changes, to make sure a "simplification" didn't quietly reopen a
-/// false-DEAD or false-LIVE gap.
-@Disabled("Commissioning-time only — must not gate CI on a ticket's resolution (#519). Both positive controls were retired when their tickets closed (#503 deleted WorkerCodecs, #381 wired notifyChange); ConfigKeyLivenessTest's synthetic self-test replaced them, and ConfigChangePushLivenessTest now pins notifyChange LIVE")
+/// `StreamConfig` is not in the list below: no `ConfigService.config` call site is left for it.
+///
+/// Still `@Disabled`: `DatabaseConnectorConfig` is bound, but its class literal is passed to
+/// `RemovedDatasourceKeys.loadFromConfigService`, and the call of `ConfigService.config` is inside that method. The scanner
+/// pairs a literal with a binder call only within one method, so it does not find this type.
+@Disabled("#4792: enable when the scanner finds a config type whose class literal and ConfigService.config call are in different methods")
 class DeadSurfaceCommissioningTest {
     private static final List<java.nio.file.Path> PRODUCTION_ROOTS = ReactorRoots.productionRoots();
 
@@ -42,10 +40,9 @@ class DeadSurfaceCommissioningTest {
     void negativeControl_reflectivelyBoundRecords_areExemptedNotFlagged() {
         var reflectivelyBound = ReflectiveConfigExemptions.scan(PRODUCTION_ROOTS);
 
-        for (Class<?> reflectivelyBoundConfig : List.of(TopicConfig.class, ScheduleConfig.class, StreamConfig.class, DatabaseConnectorConfig.class)) {
+        for (Class<?> reflectivelyBoundConfig : List.of(TopicConfig.class, ScheduleConfig.class, DatabaseConnectorConfig.class)) {
             assertTrue(reflectivelyBound.contains(Type.getInternalName(reflectivelyBoundConfig)),
-                      reflectivelyBoundConfig.getSimpleName() + " is bound via ConfigService.config(section, " +
-                      reflectivelyBoundConfig.getSimpleName() + ".class) at a real call site and must be in " +
+                      reflectivelyBoundConfig.getSimpleName() + " is bound through ConfigService.config and must be in " +
                       "the reflective-exemption set, or the permanent gate would false-DEAD every one of its " +
                       "accessors the moment it stopped being invoked directly");
         }

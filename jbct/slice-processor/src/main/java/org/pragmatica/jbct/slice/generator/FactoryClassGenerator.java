@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice.generator;
 
+import javax.lang.model.type.TypeMirror;
 import javax.annotation.processing.Filer;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.util.Elements;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.jbct.slice.BuildInfo;
 import org.pragmatica.jbct.slice.generator.source.Code;
@@ -27,6 +29,8 @@ import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
 import org.pragmatica.jbct.slice.model.ResolvedTopicConstant;
 import org.pragmatica.jbct.slice.model.SliceModel;
+import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -88,6 +92,26 @@ public class FactoryClassGenerator {
 
     public Result<Unit> generate(SliceModel model) {
         return generate(model, Map.of());
+    }
+
+    /// The written format of a message type of `address`, see [CodecOverrideGenerator#messageFormat].
+    public MessageFormat messageFormat(SliceModel model, String address, Option<TypeMirror> type) {
+        return codecs.messageFormat(model, address, type);
+    }
+
+    /// Every resource the generated factory provisions for `model`: slice factory parameters, plain-interface step
+    /// factory parameters and method interceptors, taken from the same models the factory is generated from. One entry
+    /// per provision, so a section used twice appears twice.
+    public List<DependencyModel> provisionedResources(SliceModel model) {
+        var interceptors = collectUniqueInterceptors(model).stream()
+                                                    .map(entry -> DependencyModel.provisionedResource(entry.varName(),
+                                                                                                      entry.qualifier()
+                                                                                                           .resourceType(),
+                                                                                                      entry.qualifier()));
+
+        return Stream.concat(model.factoryResources().stream(),
+                             interceptors)
+                     .toList();
     }
 
     /// Generate the slice factory, wrapping any publisher whose `@ResourceQualifier(config = ...)`
@@ -162,7 +186,7 @@ public class FactoryClassGenerator {
                             "org.pragmatica.serialization.SliceCodec");
         }
 
-        if (model.hasMethodInterceptors() || model.dependencies()
+        if (model.hasMethodInterceptors() || model.factoryResources()
                                                   .stream()
                                                   .anyMatch(dep -> dep.isPublisher() || dep.isStreamResource())) {
             registerImports(writer,
@@ -186,7 +210,7 @@ public class FactoryClassGenerator {
                             "org.pragmatica.aether.slice.ConfigFacade");
         }
 
-        if (allDeps.stream().anyMatch(DependencyModel::isConfigurationSection) || model.hasConfigUpdateSubscriptions()) {
+        if (model.factoryResources().stream().anyMatch(DependencyModel::isConfigurationSection) || model.hasConfigUpdateSubscriptions()) {
             registerImports(writer, "org.pragmatica.aether.slice.ConfigFacade", "org.pragmatica.lang.Result");
         }
 
@@ -219,7 +243,7 @@ public class FactoryClassGenerator {
         writer.blank();
         // createSlice() method
         if (!terraTarget()) {
-            adapter.generateCreateSliceMethod(writer, model, proxyMethodsCache, jsonSettings);
+            adapter.generateCreateSliceMethod(writer, model, proxyMethodsCache, publisherBindings, jsonSettings);
         }
         // notifyConfigUpdate() method (only if config update methods or JSON codec settings exist)
         if (model.hasConfigUpdateSubscriptions() || jsonSettings) {
@@ -468,19 +492,19 @@ public class FactoryClassGenerator {
                                          writer.render(proxies.generateMethodHandleCall(handle))));
             }
         }
-        // Analyze plain interface factory params and add resource provisions
-        var plainInterfaceParams = new LinkedHashMap<String, List<PlainInterfaceFactoryParam>>();
+        // Provision the step factories' resources through the same calls as the slice's own
+        var plainInterfaceParams = new LinkedHashMap<String, List<DependencyModel>>();
 
         for (var dep : plainDeps) {
-            var params = resources.analyzePlainInterfaceResourceParams(dep);
+            var params = model.stepResources(dep.parameterName());
 
             if (!params.isEmpty()) {
                 plainInterfaceParams.put(dep.parameterName(), params);
                 for (var param : params) {
-                    entries.add(new AllEntry(param.varName(),
-                                             writer.render(Code.of("ctx.resources().provide($T.class, $S)",
-                                                                   TypeRef.of(param.qualifiedResourceTypeName()),
-                                                                   param.qualifier().configSection()))));
+                    entries.add(new AllEntry(param.parameterName(),
+                                             writer.render(resources.generateResourceProvideCall(writer,
+                                                                                                 param,
+                                                                                                 publisherBindings))));
                 }
             }
         }
@@ -561,7 +585,7 @@ public class FactoryClassGenerator {
                                       SliceModel model,
                                       List<DependencyModel> sliceDeps,
                                       List<DependencyModel> plainDeps,
-                                      Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams,
+                                      Map<String, List<DependencyModel>> plainInterfaceParams,
                                       Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
                                       List<InterceptorEntry> interceptorEntries) {
         var sliceName = model.simpleName();
@@ -600,10 +624,10 @@ public class FactoryClassGenerator {
     /// One plain-interface dependency, constructed by its factory method from the resources provisioned for it.
     private void generatePlainDependency(SourceWriter writer,
                                          DependencyModel dep,
-                                         Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams) {
+                                         Map<String, List<DependencyModel>> plainInterfaceParams) {
         var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
         var params = plainInterfaceParams.getOrDefault(dep.parameterName(), List.of());
-        var argList = params.stream().map(PlainInterfaceFactoryParam::varName).collect(Collectors.joining(", "));
+        var argList = params.stream().map(DependencyModel::parameterName).collect(Collectors.joining(", "));
         var stepCall = dep.sourceUsableName() + "." + factoryMethodName + "(" + argList + ")";
 
         writer.line("var $L = $C;",
@@ -618,7 +642,7 @@ public class FactoryClassGenerator {
                                       SliceModel model,
                                       String sliceName,
                                       List<DependencyModel> plainDeps,
-                                      Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams) {
+                                      Map<String, List<DependencyModel>> plainInterfaceParams) {
         // Construct plain interface deps synchronously
         for (var dep : plainDeps) {
             generatePlainDependency(writer, dep, plainInterfaceParams);

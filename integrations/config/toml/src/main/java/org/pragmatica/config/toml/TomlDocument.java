@@ -21,7 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -54,7 +56,7 @@ import org.pragmatica.lang.Unit;
 /// `.or(default)` caller apply its default to a value the operator did write (#1455). The getters
 /// keep their shape (they have ~80 `.or(default)` call sites), and instead RECORD each such read on
 /// the document's [TypeMismatchLedger]; a parser checks [#requireNoTypeMismatches()] once after
-/// its reads and fails the load naming every offending key, value and expected type. The ledger is
+/// its reads and fails the load naming every offending key, its found type and the expected one. The ledger is
 /// read-side state, not content: it is fresh on every parsed, merged or [#with]-derived document and
 /// excluded from [#equals] / [#hashCode].
 ///
@@ -79,24 +81,96 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
         this(sections, tableArrays, new TypeMismatchLedger());
     }
 
-    /// One read that found `section.key` present but not of the type the reader asked for.
-    public record TypeMismatch(String section, String key, String expected, String raw) {
+    /// One read that found `section.key` present but not of the type the reader asked for. `found` names the type of
+    /// the value, never the value.
+    public record TypeMismatch(String section, String key, String expected, String found) {
         public String describe() {
-            return (section.isEmpty()
-                    ? key
-                    : section + "." + key) + ": expected " + expected + ", got \"" + raw + "\"";
+            return printedPath() + ": expected " + expected + ", got " + found;
+        }
+
+        /// Names the key in its printed form, as [#describe] does.
+        @Override
+        public String toString() {
+            return "TypeMismatch[" + describe() + "]";
+        }
+
+        private String printedPath() {
+            return PrintedKey.printedKey(UnreadNames.path(section, key));
+        }
+
+        /// The key the reader asked for and the type it expects, without the section and the value of the file.
+        public String describeExpectation() {
+            return key + ": expected " + expected;
+        }
+    }
+
+    /// One name an accessor asked for: a key of a section ([#SECTION] as the index), a key of the `index`th table
+    /// of an array, or an array as a whole ([#ARRAY]).
+    record Read(String table, int index, String key) {
+        static final int SECTION = -1;
+        static final int ARRAY = -2;
+    }
+
+    /// A key or table of the document that no accessor asked for. `nearest` is the closest name that was asked
+    /// for, written the same way as `name`.
+    public record Unread(String table, String name, Option<String> nearest) {
+        /// `table` is the table as written, so it is printed in its printed form; the other two already are.
+        @Override
+        public String toString() {
+            return "Unread[table=" + PrintedKey.printedKey(table) + ", name=" + name + ", nearest=" + nearest + "]";
         }
     }
 
     /// Append-only, thread-safe (a document may be read from several threads); equality is by the
-    /// recorded list so two untouched ledgers compare equal.
+    /// recorded mismatches so two untouched ledgers compare equal.
     public static final class TypeMismatchLedger {
         private final ConcurrentLinkedQueue<TypeMismatch> mismatches = new ConcurrentLinkedQueue<>();
+        private final Option<Set<Read>> reads;
 
-        Unit record(String section, String key, String expected, Object raw) {
-            mismatches.add(new TypeMismatch(section, key, expected, String.valueOf(raw)));
+        public TypeMismatchLedger() {
+            this(Option.none());
+        }
+
+        private TypeMismatchLedger(Option<Set<Read>> reads) {
+            this.reads = reads;
+        }
+
+        static TypeMismatchLedger recordingReads() {
+            return new TypeMismatchLedger(Option.some(ConcurrentHashMap.newKeySet()));
+        }
+
+        /// The ledger of a changed copy: fresh mismatches, the same record of reads.
+        TypeMismatchLedger derived() {
+            return new TypeMismatchLedger(reads);
+        }
+
+        Unit read(String table, int index, String key) {
+            reads.onPresent(names -> names.add(new Read(table, index, key)));
 
             return Unit.unit();
+        }
+
+        Set<Read> reads() {
+            return reads.map(Set::copyOf)
+                        .or(Set.of());
+        }
+
+        Unit record(String section, String key, String expected, Object raw) {
+            mismatches.add(new TypeMismatch(section, key, expected, typeName(raw)));
+
+            return Unit.unit();
+        }
+
+        private static String typeName(Object value) {
+            return switch (value) {
+                case Boolean _ -> "a boolean";
+                case Long number when number != number.intValue() -> "an integer outside the 32-bit range";
+                case Long _, Integer _ -> "an integer";
+                case Number _ -> "a float";
+                case List<?>_ -> "an array";
+                case Map<?, ?>_ -> "a table";
+                default -> "a string";
+            };
         }
 
         public List<TypeMismatch> snapshot() {
@@ -149,6 +223,18 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     /// Compatibility constructor for documents without array tables.
     public TomlDocument(Map<String, Map<String, Object>> sections) {
         this(sections, Map.of());
+    }
+
+    /// This content with a ledger that also records what the accessors ask for, so [#unreadNames] can name what
+    /// they never asked for. Copies made with [#with] add to the same record.
+    public TomlDocument recordingReads() {
+        return new TomlDocument(sections, tableArrays, TypeMismatchLedger.recordingReads());
+    }
+
+    /// Every key and table no accessor has asked for so far. Call it after the last read: a document that was not
+    /// made by [#recordingReads] reports everything.
+    public List<Unread> unreadNames() {
+        return UnreadNames.unreadNames(this, typeMismatchLedger.reads());
     }
 
     /// Get a string value from the document.
@@ -209,7 +295,7 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     ///
     /// Absent is empty, silently. Present and accepted by `parser` is the parsed value. Present and
     /// rejected by `parser` is empty AND recorded as a mismatch (#1455), so the parser's
-    /// [#requireNoTypeMismatches()] gate refuses the load naming section, key, raw value and
+    /// [#requireNoTypeMismatches()] gate refuses the load naming section, key, found type and
     /// `expected` instead of letting the caller's default stand in for what was written.
     ///
     /// @param section  the section name (empty string for root)
@@ -264,6 +350,9 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     /// @param section the section name
     /// @return Map of key-value pairs, or empty map if section not found
     public Map<String, String> getSection(String section) {
+        typeMismatchLedger.read(section, Read.SECTION, "");
+        keys(section).forEach(key -> typeMismatchLedger.read(section, Read.SECTION, key));
+
         return Option.option(sections.get(section))
                      .map(this::toStringMap)
                      .or(Map.of());
@@ -282,7 +371,7 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
         sectionMap.put(key, value);
         newSections.put(section, sectionMap);
 
-        return new TomlDocument(Map.copyOf(newSections), tableArrays);
+        return new TomlDocument(Map.copyOf(newSections), tableArrays, typeMismatchLedger.derived());
     }
 
     /// Get an array of tables by name.
@@ -292,7 +381,29 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     /// @param name the array table name
     /// @return Option containing list of table maps, or empty if not found
     public Option<List<Map<String, Object>>> getTableArray(String name) {
-        return Option.option(tableArrays.get(name));
+        typeMismatchLedger.read(name, Read.ARRAY, "");
+
+        return Option.option(tableArrays.get(name)).map(tables -> recorded(name, tables));
+    }
+
+    /// `section.key` written as a list of inline tables, the other spelling of an array of tables. Empty when the
+    /// value is absent or holds anything but tables.
+    @SuppressWarnings("unchecked")
+    public Option<List<Map<String, Object>>> getInlineTableArray(String section, String key) {
+        return getValue(section, key).filter(value -> value instanceof List<?> list && list.stream()
+                                                                                           .allMatch(Map.class::isInstance))
+                       .map(value -> recorded(UnreadNames.path(section, key),
+                                              (List<Map<String, Object>>) value));
+    }
+
+    private List<Map<String, Object>> recorded(String name, List<Map<String, Object>> tables) {
+        return IntStream.range(0,
+                               tables.size())
+                        .<Map<String, Object>> mapToObj(index -> new RecordedTable(tables.get(index),
+                                                                                   key -> typeMismatchLedger.read(name,
+                                                                                                                  index,
+                                                                                                                  key)))
+                        .toList();
     }
 
     /// Check if an array of tables exists.
@@ -331,6 +442,8 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     }
 
     private Option<Object> getValue(String section, String key) {
+        typeMismatchLedger.read(section, Read.SECTION, key);
+
         return Option.option(sections.get(section)).flatMap(m -> Option.option(m.get(key)));
     }
 

@@ -15,6 +15,11 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.Deployment.SliceVersions;
@@ -25,6 +30,9 @@ import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
 import org.pragmatica.aether.update.StrategyConfig;
 import org.pragmatica.aether.update.VersionRouting;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
@@ -35,13 +43,18 @@ import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.server.ResponseWriter;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.http.HttpHeaders;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
@@ -96,52 +109,49 @@ class DeployRouteStatusTest {
     /// with no required sub-config, so parsing succeeds and the failure can only come from the manager.
     private static final DeployRoutes.DeployRequest ROLLING_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                      "rolling",
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null);
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none());
 
     private static final DeployRoutes.DeployRequest NO_BLUEPRINT_REQUEST = new DeployRoutes.DeployRequest(null,
                                                                                                           "rolling",
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null);
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none());
 
     private static final DeployRoutes.DeployRequest UNKNOWN_STRATEGY_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                               "sideways",
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null);
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none());
 
     private static final DeployRoutes.DeployRequest NO_STRATEGY_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                          null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null);
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none());
 
     private static final DeployRoutes.DeployRequest BAD_CANARY_STAGE_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                               "canary",
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              Map.of("stages",
-                                                                                                                     List.of(Map.of("trafficPercent",
-                                                                                                                                    500,
-                                                                                                                                    "observationMinutes",
-                                                                                                                                    10))),
-                                                                                                              null,
-                                                                                                              null);
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.some(new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(Option.some(500),
+                                                                                                                                                                                   Option.some(10))))),
+                                                                                                              Option.none(),
+                                                                                                              Option.none());
 
     /// THE variant behind #569: `POST /api/v1/deploy` naming a blueprint the cluster does not hold. The
     /// caller addressed a resource that does not exist, which is 404, not "the cluster broke".
@@ -169,6 +179,29 @@ class DeployRouteStatusTest {
         }
     }
 
+    /// A rollout of a blueprint that may not own a slice it declares: another blueprint owns the slice.
+    /// It is a state of the cluster, so 409, and the body says which slice.
+    @Nested
+    class SliceOwnershipRefusal {
+        private static final BlueprintId REJECTED = BlueprintId.blueprintId(COORDS).unwrap();
+        private static final BlueprintId OWNER = BlueprintId.blueprintId("org.example:billing-app:1.0.0").unwrap();
+        private static final ArtifactBase SLICE = ArtifactBase.artifactBase("org.example:payments").unwrap();
+        private static final Cause OWNED_BY_ANOTHER = DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict(REJECTED,
+                                                                                                                  Map.of(SLICE,
+                                                                                                                         OWNER));
+
+        @Test
+        void startRoute_respondsConflictNamingTheSliceAndItsOwner_whenAnotherBlueprintOwnsTheSlice() {
+            var cause = startCauseFrom(OWNED_BY_ANOTHER, ROLLING_REQUEST);
+
+            assertThat(statusOf(cause, START_INSTANCE)).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(bodyOf(cause, START_INSTANCE)).contains(COORDS)
+                      .contains(SLICE.asString())
+                      .contains(OWNER.asString())
+                      .contains("409");
+        }
+    }
+
     /// `GET /api/v1/deploy/{id}` for an id the manager does not know. The cause is minted per request via
     /// `DeploymentNotFound.deploymentNotFound(id)` — it used to be an id-less shared constant, so the
     /// operator could not tell WHICH deployment the 404 referred to.
@@ -184,6 +217,31 @@ class DeployRouteStatusTest {
                       .contains(DEPLOYMENT_ID)
                       .contains("Deployment not found")
                       .contains("404");
+        }
+    }
+
+    /// A committed record that cannot be read is neither a missing deployment nor the caller's error, and the answer names the field.
+    @Nested
+    class DeploymentRecordUnreadable {
+        @Test
+        void statusRoute_respondsServerErrorAndNamesTheField_whenTheRecordCannotBeRead() {
+            var cause = statusCauseFrom(new StubDeploymentManager(NOT_CALLED, DeployRouteStatusTest::unreadable),
+                                        DEPLOYMENT_ID);
+
+            assertThat(statusOf(cause, STATUS_INSTANCE)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+            assertThat(bodyOf(cause, STATUS_INSTANCE)).contains(DEPLOYMENT_ID)
+                      .contains("cannot be read")
+                      .contains("the stored state");
+        }
+
+        /// Over the real manager: the rollout refuses a new one on its slice, so the list has to show which one it is.
+        @Test
+        void listRoute_showsTheRolloutByIdAsUnreadable_whenItsRecordCannotBeRead() {
+            var listed = listResponseFrom(managerOver(rolloutWithFallingStages())).deployments();
+
+            assertThat(listed).hasSize(1);
+            assertThat(listed.getFirst().deploymentId()).isEqualTo(DEPLOYMENT_ID);
+            assertThat(listed.getFirst().state()).isEqualTo("UNREADABLE");
         }
     }
 
@@ -295,6 +353,28 @@ class DeployRouteStatusTest {
             assertThat(bodyOf(startCauseFrom(NOT_CALLED, BAD_CANARY_STAGE_REQUEST), START_INSTANCE)).contains("between 1 and 100")
                       .contains("400");
         }
+
+        /// #4411: repeated and falling stages cannot be walked, so they never reach the manager.
+        @Test
+        void startRoute_respondsBadRequest_whenStagesDoNotRise() {
+            assertThat(statusOf(startCauseFrom(NOT_CALLED, canaryRequest(5, 5)), START_INSTANCE)).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(statusOf(startCauseFrom(NOT_CALLED, canaryRequest(50, 5)), START_INSTANCE)).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(bodyOf(startCauseFrom(NOT_CALLED, canaryRequest(50, 5)), START_INSTANCE)).contains("higher traffic percent");
+        }
+
+        private static DeployRoutes.DeployRequest canaryRequest(int firstPercent, int secondPercent) {
+            return new DeployRoutes.DeployRequest(COORDS,
+                                                  "canary",
+                                                  Option.none(),
+                                                  Option.none(),
+                                                  Option.none(),
+                                                  Option.some(new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(Option.some(firstPercent),
+                                                                                                                       Option.none()),
+                                                                                      new DeployRoutes.CanaryStageBody(Option.some(secondPercent),
+                                                                                                                       Option.none())))),
+                                                  Option.none(),
+                                                  Option.none());
+        }
     }
 
     /// #1495: a rollout writes `instances` onto every slice target of the blueprint, so the route applies
@@ -332,7 +412,7 @@ class DeployRouteStatusTest {
         }
 
         private static DeployRoutes.DeployRequest rollingRequestWithInstances(int instances) {
-            return new DeployRoutes.DeployRequest(COORDS, "rolling", instances, null, null, null, null, null);
+            return new DeployRoutes.DeployRequest(COORDS, "rolling", Option.some(instances), Option.none(), Option.none(), Option.none(), Option.none(), Option.none());
         }
     }
 
@@ -472,6 +552,13 @@ class DeployRouteStatusTest {
                          new StubRequestContext(List.of(), Option.some(request), START_INSTANCE));
     }
 
+    private static Result<Deployment> unreadable(String deploymentId) {
+        return DeploymentError.DeploymentUnreadable.deploymentUnreadable(deploymentId,
+                                                                         false,
+                                                                         Causes.cause("the stored state is not valid"))
+                                                   .result();
+    }
+
     private static Cause commandCauseFrom(ManagementRoute route, Cause managerFailure) {
         return causeFrom(route,
                          new StubDeploymentManager(managerFailure),
@@ -479,8 +566,12 @@ class DeployRouteStatusTest {
     }
 
     private static Cause statusCauseFrom(String deploymentId) {
+        return statusCauseFrom(new StubDeploymentManager(NOT_CALLED), deploymentId);
+    }
+
+    private static Cause statusCauseFrom(DeploymentManager manager, String deploymentId) {
         return causeFrom(ManagementRoute.DEPLOY_STATUS,
-                         new StubDeploymentManager(NOT_CALLED),
+                         manager,
                          new StubRequestContext(List.of(deploymentId), Option.none(), STATUS_INSTANCE));
     }
 
@@ -507,15 +598,81 @@ class DeployRouteStatusTest {
     private static DeployRoutes.DeploymentResponse statusResponseFrom(Deployment known) {
         var holder = new AtomicReference<Object>();
 
-        deployRoute(ManagementRoute.DEPLOY_STATUS, new StubDeploymentManager(NOT_CALLED, Option.some(known))).handler()
-                                                                                                             .handle(new StubRequestContext(List.of(DEPLOYMENT_ID),
-                                                                                                                                            Option.none(),
-                                                                                                                                            STATUS_INSTANCE))
-                                                                                                             .await()
-                                                                                                             .onFailure(cause -> Assertions.fail(cause.message()))
-                                                                                                             .onSuccess(holder::set);
+        deployRoute(ManagementRoute.DEPLOY_STATUS,
+                    new StubDeploymentManager(NOT_CALLED,
+                                              _ -> Result.success(known))).handler()
+                   .handle(new StubRequestContext(List.of(DEPLOYMENT_ID),
+                                                  Option.none(),
+                                                  STATUS_INSTANCE))
+                   .await()
+                   .onFailure(cause -> Assertions.fail(cause.message()))
+                   .onSuccess(holder::set);
 
         return (DeployRoutes.DeploymentResponse) holder.get();
+    }
+
+    private static DeployRoutes.DeploymentListResponse listResponseFrom(DeploymentManager manager) {
+        var holder = new AtomicReference<Object>();
+
+        deployRoute(ManagementRoute.DEPLOY_LIST, manager).handler()
+                   .handle(new StubRequestContext(List.of(),
+                                                  Option.none(),
+                                                  START_INSTANCE))
+                   .await()
+                   .onFailure(cause -> Assertions.fail(cause.message()))
+                   .onSuccess(holder::set);
+
+        return (DeployRoutes.DeploymentListResponse) holder.get();
+    }
+
+    /// An active manager that restored `stored`. The list writes nothing, so the cluster node must stay untouched.
+    @SuppressWarnings("unchecked")
+    private static DeploymentManager managerOver(DeploymentValue stored) {
+        var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+        var node = (ClusterNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(ClusterNode.class.getClassLoader(),
+                                                                              new Class[]{ClusterNode.class},
+                                                                              (_, method, _) -> unsupported(method.getName()));
+        var manager = DeploymentManager.deploymentManager(node, store);
+
+        store.process(store.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(stored.deploymentId()),
+                                                                                                                stored))));
+        manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+
+        return manager;
+    }
+
+    private static DeploymentValue rolloutWithFallingStages() {
+        return DeploymentValue.deploymentValue(DEPLOYMENT_ID,
+                                               COORDS,
+                                               "1.0.0",
+                                               "2.0.0",
+                                               DeploymentStrategy.CANARY.name(),
+                                               DeploymentState.ROUTING.name(),
+                                               "10:90",
+                                               List.of(40, 10),
+                                               List.of(5, 5),
+                                               "0.01:500:false",
+                                               CleanupPolicy.GRACE_PERIOD.name(),
+                                               "org.example:orders",
+                                               3,
+                                               1_000L,
+                                               2_000L);
+    }
+
+    private static Serializer stubSerializer() {
+        return new Serializer() {
+            @Override
+            public <T> void write(ByteBuf byteBuf, T object) {}
+        };
+    }
+
+    private static Deserializer stubDeserializer() {
+        return new Deserializer() {
+            @Override
+            public <T> T read(ByteBuf byteBuf) {
+                return unsupported("read");
+            }
+        };
     }
 
     /// Drives the REAL route handler and returns the cause the routing layer would hand to
@@ -556,16 +713,19 @@ class DeployRouteStatusTest {
         throw new UnsupportedOperationException("Not touched by the deploy route handlers: " + methodName);
     }
 
-    /// Fails every operation the tests exercise with the supplied cause, and reports every deployment
-    /// id as `known` (unknown unless a deployment is supplied), recording the instance count `start` was
-    /// handed. `status` returning `none()` is precisely what `getDeployment` converts into
-    /// `DeploymentNotFound(id)`.
-    private record StubDeploymentManager(Cause failure, AtomicInteger startedWith, Option<Deployment> known) implements DeploymentManager {
+    /// Fails every operation the tests exercise with the supplied cause, and answers `status` with
+    /// `known` (not found unless an answer is supplied), recording the instance count `start` was
+    /// handed.
+    private record StubDeploymentManager(Cause failure,
+                                         AtomicInteger startedWith,
+                                         Fn1<Result<Deployment>, String> known) implements DeploymentManager {
         StubDeploymentManager(Cause failure) {
-            this(failure, new AtomicInteger(NOT_STARTED), Option.none());
+            this(failure,
+                 new AtomicInteger(NOT_STARTED),
+                 id -> DeploymentError.DeploymentNotFound.deploymentNotFound(id).result());
         }
 
-        StubDeploymentManager(Cause failure, Option<Deployment> known) {
+        StubDeploymentManager(Cause failure, Fn1<Result<Deployment>, String> known) {
             this(failure, new AtomicInteger(NOT_STARTED), known);
         }
 
@@ -612,12 +772,17 @@ class DeployRouteStatusTest {
         }
 
         @Override
-        public Option<Deployment> status(String deploymentId) {
-            return known;
+        public Result<Deployment> status(String deploymentId) {
+            return known.apply(deploymentId);
         }
 
         @Override
         public List<Deployment> list() {
+            return List.of();
+        }
+
+        @Override
+        public List<Deployment> listUnreadable() {
             return List.of();
         }
 

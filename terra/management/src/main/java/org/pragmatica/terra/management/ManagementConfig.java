@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import java.util.function.Function;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -61,6 +63,7 @@ public record ManagementConfig(Set<String> include,
     private static final String ENDPOINT_ID = "[a-z][a-zA-Z0-9]*";
     private static final String INCLUDE = "management.endpoints.web.exposure.include";
     private static final String EXCLUDE = "management.endpoints.web.exposure.exclude";
+    private static final List<String> BUILT_INS = List.of("health", "info", "metrics", "prometheus");
 
     private static final Set<String> FIXED = Set.of(INCLUDE,
                                                     EXCLUDE,
@@ -116,6 +119,39 @@ public record ManagementConfig(Set<String> include,
                                                                                                                                                     showComponents,
                                                                                                                                                     port,
                                                                                                                                                     info));
+    }
+
+    /// Refuses a setting naming an endpoint the server cannot act on. An included or switched-on id must be one of
+    /// `served`. An excluded or switched-off id may also be a built-in left unserved here: that asks for what the
+    /// server already does.
+    Result<ManagementConfig> serving(List<String> served) {
+        var switchable = Stream.concat(served.stream(), BUILT_INS.stream()).toList();
+        var included = unknown(include, served).map(id -> INCLUDE + " names an endpoint that is not served: " + id);
+        var excluded = unknown(exclude, switchable).map(id -> EXCLUDE + " names an unknown endpoint: " + id);
+        var switched = unknown(enabled.keySet(), switchable).map(id -> "Unknown endpoint in setting: " + ENDPOINT + id
+                                                                      + ".enabled");
+        var switchedOn = unknown(switchedOn(), served).map(id -> ENDPOINT + id
+                                                                + ".enabled = true names an endpoint that is not served: " + id);
+
+        return Stream.of(included, excluded, switched, switchedOn)
+                     .flatMap(Function.identity())
+                     .findFirst()
+                     .map(ManagementConfig::<ManagementConfig> invalid)
+                     .orElseGet(() -> Result.success(this));
+    }
+
+    private Set<String> switchedOn() {
+        return enabled.entrySet()
+                      .stream()
+                      .filter(Map.Entry::getValue)
+                      .map(Map.Entry::getKey)
+                      .collect(Collectors.toSet());
+    }
+
+    private static Stream<String> unknown(Set<String> ids, List<String> known) {
+        return ids.stream()
+                  .filter(id -> !id.equals("*") && !known.contains(id))
+                  .sorted();
     }
 
     /// Exposed over HTTP: included (by id or `*`) and not excluded (by id or `*`).

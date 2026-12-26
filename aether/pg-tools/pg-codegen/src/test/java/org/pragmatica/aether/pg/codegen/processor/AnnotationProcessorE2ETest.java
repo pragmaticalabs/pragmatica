@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -58,6 +61,41 @@ class AnnotationProcessorE2ETest {
             assertThat(generated).contains("findByEmailAndName");
             // Contains mapper for UserRow (qualified as UserRepoUserRow since it's an inner record)
             assertThat(generated).contains("mapUserRepoUserRow");
+        }
+    }
+
+    /// #4724: packaging compares this record with the project files. The migrations of the test class path are not files
+    /// of the compiled project, so only the one in its class output is named.
+    @Nested
+    class RecordedInputs {
+        @Test
+        void process_recordsTheMigrationsOfTheProject() throws Exception {
+            var migration = tempDir.resolve("classes/schema/V900__recorded.sql");
+
+            Files.createDirectories(migration.getParent());
+            Files.writeString(migration, "CREATE TABLE recorded (id BIGINT PRIMARY KEY);");
+
+            var result = compileWithProcessor("""
+                package test;
+
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Option;
+                import org.pragmatica.lang.Promise;
+
+                @PgSql
+                public interface RecordedRepo {
+                    record RecordedRow(long id) { static RecordedRow recordedRow(long id) { return new RecordedRow(id); } }
+
+                    Promise<Option<RecordedRow>> findById(Long id);
+                }
+                """, "test/RecordedRepo.java");
+            var hash = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(migration));
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+            assertThat(tempDir.resolve("classes/META-INF/pragmatica/processor-inputs/pg-database"))
+                .hasContent("* schema/V*__*.sql\n"
+                            + HexFormat.of().formatHex(hash) + " schema/V900__recorded.sql\n"
+                            + "- schema/migrations.list\n");
         }
     }
 
@@ -447,6 +485,95 @@ class AnnotationProcessorE2ETest {
             assertThat(generated).contains("SET name =");
             assertThat(generated).contains("email =");
             assertThat(generated).doesNotContain("SET $");
+        }
+
+        @Test
+        void updateRecordExpansion_numbersFollowingParameterAfterExpandedFields() throws Exception {
+            var source = """
+                package test;
+
+                import org.pragmatica.aether.pg.codegen.annotation.Query;
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Promise;
+                import org.pragmatica.lang.Unit;
+
+                @PgSql
+                public interface UpdateByIdRepo {
+
+                    record UpdateRequest(String name, String email) { static UpdateRequest updateRequest(String name, String email) { return new UpdateRequest(name, email); } }
+
+                    @Query("UPDATE users SET :request WHERE id = :id")
+                    Promise<Unit> updateUser(long id, UpdateRequest request);
+                }
+                """;
+
+            var result = compileWithProcessor(source, "test/UpdateByIdRepo.java");
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+
+            var generated = result.generatedSource("test.UpdateByIdRepoFactory");
+            assertThat(generated).contains("SET name = $1, email = $2 WHERE id = $3");
+            assertThat(generated).contains("request.name(), request.email(), id)");
+        }
+
+        @Test
+        void updateRecordExpansion_bindsFieldAndParameterOfTheSameNameSeparately() throws Exception {
+            var source = """
+                package test;
+
+                import org.pragmatica.aether.pg.codegen.annotation.Query;
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Promise;
+                import org.pragmatica.lang.Unit;
+
+                @PgSql
+                public interface UpdateSameNameRepo {
+
+                    record UpdateRequest(long id, String name) { static UpdateRequest updateRequest(long id, String name) { return new UpdateRequest(id, name); } }
+
+                    @Query("UPDATE users SET :request WHERE id = :id")
+                    Promise<Unit> updateUser(long id, UpdateRequest request);
+                }
+                """;
+
+            var result = compileWithProcessor(source, "test/UpdateSameNameRepo.java");
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+
+            var generated = result.generatedSource("test.UpdateSameNameRepoFactory");
+            assertThat(generated).contains("SET id = $1, name = $2 WHERE id = $3");
+            assertThat(generated).contains("request.id(), request.name(), id)");
+        }
+
+        @Test
+        void recordExpansion_bindsTheSameFieldOfTwoRecordsSeparately() throws Exception {
+            var source = """
+                package test;
+
+                import org.pragmatica.aether.pg.codegen.annotation.Query;
+                import org.pragmatica.aether.resource.db.PgSql;
+                import org.pragmatica.lang.Promise;
+                import org.pragmatica.lang.Unit;
+
+                @PgSql
+                public interface UpsertTwoRecordsRepo {
+
+                    record Created(long id, String name) { static Created created(long id, String name) { return new Created(id, name); } }
+
+                    record Changed(String name, String email) { static Changed changed(String name, String email) { return new Changed(name, email); } }
+
+                    @Query("INSERT INTO users VALUES(:created) ON CONFLICT (id) DO UPDATE SET :changed")
+                    Promise<Unit> upsertUser(Created created, Changed changed);
+                }
+                """;
+
+            var result = compileWithProcessor(source, "test/UpsertTwoRecordsRepo.java");
+
+            assertThat(result.success()).as("Compilation should succeed: " + result.diagnostics()).isTrue();
+
+            var generated = result.generatedSource("test.UpsertTwoRecordsRepoFactory");
+            assertThat(generated).contains("(id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = $3, email = $4");
+            assertThat(generated).contains("created.id(), created.name(), changed.name(), changed.email())");
         }
     }
 

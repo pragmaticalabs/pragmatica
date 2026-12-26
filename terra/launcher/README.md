@@ -21,6 +21,17 @@ sh bin/terra --check
 sh bin/terra
 ```
 
+`terra:assemble` refuses code generated from other contents of `routes.toml`, `routes-base.toml`, a subscriber's `resources.toml` or a checked migration than the project has now, also in the other modules of the project it depends on, and names the file. After a change of such a file run `mvn clean package`: Maven alone does not compile again for it. The finding `no record of the files <slice> was generated from` means that an earlier `slice-processor` compiled the slice: run `mvn clean package` once after an upgrade, and give `slice-processor` and `terra-maven-plugin` the same version.
+
+With `-pl` or `-rf` the check also covers the modules you left out; if it names one, build that module again too. It does not see:
+
+- the other modules, when the build starts inside a module directory: start builds in the root directory of the project;
+- a left-out module whose `target` directory is missing or newer than its installed jar, because the check reads `target/classes`, not the jar;
+- which of two resource directories a file comes from: the copy in `target/classes` has to match one of them;
+- an old copy of a file that contains `${` or `@`, in a directory that is declared twice, once with `<filtering>`: only the copy is compared.
+
+A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it in every build, also after `mvn clean`. So does filtering with other delimiters than `${...}` and `@...@`. Use resource filtering with these delimiters instead, or let the plugin write into a directory declared as a `<resource>`.
+
 On Windows use `bin\terra.cmd`. Run from any directory. Termination closes admission, drains accepted HTTP work and pub-sub, and releases resources; a handler that never finishes prevents graceful shutdown.
 
 ## Configuration
@@ -65,7 +76,7 @@ include = ["health", "info"]   # a TOML array or a comma list "health,info"; "*"
 exclude = []                   # same forms; exclude wins over include
 
 [management.endpoints.web]
-base-path = "/actuator"        # default; a trailing slash is dropped, "" or "/" mounts at the root
+base-path = "/actuator"        # default; a trailing slash is dropped, "" or "/" mounts at the root (needs its own management.server.port)
 
 [management.endpoints.web.discovery]
 enabled = true                 # default; the HAL document at the base path (never served at base path "/")
@@ -87,9 +98,9 @@ enabled = false                # default; true adds the [info] keys to /info
 name = "demo"                  # free-form info.* keys, served under /info when management.info.env.enabled
 ```
 
-Every key above is the whole set: an unrecognised `management.*` key, or an exposure list that is not endpoint ids or `*` (a mistyped list would otherwise expose nothing), stops the load naming the key. Endpoints: `health` (with `livenessState`, `readinessState`, `ping`, `diskSpace` components and the `liveness` and `readiness` groups), `info` (`build` from `META-INF/build-info.properties` plus the `info.*` keys). `metrics` and `prometheus` exist in `terra-management` but the launcher does not serve them yet (#3868): both answer `404` whatever the exposure list says. `health` and `info` are open; discovery needs an authenticated caller through the host's authenticator.
+Every key above is the whole set: an unrecognised `management.*` key, or an exposure list that is not endpoint ids or `*` (a mistyped list would otherwise expose nothing), stops the load naming the key. An id that no served endpoint has is refused too: `include` and `management.endpoint.<id>.enabled = true` accept only `health` and `info`; `exclude` and `management.endpoint.<id>.enabled = false` also accept `metrics` and `prometheus`. The metric sinks have their own keys in the same namespace: `management.prometheus.metrics.export.enabled`, `management.otlp.metrics.export.url`, `management.otlp.metrics.export.step` and `management.opentelemetry.resource-attributes.<key>`. Resource attributes without `management.otlp.metrics.export.url` load and have no effect. A base path of `/` needs a `management.server.port` other than the application's. Endpoints: `health` (with `livenessState`, `readinessState`, `ping`, `diskSpace` components and the `liveness` and `readiness` groups), `info` (`build` from `META-INF/build-info.properties` plus the `info.*` keys). `metrics` and `prometheus` exist in `terra-management` but the launcher does not serve them yet (#3868): both answer `404`, and naming either one in `include` stops the load. `health` and `info` are open; discovery needs an authenticated caller through the host's authenticator.
 
-A separate `management.server.port` inherits the application's TLS and `max_content_length` (Spring does the same while `management.server.ssl` is unset): with `http.tls_certificate` set the management port answers https only, and discovery links read `https://`. Environment names carry no dash, so in a `management.*` key `_` reads as `-`: `TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH` sets `management.endpoints.web.base-path`. A key given in two forms (for example `base-path` in `terra.toml` and `base_path` in the environment) with different values stops the load.
+A separate `management.server.port` inherits the application's TLS and `max_content_length` (Spring does the same while `management.server.ssl` is unset): with `http.tls_certificate` set the management port answers https only, and discovery links read `https://`. Environment names carry no dash, so in a `management.*` key `_` reads as `-`: `TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH` sets `management.endpoints.web.base-path`. `-Dterra.` properties override the environment, which overrides `terra.toml`, in whichever form each writes the key. Two forms of one key in the same source with different values stop the load. After `management.opentelemetry.resource-attributes.` a `_` stays `_`.
 
 Differences from Spring Boot: GET only, every other method including `HEAD` answers `405` with `Allow: GET`; a JSON answer is `application/vnd.spring-boot.actuator.v3+json` unless `Accept` prefers `application/json`, and the v2 media type (and any `Accept` that admits neither) answers `406`; an unrecognised `management.*` key is refused instead of ignored; there is no `management.server.ssl`, `management.server.address` or JMX exposure.
 

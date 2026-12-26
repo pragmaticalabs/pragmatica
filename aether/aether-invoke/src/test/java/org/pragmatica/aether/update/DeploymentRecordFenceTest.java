@@ -9,6 +9,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -27,6 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.aether.update.UnreadableDeploymentRecordTest.StoredField;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -34,6 +36,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.messaging.MessageRouter;
@@ -42,12 +45,14 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.commit;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.committingNode;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.stubDeserializer;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.stubSerializer;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seedLeaderAndOwner;
+import static org.pragmatica.aether.update.UnreadableDeploymentRecordTest.corrupt;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -430,12 +435,26 @@ class DeploymentRecordFenceTest {
     /// late start has passed its first check before the other one commits.
     @Nested
     class OverlappingStarts {
-        /// The shared slice already runs the version both blueprints name, so the first start leaves the late one's basis as it was.
+        /// The shared slice already runs the version both blueprints name, so the first start leaves the late one's basis as it was. The other
+        /// blueprint takes the shared slice before it starts, so the late start is refused for its owner: the write is built before the overlap
+        /// is checked. The overlap itself is what refuses another version of the same blueprint.
         @Test
         void start_otherBlueprintSharingAnUnchangedSliceCommitsFirst_refusedNamingIt() {
             shareAnUnchangedSliceWith(OTHER_BLUEPRINT);
+            commitTarget(SECOND_SLICE.base(), OLD, OTHER_BLUEPRINT);
+            beforeNextCommit(() -> {
+                commitTarget(THIRD_SLICE.base(), NEW, OTHER_BLUEPRINT);
+                succeeded(start(OTHER_BLUEPRINT, NEW));
+            });
 
-            assertLateStartRefusedFor(OTHER_BLUEPRINT, () -> {});
+            var refusal = causeOf(start());
+
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
+                      .containsExactly(OTHER_BLUEPRINT);
+            assertThat(refusal).isEqualTo(SliceOwnershipConflict.sliceOwnershipConflict(BlueprintId.blueprintId(BLUEPRINT).unwrap(),
+                                                                                        Map.of(THIRD_SLICE.base(),
+                                                                                               BlueprintId.blueprintId(OTHER_BLUEPRINT).unwrap())));
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
 
         @Test
@@ -512,6 +531,73 @@ class DeploymentRecordFenceTest {
             assertThat(causeOf(refused)).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(holdingBlueprint,
                                                                                                                   activeRecords().getFirst().deploymentId(),
                                                                                                                   DeploymentState.valueOf(activeRecords().getFirst().state())));
+        }
+    }
+
+    /// A record that cannot be read back is ended by a rollback under the same fence as any other record, and holds its slices against a
+    /// start on every submission, not only on the first check.
+    @Nested
+    class UnreadableRecord {
+        @Test
+        void rollback_successorCommittedAndApplied_refused() {
+            var id = startUnreadable();
+
+            commitLeader(SUCCESSOR);
+            var before = kvStore.snapshot();
+
+            assertThat(causeOf(manager.rollback(id))).isEqualTo(DeploymentError.General.NOT_ASSIGNED);
+            assertThat(kvStore.snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        void rollback_otherRollbackCommitsFirst_refusedNamingTheStateFound() {
+            var id = startUnreadable();
+
+            beforeNextCommit(() -> succeeded(manager.rollback(id)));
+            var late = causeOf(manager.rollback(id));
+
+            assertThat(late).isEqualTo(DeploymentError.DeploymentChanged.deploymentChanged(id,
+                                                                                          DeploymentState.ROLLED_BACK.name(),
+                                                                                          committedRecord(id).routing()));
+            assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
+        }
+
+        @Test
+        void start_unreadableRolloutOfASharedSliceCommitsFirst_refusedNamingIt() {
+            commitTarget(SECOND_SLICE.base(), OLD, OTHER_BLUEPRINT);
+            commitTarget(THIRD_SLICE.base(), NEW);
+            publish(SLICE, THIRD_SLICE);
+            publish(OTHER_BLUEPRINT, SECOND_SLICE, THIRD_SLICE);
+            beforeNextCommit(this::startUnreadablyAsTheOwnerForTheMoment);
+
+            var refusal = causeOf(start());
+
+            assertThat(refusal).isInstanceOf(DeploymentError.DeploymentUnreadable.class);
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
+                      .containsExactly(OTHER_BLUEPRINT);
+            assertThat(refusal.message()).contains(activeRecords().getFirst().deploymentId());
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
+        }
+
+        /// A slice has one owner, so the other blueprint holds the shared slice only while its rollout is started.
+        private void startUnreadablyAsTheOwnerForTheMoment() {
+            commitTarget(THIRD_SLICE.base(), NEW, OTHER_BLUEPRINT);
+            makeUnreadable(succeeded(start(OTHER_BLUEPRINT, NEW)).deploymentId());
+            commitTarget(THIRD_SLICE.base(), NEW);
+        }
+
+        private String startUnreadable() {
+            var id = succeeded(start()).deploymentId();
+
+            makeUnreadable(id);
+
+            return id;
+        }
+
+        private void makeUnreadable(String id) {
+            commit(kvStore,
+                   List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(id),
+                                                                     corrupt(committedRecord(id), StoredField.ROUTING))));
         }
     }
 
@@ -665,11 +751,16 @@ class DeploymentRecordFenceTest {
 
         commit(kvStore,
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                 AppBlueprintValue.appBlueprintValue(blueprint))));
+                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L))));
     }
 
     private void commitTarget(ArtifactBase base, Version version) {
-        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3));
+        commitTarget(base, version, BLUEPRINT);
+    }
+
+    /// A rollout changes only a target that names a version of its blueprint.
+    private void commitTarget(ArtifactBase base, Version version, String owner) {
+        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3, BlueprintId.blueprintId(owner).unwrap()));
     }
 
     private void resizeTarget(int instances) {

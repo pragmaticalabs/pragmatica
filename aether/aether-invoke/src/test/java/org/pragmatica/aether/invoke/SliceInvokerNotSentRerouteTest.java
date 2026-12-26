@@ -10,8 +10,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +47,8 @@ import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Deadline;
+import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.serialization.SliceCodec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -54,6 +58,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// refused to write it (`ForwardError.NotSent`), at most `max_retries` times and never past the call's deadline. A call
 /// whose request was handed to the transport (an unknown outcome, a departed target, a callee failure) fails once and
 /// is never re-sent, because a non-idempotent call must not run twice.
+///
+/// #4049: the caller's own node is an instance too. When it is picked and holds no instance of the slice, the lookup made
+/// before the call proves nothing ran, and the call moves under the same bounds.
 ///
 /// The observable is the list of `InvokeRequest` frames the invoker hands to the transport. Every assertion on it is
 /// taken after the call's own promise settled: a re-route is part of that promise's chain, so a re-send could not
@@ -65,6 +72,7 @@ class SliceInvokerNotSentRerouteTest {
     private static final NodeId THIRD = new NodeId("third-node");
     private static final NodeId FOURTH = new NodeId("fourth-node");
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:reroute-slice:1.0.0").unwrap();
+    private static final Artifact CALLER = Artifact.artifact("org.example:caller-slice:1.0.0").unwrap();
     private static final MethodName METHOD = MethodName.methodName("handle").unwrap();
     private static final String ANSWER = "answer";
     /// Short enough that an unanswered call settles within the test, long enough that a send is never mistaken for a
@@ -311,6 +319,63 @@ class SliceInvokerNotSentRerouteTest {
                .onFailure(cause -> assertThat(cause).isNotInstanceOf(HttpError.class));
     }
 
+    /// #4049: this node's row is ACTIVE and its instance is not registered yet, the state right after a quorum return. The
+    /// affinity keeps naming this node, so a re-route that did not exclude it would pick it again.
+    @Test
+    void invoke_ownInstanceNotRegistered_movesToAnotherInstance() {
+        startWithoutOwnInstance(3, SELF, SECOND);
+
+        var call = invoker.invoke(ARTIFACT, METHOD, "request", new TypeToken<String>() {});
+
+        answer(awaitSend(1), true, new byte[0]);
+        call.await()
+            .onFailure(cause -> fail("a call this node cannot serve must move, got " + cause.message()))
+            .onSuccess(value -> assertThat(value).isEqualTo(ANSWER));
+        assertThat(network.targets()).as("moved once, to the other instance").containsExactly(SECOND);
+    }
+
+    /// #4049: no other instance is listed, so the caller gets the miss itself.
+    @Test
+    void invoke_ownInstanceNotRegisteredAndNoOther_failsWithTheMiss() {
+        startWithoutOwnInstance(3, SELF);
+
+        assertLocalMiss(invoker.invoke(ARTIFACT, METHOD, "request", new TypeToken<String>() {}).await());
+        assertThat(network.targets()).isEmpty();
+    }
+
+    /// #4049: `max_retries` = 0 disables this move as it disables every other re-route.
+    @Test
+    void invoke_ownInstanceNotRegisteredAndMaxRetriesZero_neverMoves() {
+        startWithoutOwnInstance(0, SELF, SECOND);
+
+        assertLocalMiss(invoker.invoke(ARTIFACT, METHOD, "request", new TypeToken<String>() {}).await());
+        assertThat(network.targets()).isEmpty();
+    }
+
+    /// #4049: the own instance RAN and failed with the very cause a miss has, from a nested local call. The cause proves
+    /// nothing about this call, so it is not moved.
+    @Test
+    void invoke_ownInstanceRanAndFailedWithANestedMiss_isNeverMoved() {
+        var runs = new AtomicInteger();
+
+        startInvoker(3, SELF, ARTIFACT, answeringBridge(() -> nestedMiss(runs)), SELF, SECOND);
+
+        assertLocalMiss(invoker.invoke(ARTIFACT, METHOD, "request", new TypeToken<String>() {}).await());
+        assertThat(runs).as("the own instance ran once").hasValue(1);
+        assertThat(network.targets()).as("a call that ran must not be sent to another instance").isEmpty();
+    }
+
+    private Promise<byte[]> nestedMiss(AtomicInteger runs) {
+        runs.incrementAndGet();
+
+        return invoker.invokeLocal(CALLER, METHOD, "nested", new TypeToken<byte[]>() {});
+    }
+
+    private static void assertLocalMiss(Result<String> result) {
+        result.onSuccess(value -> fail("expected the local miss, got success " + value))
+              .onFailure(cause -> assertThat(cause.message()).isEqualTo("Slice not found locally"));
+    }
+
     private static WriteOutcome expireThenRefuse(AtomicLong now, NodeId node) {
         now.addAndGet(timeSpan(20).seconds().nanos());
 
@@ -318,9 +383,18 @@ class SliceInvokerNotSentRerouteTest {
     }
 
     private void startInvoker(int maxRetries, NodeId... hosts) {
+        startInvoker(maxRetries, FIRST, ARTIFACT, answeringBridge(), hosts);
+    }
+
+    /// This node holds the calling slice only, so a request can be encoded here and [#ARTIFACT] cannot be served here.
+    private void startWithoutOwnInstance(int maxRetries, NodeId... hosts) {
+        startInvoker(maxRetries, SELF, CALLER, answeringBridge(), hosts);
+    }
+
+    private void startInvoker(int maxRetries, NodeId firstPick, Artifact held, SliceBridge bridge, NodeId... hosts) {
         var handler = InvocationHandler.invocationHandler(SELF, network);
 
-        handler.registerSlice(ARTIFACT, answeringBridge());
+        handler.registerSlice(held, bridge);
         for (int i = 0; i < hosts.length; i++) {
             registry.registerEndpoint(new EndpointKey(ARTIFACT, METHOD, i), EndpointValue.endpointValue(hosts[i]));
         }
@@ -335,7 +409,7 @@ class SliceInvokerNotSentRerouteTest {
                                             CLEANUP_INTERVAL_MS,
                                             maxRetries,
                                             new StubDeploymentManager());
-        invoker.registerAffinityResolver(ARTIFACT, METHOD, _ -> Option.some(FIRST));
+        invoker.registerAffinityResolver(ARTIFACT, METHOD, _ -> Option.some(firstPick));
     }
 
     private void answer(InvokeRequest request, boolean success, byte[] payload) {
@@ -433,12 +507,21 @@ class SliceInvokerNotSentRerouteTest {
     }
 
     /// `encode` yields an empty payload so the send arm reaches the transport; `decode` yields [#ANSWER] for any
-    /// successful response; `invoke` is never reached because every endpoint is remote.
+    /// successful response; `invoke` is never reached because no call is served by this node.
     private static SliceBridge answeringBridge() {
+        return answeringBridge(() -> Promise.promise());
+    }
+
+    private static SliceBridge answeringBridge(Supplier<Promise<byte[]>> invocation) {
         return new SliceBridge() {
             @Override
             public Promise<byte[]> invoke(String methodName, byte[] input) {
-                return Promise.promise();
+                return invocation.get();
+            }
+
+            @Override
+            public Option<SliceCodec> sliceCodec() {
+                return Option.some(FrameworkCodecs.frameworkCodecs());
             }
 
             @Override

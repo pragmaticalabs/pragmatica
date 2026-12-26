@@ -19,9 +19,9 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.deployment.Fsm2System;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -48,6 +48,7 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// binding lines are also killed by `DeploymentWiringBootTest`; here only the B10 bindings were probed (RED), B11 and B9 were not.
 @PortBudget
 class EmberFsm2WorkerArmTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final int CORES = 3;
     /// The default community viability floor: a worker community is ACTIVE, and so placeable, from three live members.
     private static final int WORKERS = 3;
@@ -76,11 +77,7 @@ class EmberFsm2WorkerArmTest {
     }
 
     private static EmberCluster fsm2Cluster(int base) {
-        var built = emberCluster(CORES, base, base + MGMT_OFFSET, base + APP_OFFSET, "e12");
-
-        built.withDeploymentEngine(DeploymentEngine.FSM2);
-
-        return built;
+        return emberCluster(CORES, base, base + MGMT_OFFSET, base + APP_OFFSET, "e12");
     }
 
     @Test
@@ -116,7 +113,6 @@ class EmberFsm2WorkerArmTest {
         var workerId = added.unwrap();
         var worker = cluster.getNode(workerId.id()).unwrap();
 
-        assertThat(worker.deploymentWiring().engine()).as("control: the worker runs FSM2").isEqualTo(DeploymentEngine.FSM2);
         awaitCondition("B10: the leader's cluster FSM commits the activation directive of " + workerId.id(),
                        () -> leader().kvStore().getTyped(new AetherKey.ActivationDirectiveKey(workerId), AetherValue.class).isPresent());
         awaitCondition(workerId.id() + " reports ready", worker::isReady);
@@ -165,7 +161,7 @@ class EmberFsm2WorkerArmTest {
     private void commitWorkersOnlyTarget() {
         var node = leader();
         var key = AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base());
-        var target = AetherValue.SliceTargetValue.sliceTargetValue(SLICE.version(), 1).withPlacement("WORKERS_ONLY");
+        var target = AetherValue.SliceTargetValue.sliceTargetValue(SLICE.version(), 1, TARGET_OWNER).withPlacement("WORKERS_ONLY");
         var authority = node.kvStore().getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap();
         var id = UUID.randomUUID().toString();
         var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,

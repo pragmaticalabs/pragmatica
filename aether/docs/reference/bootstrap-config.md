@@ -35,7 +35,6 @@ version = "1.0.0"
 [cluster.core]
 min            = 3
 max            = 9
-max_unavailable = 1
 
 [source.hetzner-eu]
 type        = "cloud"
@@ -105,9 +104,10 @@ this build; absent, older, or newer values are rejected before any other field i
 |---|---|---|---|---|
 | `min` | int | none | no | Lower bound checked against the *derived* CORE count (sum of every `[source.<name>.core]` `count`/`hosts` across all sources). No bound is enforced if omitted. |
 | `max` | int | none | no | Upper bound, same derivation. |
-| `max_unavailable` | int | `1` | no | Rolling-restart budget. Validated, but no command performs a rolling restart with it (#3925). |
 
-If `[cluster.core]` is absent entirely, `min`/`max` are unset (no bound) and `max_unavailable` is `1`.
+If `[cluster.core]` is absent entirely, `min`/`max` are unset (no bound).
+
+`max_unavailable` was removed (#3925). A bootstrap file or a config apply that carries it is refused: delete the line. A configuration the cluster already stores with it keeps working.
 
 ### `[source.<name>]` — one or more required
 
@@ -128,7 +128,7 @@ If `[cluster.core]` is absent entirely, `min`/`max` are unset (no bound) and `ma
 | `load_balancer` | string | type-dependent | no | `none` \| `external` \| `elected`. |
 | `load_balancer_ips` | string list | `[]` | no | Used with `external` mode. |
 | `load_balancer_endpoint` | string | — | no | Used with `external` mode. |
-| `replacement_ceiling` | duration string | `"10m"` | no | Cloud sources only (rejected on any other type — PF-26). The longest an auto-heal replacement from this source may stay in flight while the provider still reports it provisioning or running, reports a status it cannot state, or cannot report at all; past it, the leader re-dispatches. A replacement is re-dispatched sooner, after the deficit debounce, when the provider reports it stopped, terminated or failed; when an instance the provider has listed is no longer listed; when an instance the provider has never listed is omitted by twelve consecutive successful listings spanning at least three minutes since its create call resolved; or when the provider's readiness check fails the provision (on a cloud, after 5 minutes still provisioning). A replacement the leader gives up on is terminated (#1111): the leader looks the instance up by its node-id label, WARNs with the source, node id and instance id, terminates it and confirms by listing, retrying 12 times; a termination it cannot confirm raises `instance-termination-unconfirmed` (recovery: verify at the provider and terminate by hand, or find it by the `auto-heal PROVISIONED a billable instance` WARN line's `instanceId`). A create that failed is looked up too, unless the provider refused it for capacity; if twelve listings show no instance it is confirmed absent and nothing is raised. A replacement that has joined is never terminated. Two bounds apply to a create that failed: it is confirmed absent only by 12 consecutive successful empty listings spaced a sixth of the provisioning window apart (about 110 s at the default window), so an instance first listed later than that is not reaped by this path and is left to the next leader activation's orphan replay; and a listing that fails is retried, not read as absent, until 12 consecutive failures, which end in `instance-termination-unconfirmed`. Must exceed `5m` (the three-minute first-listing floor plus a two-minute join allowance); a shorter value is refused at load. Read at runtime by the leader from the persisted cluster config (#1049). |
+| `replacement_ceiling` | duration string | `"10m"` | no | Cloud sources only (rejected on any other type — PF-26). The longest an auto-heal replacement from this source may stay in flight while the provider still reports it provisioning or running, reports a status it cannot state, or cannot report at all; past it, the leader re-dispatches. A replacement is re-dispatched sooner, after the deficit debounce, when the provider reports it stopped, terminated or failed; when an instance the provider has listed is no longer listed; when an instance the provider has never listed is omitted by twelve consecutive successful listings spanning at least three minutes since its create call resolved; or when the provider's readiness check fails the provision (on a cloud, after 5 minutes still provisioning). A replacement the leader gives up on is terminated (#1111): the leader looks the instance up by its node-id label, WARNs with the source, node id and instance id, terminates it and confirms by listing, retrying 12 times; a termination it cannot confirm raises `instance-termination-unconfirmed` (recovery: verify at the provider and terminate by hand, or find it by the `auto-heal PROVISIONED a billable instance` WARN line's `instanceId`). A create that failed is looked up too, unless the provider refused it for capacity; if twelve listings show no instance it is confirmed absent and nothing is raised. A replacement that has joined is never terminated. Two bounds apply to a create that failed: it is confirmed absent only by 12 consecutive successful empty listings spaced a sixth of the provisioning window apart (about 110 s at the default window), so an instance first listed later than that is not reaped by this path and is left to the next leader activation's orphan replay; and a listing that fails is retried, not read as absent, until 12 consecutive failures, which end in `instance-termination-unconfirmed`. Must exceed `5m` (the three-minute first-listing floor plus a two-minute join allowance); a shorter value is refused at load. Read at runtime by the leader from the persisted cluster config (#1049). It is also the join limit of a worker of an implicit worker topology, one placed without `[communities]` (#2360; non-cloud sources, which cannot set this key, use the `10m` default): the leader's worker reconcile pass terminates a worker that has not joined within it and, once the provider accepts the termination, creates one replacement; it keeps a replacement that does not join within the limit either and raises `worker-never-joined`. These steps are held while auto-heal is disabled, as other auto-heal scaling is (`auto-heal-scaling-held`). Which worker replaced which is held in the leader's memory: a new leader gives every unjoined worker the full limit again and may replace once more. |
 | `max_nodes` | int (>= 1) | unbounded | no | Per-source node limit (capacity profile, rc6 §8.1). `0` or a negative value is refused at load. Parsed and persisted; consumed by source selection in a later change. The fleet-wide cap is `[cluster] max_nodes`. |
 | `preference` | int | `100` | no | Source rank, lower is preferred. Parsed and persisted; consumed by source selection in a later change. |
 | `cost_class` | string | `"ondemand"` | no | `ondemand` \| `spot` \| `reserved` \| `free` (static). An unknown value is refused at load. `spot` is refused (PF-37) on a non-cloud source and on a provider with no spot arm (hetzner, gcp, azure; same table as PF-16). |
@@ -320,7 +320,7 @@ is checked per resource at deploy and activation: an RF above the cluster's desi
 so a cluster with fewer than three desired cores cannot use the built-in default and its resources declare
 their own factors.
 
-**Changing a live stream's factors:** `confirmation_factor` can be raised online; lowering it is not applied to an existing stream online (durability only increases: `StreamPartitionManager#adoptIfMoreDurable` adopts a committed config only when its replication factor or confirmation factor is strictly higher), and a stall caused by a confirmation-factor raise is relieved by restoring replicas or by re-creating the stream, not by lowering the factor. A committed config that is not applied (a lowering, or a different partition count, which an existing stream cannot take) raises `STREAM_CONFIG_CHANGE_NOT_APPLIED`.
+**Changing a live stream's factors:** `replication_factor` and `confirmation_factor` of an existing stream cannot be changed, higher or lower; destroy the stream and create it again. A blueprint that declares other factors than the committed ones of a stream (a `[streams.X]` section, a durable topic or its dead-letter stream, an entity log) is refused at publish, naming the stream and both pairs. That refusal is advisory: it reads the publishing node's applied state. The guarantee is the KV applier, which refuses a config that changes the factors of a committed stream. The commit refuses first, so no node is handed the refused config and the cluster event `STREAM_CONFIG_CHANGE_NOT_APPLIED` is no longer raised for a refused change: a declared create fails naming the setting, and the management and publish paths log a WARN on the writing node only, and only when their own proposal is refused (a raced create). A slice's publisher or consumer binding that declares another partition count, with every other fixed setting equal, does not fail: it routes by the committed count and logs a WARN. A stall caused by too high a confirmation factor is relieved by restoring replicas or by re-creating the stream.
 
 Every key is typed and validated when the TOML is applied; a mistyped value, an RF below 3, a CF outside
 `1..RF`, a `tombstone_retention` that is not a duration or is below `"6m30s"`, a `cluster_events` CF below 1 or
@@ -447,6 +447,7 @@ factors may then miss and be recomputed.
 | `image` | string | — | no | Container runtimes: image reference. |
 | `jvm_args` | string | — | no | JVM runtime: extra `java` flags. |
 | `jar_url` | string | auto-derived from `cluster.version` if unset | no | JVM runtime: download URL for `aether-node.jar`. See Trap (b). |
+| `jar_sha256` | string | unset | no | JVM runtime: expected SHA-256 (hex) of the JAR at `jar_url`. The node refuses a JAR that differs. See "JAR verification" below. |
 
 A role sub-table references a runtime profile by name via `runtime = "<name>"`; if omitted, a
 source-type-appropriate default profile name is assumed.
@@ -571,6 +572,34 @@ The derived tag is the tag the release workflow publishes for that version: ever
 candidate, name it in the version (`version = "1.0.0-rc3-candidate"`; no second suffix is appended). Pin `jar_url`
 explicitly in `[runtime.default]` only to fetch a jar from somewhere else (a mirror, an internal build), as the
 example above does.
+
+#### JAR verification
+
+A node installs a downloaded JAR only after it passed every check that applies to it:
+
+| `jar_url` | `jar_sha256` | Check |
+|---|---|---|
+| under `https://github.com/pragmaticalabs/pragmatica/releases/` (the derived default included) | unset | the `SHA256SUMS` next to the JAR must list it with the hash of the downloaded bytes |
+| under the releases above | set | both checks |
+| anything else | set | the hash of the downloaded bytes must equal `jar_sha256` |
+| anything else | unset | none: the node installs the JAR and writes `aether-node.jar was NOT verified` to its cloud-init log |
+
+`[mechanism: the JAR is downloaded to aether-node.jar.unverified and renamed only after the checks]`
+A refused node does not start. Its cloud-init log (`/var/log/cloud-init-output.log`) says
+`aether-node.jar refused: <reason>`. How to recover depends on when it happened:
+
+- At bootstrap: a failed bootstrap normally cleans up its servers itself. If any are left, run
+  `aether cluster destroy --cluster <name>`. Then correct `cluster.version`, `jar_url` or `jar_sha256`, and bootstrap again.
+- On a running cluster: replacement nodes are rendered from the committed config. `aether cluster apply` refuses a
+  change to `jar_url` or `jar_sha256`, and `aether cluster upgrade --version` is refused while a JVM profile pins
+  `jar_url` without `{version}` or sets `jar_sha256`. Correct what the URL serves instead (the JAR the committed config
+  expects and, for a release, its `SHA256SUMS`), then replace the node.
+
+The sums come from the same release as the JAR, so the check does not prove who published it. A JAR already
+present at `/opt/aether/aether-node.jar` (for example baked into a VM snapshot) is not checked again.
+
+A release published without `SHA256SUMS` is refused. A `jar_sha256` names one build: `cluster upgrade` treats the
+profile as pinned.
 
 ### (c) `databases.X` vs. flat `[database]`
 

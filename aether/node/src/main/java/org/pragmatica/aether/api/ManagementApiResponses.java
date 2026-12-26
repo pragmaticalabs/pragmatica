@@ -360,7 +360,11 @@ public sealed interface ManagementApiResponses {
     ///   Unknown values fall back to constant 0.0.
     /// Gated by `AETHER_INSECURE_DEV_MODE=true` — same gate pattern as
     /// `/api/scheduled-tasks/inject` and `/api/alerts/inject`.
-    record BackfillMetricsRequest(String metric, long startTimeMs, long endTimeMs, long intervalMs, String valueFn) {}
+    record BackfillMetricsRequest(String metric,
+                                  long startTimeMs,
+                                  long endTimeMs,
+                                  long intervalMs,
+                                  Option<String> valueFn) {}
 
     /// Response shape for `POST /api/metrics/backfill`. `samplesWritten` is
     /// the number of synthetic snapshots appended to the ring buffer for the
@@ -686,7 +690,7 @@ public sealed interface ManagementApiResponses {
     record SourceBreakerInfo(int consecutiveFailures, boolean tripped, long nextAllowedMs) {}
 
     /// `source` names the one breaker to reset; absent or blank resets every source's.
-    record CircuitBreakerResetRequest(String source) {}
+    record CircuitBreakerResetRequest(Option<String> source) {}
 
     /// `scope` is the source whose breaker was reset, or `all`.
     record CircuitBreakerResetResponse(String status, int priorFailureCount, String scope) {}
@@ -713,8 +717,8 @@ public sealed interface ManagementApiResponses {
     /// needs before scaling a multi-source cluster.
     record TopologyEntryInfo(String sourceName, String role, int count) {}
 
-    record ClusterConfigResponse(String tomlContent,
-                                 String clusterName,
+    /// The summary of the stored configuration, for every role. The text is in [ClusterConfigTextResponse] only.
+    record ClusterConfigResponse(String clusterName,
                                  String version,
                                  int coreCount,
                                  List<TopologyEntryInfo> desiredTopology,
@@ -723,6 +727,18 @@ public sealed interface ManagementApiResponses {
                                  String deploymentType,
                                  long configVersion,
                                  long updatedAt) {}
+
+    /// The stored configuration text with its summary, for `aether cluster export`. ADMIN only.
+    record ClusterConfigTextResponse(String tomlContent,
+                                     String clusterName,
+                                     String version,
+                                     int coreCount,
+                                     List<TopologyEntryInfo> desiredTopology,
+                                     int coreMin,
+                                     int coreMax,
+                                     String deploymentType,
+                                     long configVersion,
+                                     long updatedAt) {}
 
     record LoadBalancerStatusInfo(String type, String nodeId, String appEndpoint, String mgmtEndpoint) {}
 
@@ -981,14 +997,28 @@ public sealed interface ManagementApiResponses {
     /// action and refuses the plan on a mismatch, so the claim selects the check and never decides the outcome.
     record ApplyConfigRequest(String tomlContent, long expectedVersion, Option<ApplyRoute> route) {}
 
-    record ApplyConfigResponse(long configVersion, String clusterName, int coreCount, long updatedAt) {}
+    /// What happened to the stored configuration (#4480): an apply answers `STORED` or `UNCHANGED`, a preview
+    /// `WOULD_STORE` or `UNCHANGED`.
+    enum ApplyOutcome {
+        STORED,
+        UNCHANGED,
+        WOULD_STORE
+    }
 
+    record ApplyConfigResponse(long configVersion,
+                               String clusterName,
+                               int coreCount,
+                               long updatedAt,
+                               ApplyOutcome outcome) {}
+
+    /// Answers a preview, and an apply that had nothing to store.
     record DryRunResponse(String clusterName,
                           long fromVersion,
                           long toVersion,
                           List<String> plannedChanges,
                           int changeCount,
-                          int rejectedCount) {}
+                          int rejectedCount,
+                          ApplyOutcome outcome) {}
 
     /// Scale one (source, role) to `count` (RFC-0017 C1).
     ///
@@ -998,7 +1028,7 @@ public sealed interface ManagementApiResponses {
     ///
     /// A blank `source` asks the server to infer it, which succeeds only when exactly one source
     /// carries `role`. `role` defaults to core when blank.
-    record ScaleRequest(String source, String role, int count, long expectedVersion) {}
+    record ScaleRequest(Option<String> source, Option<String> role, int count, long expectedVersion) {}
 
     record ScaleClusterResponse(boolean success,
                                 String source,

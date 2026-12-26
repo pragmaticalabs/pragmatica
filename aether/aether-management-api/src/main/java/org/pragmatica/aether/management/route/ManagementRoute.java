@@ -65,6 +65,8 @@ public enum ManagementRoute {
     COMMUNITY_PLACEMENT_CLEAR(POST, "/cluster/communities/placement/clear", List.of("id"), LEADER),
     CLUSTER_JOURNAL(GET, "/cluster/journal", List.of(), LOCAL),
     CLUSTER_CONFIG_GET(GET, "/cluster/config", List.of(), taskGroup(DEPLOYMENT)),
+    // The stored configuration text itself: ADMIN only, unlike the summary above.
+    CLUSTER_CONFIG_TEXT_GET(GET, "/cluster/config/text", List.of(), taskGroup(DEPLOYMENT)),
     CLUSTER_PROVISIONING_GET(GET, "/cluster/provisioning", List.of(), taskGroup(DEPLOYMENT)),
     // PER-NODE local view (LOCAL, never leader/owner-forwarded): each survivor answers from its OWN
     // MembershipFsm + QuorumLossDetector, so an operator can query a specific node and see THAT
@@ -79,6 +81,9 @@ public enum ManagementRoute {
     CLUSTER_OWNERSHIP_GET(GET, "/ownership", List.of("domain"), LOCAL),
     CLUSTER_STATUS(GET, "/cluster/status", List.of(), LEADER),
     CLUSTER_CONFIG_APPLY(POST, "/cluster/config", List.of(), taskGroup(DEPLOYMENT)),
+    // Not a child of the apply path: a route with no parameter answers its children too, so a node without this route
+    // would apply what a dry run sent (#4480).
+    CLUSTER_CONFIG_PREVIEW(POST, "/cluster/config-preview", List.of(), taskGroup(DEPLOYMENT)),
     CLUSTER_SCALE(POST, "/cluster/scale", List.of(), LEADER),
     // #1715: reserve `<source>-<role>-<n>` node ids from the committed per-(source, role) high-water; the leader commits the advance.
     CLUSTER_NODE_IDS_RESERVE(POST, "/cluster/node-ids/reserve", List.of(), LEADER),

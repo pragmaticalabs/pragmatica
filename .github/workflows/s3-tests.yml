@@ -44,7 +44,21 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: 'maven'
+
+      # #4475: setup-java's cache has no fallback key, so a PR that changes any pom started with an empty repository and met Central's
+      # 429. Restore-only, like the jobs of ci.yml (#3297): only forge-tests saves this cache.
+      - name: Restore Maven repository (full-set cache, saved by forge-tests)
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-full-v4-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            m2-full-v4-
+            m2-full-v3-
+            m2-full-v2-
+            m2-full-v1-
+            m2-full-
+            setup-java-Linux-x64-maven-
 
       # #3338 / #3765: a failed-download marker saved by an earlier run would make this job skip the retry of that artifact.
       - name: Drop failed-download markers from the restored repository

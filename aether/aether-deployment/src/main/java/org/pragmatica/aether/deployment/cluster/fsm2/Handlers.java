@@ -65,15 +65,17 @@ public sealed interface Handlers {
                                                                                 join.admission(),
                                                                                 false),
                                                                    ctx);
+            // #4509: the sample the answer carries is applied first, so the core is joined under the views that were current when it answered.
+            case ClusterInput.CoreAnswered answer -> Liveness.onAnswer(Lifecycle.onSeams(m, ctx, answer.seams()),
+                                                                       ctx,
+                                                                       answer.node(),
+                                                                       answer.token());
             case ClusterInput.WorkerJoin join -> Joins.onWorkerJoin(m, ctx, join);
             case ClusterInput.NodeRemoved gone -> DepartureFlow.onDeparture(m,
                                                                             ctx,
                                                                             gone.node(),
                                                                             DepartureCause.NODE_REMOVED);
-            case ClusterInput.WorkerLeave gone -> DepartureFlow.onDeparture(m,
-                                                                            ctx,
-                                                                            gone.node(),
-                                                                            DepartureCause.WORKER_LEAVE);
+            case ClusterInput.WorkerLeave gone -> DepartureFlow.onDeparture(m, ctx, gone.node(), gone.cause());
             // C-W1-GENESIS (#4268): a newly known boot token may be the last one genesis gate (d) waits for.
             case ClusterInput.ProcessKnown known -> MembershipSlice.attemptGenesis(Joins.onProcessKnown(m,
                                                                                                         ctx,
@@ -93,6 +95,7 @@ public sealed interface Handlers {
                                                                               Input.AdmitStatic.admitStatic(offer.node(),
                                                                                                             offer.boot(),
                                                                                                             offer.ring()));
+            case ClusterInput.SuspicionReported report -> Suspicions.onReport(m, ctx, report);
             case ClusterInput.Reconcile _ -> Reconcile.run(m, ctx);
             case ClusterInput.Flush _ -> Outbox.flush(m, ctx, Lifecycle.isSuspended(m, ctx));
             case ClusterInput.Timer timer -> Lifecycle.onTimer(m, ctx, timer.timer());
@@ -156,10 +159,12 @@ public sealed interface Handlers {
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
             // Lane L5a: a committed membership record updates the slice. Lane L7c (C-L5A-1): an ADMITTED one arms its join_timeout.
+            // One that says the node departed is also its removal here.
             // Lane L6b (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
-            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Lifecycle.armJoinTimeout(Indexer.indexNodeRecord(m,
-                                                                                                                                                k.nodeId(),
-                                                                                                                                                v),
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Lifecycle.armJoinTimeout(DepartureFlow.onNodeRecordPut(m,
+                                                                                                                                                      ctx,
+                                                                                                                                                      k.nodeId(),
+                                                                                                                                                      v),
                                                                                                                         ctx,
                                                                                                                         k.nodeId()),
                                                                                                ctx);

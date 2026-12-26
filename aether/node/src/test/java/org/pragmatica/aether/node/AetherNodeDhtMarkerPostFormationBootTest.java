@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -134,11 +135,10 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
     /// C-D6-2 (2): a restore needs leader election, a git fetch and the chunked restore commits before the check may read.
     private static final TimeSpan RESTORE_START_BOUND = timeSpan(90).seconds();
-    /// How long start() is watched for resolving while the restore gate is closed (the backup remote does not exist, so
-    /// no restore decision can land). Without the restore-decision wait, start() resolves right after the leader is elected
-    /// (the Noop barrier: milliseconds on a quiet host, but measured above 5 s on a loaded one, mutate run pjeja3i9cehn); the await
-    /// returns the moment start() resolves, so 30 s costs time only on the passing path, where nothing resolves it until the
-    /// remote is seeded.
+    /// How long each of the two awaits under the closed restore gate watches (the backup remote does not exist, so no restore
+    /// decision can land): start(), which settles inside it, and the marker check, which stays unresolved and so runs it out in
+    /// full. The check's await has to outlast a check that does not wait for the restore decision, which ends on the absent marker
+    /// at its first read. The bound is generous because start() was measured above 5 s on a loaded host.
     private static final TimeSpan HOLD_WHILE_BLOCKED = timeSpan(30).seconds();
     private static final String BACKUP_BRANCH = "kv-backup";
     private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
@@ -610,17 +610,29 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                                                                      header.incarnation(),
                                                                                                      INCARNATION_ID));
         var seeder = tempDir.resolve("seeder");
+        var staging = tempDir.resolve("remote-seed.git");
         var document = BackupEntryCodec.backupEntryCodec(NODE_CODEC)
                                        .encode(header.revision(), entries)
                                        .unwrap();
 
-        git(tempDir, "init", "--quiet", "--bare", remote.toString());
-        git(tempDir, "clone", "--quiet", remote.toString(), seeder.toString());
+        git(tempDir, "init", "--quiet", "--bare", staging.toString());
+        git(tempDir, "clone", "--quiet", staging.toString(), seeder.toString());
         git(seeder, "checkout", "--quiet", "-B", BACKUP_BRANCH);
         writeFile(seeder.resolve(GitBackupRepository.FILE), document);
         git(seeder, "add", GitBackupRepository.FILE);
         git(seeder, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "kv backup (seed)");
         git(seeder, "push", "--quiet", "origin", BACKUP_BRANCH);
+        publish(staging, remote);
+    }
+
+    /// A node that is already running reads `remote` whenever it retries the restore, and reads an empty repository as "nothing to
+    /// restore": the seeded repository appears there in one step.
+    private static void publish(Path staging, Path remote) {
+        try {
+            Files.move(staging, remote, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static void writeFile(Path file, String content) {

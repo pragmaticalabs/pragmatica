@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -45,7 +46,7 @@ class RemoveWithoutFenceNoRollbackTest {
         List.of(WRITER, new NodeId("a"), new NodeId("b")).forEach(ring::addNode);
         var node = dhtNode(WRITER, memoryStorageEngine(), ring, CONFIG);
 
-        node.storage().putVersioned(KEY, PRIOR, 1L, 0L, 0L, 0L).await();
+        node.storage().putVersioned(KEY, PRIOR, writeVersionAt(1L), 0L, 0L, 0L).await();
         var client = distributedDHTClient(node, AcceptingNetwork.accepting((target, message) -> {}), CONFIG);
         var outcome = client.remove(KEY).await();
 

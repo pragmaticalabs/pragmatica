@@ -17,9 +17,9 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Patch;
 import org.pragmatica.lang.Promise;
 
-import conduit.adapter.password.HashPassword;
-import conduit.adapter.password.VerifyPassword;
-import conduit.adapter.token.TokenIssuer;
+import conduit.io.password.HashPassword;
+import conduit.io.password.VerifyPassword;
+import conduit.io.token.TokenIssuer;
 import conduit.domain.Clock;
 import conduit.domain.ConduitError.Conflict;
 import conduit.domain.ConduitError.FieldError;

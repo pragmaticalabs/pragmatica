@@ -4,11 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
+import java.util.ConcurrentModificationException;
 import java.util.List;
 import java.util.Set;
 
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
@@ -29,27 +28,29 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.active;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.commit;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.SELF;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
-/// Ruling C-L5A2-1 (option B): no legacy departure cause maps to the membership step's `UnplannedDepart` before lane L7. Legacy supersedes any
-/// DEPARTED `NodeDepartureKey` row whatever its cause (`Departures.isSuperseded` -> `DepartureFlow.onRecordPut` / the sweep -> `admittedRewrite`),
-/// while a DEPARTED node record never resurrects (DepartedNeverResurrects): a legacy departure that wrote the record could depart a node legacy
-/// re-admits. So every legacy cause the production assembly can produce (`NODE_REMOVED`, `WORKER_LEAVE`, the inferred `STALE`) commits its
-/// departure row and leaves an ACTIVE node record untouched. `SELF_SHUTDOWN` has no producer in the cluster FSM, and `UNKNOWN` is the codec
-/// sentinel: neither is drivable. L7 owes `UnplannedDepart` from `ConfirmedFailure` only, with legacy re-admission of a DEPARTED node gated.
+
+/// A legacy departure never writes the node's membership record, whatever its cause. Legacy re-admits a node after any departure it recorded
+/// itself, while a DEPARTED membership record is final: a legacy departure that wrote the record would depart for good a node legacy may still
+/// re-admit. So the causes driven here (`NODE_REMOVED`, `WORKER_LEAVE`, `SELF_SHUTDOWN`, the inferred `STALE`) commit their departure row and leave
+/// an ACTIVE node record untouched. `UNKNOWN` is the codec sentinel and has no producer. The other direction holds too: a node whose record
+/// is DEPARTED is not re-admitted by legacy.
 class LegacyDepartureWritesNoNodeRecordTripwireTest {
-    private static final String FLIP = "flip in L7: UnplannedDepart from ConfirmedFailure only, with legacy re-admission gated (C-L5A2-1)";
+    private static final String UNTOUCHED = "a legacy departure never writes the membership record";
     private static final NodeId WORKER = NodeId.nodeId("worker-5").unwrap();
     private static final AetherValue.ProcessIncarnation P1 = new AetherValue.ProcessIncarnation(1L, 0x0AL);
     private static final int SETTLING_TICKS = 3;
 
-    /// ENABLED tripwire: a core removed by legacy (`NODE_REMOVED`) commits its departure row, and its ACTIVE record is not written.
+    /// A core removed by legacy (`NODE_REMOVED`) commits its departure row, and its ACTIVE record is not written.
     @Test
     void nodeRemoved_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
         try (var rig = new ClusterRig()) {
@@ -60,12 +61,11 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-
             assertDepartedWithoutRecord(rig, ClusterRig.CORE_2, DepartureCause.NODE_REMOVED);
         }
     }
 
-    /// ENABLED tripwire: a worker that left (`WORKER_LEAVE`) commits its departure row, and its ACTIVE record is not written.
+    /// A worker that left (`WORKER_LEAVE`) commits its departure row, and its ACTIVE record is not written.
     @Test
     void workerLeave_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
         try (var rig = new ClusterRig()) {
@@ -76,19 +76,36 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-
             assertDepartedWithoutRecord(rig, WORKER, DepartureCause.WORKER_LEAVE);
         }
     }
 
-    /// ENABLED tripwire: a core the backstop infers departed (`STALE`, C17s: it holds a directive and is out of the core view past the removal bound)
+    /// A worker that left in a commanded drain it had acknowledged (`SELF_SHUTDOWN`, #3374) commits its departure row, and its ACTIVE record
+    /// is not written. Such a departure has no hold, so C17b removes the row as soon as it is committed: the control reads that removal,
+    /// which carries the committed row, and not the store.
+    @Test
+    void commandedWorkerLeave_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
+        try (var rig = new ClusterRig()) {
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, WORKER, none(), some(active(11L)));
+            rig.activate();
+            rig.interpreter.deliver(new ClusterInput.WorkerLeave(WORKER, true));
+            rig.settle();
+            rig.interpreter.deliver(new ClusterInput.Flush());
+            rig.settle();
+            assertRetiredWithoutRecord(rig, WORKER, DepartureCause.SELF_SHUTDOWN);
+        }
+    }
+
+    /// A core the backstop infers departed (`STALE`, C17s: it holds a directive and is out of the core view past the removal bound)
     /// commits its departure row, and its ACTIVE record is not written.
     @Test
     void inferredStale_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
         try (var rig = new ClusterRig()) {
             commit(rig, SELF, none(), some(active(7L)));
             commit(rig, ClusterRig.CORE_2, none(), some(active(9L)));
-            rig.applier.put(ActivationDirectiveKey.activationDirectiveKey(ClusterRig.CORE_2), ActivationDirectiveValue.core());
+            rig.applier.put(ActivationDirectiveKey.activationDirectiveKey(ClusterRig.CORE_2),
+                            ActivationDirectiveValue.core());
             rig.supplied = withCoreView(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3));
             rig.activate();
             ticks(rig);
@@ -100,14 +117,12 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             ticks(rig);
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-
             assertDepartedWithoutRecord(rig, ClusterRig.CORE_2, DepartureCause.STALE);
         }
     }
 
-    /// The real assertion, for L7: a node whose committed record is DEPARTED is not re-admitted by a same-process legacy rejoin; its legacy
+    /// A node whose committed record is DEPARTED is not re-admitted by a same-process legacy rejoin; its legacy
     /// departure row is not rewritten ADMITTED and its record stays DEPARTED.
-    @Disabled("L7: enable when legacy re-admission of a v2-DEPARTED node is gated (ruling C-L5A2-1); the tripwires above flip in the same change")
     @Test
     void departedRecord_sameProcessLegacyRejoin_isNotReadmitted() {
         try (var rig = new ClusterRig()) {
@@ -115,26 +130,44 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             commit(rig, ClusterRig.CORE_2, none(), some(departedRecord(9L)));
             rig.departed(ClusterRig.CORE_2, P1);
             rig.activate();
+            var recorded = departureOf(rig, ClusterRig.CORE_2);
+
             rig.interpreter.deliver(new ClusterInput.NodeJoined(ClusterRig.CORE_2, Admission.admission(P1)));
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
             ticks(rig);
-
             assertThat(departureOf(rig, ClusterRig.CORE_2).map(NodeDepartureValue::state)).as("no ADMITTED rewrite of the departure row")
-                                                                                          .isEqualTo(some(DepartureState.DEPARTED));
+                      .isEqualTo(some(DepartureState.DEPARTED));
+            assertThat(departureOf(rig, ClusterRig.CORE_2)).as("the row is the one recorded before the rejoin, not a later departure of a landed admission")
+                      .isEqualTo(recorded);
             assertThat(phaseOf(rig, ClusterRig.CORE_2)).as("a DEPARTED record never resurrects")
-                                                       .isEqualTo(some(NodePhase.DEPARTED));
+                      .isEqualTo(some(NodePhase.DEPARTED));
         }
     }
 
     private static void assertDepartedWithoutRecord(ClusterRig rig, NodeId node, DepartureCause cause) {
         await().untilAsserted(() -> assertThat(departureOf(rig, node).flatMap(NodeDepartureValue::cause)).as("control: the legacy departure committed")
-                                                                                                         .isEqualTo(some(cause)));
-        assertThat(recordTransactions(rig, node)).as(FLIP)
-                                                 .isEmpty();
-        assertThat(phaseOf(rig, node)).as(FLIP)
-                                      .isEqualTo(some(NodePhase.ACTIVE));
+                                              .isEqualTo(some(cause)));
+        assertRecordUntouched(rig, node);
+    }
+
+    private static void assertRetiredWithoutRecord(ClusterRig rig, NodeId node, DepartureCause cause) {
+        await().ignoreException(ConcurrentModificationException.class)
+             .untilAsserted(() -> assertThat(retiredDepartures(rig, node)).as("control: the legacy departure committed, and C17b removes it")
+                                            .contains(some(cause)));
+        await().untilAsserted(() -> assertThat(departureOf(rig, node)).as("the departure row is retired")
+                                              .isEqualTo(none()));
+        assertRecordUntouched(rig, node);
+    }
+
+    private static void assertRecordUntouched(ClusterRig rig, NodeId node) {
+        // A write of the record that follows the departure would come from a later pass.
+        ticks(rig);
+        rig.interpreter.deliver(new ClusterInput.Flush());
+        rig.settle();
+        assertThat(recordTransactions(rig, node)).as(UNTOUCHED).isEmpty();
+        assertThat(phaseOf(rig, node)).as(UNTOUCHED).isEqualTo(some(NodePhase.ACTIVE));
     }
 
     /// Reconcile ticks, one at a time with a settle after each: `ManualTimerService` runs only the entries present when called.
@@ -170,6 +203,24 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
     private static Option<NodeDepartureValue> departureOf(ClusterRig rig, NodeId node) {
         return rig.store.get(NodeDepartureKey.nodeDepartureKey(node))
                         .map(NodeDepartureValue.class::cast);
+    }
+
+    /// The causes of the committed departure rows of `node` that a transaction removes: a removal expects the row as committed.
+    private static List<Option<DepartureCause>> retiredDepartures(ClusterRig rig, NodeId node) {
+        return rig.cluster.applied.stream()
+                                  .flatMap(List::stream)
+                                  .filter(KVCommand.LeaderTransaction.class::isInstance)
+                                  .<KVCommand.LeaderTransaction<?, ?>> map(KVCommand.LeaderTransaction.class::cast)
+                                  .<KVCommand.Mutation<?, ?>> flatMap(transaction -> transaction.mutations()
+                                                                                                .stream())
+                                  .filter(mutation -> mutation.key()
+                                                              .equals(NodeDepartureKey.nodeDepartureKey(node)))
+                                  .filter(mutation -> mutation.replacement()
+                                                              .isEmpty())
+                                  .map(mutation -> mutation.expected()
+                                                           .map(NodeDepartureValue.class::cast)
+                                                           .flatMap(NodeDepartureValue::cause))
+                                  .toList();
     }
 
     private static Option<NodePhase> phaseOf(ClusterRig rig, NodeId node) {

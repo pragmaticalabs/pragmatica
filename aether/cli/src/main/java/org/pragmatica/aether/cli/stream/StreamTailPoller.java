@@ -7,10 +7,11 @@ import java.io.PrintStream;
 import java.util.List;
 import java.util.function.BiFunction;
 
+import org.pragmatica.aether.cli.CliJson;
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
-import org.pragmatica.json.JsonMapper;
 
 import tools.jackson.databind.JsonNode;
 
@@ -24,11 +25,9 @@ import tools.jackson.databind.JsonNode;
 /// the interactive Ctrl-C path stays in [StreamCommand] while the per-poll arithmetic is unit
 /// testable in isolation.
 public sealed interface StreamTailPoller {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     /// Run a polling loop against `/events`. Each iteration fetches a page, prints raw payloads
     /// one per line, advances the offset, and either exits (`--no-follow`) or sleeps before the
-    /// next poll. HTTP errors short-circuit to spec exit codes (404→4, 410→6, 5xx→1 after retries).
+    /// next poll. HTTP errors short-circuit to spec exit codes (404→not-found, 410→gone, 5xx→error after retries).
     ///
     /// `httpFetch` is parameterized so unit tests can drive the loop with a stub response sequence
     /// without spinning up a server. The fetcher receives `(addr, query)` and returns the raw JSON
@@ -53,12 +52,12 @@ public sealed interface StreamTailPoller {
 
             state = outcome.nextState();
             if (!options.follow() && !outcome.hasMore()) {
-                return StreamExitCode.SUCCESS;
+                return ExitCode.SUCCESS;
             }
 
             if (!outcome.hasMore() && options.follow()) {
                 if (!sleeper.sleep(options.intervalMs())) {
-                    return StreamExitCode.SUCCESS;
+                    return ExitCode.SUCCESS;
                 }
             }
         }
@@ -71,8 +70,10 @@ public sealed interface StreamTailPoller {
             return handleErrorResponse(response, state, err);
         }
 
-        return MAPPER.readTree(response).fold(_ -> handleParseFailure(response, state, err),
-                                              node -> handleSuccess(node, state, out));
+        return CliJson.mapper()
+                      .readTree(response)
+                      .fold(_ -> handleParseFailure(response, state, err),
+                            node -> handleSuccess(node, state, out));
     }
 
     private static PollOutcome handleErrorResponse(String response, PollState state, PrintStream err) {
@@ -86,13 +87,13 @@ public sealed interface StreamTailPoller {
         if (code == 404) {
             err.println("Error: stream not found");
 
-            return PollOutcome.exit(StreamExitCode.NOT_FOUND);
+            return PollOutcome.exit(ExitCode.NOT_FOUND);
         }
 
         if (code == 410) {
             err.println("Error: stream was deleted; address can be re-registered");
 
-            return PollOutcome.exit(StreamExitCode.GONE);
+            return PollOutcome.exit(ExitCode.GONE);
         }
 
         if (code >= 500) {
@@ -101,7 +102,7 @@ public sealed interface StreamTailPoller {
 
         err.println("Error: " + OutputFormatter.extractErrorMessage(response));
 
-        return PollOutcome.exit(StreamExitCode.ERROR);
+        return PollOutcome.exit(ExitCode.ERROR);
     }
 
     private static PollOutcome retryOrFail(String response, PollState state, PrintStream err) {
@@ -111,7 +112,7 @@ public sealed interface StreamTailPoller {
             err.println("Error: server failure after " + MAX_5XX_RETRIES
                        + " retries: " + OutputFormatter.extractErrorMessage(response));
 
-            return PollOutcome.exit(StreamExitCode.ERROR);
+            return PollOutcome.exit(ExitCode.ERROR);
         }
 
         err.println("Warning: server failure (retry " + nextRetry
@@ -124,7 +125,7 @@ public sealed interface StreamTailPoller {
     private static PollOutcome handleParseFailure(String response, PollState state, PrintStream err) {
         err.println("Error: malformed server response: " + truncate(response, 200));
 
-        return PollOutcome.exit(StreamExitCode.ERROR);
+        return PollOutcome.exit(ExitCode.ERROR);
     }
 
     private static PollOutcome handleSuccess(JsonNode node, PollState state, PrintStream out) {

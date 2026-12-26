@@ -227,6 +227,35 @@ class SystemCodecPinningTest {
                                                               && SystemTags.TAGS.getOrDefault(name, 0) <= 3339));
     }
 
+    /// Core `Money` and `Currency` (#3010) are application value types, not protocol messages, so they are pinned in the 3370..3379
+    /// block and each costs two wire bytes per occurrence.
+    private static final Set<String> CORE_MONEY_TYPES = Set.of("org.pragmatica.lang.vo.Currency",
+                                                               "org.pragmatica.lang.vo.Money");
+
+    /// The money exemption names exactly the two pinned types: a renamed type must not leave a name that exempts nothing, a name
+    /// pinned outside 3370..3379 goes red, and a third name cannot join without this assertion being edited in the same diff.
+    @Test
+    void coreMoneyExemption_isExactlyTheTwoPinnedTypes() {
+        assertEquals(Set.of("org.pragmatica.lang.vo.Currency", "org.pragmatica.lang.vo.Money"), CORE_MONEY_TYPES);
+        assertTrue(CORE_MONEY_TYPES.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3370 && SystemTags.TAGS.getOrDefault(name,
+                                                                                                                                            0) <= 3379));
+    }
+
+    /// The DHT write version and its reading (#4617), matched by full name and never by prefix, are exempt because no one-byte
+    /// slot is free to give them: every slot 0..127 is pinned or retired. Their cost, stated: they ARE steady-state traffic,
+    /// carried by every DHT request, answer and entry that names a version, and each version costs two more wire bytes (one per
+    /// type) than it would with one-byte tags.
+    private static final Set<String> DHT_WRITE_VERSION_TYPES = Set.of("org.pragmatica.dht.version.WriteVersion",
+                                                                      "org.pragmatica.dht.version.WriteVersion.Reading");
+
+    @Test
+    void dhtWriteVersionExemption_isExactlyTheTwoPinnedTypes() {
+        assertEquals(Set.of("org.pragmatica.dht.version.WriteVersion", "org.pragmatica.dht.version.WriteVersion.Reading"),
+                     DHT_WRITE_VERSION_TYPES);
+        assertTrue(DHT_WRITE_VERSION_TYPES.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3380
+                                                                     && SystemTags.TAGS.getOrDefault(name, 0) <= 3389));
+    }
+
     @Test
     void hotProtocolTypes_fitInTheOneByteWindow() {
         var hot = SystemTags.TAGS.entrySet()
@@ -248,6 +277,8 @@ class SystemCodecPinningTest {
                                                   && !STREAM_RPC_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
+                                                  && !CORE_MONEY_TYPES.contains(entry.getKey())
+                                                  && !DHT_WRITE_VERSION_TYPES.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.forward.ReadRefusal"))
                                  .filter(entry -> !RETIRED_IN_HOT_PACKAGES.contains(entry.getKey()))

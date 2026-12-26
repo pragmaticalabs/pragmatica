@@ -23,6 +23,7 @@ For AI-assisted development the structure is fixed: slices, resources and routes
 | Slices spread across nodes by a cluster runtime | no | yes |
 | Streams, durable entities, schedules | no, refused when the slice is compiled | yes |
 | Durable topics | no, refused at startup (`durability` other than `ephemeral`) | yes |
+| Configuration changes delivered to a running slice (configuration callbacks, `Watched`/`Live`) | no: a callback is refused when the slice is compiled, `watched` at construction; restart the instance after a configuration change | yes |
 | Pub-sub across processes | no, not refused: a publish with no local subscriber succeeds and reaches no other process | yes |
 | The same slice sources and blueprint syntax | yes | yes |
 
@@ -31,6 +32,8 @@ Terra does not start an Aether node, and distributed collaborators are outside i
 ## Deployment shape
 
 Direction (2026-11-06, not a shipped guarantee): Terra will ship resource clients that work from both runtimes, so the runtime and each resource's backend are chosen independently, and the standard deployment becomes two Terra instances with state in external standard infrastructure. Today the contract is narrower: two instances may start against one database, because the migration engine's database fence (PostgreSQL `pg_try_advisory_lock`, per database) lets one session run a datasource's migrations at a time, and a second instance's startup waits for the holder and then re-runs, finding the migrations applied (guarantee in the reference); pub-sub is in-process, so two instances do not share events. See [the reference](SPEC.md#database-startup).
+
+New to Terra? Start with [Your first Terra service](first-service.md).
 
 ## Run the demo distribution
 

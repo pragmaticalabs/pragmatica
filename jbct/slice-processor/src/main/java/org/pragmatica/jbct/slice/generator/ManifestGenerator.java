@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.model.DependencyModel;
@@ -28,6 +29,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.serialization.MessageFormat;
 
 
 public class ManifestGenerator {
@@ -46,11 +48,28 @@ public class ManifestGenerator {
     private final Filer filer;
     private final DependencyVersionResolver versionResolver;
     private final Map<String, String> options;
+    private final Function<SliceModel, List<DependencyModel>> provisionedResources;
+    private final MessageFormats messageFormats;
 
-    public ManifestGenerator(Filer filer, DependencyVersionResolver versionResolver, Map<String, String> options) {
+    /// Answers the written format of a message type, if the binding names one; `address` names its topic or stream in a
+    /// warning.
+    @FunctionalInterface
+    public interface MessageFormats {
+        MessageFormat format(SliceModel model, String address, Option<TypeMirror> type);
+    }
+
+    /// `provisionedResources` answers what the generated factory of a slice provisions
+    /// ([FactoryClassGenerator#provisionedResources]): the manifest names those resources and no others.
+    public ManifestGenerator(Filer filer,
+                             DependencyVersionResolver versionResolver,
+                             Map<String, String> options,
+                             Function<SliceModel, List<DependencyModel>> provisionedResources,
+                             MessageFormats messageFormats) {
         this.filer = filer;
         this.versionResolver = versionResolver;
         this.options = options;
+        this.provisionedResources = provisionedResources;
+        this.messageFormats = messageFormats;
     }
 
     private String getArtifactFromEnv() {
@@ -137,13 +156,11 @@ public class ManifestGenerator {
                                   resolved.version().or(() -> "UNRESOLVED"));
                 index++;
             }
+            // Everything the factory provisions; the indexed sections name each type and config section once
+            var provisioned = provisionedResources.apply(model);
+            var declared = oncePerSection(provisioned);
             // Resources (exclude publishers and stream resources — they get their own sections)
-            var resources = model.dependencies()
-                                 .stream()
-                                 .filter(dep -> dep.isResource()
-                                                && !dep.isPublisher()
-                                                && !dep.isStreamResource())
-                                 .toList();
+            var resources = declared.stream().filter(dep -> !dep.isPublisher() && !dep.isStreamResource()).toList();
 
             props.setProperty("resources.count",
                               String.valueOf(resources.size()));
@@ -161,20 +178,19 @@ public class ManifestGenerator {
             // Reactive bindings (unified format for all reactive annotations)
             writeReactiveBindings(props, model, topicBindings);
             // Publisher message types (for serializer registration)
-            var publishMessageTypes = model.dependencies()
-                                           .stream()
-                                           .filter(dep -> dep.isPublisher())
-                                           .flatMap(dep -> dep.publisherMessageType()
-                                                              .stream())
-                                           .filter(name2 -> !ProvidedTypes.isProvided(name2))
-                                           .distinct()
-                                           .collect(Collectors.toList());
+            var publishMessageTypes = provisioned.stream()
+                                                 .filter(dep -> dep.isPublisher())
+                                                 .flatMap(dep -> dep.publisherMessageType()
+                                                                    .stream())
+                                                 .filter(name2 -> !ProvidedTypes.isProvided(name2))
+                                                 .distinct()
+                                                 .collect(Collectors.toList());
 
             if (!publishMessageTypes.isEmpty()) {
                 props.setProperty("publish.message.classes", String.join(",", publishMessageTypes));
             }
             // Publisher topics (enriched - config section + message type)
-            var publishers = model.dependencies().stream().filter(DependencyModel::isPublisher).toList();
+            var publishers = declared.stream().filter(DependencyModel::isPublisher).toList();
 
             props.setProperty("publish.topics.count",
                               String.valueOf(publishers.size()));
@@ -190,9 +206,14 @@ public class ManifestGenerator {
                 publishers.get(pubIndex)
                           .publisherMessageType()
                           .onPresent(mt -> props.setProperty(pubPrefix + "messageType", mt));
+                writeMessageFormat(props,
+                                   pubPrefix,
+                                   model,
+                                   "topic",
+                                   publishers.get(pubIndex).messageType());
             }
             // Stream publisher metadata
-            var streamPublishers = model.dependencies().stream().filter(DependencyModel::isStreamPublisher).toList();
+            var streamPublishers = declared.stream().filter(DependencyModel::isStreamPublisher).toList();
 
             props.setProperty("stream.publishers.count",
                               String.valueOf(streamPublishers.size()));
@@ -202,9 +223,10 @@ public class ManifestGenerator {
 
                 sp.resourceQualifier().onPresent(rq -> props.setProperty(spPrefix + "config", rq.configSection()));
                 sp.streamEventType().onPresent(et -> props.setProperty(spPrefix + "eventType", et));
+                writeMessageFormat(props, spPrefix, model, "stream", sp.messageType());
             }
             // Stream access metadata
-            var streamAccessDeps = model.dependencies().stream().filter(DependencyModel::isStreamAccess).toList();
+            var streamAccessDeps = declared.stream().filter(DependencyModel::isStreamAccess).toList();
 
             props.setProperty("stream.access.count",
                               String.valueOf(streamAccessDeps.size()));
@@ -214,9 +236,10 @@ public class ManifestGenerator {
 
                 sa.resourceQualifier().onPresent(rq -> props.setProperty(saPrefix + "config", rq.configSection()));
                 sa.streamEventType().onPresent(et -> props.setProperty(saPrefix + "eventType", et));
+                writeMessageFormat(props, saPrefix, model, "stream", sa.messageType());
             }
             // Stream event codec classes (union of all stream event types)
-            var streamEventTypes = collectStreamEventTypes(model);
+            var streamEventTypes = collectStreamEventTypes(model, provisioned);
 
             if (!streamEventTypes.isEmpty()) {
                 props.setProperty("stream.event.classes", String.join(",", streamEventTypes));
@@ -266,7 +289,29 @@ public class ManifestGenerator {
         return "#" + comment + "\n" + String.join("\n", entries) + "\n";
     }
 
-    private record ReactiveEntry(String category, String methodName, String config, Map<String, String> metadata) {}
+    private record ReactiveEntry(String category,
+                                 String methodName,
+                                 String config,
+                                 Map<String, String> metadata,
+                                 MethodModel method) {
+        String addressKind() {
+            return "subscription".equals(category)
+                   ? "topic"
+                   : "stream";
+        }
+
+        boolean carriesMessages() {
+            return "subscription".equals(category) || "stream".equals(category);
+        }
+
+        Option<TypeMirror> messageType() {
+            return switch (category) {
+                case "subscription" -> Option.from(method.payloadParameters().stream().findFirst()).filter(_ -> method.hasSingleParam()).map(MethodModel.MethodParameterInfo::type);
+                case "stream" -> method.streamConsumerEvent();
+                default -> Option.none();
+            };
+        }
+    }
 
     private void writeReactiveBindings(Properties props,
                                        SliceModel model,
@@ -278,7 +323,8 @@ public class ManifestGenerator {
                 allReactive.add(new ReactiveEntry(binding.category(),
                                                   method.name(),
                                                   binding.qualifier().configSection(),
-                                                  extractMetadata(method, binding)));
+                                                  extractMetadata(method, binding),
+                                                  method));
             }
         }
         // Transitive methods
@@ -287,7 +333,8 @@ public class ManifestGenerator {
                 allReactive.add(new ReactiveEntry(binding.category(),
                                                   tm.qualifiedMethodName(),
                                                   binding.qualifier().configSection(),
-                                                  extractMetadata(tm.method(), binding)));
+                                                  extractMetadata(tm.method(), binding),
+                                                  tm.method()));
             }
         }
         // Write properties
@@ -302,7 +349,26 @@ public class ManifestGenerator {
             writeTopicConfig(props, prefix, entry.config(), topicBindings);
             // Category-specific metadata
             entry.metadata().forEach((k, v) -> props.setProperty(prefix + k, v));
+            if (entry.carriesMessages()) {
+                writeMessageFormat(props, prefix, model, entry.addressKind(), entry.messageType());
+            }
         }
+    }
+
+    /// Written for every topic and stream: the build does not know which topics are durable.
+    private void writeMessageFormat(Properties props,
+                                    String prefix,
+                                    SliceModel model,
+                                    String addressKind,
+                                    Option<TypeMirror> messageType) {
+        var address = addressKind + " '" + props.getProperty(prefix + "config", "") + "'";
+
+        writeMessageFormat(props, prefix, messageFormats.format(model, address, messageType));
+    }
+
+    private static void writeMessageFormat(Properties props, String prefix, MessageFormat format) {
+        props.setProperty(prefix + "format.fingerprint", format.fingerprint());
+        props.setProperty(prefix + "format.lines", format.text());
     }
 
     /// Write the topic `config` and, for a typed-topic reference resolved to a single-source
@@ -383,6 +449,18 @@ public class ManifestGenerator {
         routesClass.onPresent(classes::add);
 
         return classes;
+    }
+
+    /// The first resource of each type and config section, in provisioning order.
+    private static List<DependencyModel> oncePerSection(List<DependencyModel> provisioned) {
+        var bySection = new LinkedHashMap<String, DependencyModel>();
+
+        provisioned.forEach(dep -> dep.resourceQualifier()
+                                      .onPresent(rq -> bySection.putIfAbsent(rq.resourceType()
+                                                                            + "|" + rq.configSection(),
+                                                                             dep)));
+
+        return List.copyOf(bySection.values());
     }
 
     private static void writeResourceProperties(Properties props, String prefix, ResourceQualifierModel rq) {
@@ -497,15 +575,14 @@ public class ManifestGenerator {
     }
 
     /// Collect all distinct stream event types from publishers, subscribers, and access resources.
-    private List<String> collectStreamEventTypes(SliceModel model) {
+    private List<String> collectStreamEventTypes(SliceModel model, List<DependencyModel> provisioned) {
         var types = new ArrayList<String>();
         // From StreamPublisher and StreamAccess parameters
-        model.dependencies()
-             .stream()
-             .filter(DependencyModel::isStreamResource)
-             .flatMap(dep -> dep.streamEventType()
-                                .stream())
-             .forEach(types::add);
+        provisioned.stream()
+                   .filter(DependencyModel::isStreamResource)
+                   .flatMap(dep -> dep.streamEventType()
+                                      .stream())
+                   .forEach(types::add);
         // From stream subscription methods
         model.streamSubscriptionMethods()
              .stream()

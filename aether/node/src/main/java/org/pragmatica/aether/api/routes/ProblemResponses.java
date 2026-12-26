@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import java.nio.charset.StandardCharsets;
 
+import org.pragmatica.aether.api.JsonText;
 import org.pragmatica.aether.config.cluster.TypedRefusal;
 import org.pragmatica.http.ContentCategory;
 import org.pragmatica.http.ContentType;
@@ -18,6 +19,8 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 /// Canonical RFC 9457 ProblemDetail emission helper for the management plane.
@@ -86,7 +89,7 @@ public final class ProblemResponses {
               status,
               detail,
               requestId,
-              MAPPER.writeAsString(ProblemDetail.problemDetail(status, detail, instance, requestId)));
+              MAPPER.writeAsString(ProblemDetail.problemDetail(status, detail, printedKey(instance), requestId)));
     }
 
     /// The problem body for a cause: the RFC 9457 members, plus the `code` extension member when the cause is a
@@ -96,7 +99,7 @@ public final class ProblemResponses {
                                               String detail,
                                               String instance,
                                               String requestId) {
-        var problem = ProblemDetail.problemDetail(cause, status, detail, instance, requestId);
+        var problem = ProblemDetail.problemDetail(cause, status, detail, printedKey(instance), requestId);
 
         return switch (cause) {
             case TypedRefusal typed -> MAPPER.writeAsString(CodedProblem.codedProblem(problem, typed.code()));
@@ -142,7 +145,7 @@ public final class ProblemResponses {
     /// (e.g. inline construction of `HttpResponseData` for the cluster-forward channel).
     /// Falls back to the legacy `{"error":"..."}` envelope on serialization failure.
     public static byte[] renderProblemBytes(HttpStatus status, String detail, String instance, String requestId) {
-        var problem = ProblemDetail.problemDetail(status, detail, instance, requestId);
+        var problem = ProblemDetail.problemDetail(status, detail, printedKey(instance), requestId);
 
         return MAPPER.writeAsString(problem)
                      .map(json -> json.getBytes(StandardCharsets.UTF_8))
@@ -169,14 +172,7 @@ public final class ProblemResponses {
         return org.pragmatica.http.HttpStatus.INTERNAL_SERVER_ERROR;
     }
 
-    // RET-06: defensive null-coalescing when serializing a possibly-absent string field to JSON.
-    @SuppressWarnings("JBCT-RET-06")
     private static String escapeJson(String s) {
-        return s == null
-               ? ""
-               : s.replace("\\", "\\\\")
-                  .replace("\"", "\\\"")
-                  .replace("\n", "\\n")
-                  .replace("\r", "\\r");
+        return JsonText.escape(s);
     }
 }

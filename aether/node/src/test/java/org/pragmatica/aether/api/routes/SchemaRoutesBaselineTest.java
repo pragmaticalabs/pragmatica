@@ -43,6 +43,8 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -58,12 +60,15 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import io.netty.buffer.ByteBuf;
+
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -80,6 +85,7 @@ class SchemaRoutesBaselineTest {
     private static final BlueprintId OWNER = BlueprintId.blueprintId(COORDS).unwrap();
     private static final String LAST_MIGRATION = "V003__add_index.sql";
     private static final NodeId SELF = new NodeId("node-a");
+    private static final String AUDIT_LOGGER = "org.pragmatica.aether.audit";
 
     private static final DatabaseConnectorConfig STUB_CONFIG = new DatabaseConnectorConfig(Option.none(),
                                                                                             Option.some(DatabaseType.POSTGRESQL),
@@ -110,6 +116,10 @@ class SchemaRoutesBaselineTest {
     private Runnable duringBaseline = () -> {};
     /// Runs when the orchestrator writes its migration lock: under the fence, BEFORE the database is touched.
     private Runnable onLockWrite = () -> {};
+    /// Runs once, when the COMPLETED record reaches the applier: after the orchestrator's last check, before the write is applied.
+    private Runnable beforeCompletedWrite = () -> {};
+    private boolean leader = true;
+    private static final int ARMED_VERSION = 9;
     /// Counts the fake schema manager's baseline calls: the database work.
     private final java.util.concurrent.atomic.AtomicInteger baselineCalls = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -199,7 +209,7 @@ class SchemaRoutesBaselineTest {
             var result = routes.baselineDatasource(DATASOURCE, Option.some("7")).await();
 
             assertThat(result.isFailure()).as("the fenced re-check must refuse: %s", result).isTrue();
-            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.BaselineOverInFlightMigration.class));
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class));
             assertThat(recorded().status()).as("the armed migration's PENDING record survives").isEqualTo(SchemaStatus.PENDING);
         }
 
@@ -218,16 +228,87 @@ class SchemaRoutesBaselineTest {
             assertThat(recorded().status()).isEqualTo(SchemaStatus.PENDING);
         }
 
+        /// #1736: the migration is armed AFTER the last check, while the COMPLETED write is on its way to the applier.
         @Test
-        void baselineDatasource_forced_overwritesAMigrationArmedWhileTheBaselineRuns() {
+        void baselineDatasource_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck() {
             seed(SchemaStatus.COMPLETED);
-            duringBaseline = () -> seed(SchemaStatus.PENDING);
+            beforeCompletedWrite = () -> seed(SchemaStatus.PENDING);
 
-            routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true))
-                  .await()
-                  .onFailure(SchemaRoutesBaselineTest::failOnUnexpectedFailure);
+            var result = routes.baselineDatasource(DATASOURCE, Option.some("7")).await();
 
-            assertThat(recorded().status()).isEqualTo(SchemaStatus.COMPLETED);
+            assertThat(recorded().status()).as("the armed migration's PENDING record survives").isEqualTo(SchemaStatus.PENDING);
+            assertThat(result.isFailure()).as("the refused write must fail the baseline: %s", result).isTrue();
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class));
+        }
+
+        /// #1736: `force` overrides what the baseline was admitted over, not a migration armed afterwards.
+        @Test
+        void baselineDatasource_forced_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck() {
+            seed(SchemaStatus.COMPLETED);
+            beforeCompletedWrite = () -> seedArmed();
+
+            assertForcedBaselineLeavesTheArmedMigration();
+        }
+
+        @Test
+        void baselineDatasource_forced_doesNotOverwrite_aMigrationArmedOverThePendingItOverrode() {
+            seed(SchemaStatus.PENDING);
+            beforeCompletedWrite = () -> seedArmed();
+
+            assertForcedBaselineLeavesTheArmedMigration();
+        }
+
+        /// One override, one audit line.
+        @Test
+        void baselineDatasource_forced_auditsTheOverrideOnce() {
+            seed(SchemaStatus.PENDING);
+
+            try (var capture = LogCapture.capture(AUDIT_LOGGER, Level.INFO, false)) {
+                routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true))
+                      .await()
+                      .onFailure(SchemaRoutesBaselineTest::failOnUnexpectedFailure);
+
+                assertThat(forcedBaselineAudits(capture)).hasSize(1);
+            }
+        }
+
+        private void assertForcedBaselineLeavesTheArmedMigration() {
+            var result = routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true)).await();
+
+            assertThat(recorded()).extracting(SchemaVersionValue::status, SchemaVersionValue::currentVersion)
+                                  .containsExactly(SchemaStatus.PENDING, ARMED_VERSION);
+            assertThat(result.isFailure()).as("the refused write must fail the baseline: %s", result).isTrue();
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class))
+                  .onFailure(cause -> assertThat(cause.message()).contains("already ran"));
+        }
+
+        /// #1736: the override did not happen on a node that is not the leader, so nothing says it did.
+        @Test
+        void baselineDatasource_forcedOnANonLeader_isRefusedWithoutAnAuditLine() {
+            seed(SchemaStatus.PENDING);
+            leader = false;
+
+            try (var capture = LogCapture.capture(AUDIT_LOGGER, Level.INFO, false)) {
+                var result = routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true)).await();
+
+                assertThat(result.isFailure()).as("refused on a non-leader: %s", result).isTrue();
+                assertThat(forcedBaselineAudits(capture)).isEmpty();
+
+                leader = true;
+                routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true))
+                      .await()
+                      .onFailure(SchemaRoutesBaselineTest::failOnUnexpectedFailure);
+
+                assertThat(forcedBaselineAudits(capture)).as("control: an accepted override is audited").isNotEmpty();
+            }
+        }
+
+        @Test
+        void baselineDatasource_forced_doesNotOverwrite_aMigrationArmedWhileTheBaselineRuns() {
+            seed(SchemaStatus.COMPLETED);
+            duringBaseline = () -> seedArmed();
+
+            assertForcedBaselineLeavesTheArmedMigration();
         }
 
         private void assertRefusedAndUntouched(SchemaStatus inFlight) {
@@ -267,12 +348,33 @@ class SchemaRoutesBaselineTest {
         Assertions.fail("Unexpected baseline failure: " + cause.message());
     }
 
+    private static List<String> forcedBaselineAudits(LogCapture capture) {
+        return capture.messages().stream().filter(message -> message.startsWith("SCHEMA_BASELINE_FORCED")).toList();
+    }
+
+    private void takeBeforeCompletedWrite() {
+        var hook = beforeCompletedWrite;
+
+        beforeCompletedWrite = () -> {};
+        hook.run();
+    }
+
     private void seed(SchemaStatus status) {
         store.put(SchemaVersionKey.schemaVersionKey(DATASOURCE),
                   SchemaVersionValue.schemaVersionValue(DATASOURCE,
                                                         3,
                                                         LAST_MIGRATION,
                                                         status,
+                                                        COORDS,
+                                                        OWNER));
+    }
+
+    private void seedArmed() {
+        store.put(SchemaVersionKey.schemaVersionKey(DATASOURCE),
+                  SchemaVersionValue.schemaVersionValue(DATASOURCE,
+                                                        ARMED_VERSION,
+                                                        LAST_MIGRATION,
+                                                        SchemaStatus.PENDING,
                                                         COORDS,
                                                         OWNER));
     }
@@ -298,7 +400,7 @@ class SchemaRoutesBaselineTest {
     /// route → orchestrator → KV-write path, condition 3's evidence included (the written
     /// `currentVersion` comes from `SchemaResult.currentVersion()`, not the raw request parameter).
     private ManageableNode nodeOver(InMemoryKvStore kvStore) {
-        var orchestrator = SchemaOrchestratorService.schemaOrchestratorService(new PlainClusterNode(SELF, kvStore, () -> onLockWrite.run()),
+        var orchestrator = SchemaOrchestratorService.schemaOrchestratorService(new PlainClusterNode(SELF, kvStore, () -> onLockWrite.run(), this::takeBeforeCompletedWrite),
                                                                                kvStore,
                                                                                artifactStoreServing(),
                                                                                noLocalRepository(),
@@ -314,7 +416,7 @@ class SchemaRoutesBaselineTest {
                                                        (_, method, args) -> switch (method.getName()) {
                                                            case "kvStore" -> kvStore;
                                                            case "apply" -> applyBatch(args);
-                                                           case "isLeader" -> true;
+                                                           case "isLeader" -> leader;
                                                            case "leader" -> Option.none();
                                                            case "schemaOrchestrator" -> orchestrator;
                                                            default -> throw new UnsupportedOperationException("Not implemented in test proxy: "
@@ -421,10 +523,6 @@ class SchemaRoutesBaselineTest {
                 return STUB_CONFIG;
             }
 
-            @Override public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
-            }
-
             @Override public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
                 return Causes.cause("Not supported in this stub").promise();
             }
@@ -488,11 +586,13 @@ class SchemaRoutesBaselineTest {
         private final InMemoryKvStore kvStore;
 
         private final Runnable onLockWrite;
+        private final Runnable beforeCompletedWrite;
 
-        PlainClusterNode(NodeId self, InMemoryKvStore kvStore, Runnable onLockWrite) {
+        PlainClusterNode(NodeId self, InMemoryKvStore kvStore, Runnable onLockWrite, Runnable beforeCompletedWrite) {
             this.self = self;
             this.kvStore = kvStore;
             this.onLockWrite = onLockWrite;
+            this.beforeCompletedWrite = beforeCompletedWrite;
         }
 
         @Override public NodeId self() {return self;}
@@ -504,13 +604,33 @@ class SchemaRoutesBaselineTest {
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
-            batch.forEach(kvStore::apply);
+            if (batch.stream().anyMatch(PlainClusterNode::writesCompleted)) {
+                beforeCompletedWrite.run();
+            }
+
+            List<R> results = kvStore.apply(batch);
             if (batch.stream().anyMatch(command -> command instanceof KVCommand.Put<?, ?> put
                                                   && put.key() instanceof AetherKey.SchemaMigrationLockKey)) {
                 onLockWrite.run();
             }
 
-            return Promise.success(List.of());
+            return Promise.success(results);
+        }
+
+        private static boolean writesCompleted(KVCommand<AetherKey> command) {
+            return switch (command) {
+                case KVCommand.Put<AetherKey, ?> put -> isCompleted(put.value());
+                case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
+                                                                                         .stream()
+                                                                                         .anyMatch(mutation -> mutation.replacement()
+                                                                                                                       .filter(PlainClusterNode::isCompleted)
+                                                                                                                       .isPresent());
+                default -> false;
+            };
+        }
+
+        private static boolean isCompleted(Object value) {
+            return value instanceof SchemaVersionValue schema && schema.status() == SchemaStatus.COMPLETED;
         }
     }
 
@@ -561,10 +681,21 @@ class SchemaRoutesBaselineTest {
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
             apply(new KVCommand.Put<>(key, value));
+        }
+
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
 
         void apply(KVCommand<AetherKey> command) {

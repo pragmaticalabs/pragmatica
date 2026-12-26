@@ -12,6 +12,7 @@ import java.util.TimeZone;
 
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.RowMapper.RowAccessor;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import static org.pragmatica.lang.Option.option;
@@ -29,13 +30,9 @@ final class JdbcRowAccessor implements RowAccessor {
     @Override
     public Result<String> getString(String column) {
         try {
-            var value = rs.getString(column);
-
-            return rs.wasNull()
-                   ? Result.success("")
-                   : Result.success(option(value).or(""));
+            return option(rs.getString(column)).toResult(nullValue("getString(" + column + ")"));
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getString(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getString(" + column + ")", e).result();
         }
     }
 
@@ -48,7 +45,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getInt(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getInt(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getInt(" + column + ")", e).result();
         }
     }
 
@@ -61,7 +58,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getLong(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getLong(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getLong(" + column + ")", e).result();
         }
     }
 
@@ -74,7 +71,7 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getDouble(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getDouble(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getDouble(" + column + ")", e).result();
         }
     }
 
@@ -87,20 +84,16 @@ final class JdbcRowAccessor implements RowAccessor {
                    ? DatabaseConnectorError.queryFailed("getBoolean(" + column + ")", "Column value was NULL").result()
                    : Result.success(value);
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getBoolean(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getBoolean(" + column + ")", e).result();
         }
     }
 
     @Override
     public Result<byte[]> getBytes(String column) {
         try {
-            var value = rs.getBytes(column);
-
-            return rs.wasNull()
-                   ? Result.success(new byte[0])
-                   : Result.success(option(value).or(new byte[0]));
+            return option(rs.getBytes(column)).toResult(nullValue("getBytes(" + column + ")"));
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getBytes(" + column + ")", e).result();
+            return DatabaseConnectorError.readFailed("getBytes(" + column + ")", e).result();
         }
     }
 
@@ -108,28 +101,38 @@ final class JdbcRowAccessor implements RowAccessor {
     public <V> Result<V> getObject(String column, Class<V> type) {
         var context = "getObject(" + column + ", " + type.getSimpleName() + ")";
 
+        return readNullable(column, type, context).flatMap(value -> value.toResult(nullValue(context)));
+    }
+
+    @Override
+    public <V> Result<Option<V>> getOptional(String column, Class<V> type) {
+        return readNullable(column, type, "getOptional(" + column + ", " + type.getSimpleName() + ")");
+    }
+
+    private <V> Result<Option<V>> readNullable(String column, Class<V> type, String context) {
         return type == Instant.class
-               ? readInstant(column, context).map(type::cast)
+               ? readInstant(column, type, context)
                : readValue(column, type, context);
     }
 
     /// An `Instant` is read with a UTC-calendar `getTimestamp`, mirroring the UTC-calendar binding of the connector's
     /// parameter binding: a `timestamptz` and a `timestamp` column both yield the stored UTC instant on every JVM zone.
-    private Result<Instant> readInstant(String column, String context) {
+    private <V> Result<Option<V>> readInstant(String column, Class<V> type, String context) {
         try {
-            return option(rs.getTimestamp(column,
-                                          Calendar.getInstance(UTC))).map(Timestamp::toInstant)
-                         .toResult(nullValue(context));
-        } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed(context, e).result();
+            var stored = option(rs.getTimestamp(column, Calendar.getInstance(UTC)));
+
+            return Result.success(stored.map(Timestamp::toInstant).map(type::cast));
+        } catch (Exception e) {
+            return DatabaseConnectorError.readFailed(context, e).result();
         }
     }
 
-    private <V> Result<V> readValue(String column, Class<V> type, String context) {
+    /// Catches more than `SQLException`: a driver may answer an impossible conversion with a runtime exception.
+    private <V> Result<Option<V>> readValue(String column, Class<V> type, String context) {
         try {
-            return option(rs.getObject(column, type)).toResult(nullValue(context));
-        } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed(context, e).result();
+            return Result.success(option(rs.getObject(column, type)));
+        } catch (Exception e) {
+            return DatabaseConnectorError.readFailed(context, e).result();
         }
     }
 

@@ -14,7 +14,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
-/// Switches auto-heal off through the leader's consensus-backed toggle, the way an operator retries it (#2939).
+/// Switches auto-heal off, or on again, through the leader's consensus-backed toggle, the way an operator retries it (#2939).
 ///
 /// A disable is fenced on the cluster configuration it records, and on the auto-heal record it replaces, both read from the leader's own
 /// applied state. On a cluster seconds old the configuration seed is still being decided and applied, so the leader refuses the toggle with
@@ -26,6 +26,7 @@ import org.pragmatica.lang.utils.Causes;
 /// silently. Any other cause is not retried, and a refusal that outlasts the budget is reported with its cause.
 final class AutoHealToggle {
     static final String DISABLED = "disabled";
+    static final String ENABLED = "enabled";
     private static final long RETRY_PAUSE_MS = 50L;
 
     /// No node reports leadership at this attempt. Retried within the budget: leadership can settle, or move, while the cluster is young.
@@ -39,20 +40,40 @@ final class AutoHealToggle {
     /// re-resolved on each attempt (#4244). With no leader or no topology manager the answer is [#NO_LEADER] or [#NO_TOPOLOGY_MANAGER], never a refusal
     /// the writer did not make.
     static Promise<Boolean> disableOnCurrentLeader(List<AetherNode> nodes, String reason) {
+        return setOnCurrentLeader(nodes, false, reason);
+    }
+
+    /// The counterpart of [#disableOnCurrentLeader], for [#enable].
+    static Promise<Boolean> enableOnCurrentLeader(List<AetherNode> nodes, String reason) {
+        return setOnCurrentLeader(nodes, true, reason);
+    }
+
+    private static Promise<Boolean> setOnCurrentLeader(List<AetherNode> nodes, boolean enabled, String reason) {
         return nodes.stream()
                     .filter(AetherNode::isLeader)
                     .findFirst()
                     .map(node -> node.clusterTopologyManager()
                                      .fold(() -> NO_TOPOLOGY_MANAGER.<Boolean>promise(),
-                                           ctm -> ctm.setAutoHealEnabled(false, reason)))
+                                           ctm -> ctm.setAutoHealEnabled(enabled, reason)))
                     .orElseGet(() -> NO_LEADER.<Boolean>promise());
     }
 
     /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with CONFLICT or INACTIVE, or finds no leader.
     ///
     /// @return [#DISABLED], or the message of the cause that ended the attempts
-    @SuppressWarnings("JBCT-EX-01")
     static String disable(Supplier<Promise<Boolean>> toggle, TimeSpan attemptBound, long budgetMs) {
+        return committed(toggle, attemptBound, budgetMs, DISABLED);
+    }
+
+    /// The counterpart of [#disable], with the same retries.
+    ///
+    /// @return [#ENABLED], or the message of the cause that ended the attempts
+    static String enable(Supplier<Promise<Boolean>> toggle, TimeSpan attemptBound, long budgetMs) {
+        return committed(toggle, attemptBound, budgetMs, ENABLED);
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private static String committed(Supplier<Promise<Boolean>> toggle, TimeSpan attemptBound, long budgetMs, String done) {
         var deadline = System.currentTimeMillis() + budgetMs;
         var last = toggle.get().await(attemptBound);
 
@@ -61,7 +82,7 @@ final class AutoHealToggle {
             last = toggle.get().await(attemptBound);
         }
 
-        return last.fold(Cause::message, _ -> DISABLED);
+        return last.fold(Cause::message, _ -> done);
     }
 
     private static boolean retried(Cause cause) {

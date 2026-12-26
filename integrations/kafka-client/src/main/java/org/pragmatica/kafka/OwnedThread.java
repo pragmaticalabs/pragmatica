@@ -67,7 +67,7 @@ final class OwnedThread {
     private KafkaError refusal() {
         return executor.isShutdown()
                ? KafkaError.General.CLOSED
-               : KafkaError.Retriable.FACTORY.apply(KafkaError.General.SUBMISSION_QUEUE_FULL);
+               : KafkaError.Retriable.retriable(KafkaError.General.SUBMISSION_QUEUE_FULL);
     }
 
     /// Lets already queued tasks finish, then ends the thread.

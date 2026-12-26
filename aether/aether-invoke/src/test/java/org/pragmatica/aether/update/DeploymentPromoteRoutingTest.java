@@ -30,6 +30,7 @@ import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -79,11 +80,11 @@ class DeploymentPromoteRoutingTest {
 
         commit(kvStore,
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                 AppBlueprintValue.appBlueprintValue(blueprint)),
+                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(FIRST.base()),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3)),
+                                                                 SliceTargetValue.sliceTargetValue(OLD, 3, blueprint.id())),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(SECOND.base()),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3))));
+                                                                 SliceTargetValue.sliceTargetValue(OLD, 3, blueprint.id()))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
         manager = activeManager();
     }
@@ -94,6 +95,7 @@ class DeploymentPromoteRoutingTest {
         void canary_storesAllNewRoutingWithTheState_andTheNextLeaderReadsIt() {
             var id = start(DeploymentStrategy.CANARY, CANARY_1_50_100);
 
+            assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.ROUTING, "1:99");
             assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.ROUTING, "50:50");
             assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.PROMOTING, "1:0");
             assertNextLeaderReads(id, DeploymentState.PROMOTING, VersionRouting.ALL_NEW);

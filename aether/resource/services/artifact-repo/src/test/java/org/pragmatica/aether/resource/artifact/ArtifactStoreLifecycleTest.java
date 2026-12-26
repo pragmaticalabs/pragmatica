@@ -41,7 +41,7 @@ class ArtifactStoreLifecycleTest {
             .isEqualTo("ContentConflict");
     }
 
-    @Disabled("PR-1b (write before bind): enable when a failed deploy leaves no binding")
+    @Disabled("#4779: enable when a failed deploy leaves no binding")
     @Test
     void T3_real_failedFirstDeployDoesNotBlockADifferentLaterDeploy() {
         failedFirstDeployOfX();

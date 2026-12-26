@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
@@ -23,6 +24,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -33,7 +35,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// Issue #1818: a node wrongly in the drain set must never cost the last copy. When the exclusion
 /// exhausts the ring, no node lies beyond the vacated slots, so the push must fall back to every
 /// remaining node instead of only the newcomers. Keys are under-replicated (one responsible replica
-/// lacks each), as run 7's joiners were; the empty-set arm is the positive control.
+/// lacks each), as run 7's joiners were; the empty-set arm is the positive control. Its nodes also keep taking writes while they
+/// leave ([NeverClosedStorage]), or a co-drainer would refuse the copy and the push would go on to the next node (#3256).
 @Timeout(30)
 class DHTDepartureStaleDrainSetTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
@@ -92,7 +95,7 @@ class DHTDepartureStaleDrainSetTest {
             lossWithStale += losses(names, drainers, Set.copyOf(staleSet), BUDGET, 0L);
             lossWithExact += losses(names, drainers, drainers, BUDGET, 0L);
             lossWithEmpty += trials <= CONTROL_TRIALS
-                             ? losses(names, drainers, Set.of(), CONTROL_BUDGET, 0L)
+                             ? losses(names, drainers, Set.of(), CONTROL_BUDGET, 0L, NeverClosedStorage::neverClosed)
                              : 0;
         }
 
@@ -106,7 +109,16 @@ class DHTDepartureStaleDrainSetTest {
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the
     /// drain set it saw; pushes landing on any drainer die with it. Returns keys with no surviving holder.
     private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, TimeSpan budget, long readStallMs) {
-        var cluster = new Cluster(names, Set.of(), readStallMs);
+        return losses(names, drainers, coDeparting, budget, readStallMs, UnaryOperator.identity());
+    }
+
+    private static int losses(List<String> names,
+                              Set<NodeId> drainers,
+                              Set<NodeId> coDeparting,
+                              TimeSpan budget,
+                              long readStallMs,
+                              UnaryOperator<StorageEngine> storageOf) {
+        var cluster = new Cluster(names, Set.of(), readStallMs, storageOf);
         cluster.hold();
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
@@ -119,7 +131,7 @@ class DHTDepartureStaleDrainSetTest {
             var responsible = new ArrayList<>(ring.nodesFor(key, rf));
             responsible.remove(i % responsible.size());
             responsible.forEach(holder -> cluster.members.get(holder).node()
-                                                         .putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await());
+                                                         .putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await());
         }
 
         cluster.departing.addAll(coDeparting);
@@ -182,16 +194,18 @@ class DHTDepartureStaleDrainSetTest {
             public Promise<Boolean> remove(byte[] key) { return d.remove(key); }
             public Promise<Boolean> exists(byte[] key) { return d.exists(key); }
             public Promise<Boolean> putVersioned(byte[] k, byte[] v, long ver, long i, long t, long c) {
-                return d.putVersioned(k, v, ver, i, t, c);
+                return d.putVersioned(k, v, writeVersionAt(ver), i, t, c);
             }
             public Promise<Boolean> putReplica(byte[] k, byte[] v, long ver, long i, long t, long c) {
                 return new String(k, StandardCharsets.UTF_8).startsWith("bad/")
                        ? Causes.cause("refused").promise()
-                       : d.putReplica(k, v, ver, i, t, c);
+                       : d.putReplica(k, v, writeVersionAt(ver), i, t, c);
             }
             public long size() { return d.size(); }
             public Promise<Unit> clear() { return d.clear(); }
             public Promise<Unit> shutdown() { return d.shutdown(); }
+            public Unit closeToWrites() { return d.closeToWrites(); }
+            public boolean closedToWrites() { return d.closedToWrites(); }
             public Promise<List<byte[]>> keys() { return d.keys(); }
             public Promise<List<DHTMessage.KeyValue>> entries() { return d.entries(); }
             public Promise<List<DHTMessage.KeyValue>> entriesForPartition(ConsistentHashRing<?> ring, Partition p) {
@@ -208,10 +222,10 @@ class DHTDepartureStaleDrainSetTest {
             public Promise<Boolean> remove(byte[] key) { return d.remove(key); }
             public Promise<Boolean> exists(byte[] key) { return d.exists(key); }
             public Promise<Boolean> putVersioned(byte[] k, byte[] v, long ver, long i, long t, long c) {
-                return d.putVersioned(k, v, ver, i, t, c);
+                return d.putVersioned(k, v, writeVersionAt(ver), i, t, c);
             }
             public Promise<Boolean> putReplica(byte[] k, byte[] v, long ver, long i, long t, long c) {
-                return d.putReplica(k, v, ver, i, t, c);
+                return d.putReplica(k, v, writeVersionAt(ver), i, t, c);
             }
             public Promise<Option<DHTMessage.KeyValue>> getEntry(byte[] key) {
                 return Promise.promise(TimeSpan.timeSpan(stallMs).millis(), p -> d.getEntry(key).onResult(p::resolve));
@@ -219,6 +233,8 @@ class DHTDepartureStaleDrainSetTest {
             public long size() { return d.size(); }
             public Promise<Unit> clear() { return d.clear(); }
             public Promise<Unit> shutdown() { return d.shutdown(); }
+            public Unit closeToWrites() { return d.closeToWrites(); }
+            public boolean closedToWrites() { return d.closedToWrites(); }
             public Promise<List<byte[]>> keys() { return d.keys(); }
             public Promise<List<DHTMessage.KeyValue>> entries() { return d.entries(); }
             public Promise<List<DHTMessage.KeyValue>> entriesForPartition(ConsistentHashRing<?> ring, Partition p) {
@@ -236,10 +252,10 @@ class DHTDepartureStaleDrainSetTest {
         private boolean queueing = false;
 
         Cluster(List<String> names, Set<String> partialRefusers) {
-            this(names, partialRefusers, 0L);
+            this(names, partialRefusers, 0L, UnaryOperator.identity());
         }
 
-        Cluster(List<String> names, Set<String> partialRefusers, long readStallMs) {
+        Cluster(List<String> names, Set<String> partialRefusers, long readStallMs, UnaryOperator<StorageEngine> storageOf) {
             var ids = names.stream().map(NodeId::new).toList();
             ids.forEach(id -> {
                 var ring = ConsistentHashRing.<NodeId>consistentHashRing();
@@ -249,7 +265,7 @@ class DHTDepartureStaleDrainSetTest {
                                       ? refusingBadPrefix(memoryStorageEngine(gate))
                                       : memoryStorageEngine(gate);
                 StorageEngine storage = readStallMs > 0 ? stallingReads(plain, readStallMs) : plain;
-                var node = dhtNode(id, storage, ring, CONFIG);
+                var node = dhtNode(id, storageOf.apply(storage), ring, CONFIG);
                 DHTNetwork net = AcceptingNetwork.accepting(this::deliver);
                 members.put(id, new Member(id, node, dhtRebalancer(node, net, CONFIG), dhtAntiEntropy(node, net, CONFIG, departing::contains), gate));
             });

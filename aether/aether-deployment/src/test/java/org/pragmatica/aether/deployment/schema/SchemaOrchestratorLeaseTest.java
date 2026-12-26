@@ -50,6 +50,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -69,11 +71,13 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -633,6 +637,29 @@ class SchemaOrchestratorLeaseTest {
             assertThat(statusOf(DATASOURCE)).isEqualTo(SchemaStatus.PENDING);
         }
 
+        /// Red when: the scheduled re-dispatch drops the result of `migrateIfNeeded`, so its refusal at stop leaves no trace.
+        @Test
+        void stop_refusalOfAScheduledRedispatch_isLoggedAtInfo() {
+            try (var logged = LogCapture.capture(SchemaOrchestratorServiceInstance.class.getName(), Level.ALL, false)) {
+                var orchestrator = orchestrator(NODE_1, 60_000L);
+
+                failedAttemptAwaitingItsRedispatch(orchestrator);
+                kvStore.holdNextReadOf(SchemaVersionKey.schemaVersionKey(DATASOURCE));
+                var dispatch = fireInBackground(() -> time.advance(redispatchDelays().getLast()));
+
+                kvStore.awaitHeld();
+                orchestrator.stop();
+                kvStore.release();
+                joinOrFail(dispatch);
+
+                var refused = "Schema migration for " + DATASOURCE + " not started: "
+                              + SchemaError.OrchestratorStopped.orchestratorStopped(DATASOURCE).message();
+
+                awaitEvent("the refused re-dispatch is logged",
+                           () -> logged.entries().stream().anyMatch(entry -> entry.message().equals(refused) && entry.level() == Level.INFO));
+            }
+        }
+
         /// The ruling the stop must not break: a lease ends at its release, so a migration already running at stop still
         /// releases its lock by tombstone when it completes.
         @Test
@@ -1153,9 +1180,7 @@ class SchemaOrchestratorLeaseTest {
                 return (Promise<List<R>>)(Promise<?>) promise;
             }
 
-            kvStore.apply(batch);
-
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
 
         int lockPuts() {
@@ -1243,14 +1268,21 @@ class SchemaOrchestratorLeaseTest {
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
             process(createBatch(List.of(new KVCommand.Put<>(key, value))));
         }
 
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
 
         private volatile AetherKey heldKey;
@@ -1420,11 +1452,6 @@ class SchemaOrchestratorLeaseTest {
             @Override
             public DatabaseConnectorConfig config() {
                 return STUB_CONFIG;
-            }
-
-            @Override
-            public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
             }
 
             @Override

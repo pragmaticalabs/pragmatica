@@ -41,6 +41,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -222,9 +224,7 @@ class SchemaOrchestratorLockClaimRaceTest {
                 return (Promise<List<R>>)(Promise<?>) promise;
             }
 
-            kvStore.apply(batch);
-
-            return Promise.success(Collections.emptyList());
+            return Promise.success(kvStore.apply(batch));
         }
 
         List<List<KVCommand<AetherKey>>> parkedLockWrites() {
@@ -283,14 +283,21 @@ class SchemaOrchestratorLockClaimRaceTest {
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
             process(createBatch(List.of(new KVCommand.Put<>(key, value))));
         }
 
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
     }
 
@@ -405,11 +412,6 @@ class SchemaOrchestratorLockClaimRaceTest {
             @Override
             public DatabaseConnectorConfig config() {
                 return STUB_CONFIG;
-            }
-
-            @Override
-            public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
             }
 
             @Override

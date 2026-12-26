@@ -54,7 +54,7 @@ test_sustained_stream_publish() {
     local success=0 failure=0 count=0
 
     while [ "$(now_epoch)" -lt "$end_time" ]; do
-        local payload="{\"key\":\"load-${count}\",\"data\":\"sustained-publish-${count}\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"sustained-publish-${count}\"}"
         local status probe
         # Surface the response body for the FIRST failure only. A blind `http_status` is what made
         # the baseline's 100%-error run undiagnosable; dumping all ~300 bodies would flood the log
@@ -78,7 +78,7 @@ test_sustained_stream_publish() {
             log_info "Progress: ${count} messages (success=${success}, failure=${failure})"
         fi
 
-        sleep "$interval"
+        sleep "$interval"  # sleep-ok: load pacing: the request interval sets the rate
     done
 
     local result="${success}:${failure}"
@@ -104,7 +104,7 @@ test_concurrent_publish_and_query() {
     local pub_ok=true query_ok=true errfile
     errfile=$(mktemp)
     for i in $(seq 1 20); do
-        local payload="{\"key\":\"concurrent-${i}\",\"data\":\"test\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"test\"}"
         # `2>&1` here discarded the `api ... status=NNN: <body>` diagnostic that `_api_call`
         # already emits on stderr, which is why the baseline's "Concurrent publish had failures"
         # carried no reason at all. Keep stderr and surface the first one.

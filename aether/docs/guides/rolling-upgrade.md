@@ -1,5 +1,9 @@
 # Rolling Cluster Upgrade
 
+> **Before GA, do not use this to move between different builds.** A rolling upgrade keeps old and new nodes in
+> one cluster, and that is not supported before GA. Stop every node, then start every node: see
+> [How to upgrade before GA](../reference/versioning-and-compatibility.md#how-to-upgrade-before-ga).
+
 This guide covers upgrading an Aether cluster to a new version by **rolling replacement**: the
 leader replaces every node that does not yet run the target version, one node at a time, each under
 a **new NodeId**. No node is ever restarted under its own id. A node id never returns: a stopped,
@@ -24,6 +28,8 @@ never replaces two nodes at once, to keep that window to one node at a time.
   (JVM) written without the `{version}` placeholder wins over the version and the upgrade is refused
   with HTTP 409 naming the profile. Write the pin as `image = "registry/aether-node:{version}"` or
   `jar_url = ".../v{version}/aether-node.jar"` in the config the cluster was bootstrapped with
+- No runtime profile of a JVM role that sets `jar_sha256`: the hash names one build, so the upgrade is refused
+  with HTTP 409 even when `jar_url` carries `{version}`
 - For a `docker` source, every role's runtime profile pins an `image` that carries `{version}`
   (`[runtime.app] type = "docker"`, `image = "registry/aether-node:{version}"`, `runtime = "app"` on the role).
   A docker replacement boots that image at the committed version; without it the provider would start the same
@@ -70,7 +76,7 @@ prints the pause reason and exits `1`. Fix the cause, then `aether cluster upgra
 |-----------|---------|
 | `0` | The run completed. When it names nodes it did not see upgraded, a warning on stderr lists them ([below](#nodes-the-run-did-not-see)); otherwise every node in the leader's view reports the target version |
 | `1` | The run was aborted or paused; the reason is printed |
-| `2` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
+| `7` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
 
 ## What You Will See
 
@@ -143,7 +149,7 @@ the run completes, with the limits under [Mixed-Version Clusters](#mixed-version
 | Replacement rolled back (`ROLLED_BACK`) | Pauses, reason names the node | Read the `node-replacement-*` events and the new node's logs, fix the cause (image or jar unreachable, config, capacity), then `aether cluster upgrade-resume` |
 | Replacement kept both nodes (`FAILED_KEPT_BOTH`) | Pauses, reason names the node | Settle the pair: `POST /api/v1/nodes/replacements/settle/{id}` with `{"outcome": "keep-new"}` (finish retiring the old node) or `{"outcome": "roll-back"}` (give the new node up); then `aether cluster upgrade-resume`. Resuming before settling pauses the run again |
 | Refusal when starting (for example a literal `image` or `jar_url` pin, or a docker source whose image has no `{version}`) | Not started, HTTP 409 | Fix the config as described in the prerequisites and re-issue the command |
-| `--wait` exits `2` | Run continues | Follow with `aether cluster upgrade-status`; nothing needs undoing |
+| `--wait` exits `7` | Run continues | Follow with `aether cluster upgrade-status`; nothing needs undoing |
 | Need to stop | Applied after the in-flight replacement | `aether cluster upgrade-pause` (resumable) or `aether cluster upgrade-abort` (final) |
 
 Do not restart a failed or stopped node by hand under its old id: it is refused. A failed node is
@@ -173,16 +179,15 @@ are gone from the membership.
 Before loading a slice, a node checks the slice's envelope format version against the set it supports
 (`SliceManifest.SUPPORTED_ENVELOPE_VERSIONS`). That versions the structure of the generated slice code only. It does
 not make the data two nodes exchange compatible: record types are encoded field by field with no field-level schema
-evolution. Nothing refuses a mixed-version cluster (#666, open), and some changes need every node on the same build.
+evolution. The join check refuses only a new node joining members of a lower
+wire generation, and the generation is held constant until GA, so a mix of release candidates is not detected.
 
 > **Flag day for consumer cursors (#1961, PR-5a).** Crossing this release is a flag day for stream consumer cursors: the
 > advance-only cursor-checkpoint arm lives in the consensus applier, so it holds only when every node runs a build that has
 > it. While any node runs an older build, that node's applier can admit a late lower checkpoint that upgraded nodes refuse,
 > so the cursor can regress (the pre-fix #1961 behaviour) and replicas' KV values for it can differ until the next advancing
-> commit. The consequence is at most redelivery (at-least-once). Nothing refuses a mixed cluster yet: #666 (a version field
-> on `Hello` and a join-time mismatch policy) is open and is the tracker. The procedure available today is the
-> replacement-based rolling upgrade (`aether cluster upgrade --wait`); cursor regression stays possible until every node
-> runs the new build. Pre-GA there are no users to migrate.
+> commit. The consequence is at most redelivery (at-least-once). Do not run mixed builds: stop every node, then start
+> every node. Pre-GA there are no users to migrate.
 
 See [`../reference/versioning-and-compatibility.md`](../reference/versioning-and-compatibility.md)
 for what that does and does not cover.

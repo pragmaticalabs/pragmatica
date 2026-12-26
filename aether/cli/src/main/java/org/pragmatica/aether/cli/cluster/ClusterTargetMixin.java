@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.lang.Cause;
@@ -21,6 +23,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import picocli.CommandLine;
+import picocli.CommandLine.Model.CommandSpec;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
@@ -35,6 +38,10 @@ public class ClusterTargetMixin {
 
     @CommandLine.Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override active cluster — target named cluster instead (CLI > active-context)")
     private String clusterName;
+
+    /// The command that mixes this in; absent when the mixin is used without picocli.
+    @CommandLine.Spec(CommandLine.Spec.Target.MIXEE)
+    private CommandSpec mixee;
 
     @Contract
     void setClusterName(String value) {
@@ -54,9 +61,20 @@ public class ClusterTargetMixin {
             return new ClusterTargetError.InvalidClusterName(clusterName).result();
         }
 
-        return registryLoader.get()
-                             .mapError(c -> new ClusterTargetError.RegistryUnavailable(c.message()))
+        return TargetConflict.refuseSecondTarget(connectAddress(),
+                                                 clusterName)
+                             .flatMap(_ -> registryLoader.get()
+                                                         .mapError(c -> new ClusterTargetError.RegistryUnavailable(c.message())))
                              .flatMap(this::resolveAndInstall);
+    }
+
+    /// The address `-c`/`--connect` gave the session, read from the CLI root. The one a REPL puts in front of each line
+    /// is not it.
+    private Option<String> connectAddress() {
+        return option(mixee).flatMap(spec -> option(spec.root().userObject()))
+                     .filter(AetherCli.class::isInstance)
+                     .map(AetherCli.class::cast)
+                     .flatMap(AetherCli::connectAddress);
     }
 
     boolean isOverrideAcceptable() {
@@ -105,12 +123,12 @@ public class ClusterTargetMixin {
 
     private static Result<Unit> useExplicitKey(Cause brokenKeyFile) {
         return ClusterHttpClient.explicitApiKey()
-                                .toResult(brokenKeyFile)
+                                .or(brokenKeyFile::result)
                                 .onSuccess(ClusterHttpClient::setApiKeyOverride)
                                 .map(_ -> Unit.unit());
     }
 
-    private static Result<Unit> useEntryKey(Option<String> key) {
+    private static Result<Unit> useEntryKey(Option<ApiKey> key) {
         key.onPresent(ClusterHttpClient::setApiKeyOverride);
 
         return Result.unitResult();
@@ -132,23 +150,32 @@ public class ClusterTargetMixin {
     /// The name is parsed as a [ClusterName] before it becomes a path segment, so a hand-edited registry
     /// section name cannot point the read outside `~/.aether/clusters/`. Whether this key may travel at
     /// all is the caller's decision: it belongs only to this entry's own endpoint (#584).
-    public static Result<Option<String>> apiKeyOf(ClusterRegistry.ClusterEntry entry) {
-        return ClusterName.clusterName(entry.name()).fold(_ -> success(recordedApiKey(entry)),
+    public static Result<Option<ApiKey>> apiKeyOf(ClusterRegistry.ClusterEntry entry) {
+        return ClusterName.clusterName(entry.name()).fold(_ -> recordedApiKey(entry),
                                                           name -> savedOrRecordedApiKey(name, entry));
     }
 
-    private static Result<Option<String>> savedOrRecordedApiKey(ClusterName name, ClusterRegistry.ClusterEntry entry) {
-        return readApiKeyFile(name.value()).map(saved -> saved.orElse(() -> recordedApiKey(entry)));
+    private static Result<Option<ApiKey>> savedOrRecordedApiKey(ClusterName name, ClusterRegistry.ClusterEntry entry) {
+        return readApiKeyFile(name.value()).flatMap(saved -> saved.fold(() -> recordedApiKey(entry),
+                                                                        key -> success(some(key))));
     }
 
-    private static Option<String> recordedApiKey(ClusterRegistry.ClusterEntry entry) {
+    private static Result<Option<ApiKey>> recordedApiKey(ClusterRegistry.ClusterEntry entry) {
         return entry.apiKeyEnv()
-                    .flatMap(envName -> option(System.getenv(envName)));
+                    .flatMap(ClusterTargetMixin::apiKeyFromVariable)
+                    .fold(() -> success(none()),
+                          key -> key.map(Option::some));
+    }
+
+    private static Option<Result<ApiKey>> apiKeyFromVariable(String name) {
+        return CliEnvironment.variable(name)
+                             .filter(value -> !value.isBlank())
+                             .map(value -> ApiKey.apiKey(name, value));
     }
 
     /// `notExists` is true only when the file system can tell there is nothing at the path: a file it may not
     /// look at, or a link to nowhere, goes on to the read and fails there.
-    static Result<Option<String>> readApiKeyFile(String name) {
+    static Result<Option<ApiKey>> readApiKeyFile(String name) {
         var path = apiKeyPathResolver.apply(name);
 
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -171,27 +198,18 @@ public class ClusterTargetMixin {
         };
     }
 
-    /// The JDK refuses a header value holding a control character or a character above U+00FF, and quotes the
-    /// whole value in the refusal, so such content is stopped here, unechoed.
-    private static Result<Option<String>> ensureUsableKey(Path path, String content) {
+    private static Result<Option<ApiKey>> ensureUsableKey(Path path, String content) {
         if (content.isBlank()) {
             return new ClusterTargetError.ApiKeyEmpty(path.toString()).result();
         }
 
-        return content.chars()
-                      .allMatch(ClusterTargetMixin::isHeaderChar)
-               ? success(some(content))
-               : new ClusterTargetError.ApiKeyMalformed(path.toString()).result();
-    }
-
-    private static boolean isHeaderChar(int c) {
-        return c == '\t' || (c >= ' '
-                             && c != 0x7F
-                             && c <= 0xFF);
+        return ApiKey.apiKey(content,
+                             new ClusterTargetError.ApiKeyMalformed(path.toString()))
+                     .map(Option::some);
     }
 
     private static Path defaultApiKeyPath(String name) {
-        return Path.of(System.getProperty("user.home"), ".aether", "clusters", name, API_KEY_FILE_NAME);
+        return CliEnvironment.underHome(".aether", "clusters", name, API_KEY_FILE_NAME);
     }
 
     public sealed interface ClusterTargetError extends Cause {

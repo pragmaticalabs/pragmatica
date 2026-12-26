@@ -41,11 +41,13 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.lang.reflect.Modifier;
+import java.lang.reflect.RecordComponent;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,6 +62,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -163,7 +167,7 @@ class CapacityLifecycleGoldenTest {
     @Test
     void everyPublicOperation_hasRows() {
         build();
-        var exempt = Set.of("capacityControlledLifecycle", "isExternalBinding", "setOperatorWarningSink");
+        var exempt = Set.of("capacityControlledLifecycle", "isExternalBinding", "setOperatorWarningSink", "setOrderedDrains");
         var components = new TreeSet<String>();
 
         for (var component : CapacityControlledLifecycle.class.getRecordComponents()) {
@@ -755,6 +759,10 @@ class CapacityLifecycleGoldenTest {
                     r.start(start);
                     r.step("committedSourceOf(node)", () -> r.lc.committedSourceOf(X));
                 });
+                run("recordedInstance/" + start, lead, r -> {
+                    r.start(start);
+                    r.step("recordedInstance(node)", () -> r.lc.recordedInstance(X));
+                });
             }
         }
         for (var start : starts) {
@@ -904,12 +912,21 @@ class CapacityLifecycleGoldenTest {
             }
         }
 
+        /// The reservation of `X`. An observed one names its instance, except an external node's: the operator started it (#2146).
         CapacityReservationValue reservation(String source, String binding, String role, CapacityReservationPhase phase) {
-            return new CapacityReservationValue(source, binding, role, phase);
+            return reservation(X, source, binding, role, phase);
+        }
+
+        private static CapacityReservationValue reservation(NodeId node, String source, String binding, String role, CapacityReservationPhase phase) {
+            var value = new CapacityReservationValue(source, binding, role, phase);
+
+            return phase == CapacityReservationPhase.OBSERVED && !CapacityControlledLifecycle.isExternalBinding(binding)
+                   ? value.withInstanceId("instance-" + node.id())
+                   : value;
         }
 
         void seedReservation(NodeId node, String source, String binding, String role, CapacityReservationPhase phase) {
-            put(new AetherKey.CapacityReservationKey(node), reservation(source, binding, role, phase));
+            put(new AetherKey.CapacityReservationKey(node), reservation(node, source, binding, role, phase));
         }
 
         void deleteReservation(NodeId node) {
@@ -1027,10 +1044,41 @@ class CapacityLifecycleGoldenTest {
                                                ProvisionContext.forBootstrap(ClusterName.clusterName("test").unwrap(), role, east(), node.id())).unwrap();
         }
 
+        /// The batch with the document of every cluster configuration in full: a printed configuration gives only the length of its document,
+        /// and the pinned digests cover the text.
+        private static String rendered(List<KVCommand<AetherKey>> commands) {
+            var text = configurations(commands).distinct()
+                                               .reduce(commandText(commands),
+                                                       (batch, value) -> batch.replace(value.toString(), withDocument(value)),
+                                                       (_, last) -> last);
+
+            assertThat(text).as("a document printed as its length is not covered by the digest").doesNotContainPattern("tomlContent=\\w+\\(\\d+ characters\\)");
+            return text;
+        }
+
+        private static Stream<AetherValue.ClusterConfigValue> configurations(List<KVCommand<AetherKey>> commands) {
+            return commands.stream()
+                           .flatMap(command -> command instanceof KVCommand.LeaderTransaction<?, ?> transaction ? values(transaction) : Stream.<Object> empty())
+                           .filter(AetherValue.ClusterConfigValue.class::isInstance)
+                           .map(AetherValue.ClusterConfigValue.class::cast);
+        }
+
+        private static Stream<Object> values(KVCommand.LeaderTransaction<?, ?> transaction) {
+            return Stream.concat(transaction.guards().stream().flatMap(guard -> guard.expected().stream()),
+                                 transaction.mutations().stream().flatMap(mutation -> Stream.concat(mutation.expected().stream(),
+                                                                                                    mutation.replacement().stream())));
+        }
+
+        private static String withDocument(AetherValue.ClusterConfigValue value) {
+            var printed = value.tomlContent().map(document -> document.length() + " characters");
+
+            return value.toString().replace("tomlContent=" + printed, "tomlContent=" + value.tomlContent());
+        }
+
         Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
             var number = commits.incrementAndGet();
 
-            trace.add(TRANSACTION_ID.matcher(commands.toString()).replaceAll("transactionId=UUID"));
+            trace.add(TRANSACTION_ID.matcher(rendered(commands)).replaceAll("transactionId=UUID"));
 
             if (number == hookAt) {
                 beforeCommit.run();
@@ -1045,6 +1093,31 @@ class CapacityLifecycleGoldenTest {
                 afterCommit.run();
             }
             return Promise.success(results);
+        }
+
+        /// The submitted commands as records print themselves by default, values included. `KVCommand` names no value in its own
+        /// `toString` (logs print whole commands), so the pinned digests need this rendering. It reads the record components, so a new
+        /// component changes the digests.
+        private static String commandText(Object part) {
+            return switch (part) {
+                case List<?> list -> list.stream().map(Rig::commandText).collect(Collectors.joining(", ", "[", "]"));
+                case Record data when data.getClass().getEnclosingClass() == KVCommand.class -> recordText(data);
+                default -> String.valueOf(part);
+            };
+        }
+
+        private static String recordText(Record data) {
+            return Arrays.stream(data.getClass().getRecordComponents())
+                         .map(component -> component.getName() + "=" + commandText(componentValue(data, component)))
+                         .collect(Collectors.joining(", ", data.getClass().getSimpleName() + "[", "]"));
+        }
+
+        private static Object componentValue(Record data, RecordComponent component) {
+            try {
+                return component.getAccessor().invoke(data);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
         }
 
         String commandLine() {
@@ -1100,7 +1173,7 @@ class CapacityLifecycleGoldenTest {
                 @Override public boolean isCloudManaged() { return true; }
                 @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
                     calls.add("status(" + instanceId.value() + ")");
-                    return Promise.success(instance("status"));
+                    return instanceId.value().startsWith("instance-") ? recorded(instanceId) : Promise.success(instance("status"));
                 }
                 @Override public void resetProvisionerState(Option<ClusterName> name) { calls.add("reset"); }
                 @Override public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
@@ -1111,6 +1184,15 @@ class CapacityLifecycleGoldenTest {
                     calls.add("list(" + source.value() + ")");
                     return listing();
                 }
+            };
+        }
+
+        /// The by-id read agrees with the label lookup: an unlisted machine is gone.
+        private Promise<InstanceInfo> recorded(InstanceId instanceId) {
+            return switch (answer) {
+                case EMPTY -> EnvironmentError.instanceNotFound(instanceId).promise();
+                case FOUND -> Promise.success(instance(instanceId.value().substring("instance-".length())));
+                case FAIL -> Causes.<InstanceInfo>cause("transient inventory failure").promise();
             };
         }
 

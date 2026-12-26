@@ -9,10 +9,12 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import org.pragmatica.json.JsonMapper;
+import org.pragmatica.aether.cli.DeferredHttpOperations;
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import tools.jackson.databind.JsonNode;
@@ -29,11 +31,11 @@ import tools.jackson.databind.JsonNode;
 /// (the endpoint failed before its first answer) there is nothing to fail over to and the failure is returned as before.
 @SuppressWarnings({"JBCT-RET-01", "JBCT-RET-03", "JBCT-RET-04", "JBCT-UTIL-01", "JBCT-UTIL-02", "JBCT-SEQ-01"})
 final class UpgradeStatusPoll implements Supplier<Result<String>> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final String CONNECTED = "CONNECTED";
 
     private final Supplier<Result<String>> status;
     private final Supplier<Result<String>> topology;
+    private final Supplier<Result<Unit>> sameCluster;
     private final Consumer<String> switchTo;
     private final Consumer<String> note;
     private String current;
@@ -42,22 +44,27 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
     private UpgradeStatusPoll(String primary,
                               Supplier<Result<String>> status,
                               Supplier<Result<String>> topology,
+                              Supplier<Result<Unit>> sameCluster,
                               Consumer<String> switchTo,
                               Consumer<String> note) {
         this.current = primary;
         this.status = status;
         this.topology = topology;
+        this.sameCluster = sameCluster;
         this.switchTo = switchTo;
         this.note = note;
     }
 
-    /// `status` and `topology` read from whatever endpoint `switchTo` last installed; `primary` is the one in force now.
+    /// `status`, `topology` and `sameCluster` read from whatever endpoint `switchTo` last installed; `primary` is the one in force
+    /// now. A listed member is followed only if `sameCluster` passes there: its address may since serve another cluster, whose
+    /// finished run is not this one.
     static UpgradeStatusPoll upgradeStatusPoll(String primary,
                                                Supplier<Result<String>> status,
                                                Supplier<Result<String>> topology,
+                                               Supplier<Result<Unit>> sameCluster,
                                                Consumer<String> switchTo,
                                                Consumer<String> note) {
-        return new UpgradeStatusPoll(primary, status, topology, switchTo, note);
+        return new UpgradeStatusPoll(primary, status, topology, sameCluster, switchTo, note);
     }
 
     @Override
@@ -85,12 +92,10 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
             }
 
             switchTo.accept(candidate);
-            var answered = status.get();
+            var answered = sameCluster.get().flatMap(_ -> status.get());
 
             if (answered.isSuccess()) {
-                note.accept("  The endpoint " + current
-                           + " no longer answers; following the run through " + candidate
-                           + ".");
+                note.accept(switched(current, candidate));
                 current = candidate;
                 refreshMembers();
 
@@ -103,12 +108,21 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
         return failure;
     }
 
+    /// A member's address takes its scheme and port from `lost`, so it is named only when `lost` may be shown.
+    private static String switched(String lost, String followed) {
+        return DeferredHttpOperations.isShowable(lost)
+               ? "  The endpoint " + lost + " no longer answers; following the run through " + followed + "."
+               : "  " + DeferredHttpOperations.shown(lost)
+                + " no longer answers; following the run through another member.";
+    }
+
     /// The endpoints of the members with a live link, under `endpoint`'s scheme and port; the endpoint itself is left out. Package-private
     /// so a test drives the parse on a real topology body.
     static List<String> liveMemberEndpoints(String endpoint, String topologyJson) {
-        return MAPPER.readTree(topologyJson)
-                     .map(root -> membersOf(endpoint, root))
-                     .or(List.of());
+        return CliJson.mapper()
+                      .readTree(topologyJson)
+                      .map(root -> membersOf(endpoint, root))
+                      .or(List.of());
     }
 
     private static List<String> membersOf(String endpoint, JsonNode root) {

@@ -77,14 +77,27 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 | `reconciliation_interval` | `5s` | Interval for cluster state reconciliation |
 | `ping_interval` | `1s` | Interval for cluster health check pings |
 | `channel_protection` | `15s` | Grace period before closing an idle cluster channel |
-| `core_absence` | `10s` | #590 — silence after which a node concludes it has lost the core and **dissolves itself locally** (stops serving, drains). Measured from the last term-accepted `ClusterSyncPing`; a node that has never heard the core is cold-starting and never fences. Must clear the worst-case leader-election gap, since pings originate from the leader and an election is a legitimate silence |
+| `core_absence` | `10s` | #590 — silence after which a node concludes it has lost the core and **dissolves itself locally** (stops serving, drains). Measured from the last term-accepted `ClusterSyncPing`; a node that has never heard the core is cold-starting and never fences. Must clear the worst-case leader-election gap, since pings originate from the leader and an election is a legitimate silence. The drain that follows ends within 5 s (not configurable, #3374): a request that runs longer on the cut-off worker is killed |
 | `offline_buffer_cap` | `30s` (minimum `5s`, refused below) | #1996 — longest **any** frame may wait in a peer's offline buffer while the peer is unreachable; nothing is held for ever. A request with a caller deadline (invocation, HTTP/stream forward, stream replication, command forward) is dropped at the flush once that deadline has passed; every other frame (consensus, DHT, responses, fire-and-forget invocation) is bounded by this cap alone. A dropped frame raises the `offline-frames-expired` operator warning |
-| `community_absence` | `20s` | #590 — silence after which the **core** stops counting a member as live and re-places its community's slices. Measured from the last `ClusterSyncPong`. Replaces the community's own self-reported member count, which freezes rather than expires under partition |
+| `community_absence` | `20s` | #590 — silence after which the **core** reads a member as absent. Measured from the last `ClusterSyncPong`. It does not time the re-placement of slices: that follows the Dead verdict, see below. Replaces the community's own self-reported member count, which freezes rather than expires under partition |
 
-> **`core_absence` must be strictly less than `community_absence`** — the config load **refuses** an
-> inverted or equal pair rather than clamping it. This is the no-double-active ordering: the community
-> has to stop serving before the core hands its work to other nodes, and the gap between the two is the
-> hand-off margin. Both defaults are multiples of the 1s `ping_interval`, the cadence at which the
+> **The worker stop bound must be strictly less than `community_absence`** — the config load **refuses**
+> anything else rather than clamping it. The stop bound is the latest time a running worker process stops after it
+> lost the core: `core_absence` + 2 x `ping_interval` + the 5 s drain grace, 17 s at the defaults (#3374). A pair
+> such as `core_absence = 14s`, `community_absence = 20s` was accepted before and is refused now. The gap is a
+> timing margin, not a no-double-active guarantee.
+>
+> **`core_absence` + 2 x `ping_interval` must be strictly less than 30 s** (12 s at the defaults); the config load
+> refuses anything else (#3374). 30 s after a core removed a node, it accepts that node's connection again. A worker
+> that has not fenced itself by then would hear a core again and can keep running beside its replacement long after the stop bound; only the quorum-loss fence may still stop it.
+> A pair such as `core_absence = 40s`, `community_absence = 60s` was accepted before and is refused now. The 30 s is
+> not configurable.
+>
+> **Slices of a worker declared Dead or found stale are placed again after the stop bound**, counted from the commit of the
+> departure record: 17 s at the defaults, and a longer `core_absence` or `ping_interval` lengthens it. The cases this
+> does not cover are in [known limitations](known-limitations.md).
+>
+> Both defaults are multiples of the 1s `ping_interval`, the cadence at which the
 > evidence actually arrives; a threshold below that interval would fence on a single missed ping.
 
 ### `[timeouts.election]`
@@ -101,7 +114,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 |----------|---------|-------------|
 | `period` | `1s` | SWIM protocol round period |
 | `probe_timeout` | `500ms` | Timeout for direct and indirect SWIM probes |
-| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared DEAD |
+| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared FAULTY |
 
 ### `[timeouts.observability]`
 
@@ -244,15 +257,31 @@ keeps the full per-layer defaults.
 
 ### SWIM Failure Detection
 
-SWIM provides failure detection with sub-second accuracy:
+SWIM is the failure detector: it probes peers over UDP.
 
 ```
-period (1s)  ──> probe_timeout (500ms) ──> suspect_timeout (10s) ──> DEAD
+period (1s)  ──> probe_timeout (500ms) ──> SUSPECT ──> suspect_timeout (10s) ──> FAULTY
 ```
 
-Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. After `suspect_timeout` without a successful probe, the node is declared DEAD and removed from the cluster.
+Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. After `suspect_timeout` without a successful probe, the node is declared FAULTY. The nominal time for SWIM to declare a dead node is about 10.5 s (see [guarantees](guarantees.md)).
 
-Typical detection latency: 1-2 seconds (vs 15s-2min with TCP disconnect detection).
+#### Time to Dead for a silent node that is still connected
+
+A node can stop answering while its connections stay open (a hung process, a partial network failure). A node is *Dead* for an observer when the observer's membership view no longer counts it, and that time differs from observer to observer. The times below hold for default settings only. They move with `ping_interval` (`[timeouts.cluster]`, default 1 s), [`split_timeout`](../architecture/14-consistency-and-partitions.md) (default 15 s), `swim.period`, `swim.probe_timeout` and `swim.suspect_timeout`. Several detectors race to produce the result, so no formula is given for another value of these settings. The threshold of three missed pings, the 3 s suspicion window and the 1 s presence sample are fixed.
+
+**Measured, 5 repetitions per cell, simulated silence.** The values are approximate; they are not a guaranteed bound.
+
+| Before the silence | Observer | With default settings | Measured |
+|---|---|---|---|
+| Node was healthy | Leader | about 9 s or less | 5.2-8.3 s |
+| Node was healthy | Every other node | about 20 s | 16.0-18.9 s |
+| Node was never seen healthy (measured at cluster start) | Every node, leader included | about 16-17 s, counted from the first connection | 15.9-16.3 s |
+
+For the other survivors, with the default `suspect_timeout`, a node reads Dead about `split_timeout` after that observer first suspects it. A shorter `suspect_timeout` can make it much earlier (about 5.5 s measured at 3 s).
+
+A shorter `suspect_timeout` makes the cluster replace a node's work sooner, but the silent node itself stops no sooner than its `split_timeout` (default 15 s), so both can work for longer at the same time (scheduled tasks can overlap).
+
+Conditions: 3 and 5 core nodes in one process over loopback, default SWIM and `split_timeout` settings on the observers, `ping_interval` 1 s. The silent node's health probes and application traffic were dropped while its connections and timers kept running. The silent node's own `split_timeout` was raised so that it did not drain itself during the measurement. Other hardware, load or settings give other values.
 
 ### Leader Election
 
@@ -331,7 +360,8 @@ max_retries = 2
 [timeouts.swim]
 period = "500ms"
 probe_timeout = "250ms"
-suspect_timeout = "2s"
+# Default. No shorter value is measured, and a shorter one widens the overlap described under "Time to Dead".
+suspect_timeout = "10s"
 
 [timeouts.cluster]
 hello = "3s"

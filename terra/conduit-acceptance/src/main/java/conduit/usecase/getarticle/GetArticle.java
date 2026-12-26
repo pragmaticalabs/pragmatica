@@ -11,7 +11,7 @@ import conduit.domain.Caller;
 import conduit.domain.ConduitError.NotFound;
 import conduit.domain.Slug;
 import conduit.domain.UserId;
-import conduit.shared.Articles;
+import conduit.io.persistence.Articles;
 import conduit.view.ArticleResponse;
 import conduit.view.ArticleView;
 

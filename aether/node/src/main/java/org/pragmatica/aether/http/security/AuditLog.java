@@ -7,6 +7,8 @@ package org.pragmatica.aether.http.security;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 @SuppressWarnings("JBCT-RET-01")
 public final class AuditLog {
@@ -15,15 +17,23 @@ public final class AuditLog {
     private AuditLog() {}
 
     public static void authSuccess(String requestId, String principal, String method, String path) {
-        AUDIT.debug("AUTH_SUCCESS requestId={} principal={} method={} path={}", requestId, principal, method, path);
+        AUDIT.debug("AUTH_SUCCESS requestId={} principal={} method={} path={}",
+                    requestId,
+                    principal,
+                    method,
+                    printedKey(path));
     }
 
     public static void authFailure(String requestId, String reason, String method, String path) {
-        AUDIT.warn("AUTH_FAILURE requestId={} reason={} method={} path={}", requestId, reason, method, path);
+        AUDIT.warn("AUTH_FAILURE requestId={} reason={} method={} path={}", requestId, reason, method, printedKey(path));
     }
 
     public static void managementAccess(String requestId, String principal, String method, String path) {
-        AUDIT.debug("MGMT_ACCESS requestId={} principal={} method={} path={}", requestId, principal, method, path);
+        AUDIT.debug("MGMT_ACCESS requestId={} principal={} method={} path={}",
+                    requestId,
+                    principal,
+                    method,
+                    printedKey(path));
     }
 
     public static void wsAuthSuccess(String sessionId, String principal) {
@@ -47,11 +57,11 @@ public final class AuditLog {
     }
 
     public static void configSet(String key, String scope) {
-        AUDIT.info("CONFIG_SET key={} scope={}", key, scope);
+        AUDIT.info("CONFIG_SET key={} scope={}", printedKey(key), scope);
     }
 
     public static void configRemoved(String key, String scope) {
-        AUDIT.info("CONFIG_REMOVED key={} scope={}", key, scope);
+        AUDIT.info("CONFIG_REMOVED key={} scope={}", printedKey(key), scope);
     }
 
     public static void nodeLifecycleTransition(String nodeId, String targetState, boolean success, String message) {
@@ -70,14 +80,6 @@ public final class AuditLog {
         AUDIT.info("BLUEPRINT_DELETED blueprintId={}", blueprintId);
     }
 
-    /// #217: an operator baselined over a migration that was in flight, overriding the route's refusal.
-    public static void schemaBaselineForced(String datasource, int version, String overriddenStatus) {
-        AUDIT.warn("SCHEMA_BASELINE_FORCED datasource={} version={} overriddenStatus={}",
-                   datasource,
-                   version,
-                   overriddenStatus);
-    }
-
     public static void schemaManualRetry(String datasource) {
         AUDIT.info("SCHEMA_MANUAL_RETRY datasource={}", datasource);
     }
@@ -90,7 +92,7 @@ public final class AuditLog {
         AUDIT.warn("ACCESS_DENIED principal={} method={} path={} role={} required={}",
                    principal,
                    method,
-                   path,
+                   printedKey(path),
                    actualRole,
                    requiredRole);
     }

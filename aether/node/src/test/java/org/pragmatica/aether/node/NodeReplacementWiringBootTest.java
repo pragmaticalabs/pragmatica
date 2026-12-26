@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -176,8 +177,8 @@ class NodeReplacementWiringBootTest {
 
         store.process(store.createBatch(List.of(new KVCommand.Put(LeaderKey.INSTANCE, leader))));
         store.process(store.createBatch(List.of(markTransaction(key, leader, Option.none(), Option.some(mark)))));
-        // The adoption a new leader runs at activation, driven here on the committed marks; epoch -1 is held by no tenure, so its re-check stays idle.
-        invoked(manager, "adoptPersistedMarks", new Class<?>[] {long.class}, -1L);
+        // The adoption a new leader runs at activation, driven here on the committed marks; no tenure holds Long.MAX_VALUE, so its re-check stays idle.
+        invoked(manager, "adoptPersistedMarks", new Class<?>[] {long.class}, Long.MAX_VALUE);
 
         assertThat(adoptedEntries(manager)).as("precondition: the manager adopted the committed mark").contains(FRESH);
 
@@ -200,9 +201,19 @@ class NodeReplacementWiringBootTest {
                                                List.of(new KVCommand.Mutation<>(key, expected, replacement)));
     }
 
+    /// The nodes whose mark record is still an adopted one.
     @SuppressWarnings("unchecked")
     private static Set<NodeId> adoptedEntries(Object manager) {
-        return (Set<NodeId>) invoked(manager, "adoptedMarks", new Class<?>[] {});
+        var marks = invoked(manager, "marks", new Class<?>[] {});
+        var nodes = (Set<NodeId>) invoked(marks, "nodes", new Class<?>[] {});
+
+        return nodes.stream()
+                    .filter(candidate -> isAdopted(invoked(marks, "read", new Class<?>[] {NodeId.class}, candidate)))
+                    .collect(Collectors.toSet());
+    }
+
+    private static boolean isAdopted(Object record) {
+        return (boolean) invoked(record, "adopted", new Class<?>[] {});
     }
 
     private static Object invoked(Object target, String name, Class<?>[] parameterTypes, Object... arguments) {

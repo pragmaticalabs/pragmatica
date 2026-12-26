@@ -24,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Option.None;
@@ -31,6 +32,8 @@ import org.pragmatica.lang.Option.Some;
 import org.pragmatica.lang.Result.Failure;
 import org.pragmatica.lang.Result.Success;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.vo.Currency;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.serialization.SliceCodec.TagMapper;
 import org.pragmatica.serialization.SliceCodec.TypeCodec;
 
@@ -47,28 +50,38 @@ public sealed interface FrameworkCodecs {
                                                  ? TAG_TRUE
                                                  : TAG_FALSE;
 
+    /// Every codec registered here is provided by the runtime: the slice processor reads this registry and generates
+    /// nothing for these types.
     static SliceCodec frameworkCodecs() {
-        return SliceCodec.sliceCodec(List.of(unitCodec(),
-                                             noneCodec(),
-                                             someCodec(),
-                                             successCodec(),
-                                             failureCodec(),
-                                             booleanTrueCodec(),
-                                             booleanFalseCodec(),
-                                             byteCodec(),
-                                             shortCodec(),
-                                             charCodec(),
-                                             intCodec(),
-                                             longCodec(),
-                                             floatCodec(),
-                                             doubleCodec(),
-                                             stringCodec(),
-                                             instantCodec(),
-                                             bigDecimalCodec(),
-                                             listCodec(),
-                                             setCodec(),
-                                             mapCodec(),
-                                             byteArrayCodec()));
+        return SliceCodec.sliceCodec(Stream.concat(wireCodecs().stream(),
+                                                   JdkValueCodecs.jdkValueCodecs().stream())
+                                           .toList());
+    }
+
+    private static List<TypeCodec<?>> wireCodecs() {
+        return List.of(unitCodec(),
+                       noneCodec(),
+                       someCodec(),
+                       successCodec(),
+                       failureCodec(),
+                       booleanTrueCodec(),
+                       booleanFalseCodec(),
+                       byteCodec(),
+                       shortCodec(),
+                       charCodec(),
+                       intCodec(),
+                       longCodec(),
+                       floatCodec(),
+                       doubleCodec(),
+                       stringCodec(),
+                       instantCodec(),
+                       bigDecimalCodec(),
+                       currencyCodec(),
+                       moneyCodec(),
+                       listCodec(),
+                       setCodec(),
+                       mapCodec(),
+                       byteArrayCodec());
     }
 
     // --- Framework types ---
@@ -192,6 +205,29 @@ public sealed interface FrameworkCodecs {
                                (_, buf) -> readBigDecimal(buf));
     }
 
+    // Registered here and not generated: a generated codec reads through the constructor, and the slice processor
+    // generates one for every type this registry lacks.
+    private static TypeCodec<Currency> currencyCodec() {
+        return new TypeCodec<>(Currency.class,
+                               deterministicTag("org.pragmatica.lang.vo.Currency"),
+                               (_, buf, val) -> writeString(buf, val.code()),
+                               (_, buf) -> Currency.currency(readString(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                         "Currency"));
+    }
+
+    // Read through the factory: the peer's JDK may give a currency other fraction digits, and an amount this node cannot
+    // hold exactly must fail the read, not enter as a Money with a foreign scale.
+    private static TypeCodec<Money> moneyCodec() {
+        return new TypeCodec<>(Money.class,
+                               deterministicTag("org.pragmatica.lang.vo.Money"),
+                               (codec, buf, val) -> {
+                                   codec.write(buf, val.amount());
+                                   codec.write(buf, val.currency());
+                               },
+                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf), codec.<Currency> read(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                                                                "Money"));
+    }
+
     // --- Collections ---
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static TypeCodec<List> listCodec() {
@@ -273,14 +309,7 @@ public sealed interface FrameworkCodecs {
 
     private static BigDecimal readBigDecimal(ByteBuf buf) {
         var scale = buf.readInt();
-        var length = readCompact(buf);
-
-        if (length < 1 || length > buf.readableBytes()) {
-            throw new IllegalArgumentException("BigDecimal unscaled length " + length
-                                              + " is not in [1, " + buf.readableBytes()
-                                              + "] bytes left in the frame");
-        }
-
+        var length = readLength(buf, 1, "BigDecimal unscaled length");
         var unscaled = new byte[length];
 
         buf.readBytes(unscaled);
@@ -299,7 +328,7 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static List readList(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "List count");
         var list = new ArrayList(len);
 
         for (int i = 0; i < len; i++) {
@@ -331,12 +360,14 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Set readSet(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "Set count");
         var set = new LinkedHashSet(len);
 
         for (int i = 0; i < len; i++) {
             set.add(codec.read(buf));
         }
+
+        refuseCollapsed("Set", "elements", len, set.size());
 
         return Set.copyOf(set);
     }
@@ -376,7 +407,7 @@ public sealed interface FrameworkCodecs {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Map readMap(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readEntryCount(buf);
         var map = new LinkedHashMap(len);
 
         for (int i = 0; i < len; i++) {
@@ -386,7 +417,34 @@ public sealed interface FrameworkCodecs {
             map.put(key, val);
         }
 
+        refuseCollapsed("Map", "keys", len, map.size());
+
         return Map.copyOf(map);
+    }
+
+    /// A map entry is a key and a value, so it takes at least two bytes.
+    private static int readEntryCount(ByteBuf buf) {
+        var count = readLength(buf, 0, "Map count");
+
+        if (count > buf.readableBytes() / 2) {
+            throw new IllegalArgumentException("Map count " + count
+                                              + " is more than half of the " + buf.readableBytes()
+                                              + " bytes left in the frame");
+        }
+
+        return count;
+    }
+
+    /// Values distinct where they are sent can be equal where they arrive (a `String` keeps no unpaired surrogate), and a
+    /// set or map would then hold fewer than were sent. The refusal names counts, never a value.
+    private static void refuseCollapsed(String type, String unit, int announced, int arrived) {
+        if (arrived < announced) {
+            throw new IllegalArgumentException(type
+                                              + " announced " + announced
+                                              + " " + unit
+                                              + ", " + arrived
+                                              + " distinct arrived");
+        }
     }
 
     private static void writeByteArray(SliceCodec codec, ByteBuf buf, byte[] value) {
@@ -395,7 +453,7 @@ public sealed interface FrameworkCodecs {
     }
 
     private static byte[] readByteArray(SliceCodec codec, ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "Byte array length");
         var bytes = new byte[len];
 
         buf.readBytes(bytes);

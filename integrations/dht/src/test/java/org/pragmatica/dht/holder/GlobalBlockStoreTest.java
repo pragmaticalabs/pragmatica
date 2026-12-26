@@ -60,17 +60,20 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 class GlobalBlockStoreTest {
     private static final Partition P7 = Partition.partition(7).unwrap();
 
-    /// 10 s because a real forced journal write has taken over 300 ms on a loaded runner. The late-unlink and quiesce tests
-    /// wait it out: their journal write and the wait meant to time out use one store, so the bound cannot differ.
+    /// 10 s because a real forced journal write has taken over 300 ms on a loaded runner.
     private static final TimeSpan CALL_TIMEOUT = timeSpan(10).seconds();
 
     /// Only for a tier put that answers late: the journal is never reached, so nothing is forced under this bound.
     private static final TimeSpan LATE_PUT_TIMEOUT = timeSpan(300).millis();
+
+    /// For the late-unlink and quiesce tests, which wait it out in full. Their journal writes are forced under the same
+    /// bound, so it stays well above the slowest force seen.
+    private static final TimeSpan WAITED_OUT_TIMEOUT = timeSpan(2).seconds();
     private static final BlockId X = block("x");
     private static final long GUARD_BLOCK = 1_000;
     private static final long GUARD_ANCHOR = 100;
     private static final long GUARD_HARD_FLOOR = 10_000;
-    private static final long GUARD_CRITICAL = GUARD_HARD_FLOOR + GUARD_BLOCK + GUARD_ANCHOR;
+    private static final long GUARD_CRITICAL = GUARD_HARD_FLOOR + 3 * GUARD_BLOCK + 2 * GUARD_ANCHOR;
     private static final long GUARD_LOW = 50_000;
 
     @TempDir
@@ -92,6 +95,10 @@ class GlobalBlockStoreTest {
 
     private GlobalBlockStore latePutStoreOver(StorageTier tier) {
         return storeOver(tier, StampJournal.forcing(), LATE_PUT_TIMEOUT);
+    }
+
+    private GlobalBlockStore waitedOutStoreOver(StorageTier tier) {
+        return storeOver(tier, StampJournal.forcing(), WAITED_OUT_TIMEOUT);
     }
 
     private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer, TimeSpan bound) {
@@ -281,7 +288,7 @@ class GlobalBlockStoreTest {
     void drop_isOutcomeUnknown_whenTheUnlinkAnswersAfterTheTimeout_andTheDropIsInTheJournal() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier();
-        var store = storeOver(tier);
+        var store = waitedOutStoreOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         tier.whenDelete(_ -> late);
@@ -518,7 +525,7 @@ class GlobalBlockStoreTest {
     @Test
     void quiesce_whileATierCallIsBeingIssued_isNotQuiesced() {
         var tier = fakeTier();
-        var store = storeOver(tier);
+        var store = waitedOutStoreOver(tier);
         var seen = new AtomicReference<Result<Unit>>();
 
         succeeded(store.put(X, bytes("x"), gs(1)));

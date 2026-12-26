@@ -256,8 +256,17 @@ public final class EncryptingStorageTier implements StorageTier {
     /// only ciphertext; two writes of one version differ in their bytes (fresh nonce) and decrypt to the same value.
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
-        return frame(anchorSubject(name, version), value).fold(Promise::failure,
-                                                               framed -> delegate.putAnchor(name, version, framed));
+        return putAnchor(name, version, value, AhseDiskGuard.NORMAL);
+    }
+
+    /// [#putAnchor] as a write of class `writeClass`, handed on to the delegate (#4212), as for a block.
+    Promise<Unit> putAnchor(AnchorName name, long version, byte[] value, AhseDiskGuard.WriteClass writeClass) {
+        return frame(anchorSubject(name, version), value).fold(Cause::promise,
+                                                               framed -> TierWrites.putAnchor(delegate,
+                                                                                              name,
+                                                                                              version,
+                                                                                              framed,
+                                                                                              writeClass));
     }
 
     /// Decrypted under the key id its frame names, so an anchor written before a key rotation reads after it, as a
@@ -429,6 +438,11 @@ public final class EncryptingStorageTier implements StorageTier {
     @Override
     public Unit release() {
         return delegate.release();
+    }
+
+    @Override
+    public Promise<Unit> released() {
+        return delegate.released();
     }
 
     @Override

@@ -257,6 +257,14 @@ public sealed interface ClusterInitError extends Cause {
         }
     }
 
+    /// [InvalidValue] for a field that carries a secret or names its variable: what was typed is not repeated.
+    record InvalidSecretField(String field, String expected) implements ClusterInitError {
+        @Override
+        public String message() {
+            return "Invalid " + field + ": " + expected;
+        }
+    }
+
     /// Standard input ran out while a required question was still unanswered.
     ///
     /// Distinct from [Aborted]: nobody typed `abort`, the input simply ended. Reported rather than
@@ -269,6 +277,15 @@ public sealed interface ClusterInitError extends Cause {
             return "Input ended before every required answer was given. "
                  + "Run `aether cluster init` on a terminal, or use --non-interactive with the "
                  + "required flags (--region, --instance-type, --ssh-public-key, --admin-cidr).";
+        }
+    }
+
+    /// The merge into an existing file was offered and refused; the file is as it was.
+    enum EditsDeclined implements ClusterInitError {
+        INSTANCE;
+        @Override
+        public String message() {
+            return "Edits declined; the file was left untouched.";
         }
     }
 

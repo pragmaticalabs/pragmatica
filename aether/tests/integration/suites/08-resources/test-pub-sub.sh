@@ -50,7 +50,7 @@ _publish_with_retry() {
             return 0
         fi
         i=$((i + 1))
-        [ "$i" -le "$attempts" ] && sleep "$backoff"
+        [ "$i" -le "$attempts" ] && sleep "$backoff"  # sleep-ok: retry pause, publish failed; attempts are bounded
     done
     return 1
 }
@@ -58,7 +58,7 @@ _publish_with_retry() {
 test_publish_events() {
     local success=0 failure=0
     for i in $(seq 1 "$EVENT_COUNT"); do
-        local payload="{\"key\":\"pubsub-${i}\",\"data\":\"event-${i}-$(now_epoch)\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"event-${i}-$(now_epoch)\"}"
         if _publish_with_retry "$STREAM_NAME" "$payload"; then
             success=$((success + 1))
         else
@@ -91,7 +91,7 @@ test_subscriber_receives_events() {
     local publish_count=10
     local success=0
     for i in $(seq 1 $publish_count); do
-        local payload="{\"key\":\"sub-${i}\",\"data\":\"sub-event-${i}\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"sub-event-${i}\"}"
         if _publish_with_retry "$STREAM_NAME" "$payload"; then
             success=$((success + 1))
         fi
@@ -142,7 +142,7 @@ test_competing_consumers_multi_instance() {
         # Publish another batch and verify no errors
         local success=0
         for i in $(seq 1 10); do
-            local payload="{\"key\":\"compete-${i}\",\"data\":\"compete-${i}\",\"timestamp\":$(now_epoch)}"
+            local payload="{\"data\":\"compete-${i}\"}"
             if _publish_with_retry "$STREAM_NAME" "$payload"; then
                 success=$((success + 1))
             fi

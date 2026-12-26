@@ -97,6 +97,7 @@ import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.http.security.SecurityValidator;
+import org.pragmatica.aether.invoke.InvocationContext;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
@@ -146,6 +147,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -157,6 +159,7 @@ import io.netty.handler.codec.http3.Http3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -195,6 +198,10 @@ public interface ManagementServer {
 
     @SuppressWarnings("JBCT-RET-01")
     void onHttpForwardResponse(HttpForwardResponse response);
+
+    /// An API-key record was written or removed: the WebSocket sessions of an ended key are closed.
+    @SuppressWarnings("JBCT-RET-01")
+    void onApiKeyChange();
 
     static ManagementServer managementServer(int port,
                                              Supplier<ManageableNode> nodeSupplier,
@@ -291,6 +298,9 @@ class ManagementServerImpl implements ManagementServer {
     private static final TimeSpan RECEIVER_BUDGET_FLOOR = TimeSpan.timeSpan(50).millis();
 
     private final ForwardReplySender replySender;
+
+    private final ForwardedKeyRefusals forwardedKeyRefusals = ForwardedKeyRefusals.forwardedKeyRefusals(TimeSource.system());
+
     private final NodeLifecycleRoutes.SliceFloor sliceFloor;
     private final NodeLifecycleRoutes nodeLifecycleRoutes;
 
@@ -693,6 +703,7 @@ class ManagementServerImpl implements ManagementServer {
         // #3754: ends the lifetime of the reply re-sends, so none armed before this runs after it.
         replySender.stop();
         thresholdEvaluator.stop();
+        wsAuthenticator.stop();
         statusWsPublisher.stop();
         eventWsPublisher.stop();
         Option.option(apiKeyRoutesRef.get()).onPresent(ApiKeyRoutes::stop);
@@ -809,6 +820,7 @@ class ManagementServerImpl implements ManagementServer {
 
     private void onServerStarted(HttpServer server) {
         thresholdEvaluator.start();
+        wsAuthenticator.start();
         statusWsPublisher.start();
         eventWsPublisher.start();
         observability.registerTransportMetrics(() -> nodeSupplier.get()
@@ -1107,8 +1119,7 @@ class ManagementServerImpl implements ManagementServer {
     }
 
     private static String escapeJson(String value) {
-        return value.replace("\\", "\\\\")
-                    .replace("\"", "\\\"");
+        return JsonText.escape(value);
     }
 
     @SuppressWarnings("JBCT-PAT-01")
@@ -1283,7 +1294,7 @@ class ManagementServerImpl implements ManagementServer {
         var method = ctx.method();
         var methodName = method.name();
 
-        log.debug("Received {} {}", method, path);
+        log.debug("Received {} {}", method, printedKey(path));
         var instrumented = InstrumentedResponseWriter.instrumentedResponseWriter(response);
 
         if (handleProbeRequest(path, instrumented)) {
@@ -1412,7 +1423,9 @@ class ManagementServerImpl implements ManagementServer {
             return;
         }
 
-        if (router.map(table -> table.handle(ctx, instrumented, authenticated)).or(false)) {
+        if (router.map(table -> InvocationContext.runWithRequestId(ctx.requestId(),
+                                                                   () -> table.handle(ctx, instrumented, authenticated)))
+                  .or(false)) {
             recordRequestMetrics(methodName, path, instrumented, startTime);
 
             return;
@@ -1445,7 +1458,7 @@ class ManagementServerImpl implements ManagementServer {
         response.header("Allow", allowed);
         ProblemResponses.writeProblem(response,
                                       HttpStatus.METHOD_NOT_ALLOWED,
-                                      "Method not allowed for " + ctx.path() + "; allowed: " + allowed,
+                                      "Method not allowed for " + printedKey(ctx.path()) + "; allowed: " + allowed,
                                       ctx.path(),
                                       ctx.requestId());
     }
@@ -1463,7 +1476,7 @@ class ManagementServerImpl implements ManagementServer {
     /// unversioned path reads the same as before.
     private static void writeNotFound(ResponseWriter response, String path) {
         response.write(HttpStatus.NOT_FOUND,
-                       ("File not found: " + path).getBytes(StandardCharsets.UTF_8),
+                       ("File not found: " + printedKey(path)).getBytes(StandardCharsets.UTF_8),
                        CommonContentType.TEXT_PLAIN);
     }
 
@@ -1941,7 +1954,7 @@ class ManagementServerImpl implements ManagementServer {
     }
 
     private void sendForwardError(InstrumentedResponseWriter response, String path, String requestId, Cause cause) {
-        log.warn("Management forward failed [{}] {}: {}", requestId, path, cause.message());
+        log.warn("Management forward failed [{}] {}: {}", requestId, printedKey(path), cause.message());
         ProblemResponses.writeProblem(response,
                                       cause,
                                       managementForwardFailureStatus(cause),
@@ -1963,7 +1976,7 @@ class ManagementServerImpl implements ManagementServer {
                                         String requestId,
                                         String methodName,
                                         long startTime) {
-        log.warn("Management forwarder unavailable [{}] {} {}", requestId, methodName, path);
+        log.warn("Management forwarder unavailable [{}] {} {}", requestId, methodName, printedKey(path));
         ProblemResponses.writeProblem(response,
                                       org.pragmatica.http.HttpStatus.SERVICE_UNAVAILABLE,
                                       "Management forwarding not yet available",
@@ -1987,7 +2000,13 @@ class ManagementServerImpl implements ManagementServer {
     private void recordRequestMetrics(String method, String path, InstrumentedResponseWriter writer, long startTime) {
         var durationNanos = System.nanoTime() - startTime;
 
-        requestObserver.recordRequest(method, path, writer.statusCategory(), durationNanos);
+        requestObserver.recordRequest(method, printedKey(path), writer.statusCategory(), durationNanos);
+    }
+
+    @SuppressWarnings("JBCT-RET-01")
+    @Override
+    public void onApiKeyChange() {
+        wsAuthenticator.recheckSessions();
     }
 
     @SuppressWarnings("JBCT-RET-01")
@@ -2010,6 +2029,7 @@ class ManagementServerImpl implements ManagementServer {
     @SuppressWarnings("JBCT-RET-01")
     public void onMemberDeparted(NodeId node) {
         nodeLifecycleRoutes.onMemberDeparted(node);
+        forwardedKeyRefusals.forget(node);
     }
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
@@ -2101,6 +2121,7 @@ class ManagementServerImpl implements ManagementServer {
                                                   ForwardedResponseWriter responseCapture) {
         var validated = validateRequestSecurity(serverCtx, responseCapture, context.path(), serverCtx.method());
 
+        validated.onFailure(cause -> forwardedKeyRefusals.report(cause, request.sender(), request.requestId()));
         if (validated.isFailure()) {
             responseCapture.completion()
                            .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
@@ -2171,7 +2192,11 @@ class ManagementServerImpl implements ManagementServer {
             return;
         }
 
-        if (router.map(table -> table.handle(serverCtx, responseCapture, authenticated)).or(false)) {
+        if (router.map(table -> InvocationContext.runWithRequestId(serverCtx.requestId(),
+                                                                   () -> table.handle(serverCtx,
+                                                                                      responseCapture,
+                                                                                      authenticated)))
+                  .or(false)) {
             responseCapture.completion()
                            .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
                            .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "", cause));
@@ -2191,7 +2216,7 @@ class ManagementServerImpl implements ManagementServer {
 
         var notFoundBody = ProblemResponses.renderProblemBytes(org.pragmatica.http.HttpStatus.NOT_FOUND,
                                                                "No route found for " + context.method()
-                                                              + " " + context.path(),
+                                                              + " " + printedKey(context.path()),
                                                                context.path(),
                                                                context.requestId());
         var notFound = new HttpResponseData(HttpStatus.NOT_FOUND.code(),
@@ -2309,27 +2334,28 @@ class ManagementServerImpl implements ManagementServer {
     private boolean handleProbeRequest(String path, ResponseWriter response) {
         if ("/health/live".equals(path)) {
             var liveness = statusRoutes.buildLivenessResponse();
-            var httpStatus = "UP".equals(liveness.status())
-                             ? HttpStatus.OK
-                             : HttpStatus.SERVICE_UNAVAILABLE;
 
-            writeProbeJson(response, liveness, httpStatus);
+            writeProbeJson(response, liveness, probeHttpStatus(liveness.status()));
 
             return true;
         }
 
         if ("/health/ready".equals(path)) {
             var readiness = statusRoutes.buildReadinessResponse();
-            var httpStatus = "UP".equals(readiness.status())
-                             ? HttpStatus.OK
-                             : HttpStatus.SERVICE_UNAVAILABLE;
 
-            writeProbeJson(response, readiness, httpStatus);
+            writeProbeJson(response, readiness, probeHttpStatus(readiness.status()));
 
             return true;
         }
 
         return false;
+    }
+
+    /// The status a load balancer acts on, from the overall status of the probe's body and never from one component of it.
+    static HttpStatus probeHttpStatus(String status) {
+        return "UP".equals(status)
+               ? HttpStatus.OK
+               : HttpStatus.SERVICE_UNAVAILABLE;
     }
 
     private void writeProbeJson(ResponseWriter response, Object value, HttpStatus httpStatus) {
@@ -2466,7 +2492,8 @@ class ManagementServerImpl implements ManagementServer {
                                 .flatMap(authenticated -> enforceAndAuditDenial(authenticated,
                                                                                 permission,
                                                                                 methodName,
-                                                                                path))
+                                                                                path,
+                                                                                ctx.requestId()))
                                 .onFailure(cause -> handleManagementSecurityFailure(response,
                                                                                     cause,
                                                                                     path,
@@ -2474,7 +2501,8 @@ class ManagementServerImpl implements ManagementServer {
                                                                                     ctx.requestId()))
                                 .onSuccess(authenticated -> logManagementAccess(authenticated.context(),
                                                                                 methodName,
-                                                                                path));
+                                                                                path,
+                                                                                ctx.requestId()));
     }
 
     /// #299: per-operation authorization. Resolve the minimum role by EXACT route match
@@ -2493,8 +2521,8 @@ class ManagementServerImpl implements ManagementServer {
     /// The fallback is now the STRICTEST of the prefix rule and every same-method exact route in the
     /// same resource family (the path up to and including the first segment after `/api/v1` — or
     /// `/repository`): deny-by-default for an unmatched mutation wherever a stricter exact route
-    /// lives. The routing half (an over-length path is a miss) lives in
-    /// `RequestRouter.selectBestRoute`, and neither half alone is the fix.
+    /// lives. The router runs a handler only on an exact match (#4679), so for an unmatched path this role
+    /// decides no dispatch outside `/repository`: it decides who is told that the path does not exist.
     static RoutePermission resolvePermission(String methodName, String path) {
         var method = parseRoutingMethod(methodName);
         var exact = method.flatMap(m -> ManagementRoute.match(m, path).option())
@@ -2551,15 +2579,20 @@ class ManagementServerImpl implements ManagementServer {
     private Result<Authenticated> enforceAndAuditDenial(Authenticated authenticated,
                                                         RoutePermission permission,
                                                         String method,
-                                                        String path) {
+                                                        String path,
+                                                        String requestId) {
         var sc = authenticated.context();
 
         return RoleEnforcer.enforce(sc, permission)
-                           .onFailure(_ -> auditAccessDenied(sc, method, path, permission))
+                           .onFailure(_ -> auditAccessDenied(sc, method, path, permission, requestId))
                            .map(_ -> authenticated);
     }
 
-    private void auditAccessDenied(SecurityContext sc, String method, String path, RoutePermission permission) {
+    private void auditAccessDenied(SecurityContext sc,
+                                   String method,
+                                   String path,
+                                   RoutePermission permission,
+                                   String requestId) {
         var principal = sc.isAuthenticated()
                         ? sc.principal().value()
                         : "anonymous";
@@ -2568,15 +2601,23 @@ class ManagementServerImpl implements ManagementServer {
 
         AuditLog.accessDenied(principal, method, path, actualRole, requiredRole);
         nodeSupplier.get()
-                    .route(OperationalEvent.AccessDenied.accessDenied(principal, method, path, actualRole, requiredRole));
+                    .route(OperationalEvent.AccessDenied.accessDenied(principal,
+                                                                      method,
+                                                                      path,
+                                                                      actualRole,
+                                                                      requiredRole,
+                                                                      requestId));
     }
 
-    private static void logManagementAccess(SecurityContext securityContext, String method, String path) {
+    private static void logManagementAccess(SecurityContext securityContext,
+                                            String method,
+                                            String path,
+                                            String requestId) {
         var principal = securityContext.isAuthenticated()
                         ? securityContext.principal().value()
                         : "anonymous";
 
-        AuditLog.managementAccess("mgmt", principal, method, path);
+        AuditLog.managementAccess(requestId, principal, method, path);
     }
 
     private static HttpRequestContext toManagementRequestContext(HttpRequest ctx, String path) {
@@ -2586,7 +2627,7 @@ class ManagementServerImpl implements ManagementServer {
                                                      ctx.headers().asMap(),
                                                      ctx.body(),
                                                      ctx.trailers().asMap(),
-                                                     "mgmt",
+                                                     ctx.requestId(),
                                                      SecurityContext.securityContext());
     }
 
@@ -2596,10 +2637,10 @@ class ManagementServerImpl implements ManagementServer {
                                                  String path,
                                                  String method,
                                                  String requestId) {
-        AuditLog.authFailure("mgmt", cause.message(), method, path);
+        AuditLog.authFailure(requestId, cause.message(), method, path);
         var status = resolveSecurityErrorStatus(cause);
 
-        requestObserver.recordSecurityDenial(classifyDenialType(cause), method, path);
+        requestObserver.recordSecurityDenial(classifyDenialType(cause), method, printedKey(path));
         if (status == HttpStatus.UNAUTHORIZED) {
             response.header("WWW-Authenticate", authenticateChallenge(cause));
         }

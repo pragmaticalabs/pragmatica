@@ -34,8 +34,8 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTMessage.Readiness;
 import org.pragmatica.dht.storage.KeyStamp;
 import org.pragmatica.dht.storage.StorageEngine;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.hlc.HlcClock;
-import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -798,7 +798,7 @@ public final class DHTNode {
     }
 
     /// Put a value to local storage with version tracking at the unfenced epoch floor.
-    public Promise<Boolean> putLocalVersioned(byte[] key, byte[] value, long version) {
+    public Promise<Boolean> putLocalVersioned(byte[] key, byte[] value, WriteVersion version) {
         return storage.putVersioned(key, value, version);
     }
 
@@ -806,7 +806,7 @@ public final class DHTNode {
     /// fencing token (#345 piece 1c).
     public Promise<Boolean> putLocalVersioned(byte[] key,
                                               byte[] value,
-                                              long version,
+                                              WriteVersion version,
                                               long epochIncarnation,
                                               long epochTerm,
                                               long epochCounter) {
@@ -1051,7 +1051,7 @@ public final class DHTNode {
                                           false,
                                           cause instanceof DHTError.StaleEpochWrite,
                                           false,
-                                          false);
+                                          cause instanceof DHTError.StorageClosedToWrites);
     }
 
     /// Handle a remove request: store a tombstone stamped with the remover's version and owner epoch, fenced like a
@@ -1101,7 +1101,7 @@ public final class DHTNode {
                                                                                         false,
                                                                                         cause instanceof DHTError.StaleEpochWrite,
                                                                                         false,
-                                                                                        false)));
+                                                                                        cause instanceof DHTError.StorageClosedToWrites)));
     }
 
     /// Handle an exists request (for message routing integration), carrying this node's [Readiness] for
@@ -1412,7 +1412,8 @@ public final class DHTNode {
 
     /// Whether `kv` is a tombstone older than the tombstone retention, by its own stamp's HLC physical time.
     public boolean expiredTombstone(DHTMessage.KeyValue kv) {
-        return kv.tombstone() && HlcTimestamp.physicalMillis(kv.version()) <= expiryCutoffMillis(nowMillis());
+        return kv.tombstone() && kv.version()
+                                   .writtenAtOrBefore(expiryCutoffMillis(nowMillis()));
     }
 
     /// The HLC physical time at or before which a tombstone stamped is expired as of `atMillis`.
@@ -1428,7 +1429,8 @@ public final class DHTNode {
         var cutoff = expiryCutoffMillis(nowMillis());
 
         return computeDigest(entries.stream()
-                                    .filter(kv -> !kv.tombstone() || HlcTimestamp.physicalMillis(kv.version()) > cutoff)
+                                    .filter(kv -> !kv.tombstone() || !kv.version()
+                                                                        .writtenAtOrBefore(cutoff))
                                     .toList());
     }
 
@@ -1439,7 +1441,8 @@ public final class DHTNode {
         var cutoff = expiryCutoffMillis(nowMillis());
 
         return computeStampDigest(stamps.stream()
-                                        .filter(stamp -> !stamp.tombstone() || HlcTimestamp.physicalMillis(stamp.version()) > cutoff)
+                                        .filter(stamp -> !stamp.tombstone() || !stamp.version()
+                                                                                     .writtenAtOrBefore(cutoff))
                                         .toList());
     }
 
@@ -1622,7 +1625,7 @@ public final class DHTNode {
         crc.update(longToBytes(stamp.epochIncarnation()));
         crc.update(longToBytes(stamp.epochTerm()));
         crc.update(longToBytes(stamp.epochCounter()));
-        crc.update(longToBytes(stamp.version()));
+        crc.update(stamp.version().digestBytes());
         crc.update(longToBytes(stamp.valueCrc()));
     }
 

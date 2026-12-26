@@ -318,11 +318,13 @@ at boot with `StoragePathsOverlap` naming both. Give each instance its own paths
 refuses to boot (`Storage mount ... is already claimed by node '...'`), because two nodes sharing a mount would each collect the
 other's blocks as orphans. The kernel drops the lock when its holder exits, however it exits, so nothing guesses whether a
 holder is alive and no stale claim is ever reclaimed or deleted; the node id and process id inside the file only name the
-holder in the refusal. A graceful shutdown (and a boot refused after the claim was taken) empties the file and drops the lock.
+holder in the refusal. A graceful shutdown (and a boot refused after the claim was taken) empties the file and drops the lock
+once the last running write or delete in the directory has ended; every later one is refused.
 What this does and does not guarantee:
 - It excludes every process that takes the claim on the same host kernel, including other containers that bind-mount the same
   directory. Inside one JVM (Ember, Forge) a second node id on a held mount is refused too; the same node id taking its mount
-  again is a node restarted in that JVM and takes over.
+  again is a node restarted in that JVM: it waits for the previous holder to drop the claim, at most for the stop budget, and
+  is refused after that.
 - The lock is advisory: a process that does not take the claim (an operator's `cp`, another program) is not excluded.
 - A mount shared between hosts (NFS and other network filesystems) is excluded only as far as that filesystem's lock service
   is: it must enforce byte-range locks across clients, and a lock service that loses state can release a live holder's lock.
@@ -409,7 +411,8 @@ See [`node-operations.md`](node-operations.md#exit-codes) for the full table. If
 complete (a marker read or write timing out after 30 s, the restore decision still pending, or no
 consensus quorum yet),
 that is not an answer. The node stays in the cluster and retries with exponential backoff: 1 s,
-doubling to a 30 s cap, jittered, with no give-up bound. Each attempt that fails logs one WARN line
+doubling to a 5 s cap, jittered, with no give-up bound. The first attempt that fails logs a WARN line, and
+after it every twelfth one does (the others log at DEBUG),
 naming the instance and the attempt number (`DHT encryption-marker check attempt 3 for instance
 'content' did not complete: ...`). [mechanism: only `EncryptedTierRequiresKeyring` is a `Cause.Terminal`, and the retry loop stops only on
 a terminal cause.] Until the check completes:
@@ -808,8 +811,10 @@ When the `[alerts.webhook]` section is absent, webhook delivery is off. A presen
 |-----|------|---------|-------------|
 | `enabled` | boolean | `false` | Turns delivery on. Requires at least one URL: `enabled = true` with an empty `urls` is refused at boot |
 | `urls` | string list | `[]` | Endpoints that receive each forwarded alert as an HTTP `POST` with a JSON body. A node sends to every URL in the list |
-| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) is not retried: that delivery fails at once. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
+| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) or a URL that does not parse is retried the same way. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
 | `timeout` | duration | `5s` | Per-request timeout |
+
+Which alerts are forwarded: a threshold alert, when it is raised or changes severity, by every node that evaluates the breach; a node-health alert, once per raise by each node that observes the death (`observedBy` tells the copies apart); the all-instances-failed alert, by the leader. No resolution is sent. Injected alerts are not forwarded. So a webhook can receive one alert for a dead node from every node that observes its death. After a leader change the new leader starts with no failure history: the all-instances-failed alert is sent again only when the new leader sees the failures itself, so if no calls fail after the change, nothing is sent.
 
 ## Backup Configuration
 
@@ -1059,13 +1064,19 @@ database = "analytics"
 pool.max_connections = 10
 ```
 
+### Blueprint names
+
+Every key and table in a blueprint is either read or refused. Publish, both as a request body and from an artifact, and `POST /api/v1/blueprints/validate` refuse a name that nothing reads: a misspelled key, an unknown section or `[[table]]`, or a table below or beside a known one. The refusal names the section and the name, and the nearest known name when there is one (`Blueprint name '[deployment] schema_requird' is not read by anything, did you mean [deployment] schema_required?`). A blueprint that is already stored is read the same way. `jbct:generate-blueprint` does not apply this rule: it checks only the section names and root keys of `additions.toml`.
+
+The names read are `id`; `artifact`, `instances`, `minAvailable`, `maxInstances`, `scaleUpThreshold` and `scaleDownThreshold` of each `[[slices]]`; `override_policy` of `[security]`; every route of `[security.overrides]`; and the `[deployment]` keys and canary stages below.
+
 ### Blueprint `[deployment]`
 
-The deployment policy table in the blueprint itself (`blueprint.toml`, or the text submitted to publish), not `resources.toml`. It takes effect when `strategy` or `schema_required` is present; `schema_required` is resolved once at publish and stored with the blueprint. A `[deployment]` table in `resources.toml` has no effect, and publishing the artifact raises the `deployment-table-in-resources` deploy warning. A project whose blueprint is generated by `jbct:generate-blueprint` writes `[deployment]`, and `[security.overrides]`, in `src/main/blueprint/additions.toml`: the build checks form and section names, publishing checks the values.
+The deployment policy table in the blueprint itself (`blueprint.toml`, or the text submitted to publish), not `resources.toml`. It takes effect when `strategy` or `schema_required` is present, and without one of them its other keys are refused; `schema_required` is resolved once at publish and stored with the blueprint. A `[deployment]` table in `resources.toml` has no effect, and publishing the artifact raises the `deployment-table-in-resources` deploy warning. A project whose blueprint is generated by `jbct:generate-blueprint` writes `[deployment]`, and `[security.overrides]`, in `src/main/blueprint/additions.toml`: the build checks form and section names, publishing checks the values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `strategy` | string | `rolling` when `schema_required` is present; otherwise the table is ignored | `rolling`, `canary` or `blue-green` |
+| `strategy` | string | `rolling` when `schema_required` is present; otherwise the table's other keys are refused | `rolling`, `canary` or `blue-green` |
 | `max_error_rate` | double | `0.01` | Error-rate ceiling. Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `max_latency_ms` | long | `500` | Latency ceiling (ms). Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The value given to `aether deploy` (`blueGreen.drainTimeoutMs`) is accepted, and nothing acts on it either |
@@ -1075,10 +1086,10 @@ Canary stages are an array of tables, `[[deployment.canary.stages]]`, used with 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `traffic_percent` | integer | `5` | Stage percentage. Not read by the node, and rollouts do not split traffic by percentage. Any number is accepted and truncated to an integer; no range is checked |
-| `observation_minutes` | integer | `5` | Intended observation time for the stage. Not read by the node. Any number is accepted and truncated to an integer; no range is checked |
+| `traffic_percent` | integer | `5` | Stage percentage. Not read by the node, and rollouts do not split traffic by percentage. No range is checked |
+| `observation_minutes` | integer | `5` | Intended observation time for the stage. Not read by the node. No range is checked |
 
-A non-numeric value falls back to the default `5`. The stages are parsed and stored on `DeploymentConfig`; no production code reads them today.
+A value that is not an integer is refused. The stages are parsed and stored on `DeploymentConfig`; no production code reads them today.
 
 ## Infrastructure Endpoints (`[endpoints.*]`)
 

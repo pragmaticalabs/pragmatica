@@ -22,11 +22,11 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.resource.ResourceProvider;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -55,6 +55,7 @@ import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 /// which would re-ask the wiring and never read the instance the assembly was given). Red when the assembly swaps `deploymentWiring.sliceRows()`
 /// for `SliceRowSource.legacy()` at the reconciler's inputs, at its ownership predicate or its guard, or at the management inputs' floor.
 class DrainGuardRowSourceBootTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
 
     @TempDir
@@ -109,7 +110,7 @@ class DrainGuardRowSourceBootTest {
         var row = new SliceObservedValue(SliceObservedState.ACTIVE, 1L, new Generation(1L, 1L), new ProcessIncarnation(1L, 0L), Option.none(), false, 1, List.of("handle"), 0L);
         var store = (KVStore) node.kvStore();
 
-        store.process(store.createBatch((List) List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1)),
+        store.process(store.createBatch((List) List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, TARGET_OWNER)),
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceObservedKey.sliceObservedKey(node.self(), ORDERS), row))));
     }
 
@@ -124,7 +125,7 @@ class DrainGuardRowSourceBootTest {
     }
 
     private void boot(int managementPort) {
-        node = AetherNode.aetherNode(minimalConfig(tempDir, managementPort).withDeploymentEngine(DeploymentEngine.FSM2), () -> {})
+        node = AetherNode.aetherNode(minimalConfig(tempDir, managementPort), () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         node.start().await(timeSpan(30).seconds()).onFailure(cause -> fail("start() must succeed: " + cause.message()));

@@ -288,8 +288,8 @@ public final class StreamWriteRouter {
     }
 
     /// `confirmation_factor` is read ONCE here and feeds both the pre-append floor and the post-append barrier,
-    /// so a config raised while a publish is in flight moves the NEXT publish's barrier, never this one's
-    /// (#1361 M12; pinned by `StreamWritePathContractTest`).
+    /// so both use one value (#1361 M12). The factors of a committed stream are fixed (#3564): a raise offered while a publish
+    /// is in flight moves no barrier (pinned by `StreamWritePathContractTest`).
     private Promise<Long> publishLocal(String streamName, int partition, byte[] payload, long timestamp) {
         var confirmationFactor = partitionManager.confirmationFactorFor(streamName);
         // #1230: a NotOwnerAppend refusal is redirected to the committed owner, before #1236's floor check;

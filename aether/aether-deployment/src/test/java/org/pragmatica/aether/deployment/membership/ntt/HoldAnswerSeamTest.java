@@ -18,6 +18,7 @@ import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
@@ -168,7 +169,7 @@ class HoldAnswerSeamTest {
         }
 
         @Test
-        @Disabled("enable the re-read arm when D2 binds a real HoldAnswerSource: a hold released after the push settled takes the quiesced exit")
+        @Disabled("#3413: enable when a hold released after the push settled ends the drain before the grace period")
         void holdReleasedAfterPushSettles_exitsBeforeGrace() {
             var exits = new AtomicInteger(0);
             var asked = new AtomicInteger(0);
@@ -352,7 +353,7 @@ class HoldAnswerSeamTest {
         }
 
         private static Promise<DepartureOutcome> settledAt(AtomicReference<Long> remainingNanos, DrainWindow window) {
-            remainingNanos.set(window.legsDeadlineNanos() - System.nanoTime());
+            remainingNanos.set(window.legsDeadlineNanos() - Time.nanos());
 
             return Promise.success(DepartureOutcome.COMPLETED);
         }

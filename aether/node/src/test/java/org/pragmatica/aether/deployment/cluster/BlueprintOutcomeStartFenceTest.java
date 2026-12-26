@@ -20,6 +20,9 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -36,7 +39,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.jar.Attributes;
@@ -73,6 +75,7 @@ class BlueprintOutcomeStartFenceTest {
         }, new Deserializer() {
             @Override public <T> T read(ByteBuf b) {return null;}
         });
+        commitLeader();
         var jar = writeJar();
         repository = artifact -> SLICE.equals(artifact)
                                  ? Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async()
@@ -84,8 +87,6 @@ class BlueprintOutcomeStartFenceTest {
         final List<List<KVCommand<AetherKey>>> batches = new ArrayList<>();
         Consumer<Integer> before = i -> {};
         Consumer<Integer> after = i -> {};
-        boolean failFrom = false;
-        int failAtCall = -1;
 
         @Override public NodeId self() {return NodeId.nodeId("n").unwrap();}
         @Override public TopologyManager topologyManager() {return null;}
@@ -95,14 +96,19 @@ class BlueprintOutcomeStartFenceTest {
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             var index = batches.size();
             batches.add(List.copyOf(batch));
-            if (index == failAtCall) {
-                return Causes.cause("not the leader any more").promise();
-            }
             before.accept(index);
-            store.process(store.createBatch(batch));
+            Promise<List<R>> committed = Promise.success(store.process(store.createBatch(batch)));
             after.accept(index);
-            return Promise.success(Collections.emptyList());
+            return committed;
         }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void commitLeader() {
+        var untyped = (KVStore<StructuredKey, Object>) (KVStore) store;
+
+        untyped.process(untyped.createBatch(List.of(new KVCommand.Put<StructuredKey, Object>(LeaderKey.INSTANCE,
+                                                                                             LeaderValue.leaderValue(NodeId.nodeId("n").unwrap(), 1L)))));
     }
 
     private static Option<DeploymentOutcomeValue> outcome(KVStore<AetherKey, AetherValue> s) {
@@ -117,90 +123,78 @@ class BlueprintOutcomeStartFenceTest {
         store.process(store.createBatch(List.of(new KVCommand.Put<>(key, value))));
     }
 
-    private long outcomePuts(Node node, DeploymentOutcomeStatus status, String attempt) {
-        return node.batches.stream().flatMap(List::stream)
-                   .filter(c -> c instanceof KVCommand.Put<AetherKey, ?> p && p.key().equals(OUTCOME)
-                                && p.value() instanceof DeploymentOutcomeValue o && o.status() == status && o.attemptId().equals(attempt))
-                   .count();
-    }
-
-    /// B1: seeded old terminal v6; an interleaved writer (the old attempt's late terminal v7) commits BEFORE the
-    /// publish batch, so the batch's IN_PROGRESS v7 is fenced out. The retry IN_PROGRESS v8 is itself preceded by
-    /// the OWN apply's SUCCEEDED v8 (the FSM finishing). The fence refuses the retry; the confirmation must then
-    /// stop (own attempt settled) instead of writing IN_PROGRESS v9 over the real SUCCEEDED.
-    @Test
-    void interleavedRetryAfterOwnTerminal_endsOnOwnSucceeded() {
+    /// Seeds the terminal v6 of an earlier attempt, whose late terminal v7 commits between the read and the write of the publish.
+    private Node nodeWithALateTerminal() {
         put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "old", 1L, 6L, "old-attempt"));
         var node = new Node();
-        var service = BlueprintService.blueprintService(node, store, repository);
 
         node.before = i -> {
             if (i == 0) {
                 put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "late old terminal", 2L, 7L, "old-attempt"));
             }
+        };
+        return node;
+    }
+
+    /// B1: the first submission is refused by the late terminal; the rebuilt one commits, and the apply it opened finishes before the publish
+    /// answers. Red when: the publish writes IN_PROGRESS over the SUCCEEDED of its own attempt.
+    @Test
+    void ownApplyFinishedBeforeTheAnswer_endsOnOwnSucceeded() {
+        var node = nodeWithALateTerminal();
+
+        node.after = i -> {
             if (i == 1) {
-                put(OUTCOME, DeploymentOutcomeValue.succeeded(3L, 8L, committedAttempt(store)));
+                put(OUTCOME, DeploymentOutcomeValue.succeeded(3L, 9L, committedAttempt(store)));
             }
         };
-        service.publish(DSL).await().onFailure(c -> fail("publish failed: " + c.message()));
+        BlueprintService.blueprintService(node, store, repository).publish(DSL).await().onFailure(c -> fail("publish failed: " + c.message()));
 
         assertThat(outcome(store).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         assertThat(outcome(store).map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some(committedAttempt(store)));
-        assertThat(node.batches.size()).as("publish + one refused retry, then stop").isEqualTo(2);
+        assertThat(node.batches.size()).as("one refused submission, the accepted one, then nothing").isEqualTo(2);
     }
 
-    /// B2: same start, but before the retry a NEWER publish (attempt B) commits its blueprint while the record is
-    /// still the old terminal (its own apply-start was fenced out too). A's loop must stop on "superseded" and not
-    /// write A's IN_PROGRESS.
+    /// B2: the publish commits on its second submission, and a NEWER publish (attempt B) commits before the first one answers. Red when: the
+    /// older attempt writes again over the blueprint or the outcome of B.
     @Test
-    void staleAttemptsRetry_afterNewerPublish_isNotWritten() {
-        put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "old", 1L, 6L, "old-attempt"));
-        var node = new Node();
-        var service = BlueprintService.blueprintService(node, store, repository);
+    void olderAttempt_afterANewerPublish_writesNothing() {
+        var node = nodeWithALateTerminal();
 
-        node.before = i -> {
-            if (i == 0) {
-                put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "late old terminal", 2L, 7L, "old-attempt"));
+        node.after = i -> {
+            if (i == 1) {
+                var published = (AppBlueprintValue) store.get(BLUEPRINT).unwrap();
+
+                put(BLUEPRINT, AppBlueprintValue.appBlueprintValue(published.blueprint(), false, "attempt-B", 1L));
+                put(OUTCOME, DeploymentOutcomeValue.inProgress(3L, 9L, "attempt-B"));
             }
         };
-        var attemptA = new String[1];
+        BlueprintService.blueprintService(node, store, repository).publish(DSL).await().onFailure(c -> fail("publish failed: " + c.message()));
+
+        assertThat(node.batches.size()).as("one refused submission, the accepted one, then nothing").isEqualTo(2);
+        assertThat(committedAttempt(store)).isEqualTo("attempt-B");
+        assertThat(outcome(store).map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some("attempt-B"));
+    }
+
+    /// B4: the first submission is refused by the late terminal and leaves nothing behind; the rebuilt one lands one version above that terminal
+    /// and carries the attempt of the blueprint committed with it. Red when: a refused submission stores its blueprint without its outcome.
+    @Test
+    void rebuiltPublish_carriesTheCommittedAttempt() {
+        var node = nodeWithALateTerminal();
+        var storedByTheRefused = new ArrayList<String>();
 
         node.after = i -> {
             if (i == 0) {
-                var published = (AppBlueprintValue) store.get(BLUEPRINT).unwrap();
-                attemptA[0] = published.attemptId();
-                put(BLUEPRINT, AppBlueprintValue.appBlueprintValue(published.blueprint(), false, "attempt-B"));
+                storedByTheRefused.add(committedAttempt(store));
             }
         };
-        var wrapped = node;
-        var svc = service;
+        BlueprintService.blueprintService(node, store, repository).publish(DSL).await().onFailure(c -> fail("publish failed: " + c.message()));
 
-        svc.publish(DSL).await().onFailure(c -> fail("publish failed: " + c.message()));
-
-        assertThat(outcomePuts(wrapped, DeploymentOutcomeStatus.IN_PROGRESS, attemptA[0])).as("only the first batch's IN_PROGRESS for A").isEqualTo(1);
-        assertThat(wrapped.batches.size()).isEqualTo(1);
-    }
-
-    /// B4: the first batch's IN_PROGRESS is fenced out by a late terminal; NOTHING interferes with the retry, so
-    /// the retry lands. Its record must close the committed attempt.
-    @Test
-    void retryThatLands_carriesTheCommittedAttempt() {
-        put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "old", 1L, 6L, "old-attempt"));
-        var node = new Node();
-        var service = BlueprintService.blueprintService(node, store, repository);
-
-        node.before = i -> {
-            if (i == 0) {
-                put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "late old terminal", 2L, 7L, "old-attempt"));
-            }
-        };
-        service.publish(DSL).await().onFailure(c -> fail("publish failed: " + c.message()));
-
-        assertThat(node.batches.size()).as("publish + one landed retry").isEqualTo(2);
+        assertThat(storedByTheRefused).containsExactly("<none>");
+        assertThat(node.batches.size()).as("one refused submission, then the accepted one").isEqualTo(2);
         assertThat(outcome(store).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
+        assertThat(outcome(store).map(DeploymentOutcomeValue::outcomeVersion)).isEqualTo(Option.some(8L));
         assertThat(outcome(store).map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some(committedAttempt(store)));
     }
-
 
     private Path writeJar() throws IOException {
         var manifest = new Manifest();

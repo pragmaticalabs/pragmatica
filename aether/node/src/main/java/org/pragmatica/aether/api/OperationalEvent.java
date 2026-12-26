@@ -8,6 +8,8 @@ import java.util.List;
 
 import org.pragmatica.messaging.Message;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 public sealed interface OperationalEvent extends Message.Local {
     record AccessDenied(String principal,
@@ -15,37 +17,67 @@ public sealed interface OperationalEvent extends Message.Local {
                         String path,
                         String actualRole,
                         String requiredRole,
+                        String requestId,
                         long timestamp) implements OperationalEvent {
+        /// The path may name a configuration key: the event carries it in its printed form.
         public static AccessDenied accessDenied(String principal,
                                                 String method,
                                                 String path,
                                                 String actualRole,
-                                                String requiredRole) {
-            return new AccessDenied(principal, method, path, actualRole, requiredRole, System.currentTimeMillis());
+                                                String requiredRole,
+                                                String requestId) {
+            return new AccessDenied(principal,
+                                    method,
+                                    printedKey(path),
+                                    actualRole,
+                                    requiredRole,
+                                    requestId,
+                                    System.currentTimeMillis());
         }
     }
 
-    record NodeLifecycleChanged(String nodeId, String transition, String requestedBy, long timestamp) implements OperationalEvent {
-        public static NodeLifecycleChanged nodeLifecycleChanged(String nodeId, String transition, String requestedBy) {
-            return new NodeLifecycleChanged(nodeId, transition, requestedBy, System.currentTimeMillis());
+    record NodeLifecycleChanged(String nodeId,
+                                String transition,
+                                String requestedBy,
+                                String requestId,
+                                long timestamp) implements OperationalEvent {
+        public static NodeLifecycleChanged nodeLifecycleChanged(String nodeId,
+                                                                String transition,
+                                                                RequestOrigin origin) {
+            return new NodeLifecycleChanged(nodeId,
+                                            transition,
+                                            origin.actor(),
+                                            origin.requestId(),
+                                            System.currentTimeMillis());
         }
     }
 
-    record ConfigChanged(String key, String scope, String action, String requestedBy, long timestamp) implements OperationalEvent {
-        public static ConfigChanged configChanged(String key, String scope, String action, String requestedBy) {
-            return new ConfigChanged(key, scope, action, requestedBy, System.currentTimeMillis());
+    record ConfigChanged(String key,
+                         String scope,
+                         String action,
+                         String requestedBy,
+                         String requestId,
+                         long timestamp) implements OperationalEvent {
+        /// The event is shown, never looked up by: it carries the key in its printed form.
+        public static ConfigChanged configChanged(String key, String scope, String action, RequestOrigin origin) {
+            return new ConfigChanged(printedKey(key),
+                                     scope,
+                                     action,
+                                     origin.actor(),
+                                     origin.requestId(),
+                                     System.currentTimeMillis());
         }
     }
 
-    record BlueprintDeployed(String artifactCoords, String requestedBy, long timestamp) implements OperationalEvent {
-        public static BlueprintDeployed blueprintDeployed(String artifactCoords, String requestedBy) {
-            return new BlueprintDeployed(artifactCoords, requestedBy, System.currentTimeMillis());
+    record BlueprintDeployed(String artifactCoords, String requestedBy, String requestId, long timestamp) implements OperationalEvent {
+        public static BlueprintDeployed blueprintDeployed(String artifactCoords, RequestOrigin origin) {
+            return new BlueprintDeployed(artifactCoords, origin.actor(), origin.requestId(), System.currentTimeMillis());
         }
     }
 
-    record BlueprintDeleted(String artifactId, String requestedBy, long timestamp) implements OperationalEvent {
-        public static BlueprintDeleted blueprintDeleted(String artifactId, String requestedBy) {
-            return new BlueprintDeleted(artifactId, requestedBy, System.currentTimeMillis());
+    record BlueprintDeleted(String artifactId, String requestedBy, String requestId, long timestamp) implements OperationalEvent {
+        public static BlueprintDeleted blueprintDeleted(String artifactId, RequestOrigin origin) {
+            return new BlueprintDeleted(artifactId, origin.actor(), origin.requestId(), System.currentTimeMillis());
         }
     }
 
@@ -225,9 +257,10 @@ public sealed interface OperationalEvent extends Message.Local {
         }
     }
 
-    /// #1883: a committed config lowered a running stream's confirmation factor, which is not applied online
-    /// (durability only increases), so the stream keeps enforcing `effectiveConfirmationFactor`
-    /// ([ClusterEvent.StreamConfigChangeNotApplied]). A point event: no resolved pair.
+    /// #1883: a committed config names other replication factors (higher or lower) or another partition count than a
+    /// running stream enforces, and is not applied: neither changes on an existing stream (#3564), so the stream keeps
+    /// enforcing `effectiveConfirmationFactor` ([ClusterEvent.StreamConfigChangeNotApplied]). A point event: no
+    /// resolved pair.
     record StreamConfigChangeNotApplied(String stream,
                                         int requestedConfirmationFactor,
                                         int effectiveConfirmationFactor,

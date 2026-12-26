@@ -107,7 +107,7 @@ publish_markers() {
     for ((i = 0; i < count; i++)); do
         idx=$((start_idx + i))
         marker="$(marker_for "$idx")"
-        payload="{\"key\":\"k-${idx}\",\"data\":\"${marker}\",\"timestamp\":$(now_epoch)}"
+        payload="{\"data\":\"${marker}\"}"
         if stream_publish "$STREAM_NAME" "$payload" >/dev/null 2>&1; then
             ok=$((ok + 1))
         fi
@@ -209,7 +209,7 @@ replicas_snapshot_owner_view() {
                 return 0
             fi
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for a read served by the owner
     done
     printf '%s' "$last_body"
 }
@@ -307,7 +307,7 @@ wait_for_stream_config_committed() {
                 return 0
             fi
         fi
-        sleep "$interval"
+        sleep "$interval"  # sleep-ok: poll interval of a loop with a deadline, waiting for the RF=3 replica set
     done
     log_fail "Stream ${STREAM_NAME}/${PARTITION} RF=3 replica set not placed within ${budget}s (last view: ${body:0:300})"
     return 1
@@ -471,7 +471,7 @@ test_identify_owner_and_caught_up_replica() {
         fi
         left=$((deadline - SECONDS))
         [ "$left" -le 0 ] && break
-        sleep $((left < 3 ? left : 3))
+        sleep $((left < 3 ? left : 3))  # sleep-ok: poll interval of a loop with a deadline, waiting for the replica to catch up
         left=$((deadline - SECONDS))
         view=$(replicas_snapshot_owner_view $((left < 1 ? 1 : (left < 10 ? left : 10))))
         [ -n "$view" ] && last_view="$view"

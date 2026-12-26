@@ -118,6 +118,28 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
             dispatchedNodes = Set.copyOf(dispatchedNodes);
         }
 
+        /// The admission probe a core sends to a peer whose membership is not committed: it asks for a pong and carries nothing.
+        public static ClusterSyncPing observationProbe(NodeId sender) {
+            return new ClusterSyncPing(sender,
+                                       Map.of(),
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       Set.of(),
+                                       Map.of(),
+                                       Map.of(),
+                                       Set.of(),
+                                       false,
+                                       false);
+        }
+
+        /// Whether this ping is an [#observationProbe]. Every other ping carries at least its sender's own observation, so an empty roster
+        /// without authority identifies the probe (#4678): it asks a question and is no evidence that the sender counts the receiver as a member.
+        public boolean isObservationProbe() {
+            return observations.isEmpty() && !carriesAuthority;
+        }
+
         /// The same ping carrying `attached` as its directory.
         public ClusterSyncPing withDirectory(ClusterDirectory attached) {
             return new ClusterSyncPing(sender,

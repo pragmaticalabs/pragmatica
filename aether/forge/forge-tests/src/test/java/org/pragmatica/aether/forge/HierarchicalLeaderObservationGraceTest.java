@@ -13,7 +13,7 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.worker.health.CommunityHealthMessage;
-import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentContext;
+import org.pragmatica.aether.deployment.cluster.community.CommunityLivenessView;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
@@ -38,7 +38,13 @@ class HierarchicalLeaderObservationGraceTest {
     /// successor can have started its window earlier, so a term that rises within it was not granted by the window.
     private static final Duration GRACE = Duration.ofSeconds(19);
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 3440, 3540, 3640, "observation-grace");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "observation-grace");
 
     @AfterEach
     void stop() {
@@ -100,7 +106,7 @@ class HierarchicalLeaderObservationGraceTest {
                                  .filter(id -> !id.equals(previousLeader.self().id()))
                                  .isPresent());
         var successor = leader();
-        var liveness = deploymentContext(successor).communityLiveness();
+        var liveness = communityLiveness(successor);
 
         assertThat(workers).allMatch(liveness::isAbsent);
         // #4408: a peer's nomination used to raise the term about 4 s after the new leader; the whole window is watched.
@@ -150,19 +156,14 @@ class HierarchicalLeaderObservationGraceTest {
                                AetherValue.GovernorAnnouncementValue.class);
     }
 
-    private static ClusterDeploymentContext deploymentContext(AetherNode node) {
+    private static CommunityLivenessView communityLiveness(AetherNode node) {
         return Result.lift(() -> {
             var accessor = node.getClass()
-                               .getDeclaredMethod("clusterDeploymentManager");
+                               .getDeclaredMethod("communityLiveness");
 
             accessor.setAccessible(true);
-            var manager = accessor.invoke(node);
-            var context = manager.getClass()
-                                 .getDeclaredMethod("context");
 
-            context.setAccessible(true);
-
-            return (ClusterDeploymentContext) context.invoke(manager);
+            return (CommunityLivenessView) accessor.invoke(node);
         }).unwrap();
     }
 }

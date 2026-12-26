@@ -55,7 +55,7 @@ test_kill_during_load() {
 
     # Load establishment is genuinely time-based (load.sh ramps RPS via sleep);
     # this is not a chaos-timing sleep, so it stays.
-    sleep 5
+    sleep 5  # sleep-ok: load must run for a while before the kill
 
     # Kill a non-leader node — wait for a leader before capture so a transient
     # chaos-tail flake doesn't make `leader=$(cluster_leader)` return 1 under

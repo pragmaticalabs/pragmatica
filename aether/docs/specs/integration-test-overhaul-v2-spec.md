@@ -110,7 +110,6 @@ version = "1.0.0-rc1"
 [core_topology]
 min = 3
 max = 9
-max_unavailable = 1
 
 [source.docker]
 type = "docker"
@@ -169,7 +168,6 @@ version = "1.0.0-rc1"
 [core_topology]
 min = 3
 max = 9
-max_unavailable = 1
 
 [source.hetzner-eu]
 type = "cloud"

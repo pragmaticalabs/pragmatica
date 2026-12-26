@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.parse.Number;
@@ -100,6 +101,11 @@ final class DefaultSnapshotManager implements SnapshotManager {
     private final ReentrantLock writeLock = new ReentrantLock();
     private volatile long lastSnapshotTimestamp;
     private final WriterGate writerGate;
+    /// #4735: resolved once [#stopWriting] was called and no snapshot write is running.
+    private final Promise<Unit> writingEnded = Promise.promise();
+    /// This manager's own gate, beside the volume's `writerGate`: a snapshot write holds its permit from the capture to the prune. The permit
+    /// is taken under [#writeLock], so a caller queued behind a running write is refused when the gate closes meanwhile.
+    private final WriterGate snapshotGate = WriterGate.writerGate(this::reportWritingEnded);
 
     DefaultSnapshotManager(MetadataStore metadataStore, SnapshotConfig config) {
         this(metadataStore, config, DefaultSnapshotManager::fsync);
@@ -207,7 +213,7 @@ final class DefaultSnapshotManager implements SnapshotManager {
     public void forceSnapshot() {
         writeLock.lock();
         try {
-            takeSnapshot();
+            takeSnapshotUnlessStopped();
         } finally {
             writeLock.unlock();
         }
@@ -218,10 +224,28 @@ final class DefaultSnapshotManager implements SnapshotManager {
     public Result<MetadataSnapshot> snapshotNow() {
         writeLock.lock();
         try {
-            return takeSnapshot();
+            return takeSnapshotUnlessStopped();
         } finally {
             writeLock.unlock();
         }
+    }
+
+    @Override
+    public Promise<Unit> stopWriting() {
+        snapshotGate.close();
+
+        return writingEnded;
+    }
+
+    /// Off the calling thread: it is the writer's, still under [#writeLock], and what waits for the promise is the rest of a node's stop.
+    private Unit reportWritingEnded() {
+        writingEnded.async(ended -> ended.succeed(Unit.unit()));
+
+        return Unit.unit();
+    }
+
+    private Result<MetadataSnapshot> takeSnapshotUnlessStopped() {
+        return snapshotGate.whilePermitted("snapshot in " + config.snapshotPath(), this::takeSnapshot);
     }
 
     private Result<MetadataSnapshot> takeSnapshot() {
@@ -241,7 +265,7 @@ final class DefaultSnapshotManager implements SnapshotManager {
         LOG.warn("Snapshot write failed: {}", cause.message());
         degrade.degraded(OperatorWarningCode.STORAGE_SNAPSHOT_WRITE_FAILED,
                          "Metadata snapshot cannot be written, so the references it holds are unprotected across a restart: {}",
-                         cause.message());
+                         cause);
     }
 
     /// #1353: the file `LATEST` names is tried first; when it is missing, torn or fails its hash

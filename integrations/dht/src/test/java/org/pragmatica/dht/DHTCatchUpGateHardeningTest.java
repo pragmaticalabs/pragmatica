@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -176,7 +177,7 @@ class DHTCatchUpGateHardeningTest {
         @Override
         public Promise<Boolean> putVersioned(byte[] key,
                                              byte[] value,
-                                             long version,
+                                             WriteVersion version,
                                              long epochIncarnation,
                                              long epochTerm,
                                              long epochCounter) {
@@ -191,6 +192,16 @@ class DHTCatchUpGateHardeningTest {
         @Override
         public Promise<Unit> clear() {
             return delegate.clear();
+        }
+
+        @Override
+        public Unit closeToWrites() {
+            return delegate.closeToWrites();
+        }
+
+        @Override
+        public boolean closedToWrites() {
+            return delegate.closedToWrites();
         }
 
         @Override

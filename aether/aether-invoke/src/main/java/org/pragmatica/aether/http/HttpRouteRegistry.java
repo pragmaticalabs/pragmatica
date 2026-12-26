@@ -71,6 +71,10 @@ public interface HttpRouteRegistry {
             return new NodeRouteSecurity(enforced, declared, uploadSpec);
         }
 
+        NodeRouteSecurity withUploadSpec(UploadSpec spec) {
+            return nodeRouteSecurity(enforced, declared, spec);
+        }
+
         /// The stronger of two entries for one sibling, field by field, in the route's total order.
         static NodeRouteSecurity strongerOf(NodeRouteSecurity left, NodeRouteSecurity right) {
             return nodeRouteSecurity(RouteInfo.strongest(List.of(left.enforced(), right.enforced())),
@@ -83,19 +87,25 @@ public interface HttpRouteRegistry {
     /// same route from two artifacts (two versions during a rollout); keyed by node alone, the later put overwrote
     /// the other and removing either artifact's key dropped the node from every route it still served.
     ///
-    /// #1678: and for one route SHAPE (`pathArity`, `spacers`) under the base path -- sibling routes of one slice share
-    /// the base, so an entry is keyed by the sibling it describes, not only by who published it.
-    record RouteSource(NodeId nodeId, String artifact, int pathArity, List<String> spacers) {
+    /// #1678: and for one route SHAPE (`pathArity`, `spacers`, `spacerSlots`) under the base path -- sibling routes of one
+    /// slice share the base, so an entry is keyed by the sibling it describes, not only by who published it. #4771: the
+    /// slots are part of the shape, so `/users/{id}/edit` and `/users/edit/{id}` are two entries with their own policy.
+    record RouteSource(NodeId nodeId, String artifact, int pathArity, List<String> spacers, List<Integer> spacerSlots) {
         public RouteSource {
             spacers = List.copyOf(spacers);
+            spacerSlots = List.copyOf(spacerSlots);
         }
 
         public static RouteSource routeSource(NodeId nodeId, String artifact) {
-            return new RouteSource(nodeId, artifact, 0, List.of());
+            return new RouteSource(nodeId, artifact, 0, List.of(), List.of());
         }
 
-        public static RouteSource routeSource(NodeId nodeId, String artifact, int pathArity, List<String> spacers) {
-            return new RouteSource(nodeId, artifact, pathArity, spacers);
+        public static RouteSource routeSource(NodeId nodeId,
+                                              String artifact,
+                                              int pathArity,
+                                              List<String> spacers,
+                                              List<Integer> spacerSlots) {
+            return new RouteSource(nodeId, artifact, pathArity, spacers, spacerSlots);
         }
 
         boolean publishedBy(NodeId node, String artifactCoord) {
@@ -103,12 +113,12 @@ public interface HttpRouteRegistry {
         }
 
         ShapeView shape(String pathPrefix) {
-            return new ShapeView(pathPrefix, pathArity, spacers);
+            return new ShapeView(pathPrefix, pathArity, spacers, spacerSlots);
         }
     }
 
     /// One sibling's shape under a base path, as [RouteShapeSelector] reads it.
-    record ShapeView(String path, int pathParamCount, List<String> spacers) implements RouteShape {}
+    record ShapeView(String path, int pathParamCount, List<String> spacers, List<Integer> spacerSlots) implements RouteShape {}
 
     /// A route and the policies EACH source serving it published (#1659). Before, the route kept whichever policy
     /// was registered FIRST for as long as any node stayed registered, so an override republished afterwards never
@@ -175,35 +185,55 @@ public interface HttpRouteRegistry {
 
         /// #1678: this route narrowed to the sibling that serves `path` -- picked by [RouteShapeSelector], the rule
         /// the hosting slice's router dispatches by, over this base's shapes in a fixed order. Its policy and its
-        /// nodes are then that sibling's alone. When no shape matches (the host would answer 404) the whole base is
+        /// nodes are then that sibling's alone; its ingest limits are the strictest of every sibling a host could serve
+        /// `path` with (#4771). When no shape matches (the host would answer 404) the whole base is
         /// returned, whose policy is the strongest across every sibling: an ambiguity fails closed.
         public RouteInfo servingShape(String path) {
-            var shapes = securityBySource.keySet()
-                                         .stream()
-                                         .map(source -> source.shape(pathPrefix))
-                                         .distinct()
-                                         .sorted(Comparator.comparingInt(ShapeView::pathParamCount).thenComparing(shape -> String.join("/",
-                                                                                                                                       shape.spacers())))
-                                         .toList();
-
-            return matchingShape(shapes, path).or(this);
+            return matchingShape(path).or(this);
         }
 
         /// #1678 (C1): this route narrowed to the sibling that serves `path`, or empty when no sibling's shape matches
         /// it -- for routing decisions that must not fall back to the whole base.
         public Option<RouteInfo> matchingShape(String path) {
-            return matchingShape(securityBySource.keySet()
-                                                 .stream()
-                                                 .map(source -> source.shape(pathPrefix))
-                                                 .distinct()
-                                                 .sorted(Comparator.comparingInt(ShapeView::pathParamCount).thenComparing(shape -> String.join("/",
-                                                                                                                                               shape.spacers())))
-                                                 .toList(),
-                                 path);
+            var shapes = orderedShapes();
+
+            return RouteShapeSelector.select(shapes, path).map(pick -> narrowedTo(pick).boundedBy(strictestSpecAt(shapes,
+                                                                                                                  pick,
+                                                                                                                  path)));
         }
 
-        private Option<RouteInfo> matchingShape(List<ShapeView> shapes, String path) {
-            return RouteShapeSelector.select(shapes, path).map(this::narrowedTo);
+        /// #4771: the host applies no ingest limit to a forwarded request and its router, listing the siblings in its own
+        /// order, may serve `path` with another one than `pick`. So the limit is the strictest over every sibling the
+        /// selector takes over `pick` when listed first. A sibling that only admits `path` by prefix is never taken over
+        /// `pick`, and does not bound it.
+        private UploadSpec strictestSpecAt(List<ShapeView> shapes, ShapeView pick, String path) {
+            return shapes.stream()
+                         .filter(shape -> RouteShapeSelector.select(List.of(shape, pick),
+                                                                    path)
+                                                            .equals(Option.some(shape)))
+                         .map(shape -> narrowedTo(shape).uploadSpec())
+                         .reduce(UploadSpec.NONE, UploadSpec::stricter);
+        }
+
+        private RouteInfo boundedBy(UploadSpec spec) {
+            return new RouteInfo(httpMethod,
+                                 pathPrefix,
+                                 securityBySource.entrySet()
+                                                 .stream()
+                                                 .collect(Collectors.toMap(Map.Entry::getKey,
+                                                                           entry -> entry.getValue()
+                                                                                         .withUploadSpec(spec))));
+        }
+
+        /// The sibling shapes in an order every node agrees on: the source map iterates in an order seeded per JVM, and
+        /// the selector takes the first shape when two admit one path (`/users/edit/edit` for siblings differing by slot).
+        private List<ShapeView> orderedShapes() {
+            return securityBySource.keySet()
+                                   .stream()
+                                   .map(source -> source.shape(pathPrefix))
+                                   .distinct()
+                                   .sorted(Comparator.comparingInt(ShapeView::pathParamCount).thenComparing(RouteInfo::keyOf))
+                                   .toList();
         }
 
         /// #1678 (C1): this route without the sibling shapes named by `shapeKeys` (see [#shapeKey]); empty when no
@@ -224,7 +254,8 @@ public interface HttpRouteRegistry {
         /// normalized path prefix cannot contain.
         public static final String SHAPE_MARK = "#";
 
-        /// The sibling shape this route is narrowed to, as `#<arity>:<spacer/spacer>`; empty when it spans several.
+        /// The sibling shape this route is narrowed to, as `#<arity>:<spacer/spacer>@<slot/slot>`; empty when it spans
+        /// several. Local to this node: it is never sent or stored.
         public String shapeKey() {
             var shapes = securityBySource.keySet().stream().map(source -> source.shape(pathPrefix)).distinct().toList();
 
@@ -246,12 +277,17 @@ public interface HttpRouteRegistry {
         }
 
         private static String keyOf(ShapeView shape) {
-            return shapeKeyOf(shape.pathParamCount(), shape.spacers());
+            return shapeKeyOf(shape.pathParamCount(), shape.spacers(), shape.spacerSlots());
         }
 
-        /// The key of a sibling shape, `#<arity>:<spacer/spacer>` -- one format for the registry and the publisher.
-        public static String shapeKeyOf(int pathArity, List<String> spacers) {
-            return SHAPE_MARK + pathArity + ":" + String.join("/", spacers);
+        /// The key of a sibling shape, `#<arity>:<spacer/spacer>@<slot/slot>` -- one format for the registry and the
+        /// publisher.
+        public static String shapeKeyOf(int pathArity, List<String> spacers, List<Integer> spacerSlots) {
+            return SHAPE_MARK + pathArity
+                 + ":" + String.join("/", spacers)
+                 + "@" + spacerSlots.stream()
+                                    .map(String::valueOf)
+                                    .collect(Collectors.joining("/"));
         }
 
         private RouteInfo narrowedTo(ShapeView shape) {
@@ -331,7 +367,8 @@ public interface HttpRouteRegistry {
                     var source = RouteSource.routeSource(nodeId,
                                                          key.artifact().asString(),
                                                          route.pathArity(),
-                                                         route.spacers());
+                                                         route.spacers(),
+                                                         route.spacerSlots());
 
                     merged.merge(new PublishedEntry(route.httpMethod(), route.pathPrefix(), source),
                                  NodeRouteSecurity.nodeRouteSecurity(route.security(),

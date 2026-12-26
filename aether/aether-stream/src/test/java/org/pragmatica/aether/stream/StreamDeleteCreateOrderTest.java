@@ -149,16 +149,16 @@ class StreamDeleteCreateOrderTest {
 
     /// The applier's answer, read as the fence reads it.
     @Test
-    void refusedByFence_readsTheReplacedValue_likeTheApplier() {
+    void answeredOutcome_readsTheReplacedValue_likeTheApplier() {
         var proposed = config().withIncarnation(7L);
 
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(5L)))).as("another non-zero life refuses").isTrue();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(7L)))).as("the same life is a rewrite").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(0L)))).as("a zero life fences nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(Option.none()))).as("nothing replaced").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of())).as("no answer says nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of("not an option"))).as("a foreign answer says nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(Option.some("not a config")))).as("a foreign value says nothing").isFalse();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(5L))).isFailure()).as("another non-zero life refuses").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(7L))).isSuccess()).as("the same life is a rewrite").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(0L))).isSuccess()).as("a zero life fences nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(Option.none())).isSuccess()).as("nothing replaced").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of()).isSuccess()).as("no answer says nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of("not an option")).isSuccess()).as("a foreign answer says nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(Option.some("not a config"))).isSuccess()).as("a foreign value says nothing").isTrue();
     }
 
     /// A failed submission settles its lane: the next create of the name is submitted, and no lane is left behind.
@@ -177,6 +177,50 @@ class StreamDeleteCreateOrderTest {
                                      .isTrue();
         assertThat(node.submitted()).as("both creates reached the engine").isEqualTo(2);
         assertThat(manager.commitLaneCount()).as("every lane settled").isZero();
+    }
+
+    /// A name created again after its delete is another life: the config row carries another incarnation.
+    @Test
+    void createStream_afterDestroy_carriesAnotherIncarnation_forAFreshConfig() {
+        var firstLife = createAndDestroy().incarnation();
+
+        assertThat(manager.createStream(config()).isSuccess()).as("the recreate commits").isTrue();
+
+        assertThat(committedIncarnation()).isNotEqualTo(firstLife).isNotEqualTo(-1L).isNotZero();
+    }
+
+    /// Today's behaviour: a create given the config the deleted life had committed, incarnation included, proposes that same life again.
+    @Test
+    void createStream_afterDestroy_keepsTheOldIncarnation_forTheConfigCommittedBefore() {
+        var committedBefore = createAndDestroy();
+
+        assertThat(manager.createStream(committedBefore).isSuccess()).as("the recreate commits").isTrue();
+
+        assertThat(committedIncarnation()).isEqualTo(committedBefore.incarnation());
+    }
+
+    /// Today's behaviour through the publish path, whose callers read the committed config first and create from it afterwards: a
+    /// delete that commits in between is undone, and the old life goes on.
+    @Test
+    void ensureStreamMaterialized_afterDestroy_keepsTheOldIncarnation_forTheConfigCommittedBefore() {
+        var committedBefore = createAndDestroy();
+
+        assertThat(manager.ensureStreamMaterialized(committedBefore).isSuccess()).as("the publish-path create commits").isTrue();
+
+        assertThat(committedIncarnation()).isEqualTo(committedBefore.incarnation());
+    }
+
+    /// One life created and deleted, both committed; answers the config that life had committed.
+    private StreamConfig createAndDestroy() {
+        wireNotifications();
+        assertThat(manager.createStream(config()).isSuccess()).as("fixture: first life created").isTrue();
+        var committed = store.get(KEY).map(value -> ((StreamConfigValue) value).config()).unwrap();
+
+        assertThat(committed.incarnation()).as("fixture: the first life has an incarnation").isNotZero();
+        assertThat(manager.destroyStream(STREAM).isSuccess()).as("fixture: destroy accepted").isTrue();
+        assertThat(store.get(KEY).isEmpty()).as("fixture: the config row is gone").isTrue();
+
+        return committed;
     }
 
     private static Object replaced(long incarnation) {

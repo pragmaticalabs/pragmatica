@@ -13,6 +13,8 @@ configuration section (see the Aether resource reference, "JSON Codec Settings")
 
 Two pieces: the runtime as a normal dependency, and the processor on the compiler's processor path.
 
+`serialization-codec-processor`: Last published with 1.0.0-rc3. Not tested together with a newer core.
+
 ```xml
 <dependencies>
     <dependency>
@@ -357,7 +359,10 @@ value `<Type>Json.CODEC` and its `decode` and `encode` shortcuts read and write,
 response) it is a JSON object like any record: `{"value":"a@b.c"}`. A top-level document is never a bare scalar.
 Decoding calls the factory in both forms, so a value the factory refuses fails the decode with `InvalidField`. A
 record with more components and such a factory is decoded through the factory too; one without a factory through its
-canonical constructor. The value-object rule, root and nested alike, is the one `JsonMapper.valueObjectJsonMapper()`
+canonical constructor. Core `Currency` is a value object by name: `"USD"` nested, `{"value":"USD"}` as the whole
+document. Any other record whose factory returns the type itself instead of a `Result` is not one, and stays an object
+wherever it is. Core `Money` is an object of two components read through its factory:
+`{"amount":10.50,"currency":"USD"}`. The value-object rule, root and nested alike, is the one `JsonMapper.valueObjectJsonMapper()`
 applies on the Jackson side, so both produce the same wire form.
 
 ```java
@@ -372,6 +377,9 @@ SignupJson.encode(signup);                                // {"email":"a@b.c"}
   value unless `failOnDuplicate` is set.
 - `null` is accepted only for an `Option` or a `Patch`; anywhere else (a field, a list element, a map value) it fails with
   `UnexpectedNull` or `Malformed`.
+- A route request body read with Jackson instead (`JsonMapper.requestReading()`, as `JsonCodecAdapter` uses it) follows
+  the same two rules: a `null` or missing component that is not an `Option`, a `Patch` or a primitive is refused, as is a
+  `null` element or value in a list, array or map; a primitive was already refused.
 - Unknown members are skipped (their values are still validated as JSON), unless `failOnUnknown` is set.
 - Objects and arrays may nest at most 1000 deep by default (`JsonReader.MAX_DEPTH`, `maxDepth`), counted per
   container, so hostile input fails with `NestingTooDeep` instead of overflowing the stack.

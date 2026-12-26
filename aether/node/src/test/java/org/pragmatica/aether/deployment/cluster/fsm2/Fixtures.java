@@ -48,6 +48,8 @@ final class Fixtures {
     static final Artifact ORDERS = artifact("org.example:orders:1.0.0");
     static final Artifact ORDERS_V2 = artifact("org.example:orders:2.0.0");
     static final Artifact BILLING = artifact("org.example:billing:1.0.0");
+    /// The owner of a slice target in a test that is not about ownership.
+    static final BlueprintId TARGET_OWNER = blueprintId("org.example:owner:1.0.0");
 
     static NodeId node(String id) {
         return NodeId.nodeId(id).unwrap();
@@ -175,7 +177,7 @@ final class Fixtures {
     static AppBlueprintValue blueprint(String id, boolean registerOnly, String attempt, ResolvedSlice... slices) {
         var expanded = ExpandedBlueprint.expandedBlueprint(blueprintId(id), List.of(slices));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt);
+        return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt, 1L);
     }
 
     static ActivationDirectiveValue worker(String community) {

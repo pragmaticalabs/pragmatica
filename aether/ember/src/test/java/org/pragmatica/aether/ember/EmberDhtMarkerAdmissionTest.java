@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.NodeCodecs;
@@ -32,6 +34,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -115,9 +118,16 @@ class EmberDhtMarkerAdmissionTest {
     void am2_voter_startSettles_gatedDhtOpsRefused_andNotReady_whileTheCheckCannotPass() {
         startCluster(temp.resolve("remote.git"));
 
-        for (var node : cluster.allNodes()) {
-            assertGatedAndNotReady(node, "voter");
-        }
+        var voters = List.copyOf(cluster.allNodes());
+
+        voters.forEach(node -> assertAdmissionPending(node, "voter"));
+        // Every gated operation waits out the admission bound (30 s) on its own, so all of them start before the first is awaited.
+        var operations = voters.stream()
+                               .flatMap(node -> startGatedOperations(node, "voter"))
+                               .toList();
+
+        operations.forEach(GatedOperation::assertRefused);
+        voters.forEach(node -> assertNotReady(node, "voter"));
     }
 
     @Test
@@ -236,25 +246,43 @@ class EmberDhtMarkerAdmissionTest {
                                                 START_BOUND);
     }
 
-    private static void assertGatedAndNotReady(AetherNode node, String role) {
+    /// One operation started against a gated tier, named for the failure message. Its bound runs from its own start, so an operation
+    /// that hangs is not excused by the time the ones asserted before it took.
+    private record GatedOperation(String name, Promise<Unit> operation) {
+        static GatedOperation gatedOperation(String name, Promise<Unit> started) {
+            return new GatedOperation(name, started.timeout(GATED_OP_BOUND));
+        }
+
+        @Contract
+        void assertRefused() {
+            assertThat(outcome(operation)).as("C-D6-1.am2: %s", name)
+                                          .isInstanceOf(StorageError.TierNotAdmitted.class);
+        }
+    }
+
+    @Contract
+    private static void assertAdmissionPending(AetherNode node, String role) {
         assertThat(StorageFactory.pendingDhtAdmissions(node.storageSetups())).as("PRECONDITION (%s %s): the marker check has not passed",
                                                                                  role,
                                                                                  node.self())
                                                                              .anySatisfy(entry -> assertThat(entry).startsWith(ARTIFACTS));
+    }
+
+    private static Stream<GatedOperation> startGatedOperations(AetherNode node, String role) {
         var instance = artifacts(node);
         var content = randomContent();
 
-        assertThat(outcome(instance.get(BlockId.blockId(content)
-                                               .unwrap())
-                                   .mapToUnit())).as("C-D6-1.am2: a DHT-tier get before the check passes, on %s %s",
-                                                     role,
-                                                     node.self())
-                                                 .isInstanceOf(StorageError.TierNotAdmitted.class);
-        assertThat(outcome(instance.put(content)
-                                   .mapToUnit())).as("C-D6-1.am2: a DHT-tier put before the check passes, on %s %s",
-                                                     role,
-                                                     node.self())
-                                                 .isInstanceOf(StorageError.TierNotAdmitted.class);
+        return Stream.of(GatedOperation.gatedOperation("a DHT-tier get before the check passes, on %s %s".formatted(role, node.self()),
+                                                       instance.get(BlockId.blockId(content)
+                                                                           .unwrap())
+                                                               .mapToUnit()),
+                         GatedOperation.gatedOperation("a DHT-tier put before the check passes, on %s %s".formatted(role, node.self()),
+                                                       instance.put(content)
+                                                               .mapToUnit()));
+    }
+
+    @Contract
+    private static void assertNotReady(AetherNode node, String role) {
         assertThat(node.nodeLifecycle()
                        .currentState()).as("C-D6-1.am2: %s %s is not ready while its DHT tier is not admitted",
                                            role,
@@ -294,12 +322,13 @@ class EmberDhtMarkerAdmissionTest {
                                                                                                      header.incarnation(),
                                                                                                      INCARNATION_ID));
         var seeder = temp.resolve("seeder");
+        var staging = temp.resolve("remote-seed.git");
         var document = BackupEntryCodec.backupEntryCodec(NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()))
                                        .encode(header.revision(), entries)
                                        .unwrap();
 
-        git(temp, "init", "--quiet", "--bare", remote.toString());
-        git(temp, "clone", "--quiet", remote.toString(), seeder.toString());
+        git(temp, "init", "--quiet", "--bare", staging.toString());
+        git(temp, "clone", "--quiet", staging.toString(), seeder.toString());
         git(seeder, "checkout", "--quiet", "-B", BACKUP_BRANCH);
         try {
             Files.writeString(seeder.resolve(GitBackupRepository.FILE), document);
@@ -309,6 +338,17 @@ class EmberDhtMarkerAdmissionTest {
         git(seeder, "add", GitBackupRepository.FILE);
         git(seeder, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "kv backup (seed)");
         git(seeder, "push", "--quiet", "origin", BACKUP_BRANCH);
+        publish(staging, remote);
+    }
+
+    /// A node that is already running reads `remote` whenever it retries the restore, and reads an empty repository as "nothing to
+    /// restore": the seeded repository appears there in one step.
+    private static void publish(Path staging, Path remote) {
+        try {
+            Files.move(staging, remote, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static void awaitTrue(String what, BooleanSupplier condition) {

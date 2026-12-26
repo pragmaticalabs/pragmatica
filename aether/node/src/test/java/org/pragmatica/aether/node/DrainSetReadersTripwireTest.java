@@ -66,10 +66,11 @@ class DrainSetReadersTripwireTest {
     /// per-recipient view filter (CSX 7 became 8). #3413 P11a B3: the drain port's pending read left this set, it reads the committed
     /// ledger's open entries (`DrainLedgerWriter#queuedTargets`) and no longer the registry; with the observer tick gone (P10b), `DrainAssembly`
     /// names `drainTargets` no longer (2 became 0). `DeparturePushRun.drainTargets` is a
-    /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
+    /// different, private method of the DHT that shares the name; it is counted here so the pin names it. Since #3256 the deadline close
+    /// picks the holders to probe from the acked holders outside the leaving set and no longer calls it (DeparturePushRun 6 became 5).
     @Test
     void drainTargets_isReadByTheSinkOnly() {
-        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 6),
+        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 5),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
@@ -81,13 +82,17 @@ class DrainSetReadersTripwireTest {
     /// was stale from G37 (f0a78a8e97) on: the count was 8 to G39, and G44 F4 took 2 (the projection now carries the entry, so `mirrorAs` and the
     /// stored-entry `requesterOf` no longer name the type); #3980 D1 INV-P put it back at 8: `projection` names it twice (the `Head` return type and its factory);
     /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more.
+    /// #4715 and #4761 added `TopologyAssembly` (4): its one gate (`RegistryOrderedDrains`) reads the time of the command and holds every deletion
+    /// while the drain may still run; the replacement wiring asks the gate and no longer the registry (5 became 4). The owner went from 4 to 5
+    /// with the factory overload that takes the clock.
     @Test
     void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
                                                                      Map.entry("DrainAssembly.java", 2),
-                                                                     Map.entry("DrainCommandRegistry.java", 4),
+                                                                     Map.entry("DrainCommandRegistry.java", 5),
                                                                      Map.entry("DrainLedgerWriter.java", 9),
-                                                                     Map.entry("MembershipAssembly.java", 2));
+                                                                     Map.entry("MembershipAssembly.java", 2),
+                                                                     Map.entry("TopologyAssembly.java", 4));
     }
 
     /// P10b: exactly the collector's ping handler and the leader's stamp offer a view to the holder (r3:201-206, a pinned limit: the

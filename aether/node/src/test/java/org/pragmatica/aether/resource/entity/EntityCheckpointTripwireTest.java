@@ -13,7 +13,6 @@ import java.util.List;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.dht.EntityPartitionArc;
@@ -49,14 +48,11 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 
 /// Streams audit A-11 and A-12 (#2201), on the real ring, the real checkpoint block store and the real KV pointer.
 ///
-/// A-11: a checkpoint claims `min(applied, committed)` but its snapshot is the WHOLE fold, so it holds every applied record, committed or not.
-/// The "replay is idempotent" argument covers records that survive; it cannot undo a record a failover cuts. After the cut, the rebuild seeds
-/// from the checkpoint (its claim is still within the log, over an untouched lineage) and keeps the ghost key.
+/// A-11 (#3445): a checkpoint claims `min(applied, committed)`, and its contents must hold no record that was uncommitted above that claim. Replaying
+/// the log cannot undo a record a failover cuts, so a checkpoint that held one would keep its key after the rebuild.
 ///
 /// A-12: a checkpoint block is written with `StorageInstance#put` (refCount 1) and named only by a blind KV pointer put, so superseding the
 /// pointer used to leave the previous block for good. PR-3c deletes it once the reclaim grace has passed; the real assertion is enabled.
-///
-/// A-11 holds a TRIPWIRE (enabled, GREEN, asserts today's behaviour) and the REAL assertion beside it (`@Disabled`, RED today).
 class EntityCheckpointTripwireTest {
     private static final String KEYSPACE = "orders";
     private static final int PARTITION = 0;
@@ -74,7 +70,6 @@ class EntityCheckpointTripwireTest {
     private String arc;
     private MetadataStore metadata;
     private volatile long sealedFloor = -1L;
-    private static final String ENABLE_11 = "A-11 tripwire: a checkpoint no longer carries state above its claim; delete this tripwire and enable the real assertion beside it (#2201)";
 
     @BeforeEach
     void setUp() {
@@ -118,26 +113,19 @@ class EntityCheckpointTripwireTest {
         storage.shutdown();
     }
 
-    /// k, j committed; z appended and applied but NOT committed. The checkpoint claims 1 and snapshots k, j AND z.
+    /// k, j committed; z appended and applied but NOT committed. The checkpoint claims 1 and holds k and j only, so the rebuild after the cut,
+    /// which seeds from it, has nothing of z.
     @Test
-    void checkpointOverUncommittedRecord_keepsTheCutRecord_afterTheRebuild_tripwire() {
+    void checkpointOverUncommittedRecord_holdsNoCutRecord_afterTheRebuild() {
         var fold = cutAfterCheckpointOverUncommittedZ();
 
         assertThat(fold.ready(PARTITION).await().isSuccess()).isTrue();
         var filed = substrate.loadCheckpoint(KEYSPACE, PARTITION).await().unwrap().unwrap();
 
         assertThat(filed.throughOffset()).as("control: the checkpoint claims the committed position").isEqualTo(1L);
-        assertThat(EntityFoldSnapshot.decode(filed.snapshot()).unwrap().state()).as(ENABLE_11 + " (the snapshot holds z above its claim)").containsKey("z");
+        assertThat(EntityFoldSnapshot.decode(filed.snapshot()).unwrap().state()).as("the contents stop at the claim")
+                                                                                 .containsOnlyKeys("k", "j");
         assertThat(fold.get(PARTITION, "j").isPresent()).as("control: j is committed and survived").isTrue();
-        assertThat(fold.get(PARTITION, "z").isPresent()).as(ENABLE_11).isTrue();
-    }
-
-    @Disabled("A-11 real assertion, RED today: after the cut the rebuilt fold must hold nothing from the removed record (#2201)")
-    @Test
-    void checkpointOverUncommittedRecord_holdsNoCutRecord_afterTheRebuild() {
-        var fold = cutAfterCheckpointOverUncommittedZ();
-
-        assertThat(fold.ready(PARTITION).await().isSuccess()).isTrue();
         assertThat(fold.get(PARTITION, "z").isPresent()).as("z was cut: the rebuilt fold must not hold it").isFalse();
     }
 
@@ -152,7 +140,7 @@ class EntityCheckpointTripwireTest {
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is the committed position").isEqualTo(1L);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess()).isTrue();
         assertThat(manager.appendRecovered(arc, PARTITION, 2L, record("y", 9), 5L, E2).isFailure()).as("control: a divergence at offset 2").isTrue();
         assertThat(manager.repairDivergence(arc, PARTITION, _ -> true).isSuccess()).as("control: the cut removes the uncommitted tail").isTrue();
         assertThat(manager.partitionBuffer(arc, PARTITION).unwrap().headOffset()).as("control: offset 2 is gone from the log").isEqualTo(1L);
@@ -191,7 +179,7 @@ class EntityCheckpointTripwireTest {
         assertThat(fold.ready(PARTITION).await().isSuccess()).isTrue();
         var first = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, first.throughOffset(), first.snapshot(), first.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, first.throughOffset(), first.snapshot(), first.lineage(), first.generation()).await().isSuccess()).isTrue();
         var superseded = pointedBlock();
 
         landAcknowledged(1L, record("j", 2), E1);
@@ -199,7 +187,7 @@ class EntityCheckpointTripwireTest {
         assertThat(fold.caughtUp(PARTITION).await().isSuccess()).as("control: the fold applied the new record").isTrue();
         var second = fold.checkpointCandidate(PARTITION, first.throughOffset()).unwrap();
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, second.throughOffset(), second.snapshot(), second.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, second.throughOffset(), second.snapshot(), second.lineage(), second.generation()).await().isSuccess()).isTrue();
         return new Blocks(superseded, pointedBlock());
     }
 

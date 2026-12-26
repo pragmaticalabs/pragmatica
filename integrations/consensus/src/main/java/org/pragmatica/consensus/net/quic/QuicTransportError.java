@@ -56,6 +56,13 @@ public sealed interface QuicTransportError extends Cause {
                 return true;
             }
         },
+        /// #4705: `start()` after `stop()` on one server instance. A rotation or a restart builds a new instance. Terminal.
+        START_AFTER_STOP("QUIC cluster server was stopped; an instance runs once") {
+            @Override
+            public boolean isTerminal() {
+                return true;
+            }
+        },
         NO_TLS_CONFIGURATION("No TLS configuration provided. Set AETHER_INSECURE_DEV_MODE=true for development without TLS verification");
         private final String message;
         General(String message) {
@@ -99,6 +106,15 @@ public sealed interface QuicTransportError extends Cause {
     record UnresolvedAddress(String address, String message) implements QuicTransportError {
         static final Fn1<UnresolvedAddress, String> FACTORY = Causes.forOneValue("Cannot connect to QUIC peer: address is unresolved or missing: %s",
                                                                                  UnresolvedAddress::new);
+    }
+
+    /// #4716: the acceptor decided not to keep the link and closed it with [QuicPeerConnection#REFUSED_CLOSE_CODE] before it
+    /// answered the Hello. Nothing was written on the link, so the dialer still holds every frame. Kept apart from
+    /// [ConnectFailed] because the acceptor is alive: the dialer redials without growing its backoff. Every other close
+    /// before the Hello (a certificate refusal, an unavailable identity ledger) stays [ConnectFailed].
+    record RefusedByAcceptor(String peer, String message) implements QuicTransportError {
+        static final Fn1<RefusedByAcceptor, String> FACTORY = Causes.forOneValue("QUIC peer %s refused the link before answering the Hello",
+                                                                                 RefusedByAcceptor::new);
     }
 
     /// #1578: a still-pending dial abandoned because the peer went CONNECTED over another link before this

@@ -19,6 +19,7 @@ import java.util.List;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.StreamType;
 import org.pragmatica.serialization.Codec;
@@ -63,13 +64,13 @@ public sealed interface DHTMessage extends ProtocolMessage {
                        Option<byte[]> value,
                        Readiness readiness,
                        boolean tombstone,
-                       long version,
+                       WriteVersion version,
                        long epochIncarnation,
                        long epochTerm,
                        long epochCounter) implements DHTMessage {
         /// An unstamped answer (version and epoch 0): it loses to any stamped entry.
         public GetResponse(String requestId, NodeId sender, Option<byte[]> value, Readiness readiness) {
-            this(requestId, sender, value, readiness, false, 0L, 0L, 0L, 0L);
+            this(requestId, sender, value, readiness, false, WriteVersion.UNSTAMPED, 0L, 0L, 0L);
         }
     }
 
@@ -91,7 +92,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
                       NodeId sender,
                       byte[] key,
                       byte[] value,
-                      long version,
+                      WriteVersion version,
                       long epochIncarnation,
                       long epochTerm,
                       long epochCounter,
@@ -107,7 +108,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
                           NodeId sender,
                           byte[] key,
                           byte[] value,
-                          long version,
+                          WriteVersion version,
                           long epochIncarnation,
                           long epochTerm,
                           long epochCounter,
@@ -133,7 +134,8 @@ public sealed interface DHTMessage extends ProtocolMessage {
     /// an older replication change than this replica has applied, so its quorum was sized under factors the cluster has
     /// left. The writer retries under the newer change once it has applied it. `fenceUnknown` marks the other refusal of
     /// that fence: this replica does not know the committed change yet (restarted, before its state restore and catch-up),
-    /// so it can judge no stamp — a plain retriable refusal that says nothing about the WRITER (v1882 round 5).
+    /// so it can judge no stamp — a plain retriable refusal that says nothing about the WRITER (v1882 round 5). The same mark
+    /// answers for a replica that is leaving and closed its storage to writes (#3256). Either way it stored nothing.
     ///
     /// `writePending` (#1777 v1882 r12) marks a refusal because THIS replica holds its own write to the same key that is applied
     /// locally and not yet resolved: answering "superseded" to another writer would let that writer's quorum count a copy this
@@ -208,7 +210,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
     record RemoveRequest(String requestId,
                          NodeId sender,
                          byte[] key,
-                         long version,
+                         WriteVersion version,
                          long epochIncarnation,
                          long epochTerm,
                          long epochCounter,
@@ -222,7 +224,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
     /// the owner-epoch fence, exactly as for a [PutResponse]: a remove whose quorum is lost to fences is
     /// indeterminate. `replicationStale` marks a refusal by the replication-change fence, exactly as for a [PutResponse]
     /// (#1777, CTO ruling R1c): a tombstone is a write, and one sized under factors the cluster has left is refused too.
-    /// `fenceUnknown` is the replica not knowing the committed change yet, as for a [PutResponse]. `writePending` is the
+    /// `fenceUnknown` is the replica taking no writes now, as for a [PutResponse]. `writePending` is the
     /// replica holding its own unresolved write to the same key, as for a [PutResponse] (v1882 r12).
     record RemoveResponse(String requestId,
                           NodeId sender,
@@ -261,13 +263,13 @@ public sealed interface DHTMessage extends ProtocolMessage {
                           boolean exists,
                           Readiness readiness,
                           boolean tombstone,
-                          long version,
+                          WriteVersion version,
                           long epochIncarnation,
                           long epochTerm,
                           long epochCounter) implements DHTMessage {
         /// An unstamped answer (version and epoch 0): it loses to any stamped entry.
         public ExistsResponse(String requestId, NodeId sender, boolean exists, Readiness readiness) {
-            this(requestId, sender, exists, readiness, false, 0L, 0L, 0L, 0L);
+            this(requestId, sender, exists, readiness, false, WriteVersion.UNSTAMPED, 0L, 0L, 0L);
         }
     }
 
@@ -278,7 +280,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
     /// of the value can never outlive the remove.
     record KeyValue(byte[] key,
                     byte[] value,
-                    long version,
+                    WriteVersion version,
                     long epochIncarnation,
                     long epochTerm,
                     long epochCounter,
@@ -291,14 +293,14 @@ public sealed interface DHTMessage extends ProtocolMessage {
         /// A live entry.
         public KeyValue(byte[] key,
                         byte[] value,
-                        long version,
+                        WriteVersion version,
                         long epochIncarnation,
                         long epochTerm,
                         long epochCounter) {
             this(key, value, version, epochIncarnation, epochTerm, epochCounter, false);
         }
 
-        /// The store's per-key order: owner epoch first, then HLC version (#345 piece 1c, #1818). A positive result
+        /// The store's per-key order: owner epoch first, then version (#345 piece 1c, #1818, #4617). A positive result
         /// means this entry wins over `other` wherever both meet.
         public int compareOrder(KeyValue other) {
             var byIncarnation = Long.compare(epochIncarnation, other.epochIncarnation);
@@ -311,7 +313,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
                      ? byTerm
                      : byCounter != 0
                        ? byCounter
-                       : Long.compare(version, other.version);
+                       : version.compareTo(other.version);
         }
     }
 
@@ -377,7 +379,8 @@ public sealed interface DHTMessage extends ProtocolMessage {
     ///
     /// #3345: `bootToken` is the receiver's process token and `storeGeneration` its store generation, so the drainer can tell a
     /// restarted holder from the one it recorded; `draining` is true when the receiver's own drain is in progress, which makes it
-    /// no holder. This step sends 0, 0, false; a later step fills them.
+    /// no holder: it closed its storage to writes, so it refused the page and stored nothing (#3256). Token and generation are sent
+    /// as 0, 0; a later step fills them.
     record MigrationDataAck(String requestId,
                             NodeId sender,
                             boolean applied,

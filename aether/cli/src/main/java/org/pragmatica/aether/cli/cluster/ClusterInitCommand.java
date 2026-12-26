@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.Prompt;
@@ -34,6 +35,7 @@ import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator;
 import org.pragmatica.aether.config.cluster.CloudProviderName;
 import org.pragmatica.aether.config.cluster.SourceType;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -43,6 +45,8 @@ import org.pragmatica.lang.Verify;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
+
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 @Command(name = "init", description = "Generate a cluster-config.toml interactively or from flags")
@@ -254,7 +258,9 @@ class ClusterInitCommand implements Callable<Integer> {
 
         if (p == CloudProviderName.HETZNER) {
             return given.size() == 1
-                   ? InputValidators.validateEnvVarName(given.getFirst()).map(name -> Map.of("api_token", name))
+                   ? InputValidators.validateEnvVarName("--credential-env",
+                                                        given.getFirst())
+                                    .map(name -> Map.of("api_token", name))
                    : new ClusterInitError.MissingField("--credential-env").result();
         }
 
@@ -265,12 +271,13 @@ class ClusterInitCommand implements Callable<Integer> {
                       : entry.substring(0, eq).trim();
 
             if (!envVars.containsKey(key)) {
-                return new ClusterInitError.FlagNotApplicable("--credential-env " + entry,
+                return new ClusterInitError.FlagNotApplicable("This --credential-env entry",
                                                               p.value() + " cloud",
                                                               "use <key>=<ENV_VAR> with a key from " + envVars.keySet()).result();
             }
 
-            var validated = InputValidators.validateEnvVarName(entry.substring(eq + 1).trim());
+            var validated = InputValidators.validateEnvVarName("--credential-env " + key,
+                                                               entry.substring(eq + 1).trim());
 
             if (validated.isFailure()) return validated.map(_ -> envVars);
 
@@ -381,7 +388,8 @@ class ClusterInitCommand implements Callable<Integer> {
 
         if (dbPasswordEnv == null) return new ClusterInitError.MissingField("--db-password-env (--db-host given)").result();
 
-        return InputValidators.validateHostnameOrIp(dbHost).flatMap(host -> InputValidators.validateEnvVarName(dbPasswordEnv).map(envVar -> org.pragmatica.lang.Option.some(new DatabaseAnswers(host,
+        return InputValidators.validateHostnameOrIp(dbHost).flatMap(host -> InputValidators.validateEnvVarName("--db-password-env",
+                                                                                                               dbPasswordEnv).map(envVar -> org.pragmatica.lang.Option.some(new DatabaseAnswers(host,
                                                                                                                                                                                                 dbPort,
                                                                                                                                                                                                 dbName,
                                                                                                                                                                                                 dbUser,
@@ -478,8 +486,9 @@ class ClusterInitCommand implements Callable<Integer> {
             return new ClusterInitError.MissingField("--tls-key-env (--tls=env)").result();
         }
 
-        return InputValidators.validateEnvVarName(tlsCertEnv).flatMap(certOk -> InputValidators.validateEnvVarName(tlsKeyEnv).map(keyOk -> new TlsAnswers.Manual(certOk,
-                                                                                                                                                                 keyOk)));
+        return InputValidators.validateEnvVarName("--tls-cert-env", tlsCertEnv).flatMap(certOk -> InputValidators.validateEnvVarName("--tls-key-env",
+                                                                                                                                     tlsKeyEnv).map(keyOk -> new TlsAnswers.Manual(certOk,
+                                                                                                                                                                                   keyOk)));
     }
 
     private Result<SecretAnswers> buildSecret(SourceType t) {
@@ -494,7 +503,7 @@ class ClusterInitCommand implements Callable<Integer> {
         return switch (mode) {
             case "auto" -> Result.success(new SecretAnswers.AutoGenerate());
             case "env" -> buildSecretFromEnv();
-            default -> new ClusterInitError.InvalidValue("--secret", mode, "expected 'auto' or 'env'").result();
+            default -> new ClusterInitError.InvalidSecretField("--secret", "expected 'auto' or 'env'").result();
         };
     }
 
@@ -503,7 +512,7 @@ class ClusterInitCommand implements Callable<Integer> {
             return new ClusterInitError.MissingField("--secret-env (--secret=env)").result();
         }
 
-        return InputValidators.validateEnvVarName(secretEnv).map(SecretAnswers.FromEnv::new);
+        return InputValidators.validateEnvVarName("--secret-env", secretEnv).map(SecretAnswers.FromEnv::new);
     }
 
     private static Result<SourceType> parseTarget(String raw) {
@@ -591,7 +600,7 @@ class ClusterInitCommand implements Callable<Integer> {
     /// because a merge cannot tell a hand-added key from one init used to generate and no longer does.
     private Result<String> consented(InPlaceTomlMerge.Plan plan, String existing) {
         var diffs = plan.changes().stream().map(InPlaceTomlMerge.Change::toString).toList();
-        var additions = plan.added().stream().map(path -> "+ " + path).toList();
+        var additions = plan.added().stream().map(path -> "+ " + printedKey(path)).toList();
 
         if (plan.isEmpty()) {
             report(plan, true);
@@ -607,9 +616,9 @@ class ClusterInitCommand implements Callable<Integer> {
 
         report(plan, apply);
 
-        return Result.success(apply
-                              ? plan.render()
-                              : existing);
+        return apply
+               ? Result.success(plan.render())
+               : ClusterInitError.EditsDeclined.INSTANCE.result();
     }
 
     private boolean confirmEdits(List<String> diffs, List<String> additions) {
@@ -621,6 +630,12 @@ class ClusterInitCommand implements Callable<Integer> {
         additions.forEach(addition -> System.out.println("  " + addition));
 
         return prompt.confirm("Apply these edits? (No leaves the file untouched)", false);
+    }
+
+    private static String printedKeys(List<String> keys) {
+        return keys.stream()
+                   .map(PrintedKey::printedKey)
+                   .collect(Collectors.joining(", "));
     }
 
     private void report(InPlaceTomlMerge.Plan plan, boolean applied) {
@@ -642,12 +657,11 @@ class ClusterInitCommand implements Callable<Integer> {
         }
 
         if (applied && !plan.added().isEmpty()) {
-            parts.add("added " + plan.added().size() + " key(s) — " + String.join(", ", plan.added()));
+            parts.add("added " + plan.added().size() + " key(s) — " + printedKeys(plan.added()));
         }
 
         if (!plan.kept().isEmpty()) {
-            parts.add("kept " + plan.kept().size()
-                     + " key(s) init does not generate — " + String.join(", ", plan.kept()));
+            parts.add("kept " + plan.kept().size() + " key(s) init does not generate — " + printedKeys(plan.kept()));
         }
 
         System.out.println("Merged into " + output + (parts.isEmpty()
@@ -691,9 +705,15 @@ class ClusterInitCommand implements Callable<Integer> {
         return ExitCode.SUCCESS;
     }
 
+    private static boolean cancelledByOperator(Cause cause) {
+        return cause instanceof ClusterInitError.Aborted || cause instanceof ClusterInitError.EditsDeclined;
+    }
+
     private int onFailure(Cause cause) {
         System.err.println("Error: " + cause.message());
 
-        return ExitCode.ERROR;
+        return cancelledByOperator(cause)
+               ? ExitCode.CANCELLED
+               : ExitCode.ERROR;
     }
 }

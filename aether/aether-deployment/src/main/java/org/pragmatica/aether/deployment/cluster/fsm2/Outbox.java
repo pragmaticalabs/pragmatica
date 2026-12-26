@@ -268,6 +268,7 @@ public sealed interface Outbox {
 
         m.goalIntents.keys().forEach(pair -> Indexer.clearPending(m, pair));
         m.outbox.forEach(draft -> Blueprints.releaseUnsent(m, draft));
+        m.outbox.forEach(draft -> Suspicions.release(m, draft));
         m.artifactIntents.values()
                          .forEach(intent -> intent.goals()
                                                   .forEach(write -> Indexer.clearPending(m,
@@ -607,6 +608,8 @@ public sealed interface Outbox {
         submission.drafts().forEach(draft -> Blueprints.releaseUnsent(m, draft));
         submission.drafts().forEach(draft -> awaitEvents(m, draft));
         submission.drafts().forEach(draft -> Warnings.unlanded(m, draft));
+        // The departure may still commit: its slot is free all the same, because its read witnesses keep a second one from committing too.
+        submission.drafts().forEach(draft -> Suspicions.release(m, draft));
         metric(ctx, submission, "lost");
 
         return m;
@@ -715,7 +718,7 @@ public sealed interface Outbox {
     /// 5.7.2: re-read, then re-derive. Deposed (the committed leader is another node): suspend, nothing is
     /// resubmitted. Own witness stale (the committed value moved but still names this node): take the new witness and
     /// resubmit unchanged, unbudgeted (requeued as [Provenance#WITNESS_STALE], counted `resubmitted_witness_stale` by
-    /// [#submitOne], C-4152-1). Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
+    /// [#submitOne], C-4152-1), except a failure departure ([#resubmitStale]). Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
     /// resubmitted at once, at most [#GOAL_RESUBMISSIONS] times per pair intent, then the tick.
     private static ClusterModel refused(ClusterModel m, Ctx ctx, Submitted submission, Settlement.Refused refused) {
         var mirrorBefore = mirrorFingerprint(m, refused);
@@ -728,13 +731,15 @@ public sealed interface Outbox {
     }
 
     /// The refusal carries the values the applier saw: the ones the mirror lags behind are indexed again. A blueprint attempt the mirror learns here
-    /// has had no put notification, so it is noted for [Routes#classify] (#3864).
+    /// has had no put notification, so it is noted for [Routes#classify] (#3864). The blueprints come last: whether one may own its slices is read
+    /// from the targets.
     private static ClusterModel reindex(ClusterModel m, Ctx ctx, Settlement.Refused refused) {
         refused.values()
                .entrySet()
                .stream()
                .filter(entry -> !mirrored(m,
                                           entry.getKey()).equals(entry.getValue()))
+               .sorted(Comparator.comparing(entry -> entry.getKey() instanceof AetherKey.AppBlueprintKey))
                .forEach(entry -> entry.getValue()
                                       .fold(() -> Indexer.indexRemove(m,
                                                                       ctx,
@@ -774,13 +779,14 @@ public sealed interface Outbox {
         if (!namesSelf(ctx, refused.leader())) {
             metric(ctx, submission, "refused_deposed");
             submission.drafts().forEach(draft -> dropPending(m, draft));
+            submission.drafts().forEach(draft -> Suspicions.release(m, draft));
 
             return m;
         }
 
         if (!refused.leader().equals(Option.some(submission.leader()))) {
             metric(ctx, submission, "refused_witness_stale");
-            submission.drafts().forEach(draft -> Outbox.direct(m, draft.withProvenance(Provenance.WITNESS_STALE)));
+            submission.drafts().forEach(draft -> resubmitStale(m, draft));
 
             return m;
         }
@@ -793,6 +799,14 @@ public sealed interface Outbox {
         submission.drafts().forEach(draft -> rederive(m, ctx, draft));
 
         return m;
+    }
+
+    /// A failure departure is not submitted again: the reports it was counted from may be withdrawn or expired by now, so it only
+    /// gives its slot back and the leader's next own report derives it again. Every other draft is requeued unchanged.
+    private static ClusterModel resubmitStale(ClusterModel m, TxDraft draft) {
+        return Suspicions.isDeparture(draft)
+               ? Suspicions.release(m, draft)
+               : direct(m, draft.withProvenance(Provenance.WITNESS_STALE));
     }
 
     private static List<Option<AetherValue>> mirrorFingerprint(ClusterModel m, Settlement.Refused refused) {
@@ -880,7 +894,7 @@ public sealed interface Outbox {
             case ORPHAN_TARGET -> m;
             // CF-8 (V2771b): a refused stale-mark removal is derived again by the next tick's sweep (`Outcomes.sweep`), from the mirror's current judgment.
             case STALE_MARK -> m;
-            // #1337 parity: a refused stale topic-row removal is derived again by the next pass's sweep (`DepartureFlow.sweepStaleTopicRows`).
+            // #1337 parity: a refused stale topic-row removal is derived again by the next pass's sweep (`DepartureFlow.sweepStaleRows`).
             case STALE_TOPIC_ROW -> m;
             // #3389: a refused routes batch is not resubmitted; the reconcile's `Routes.sweep` derives the difference between the blueprint and the
             // mirror the refusal corrected, so a draft lost with a leader term or dropped by a suspension is covered by the same step.
@@ -890,7 +904,8 @@ public sealed interface Outbox {
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
             // Lane L5a: a refused record CAS is not resubmitted. The record moved; its put re-projected the slice, and the step's next input
             // derives the write again from what the KV now holds (an expected value is never re-derived from the refused draft).
-            case MEMBERSHIP -> m;
+            // A refused unplanned departure gives its slot back.
+            case MEMBERSHIP -> Suspicions.release(m, draft);
             default -> rederiveByPair(m, ctx, draft);
         };
     }
@@ -906,42 +921,78 @@ public sealed interface Outbox {
     /// 5.7.2 / NT-122: the pairs of a refused goal transaction are split by whether their keys moved. The ones that
     /// did not are resubmitted at once (in this same step), up to the bound; the ones that did are re-derived by the
     /// next reconcile. A single-purpose draft is resubmitted if nothing it expects moved, else dropped.
-    /// A refused blueprint removal is re-derived against the mirror's current values: no reconcile step derives it again, because the
-    /// blueprint is already unindexed. A key that is gone needs no removal; a key whose value moved is removed at its new value.
+    /// A refused blueprint removal is kept and decided anew by the next reconcile ([#refreshedRemoval]): no other step derives it again,
+    /// because the blueprint is already unindexed.
     private static ClusterModel rederiveRemoval(ClusterModel m, Ctx ctx, TxDraft draft) {
         return Reconcile.request(awaitEvents(m, draft), ctx);
     }
 
-    /// A parked removal is derived again from the mirror: a blueprint removal at the current values of its keys, a directive removal (R-4.3.3)
-    /// only while the node stays departed with no directive.
+    /// A parked removal is derived again from the mirror: a blueprint removal only for the keys no published blueprint declares, a directive
+    /// removal (R-4.3.3) only while the node stays departed with no directive.
     private static Option<TxDraft> refreshed(ClusterModel m, TxDraft draft) {
         return draft.kind() == SubmitKind.DIRECTIVE_REMOVAL
                ? Directory.refreshedRemoval(m, draft)
                : refreshedRemoval(m, draft);
     }
 
-    /// A removal is sent again at the mirror's current values: a key that is gone needs no removal, one whose value moved is removed at
-    /// its new value. Nothing else derives it, because the blueprint is already unindexed.
+    /// A blueprint removal is decided anew, key by key ([#stillWanted]), because the blueprint can have been published again since the delete.
+    /// Nothing else derives it: the deleted blueprint is already unindexed. It witnesses the blueprint key as the mirror holds it now, the value
+    /// this decision is made on: absent, or a blueprint that does not declare the keys (a registration, a republish without the slice). A
+    /// refusal corrects the mirror, so the next decision drops the keys the blueprint declares, and is refused again only if the key moved again.
     private static Option<TxDraft> refreshedRemoval(ClusterModel m, TxDraft draft) {
-        var current = draft.mutations()
-                           .stream()
-                           .flatMap(mutation -> mirrored(m,
-                                                         mutation.key()).map(value -> new KVCommand.Mutation<AetherKey, AetherValue>(mutation.key(),
-                                                                                                                                     Option.some(value),
-                                                                                                                                     Option.none()))
-                                                        .stream())
-                           .toList();
+        var current = draft.mutations().stream().flatMap(mutation -> stillWanted(m, mutation).stream()).toList();
 
         return current.isEmpty()
                ? Option.none()
                : Option.some(new TxDraft(draft.kind(),
                                          current.getFirst().key(),
                                          current,
-                                         List.of(),
+                                         draft.guards().stream().map(guard -> witnessNow(m, guard.key())).toList(),
                                          Set.of(),
                                          draft.node(),
                                          draft.attempt() + 1,
                                          List.of()));
+    }
+
+    private static KVCommand.ReadWitness<AetherKey> witnessNow(ClusterModel m, AetherKey key) {
+        return new KVCommand.ReadWitness<>(key, mirrored(m, key).map(value -> (Object) value));
+    }
+
+    /// The removal of one key, if it still stands: the key is present and no published blueprint declares it. A target or an apply record is
+    /// removed only at the value the delete saw: a different one has a newer writer. An apply record that moved is a newer publish's; a target
+    /// that moved and has no owner left is taken by `Orphans.runTargets`. A judgment is written by this FSM alone and nothing else removes it
+    /// once its blueprint is gone, so it goes at the value it has now.
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> stillWanted(ClusterModel m,
+                                                                                  KVCommand.Mutation<AetherKey, AetherValue> removal) {
+        return mirrored(m,
+                        removal.key()).filter(_ -> !declared(m,
+                                                             removal.key()))
+                       .filter(value -> removal.key() instanceof ArtifactJudgmentKey || removal.expected()
+                                                                                               .equals(Option.some(value)))
+                       .map(value -> new KVCommand.Mutation<>(removal.key(),
+                                                              Option.some(value),
+                                                              Option.none()));
+    }
+
+    /// Whether a published blueprint declares what `key` holds: the claimant of the target's base, the blueprint of the apply record, or the
+    /// claimant of the judged artifact's base if it declares that very version.
+    private static boolean declared(ClusterModel m, AetherKey key) {
+        return switch (key) {
+            case AetherKey.SliceTargetKey k -> Blueprints.claimant(m, k.artifactBase()).filter(owner -> deploys(m, owner)).isPresent();
+            case AetherKey.DeploymentApplyKey k -> deploys(m, k.blueprintId());
+            case ArtifactJudgmentKey k -> Blueprints.claimant(m,
+                                                              k.artifact().base()).filter(owner -> deploys(m, owner)).filter(owner -> Idx.members(m.blueprintsByArtifact,
+                                                                                                                                                  k.artifact())
+                                                                                                                                         .contains(owner)).isPresent();
+            default -> false;
+        };
+    }
+
+    /// A blueprint that is only registered deploys nothing, so it keeps nothing of a deleted one.
+    private static boolean deploys(ClusterModel m, BlueprintId id) {
+        return m.blueprints.get(id)
+                           .filter(value -> !value.registerOnly())
+                           .isPresent();
     }
 
     /// An intent no sweep derives again (a blueprint removal, the event-only judgment operations) is kept when its write is lost,
@@ -1187,6 +1238,7 @@ public sealed interface Outbox {
             dropPending(m, draft);
             Blueprints.releaseUnsent(m, draft);
             DepartureFlow.failed(m, ctx, draft);
+            Suspicions.release(m, draft);
             awaitEvents(m, draft);
         }
 

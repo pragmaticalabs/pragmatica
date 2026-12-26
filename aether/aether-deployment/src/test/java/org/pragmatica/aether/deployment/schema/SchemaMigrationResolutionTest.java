@@ -8,12 +8,16 @@ package org.pragmatica.aether.deployment.schema;
 import java.time.Duration;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ScheduledFuture;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -40,16 +44,20 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
@@ -63,6 +71,7 @@ import org.junit.jupiter.api.Test;
 import io.netty.buffer.ByteBuf;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// Issue #518: a datasource whose declared migration set cannot be resolved must NOT report a
@@ -82,6 +91,7 @@ class SchemaMigrationResolutionTest {
     private static final BlueprintId OWNER = BlueprintId.blueprintId(COORDS).unwrap();
     private static final String LAST_MIGRATION = "V003__add_index.sql";
     private static final int DECLARED_VERSION = 3;
+    private static final int ARMED_VERSION = 9;
     private static final Cause NOT_IN_REPOSITORY = (org.pragmatica.aether.slice.repository.Repository.Absent) () -> "Artifact not present in local repository";
     private static final Cause NOT_IN_STORE = Causes.cause("Artifact not present in artifact store");
     private static final DatabaseConnectorConfig STUB_CONFIG = new DatabaseConnectorConfig(Option.none(),
@@ -110,6 +120,7 @@ class SchemaMigrationResolutionTest {
     @BeforeEach
     void setUp() {
         kvStore = new InMemoryKvStore(MessageRouter.mutable());
+        kvStore.seedLeader();
         cluster = new RecordingClusterNode(SELF, kvStore);
         schemaManager = new RecordingSchemaManager();
     }
@@ -140,6 +151,175 @@ class SchemaMigrationResolutionTest {
         }
     }
 
+    /// #1736: a deploy arms a migration (PENDING) while this attempt's own write is on its way to the applier.
+    @Nested
+    class ArmedDuringTheAttempt {
+        private final Queue<Runnable> dispatches = new ConcurrentLinkedQueue<>();
+
+        @Test
+        void migrateIfNeeded_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck_andRunsIt() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.COMPLETED,
+                                              SchemaError.SchemaRecordMoved.class,
+                                              orchestrator -> orchestrator.migrateIfNeeded(DATASOURCE));
+        }
+
+        @Test
+        void migrateIfNeeded_doesNotOverwrite_aMigrationArmedBeforeTheAttemptIsRecorded_andRunsIt() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.MIGRATING,
+                                              SchemaError.SchemaRecordMoved.class,
+                                              orchestrator -> orchestrator.migrateIfNeeded(DATASOURCE));
+        }
+
+        @Test
+        void migrateIfNeeded_doesNotOverwriteWithItsRetry_aMigrationArmedWhileTheAttemptFails() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+            schemaManager.failures.add(SchemaError.DatasourceUnreachable.datasourceUnreachable(DATASOURCE, "connection refused"));
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.PENDING,
+                                              SchemaError.DatasourceUnreachable.class,
+                                              orchestrator -> orchestrator.migrateIfNeeded(DATASOURCE));
+        }
+
+        @Test
+        void migrateIfNeeded_doesNotOverwriteWithFailed_aMigrationArmedWhileTheAttemptFails() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+            schemaManager.failures.add(SchemaError.MigrationFailed.migrationFailed(DATASOURCE, DECLARED_VERSION, "syntax error"));
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.FAILED,
+                                              SchemaError.MigrationFailed.class,
+                                              orchestrator -> orchestrator.migrateIfNeeded(DATASOURCE));
+        }
+
+        @Test
+        void undoTo_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck_andRunsIt() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.COMPLETED,
+                                              SchemaError.SchemaRecordMoved.class,
+                                              orchestrator -> orchestrator.undoTo(DATASOURCE, 1));
+        }
+
+        @Test
+        void baselineForced_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck_andRunsIt() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.COMPLETED,
+                                              SchemaError.SchemaRecordMoved.class,
+                                              orchestrator -> orchestrator.baseline(DATASOURCE, 1, true));
+        }
+
+        /// Armed after the lock is claimed and before the first check: the arming's own dispatch finds the lock held.
+        @Test
+        void baseline_runsAMigrationArmedBeforeItsFirstCheck() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+            var orchestrator = orchestratorWithHeldDispatches();
+            cluster.afterLockClaim(() -> seedSchemaVersion(ARMED_VERSION, LAST_MIGRATION, COORDS));
+
+            var result = orchestrator.baseline(DATASOURCE, 1).await();
+
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.BaselineOverInFlightMigration.class));
+            assertThat(result.isFailure()).isTrue();
+            await().atMost(Duration.ofSeconds(30)).until(() -> !dispatches.isEmpty());
+            dispatches.remove().run();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertStored(SchemaStatus.COMPLETED));
+            orchestrator.stop();
+        }
+
+        /// A refused first check releases the datasource: the next attempt on this node is admitted.
+        @Test
+        void baseline_releasesTheDatasource_whenItsFirstCheckRefuses() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+            var orchestrator = orchestratorWithHeldDispatches();
+            cluster.afterLockClaim(() -> seedSchemaVersion(ARMED_VERSION, LAST_MIGRATION, COORDS));
+
+            assertThat(orchestrator.baseline(DATASOURCE, 1).await().isFailure()).isTrue();
+            var second = orchestrator.baseline(DATASOURCE, 1, true).await();
+
+            second.onFailure(cause -> Assertions.fail("the datasource stayed claimed: " + cause.message()));
+            orchestrator.stop();
+        }
+
+        /// The write is refused by the fence the slice targets use; the operator reads about the schema record.
+        @Test
+        void undoTo_namesTheSchemaRecord_whenNoLeaderIsCommitted() {
+            kvStore = new InMemoryKvStore(MessageRouter.mutable());
+            cluster = new RecordingClusterNode(SELF, kvStore);
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+
+            var result = orchestratorWithHeldDispatches().undoTo(DATASOURCE, 1).await();
+
+            assertThat(result.isFailure()).isTrue();
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordNotWritten.class))
+                  .onFailure(cause -> assertThat(cause.message()).contains(DATASOURCE)
+                                                                 .contains("database undo already ran")
+                                                                 .doesNotContainIgnoringCase("slice"));
+        }
+
+        private void assertArmedMigrationStandsAndRuns(SchemaStatus refused,
+                                                       Class<? extends Cause> expected,
+                                                       Fn1<Promise<Unit>, SchemaOrchestratorService> attempt) {
+            var orchestrator = orchestratorWithHeldDispatches();
+
+            cluster.before(refused, () -> seedSchemaVersion(ARMED_VERSION, LAST_MIGRATION, COORDS));
+
+            var result = attempt.apply(orchestrator).await();
+
+            assertThat(result.isFailure()).as("reported success for a record it did not write").isTrue();
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(expected));
+            await().atMost(Duration.ofSeconds(30)).until(() -> !dispatches.isEmpty());
+            assertStored(SchemaStatus.PENDING);
+
+            dispatches.remove().run();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertStored(SchemaStatus.COMPLETED));
+            orchestrator.stop();
+        }
+
+        private void assertStored(SchemaStatus status) {
+            assertThat(stored()).extracting(SchemaVersionValue::status, SchemaVersionValue::currentVersion)
+                                .containsExactly(status, ARMED_VERSION);
+        }
+
+        /// A real orchestrator whose scheduled re-dispatches are held in [#dispatches] until the test runs them.
+        private SchemaOrchestratorService orchestratorWithHeldDispatches() {
+            Repository repository = _ -> NOT_IN_REPOSITORY.promise();
+
+            return new SchemaOrchestratorServiceInstance(cluster,
+                                                         kvStore,
+                                                         artifactStoreServing(blueprintJar(Option.some("schema/orders/V003__add_index.sql"))),
+                                                         repository,
+                                                         schemaManager,
+                                                         stubConnectionProvider(),
+                                                         SELF,
+                                                         Option.none(),
+                                                         new LeaseTiming(SchemaOrchestratorService.LOCK_TTL_MS,
+                                                                         SchemaOrchestratorService.LOCK_TTL_MS,
+                                                                         System::currentTimeMillis,
+                                                                         () -> OwnerLifetime.ownerLifetime(this::hold)));
+        }
+
+        /// Lease renewals (every third of the TTL) are dropped: no attempt here outlives one.
+        private ScheduledFuture<?> hold(Runnable wrapper, TimeSpan delay, Option<TimeSpan> period) {
+            if (delay.millis() == SchemaOrchestratorServiceInstance.calculateBackoff(1)) {
+                dispatches.add(wrapper);
+            }
+
+            return (ScheduledFuture<?>) Proxy.newProxyInstance(ScheduledFuture.class.getClassLoader(),
+                                                               new Class<?>[]{ScheduledFuture.class},
+                                                               (_, _, _) -> true);
+        }
+
+        private SchemaVersionValue stored() {
+            return kvStore.get(SchemaVersionKey.schemaVersionKey(DATASOURCE))
+                          .filter(SchemaVersionValue.class::isInstance)
+                          .map(SchemaVersionValue.class::cast)
+                          .or(() -> Assertions.fail("No schema version record"));
+        }
+    }
+
     @Nested
     class DeclaredButUnresolvable {
         @Test
@@ -164,6 +344,23 @@ class SchemaMigrationResolutionTest {
                                                                           .await()
                                                                           .onSuccess(_ -> Assertions.fail("Migration reported success while the resolved artifact held no scripts"))
                                                                           .onFailure(SchemaMigrationResolutionTest::assertUnavailableMigrationSet);
+
+            assertThat(statusesWrittenToKv()).contains(SchemaStatus.FAILED)
+                                             .doesNotContain(SchemaStatus.COMPLETED);
+            assertThat(schemaManager.invocations).isEmpty();
+        }
+
+        /// #4448: a blueprint stored before unread names were refused is parsed again here, and is refused.
+        @Test
+        void migrateIfNeeded_fails_whenStoredBlueprintHasAnUnreadName() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+            var jar = blueprintJar("version = \"1.0.0\"\n" + BLUEPRINT_TOML,
+                                   Option.some("schema/orders/V003__add_index.sql"));
+
+            orchestrator(artifactStoreServing(jar)).migrateIfNeeded(DATASOURCE)
+                                                   .await()
+                                                   .onSuccess(_ -> Assertions.fail("Migration reported success from a blueprint with an unread name"))
+                                                   .onFailure(cause -> assertThat(cause.message()).contains("'version'"));
 
             assertThat(statusesWrittenToKv()).contains(SchemaStatus.FAILED)
                                              .doesNotContain(SchemaStatus.COMPLETED);
@@ -207,47 +404,6 @@ class SchemaMigrationResolutionTest {
         }
     }
 
-    /// A jar published before the publish-time refusals existed must keep migrating: re-reading it applies what
-    /// publishing it applied, and only logs what it cannot apply.
-    @Nested
-    class StoredArtifactWithUnappliableValues {
-        private static final String STORED_TOML = BLUEPRINT_TOML + """
-
-                [deployment]
-                strategy = "canary"
-
-                [[deployment.canary.stages]]
-                traffic_percent = "10"
-
-                [security.overrides]
-                "GET /a" = "authentificated"
-                """;
-
-        @Test
-        void migrateIfNeeded_stillAppliesScripts() {
-            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
-
-            orchestrator(artifactStoreServing(storedJar())).migrateIfNeeded(DATASOURCE)
-                                                           .await()
-                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
-
-            assertThat(schemaManager.invocations).containsExactly(DATASOURCE);
-        }
-
-        @Test
-        void baseline_stillResolvesScripts() {
-            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
-
-            orchestrator(artifactStoreServing(storedJar())).baseline(DATASOURCE, DECLARED_VERSION, true)
-                                                           .await()
-                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
-        }
-
-        private byte[] storedJar() {
-            return blueprintJar(STORED_TOML, Option.some("schema/orders/V003__add_index.sql"));
-        }
-    }
-
     private static void assertUnresolvedCoords(Cause cause) {
         assertThat(cause).isInstanceOf(SchemaError.MigrationArtifactUnresolved.class);
         assertThat(cause.message()).contains(DATASOURCE)
@@ -279,11 +435,15 @@ class SchemaMigrationResolutionTest {
     }
 
     private void seedSchemaVersion(int currentVersion, String lastMigration, String artifactCoords) {
+        seedSchemaVersion(currentVersion, lastMigration, artifactCoords, SchemaStatus.PENDING);
+    }
+
+    private void seedSchemaVersion(int currentVersion, String lastMigration, String artifactCoords, SchemaStatus status) {
         kvStore.put(SchemaVersionKey.schemaVersionKey(DATASOURCE),
                     SchemaVersionValue.schemaVersionValue(DATASOURCE,
                                                           currentVersion,
                                                           lastMigration,
-                                                          SchemaStatus.PENDING,
+                                                          status,
                                                           artifactCoords,
                                                           OWNER));
     }
@@ -400,10 +560,6 @@ class SchemaMigrationResolutionTest {
                 return STUB_CONFIG;
             }
 
-            @Override public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
-            }
-
             @Override public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
                 return NOT_IN_STORE.promise();
             }
@@ -432,6 +588,8 @@ class SchemaMigrationResolutionTest {
 
     private static final class RecordingSchemaManager implements AetherSchemaManager {
         final List<String> invocations = Collections.synchronizedList(new ArrayList<>());
+        /// Each migration takes one of these and fails with it; with none left it succeeds.
+        final Queue<Cause> failures = new ConcurrentLinkedQueue<>();
 
         @Override
         public Promise<SchemaResult> migrate(String datasource,
@@ -441,7 +599,9 @@ class SchemaMigrationResolutionTest {
                                              BlueprintId owner) {
             invocations.add(datasource);
 
-            return Promise.success(SchemaResult.schemaResult(scripts.size(), DECLARED_VERSION, 1L));
+            return Option.option(failures.poll())
+                         .map(Cause::<SchemaResult>promise)
+                         .or(() -> Promise.success(SchemaResult.schemaResult(scripts.size(), DECLARED_VERSION, 1L)));
         }
 
         @Override
@@ -488,11 +648,42 @@ class SchemaMigrationResolutionTest {
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
-            commands.addAll(batch);
-            kvStore.apply(batch);
+            if (batch.stream().map(RecordingClusterNode::schemaVersionOf).flatMap(Option::stream).anyMatch(value -> value.status() == hookedStatus)) {
+                hookedStatus = null;
+                hook.run();
+            }
 
-            return Promise.success(Collections.emptyList());
+            commands.addAll(batch);
+            List<R> results = kvStore.apply(batch);
+            if (batch.stream().anyMatch(RecordingClusterNode::claimsLock)) {
+                var claimed = afterLockClaim;
+
+                afterLockClaim = () -> {};
+                claimed.run();
+            }
+
+            return Promise.success(results);
         }
+
+        private volatile Runnable afterLockClaim = () -> {};
+
+        /// Runs `action` once, right after the first write of a migration lock is applied.
+        void afterLockClaim(Runnable action) {
+            afterLockClaim = action;
+        }
+
+        private static boolean claimsLock(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.Put<?, ?> put && put.key() instanceof AetherKey.SchemaMigrationLockKey;
+        }
+
+        /// Runs `action` once, before the first write of a record with `status` is applied.
+        void before(SchemaStatus status, Runnable action) {
+            hook = action;
+            hookedStatus = status;
+        }
+
+        private volatile SchemaStatus hookedStatus;
+        private volatile Runnable hook = () -> {};
 
         List<SchemaVersionValue> schemaVersionPuts() {
             synchronized (commands) {
@@ -504,9 +695,15 @@ class SchemaMigrationResolutionTest {
         }
 
         private static Option<SchemaVersionValue> schemaVersionOf(KVCommand<AetherKey> command) {
-            return command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof SchemaVersionValue value
-                   ? Option.some(value)
-                   : Option.none();
+            return switch (command) {
+                case KVCommand.Put<AetherKey, ?> put when put.value() instanceof SchemaVersionValue value -> Option.some(value);
+                case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
+                                                                                         .getFirst()
+                                                                                         .replacement()
+                                                                                         .filter(SchemaVersionValue.class::isInstance)
+                                                                                         .map(SchemaVersionValue.class::cast);
+                default -> Option.none();
+            };
         }
     }
 
@@ -515,12 +712,18 @@ class SchemaMigrationResolutionTest {
             super(router, stubSerializer(), stubDeserializer());
         }
 
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
+        }
+
         void put(AetherKey key, AetherValue value) {
             process(createBatch(List.of(new KVCommand.Put<>(key, value))));
         }
 
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
     }
 
