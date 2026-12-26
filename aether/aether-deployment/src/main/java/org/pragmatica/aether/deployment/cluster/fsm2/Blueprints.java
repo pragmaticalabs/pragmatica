@@ -191,7 +191,7 @@ public sealed interface Blueprints {
                ? List.of()
                : declared(restored.blueprint()).stream()
                          .filter(slice -> !reportedTaken(m, ctx, restored, slice))
-                         .filter(slice -> rollbackOvertaker(m, rolledBack, restored, slice).isEmpty())
+                         .filter(slice -> rollbackOvertaker(m, rolledBack, slice).isEmpty())
                          .map(slice -> rollbackTarget(m, ctx, restored, slice))
                          .toList();
     }
@@ -230,8 +230,8 @@ public sealed interface Blueprints {
         return heldByAnother(m,
                              restored,
                              slice.artifact().base()).map(held -> holderWitness(m, held))
-                            .orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice).map(overtaker -> ownerWitness(m,
-                                                                                                                          overtaker)));
+                            .orElse(() -> rollbackOvertaker(m, rolledBack, slice).map(overtaker -> ownerWitness(m,
+                                                                                                                overtaker)));
     }
 
     /// What `heldByAnother` answered from: the target that names the holder, or, without a target, the holder's blueprint.
@@ -243,14 +243,14 @@ public sealed interface Blueprints {
                                                held.owner()));
     }
 
+    /// The version published after the rolled-back one that keeps the slice from the restored version. One published before the rolled-back one
+    /// holds nothing: that publish took the slice from whatever version had it.
     private static Option<BlueprintId> rollbackOvertaker(ClusterModel m,
                                                          AppBlueprintValue rolledBack,
-                                                         AppBlueprintValue restored,
                                                          ResolvedSlice slice) {
         return overtaker(m,
-                         restored,
-                         slice.artifact().base(),
-                         id -> !id.equals(rolledBack.blueprint().id()));
+                         rolledBack,
+                         slice.artifact().base());
     }
 
     private static KVCommand.Mutation<AetherKey, AetherValue> rollbackTarget(ClusterModel m,
