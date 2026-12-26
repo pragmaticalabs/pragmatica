@@ -12,13 +12,26 @@ public record SliceTopology(String sliceName,
                             List<SliceDep> dependencies,
                             List<ResourceDep> resources,
                             List<TopicPub> publishes,
-                            List<TopicSub> subscribes) {
+                            List<TopicSub> subscribes,
+                            List<StreamUse> streams) {
     public SliceTopology {
         routes = List.copyOf(routes);
         dependencies = List.copyOf(dependencies);
         resources = List.copyOf(resources);
         publishes = List.copyOf(publishes);
         subscribes = List.copyOf(subscribes);
+        streams = List.copyOf(streams);
+    }
+
+    /// A topology of a slice that uses no stream.
+    public SliceTopology(String sliceName,
+                         String artifact,
+                         List<Route> routes,
+                         List<SliceDep> dependencies,
+                         List<ResourceDep> resources,
+                         List<TopicPub> publishes,
+                         List<TopicSub> subscribes) {
+        this(sliceName, artifact, routes, dependencies, resources, publishes, subscribes, List.of());
     }
 
     /// `version` is the API version the route was declared under (`0`: unversioned). A versioned route's `path` is composed
@@ -51,6 +64,14 @@ public record SliceTopology(String sliceName,
     public record TopicSub(String config, String address, String method, String messageType, boolean contextual) {
         public TopicSub(String config, String address, String method, String messageType) {
             this(config, address, method, messageType, false);
+        }
+    }
+
+    /// A stream the slice publishes to, accesses or consumes; `config` is the declared section (`streams.orders`).
+    public record StreamUse(String config) {
+        /// The name a blueprint binds the stream's address under: the last segment of the section.
+        public String alias() {
+            return config.substring(config.lastIndexOf('.') + 1);
         }
     }
 }

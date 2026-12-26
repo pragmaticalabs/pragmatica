@@ -7,7 +7,10 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.function.Function;
 import java.util.jar.JarFile;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.Slice;
@@ -139,7 +142,8 @@ public final class TopologyParser {
                                  parseDependencies(props),
                                  parseResources(props),
                                  parsePublishTopics(props, artifact),
-                                 parseSubscriptions(props, artifact));
+                                 parseSubscriptions(props, artifact),
+                                 parseStreams(props));
     }
 
     private static List<SliceTopology.Route> parseRoutes(Properties props) {
@@ -235,6 +239,27 @@ public final class TopologyParser {
         }
 
         return subs;
+    }
+
+    /// The streams the slice publishes to, accesses and consumes, each section once.
+    private static List<SliceTopology.StreamUse> parseStreams(Properties props) {
+        var publishers = configs(props, "stream.publishers.count", "stream.publisher.");
+        var accesses = configs(props, "stream.access.count", "stream.access.");
+        var consumers = IntStream.range(0,
+                                        intProp(props, "reactive.count"))
+                                 .mapToObj(i -> "reactive." + i + ".")
+                                 .filter(prefix -> "stream".equals(props.getProperty(prefix + "category")))
+                                 .map(prefix -> props.getProperty(prefix + "config", ""));
+
+        return Stream.of(publishers, accesses, consumers)
+                     .flatMap(Function.identity())
+                     .distinct()
+                     .map(SliceTopology.StreamUse::new)
+                     .toList();
+    }
+
+    private static Stream<String> configs(Properties props, String countKey, String prefix) {
+        return IntStream.range(0, intProp(props, countKey)).mapToObj(i -> props.getProperty(prefix + i + ".config", ""));
     }
 
     /// Resolve a declared topic config string to its canonical `namespace:topic:version` form for
