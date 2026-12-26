@@ -35,6 +35,8 @@ import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushObserver;
 import org.pragmatica.dht.DeparturePushReport;
+import org.pragmatica.dht.version.WriteVersion;
+import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -314,9 +316,15 @@ class DhtDeparturePushTest {
     }
 
     private static DHTMessage.MigrationDataResponse departurePush(String requestId, byte[] key) {
-        var entry = new DHTMessage.KeyValue(key, "value".getBytes(StandardCharsets.UTF_8), 100L, 0L, 0L, 0L);
+        var entry = new DHTMessage.KeyValue(key, "value".getBytes(StandardCharsets.UTF_8), writeVersionAt(100L), 0L, 0L, 0L);
 
         return new DHTMessage.MigrationDataResponse(requestId, CO_DRAINER, List.of(entry), true, List.of(CO_DRAINER));
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 
     private static void recordAck(List<DHTMessage.MigrationDataAck> acks, ProtocolMessage message) {
