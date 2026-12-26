@@ -251,6 +251,30 @@ class PresenceSamplerTest {
             assertThat(crossings).containsExactly(A);
         }
 
+        /// #4508. A removed peer that is seen again for fewer than `K_UP` samples is back in the FSM (which promotes on
+        /// one healthy sample) but not in the stable set, exactly like a peer that was never admitted. If it dies in that
+        /// window its second death must reach the FSM too. Control: without the return the one removal edge stays the
+        /// only crossing (`advanceOne_stableMemberSustainedAbsence_firesOnlyAtTheRemovalEdge`).
+        @Test
+        void advanceOne_removedPeerSeenOnceThenAbsent_firesASecondCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            assertThat(crossings).as("the removal edge").containsExactly(A);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP - 1);
+            assertThat(sampler.members()).as("seen again, not admitted again").doesNotContain(A);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+
+            assertThat(crossings).as("the second death is reported as well").containsExactly(A, A);
+        }
+
         @Test
         void advanceOne_presentSampleInsideWindow_resetsRefireCadence() {
             var crossings = new ArrayList<NodeId>();
