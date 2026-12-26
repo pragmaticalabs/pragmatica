@@ -387,7 +387,9 @@ public sealed interface Routes {
 
     private static boolean declares(ClusterModel m, BlueprintId id, DeclaredRouteKey key) {
         return m.blueprints.get(id)
-                           .filter(_ -> !Blueprints.isRefused(m, id))
+                           .filter(_ -> Blueprints.indexed(m,
+                                                           key.artifact(),
+                                                           id))
                            .map(value -> declaredKeys(value,
                                                       key.artifact()).contains(key))
                            .or(false);
@@ -436,7 +438,7 @@ public sealed interface Routes {
     }
 
     /// The removal of every row `id` owns that no declared route names and that no committed blueprint claims, each at its committed value: a key
-    /// another blueprint claims is taken over by its claimant's DECLARE, never removed.
+    /// another blueprint claims is taken over by its claimant's DECLARE, never removed, and a row [#keepsRunning] names stays.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removals(ClusterModel m,
                                                                              BlueprintId id,
                                                                              Set<DeclaredRouteKey> wanted) {
@@ -459,9 +461,24 @@ public sealed interface Routes {
         return m.declaredRoutes.get(key)
                                .filter(row -> owns(row, id))
                                .filter(_ -> claimant(m, key).isEmpty())
+                               .filter(_ -> !keepsRunning(m, id, key))
                                .map(row -> new KVCommand.Mutation<AetherKey, AetherValue>(key,
                                                                                           Option.some((AetherValue) row),
                                                                                           Option.none()));
+    }
+
+    /// A refused blueprint keeps the rows of the slice version its committed target names when its stored version does not declare that version,
+    /// because that version is the one that runs.
+    private static boolean keepsRunning(ClusterModel m, BlueprintId id, DeclaredRouteKey key) {
+        var artifact = key.artifact();
+
+        return Blueprints.isRefused(m, id)
+               && Blueprints.ownsTarget(m, id, artifact.base())
+               && m.targets.get(artifact.base())
+                           .filter(target -> target.currentVersion()
+                                                   .equals(artifact.version()))
+                           .isPresent()
+               && !Blueprints.indexed(m, artifact, id);
     }
 
     private static boolean owns(DeclaredRouteValue row, BlueprintId id) {

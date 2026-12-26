@@ -406,12 +406,13 @@ public sealed interface Blueprints {
                                             base -> heldByAnother(m, value, base).map(SliceHeld::owner));
     }
 
-    private static boolean indexed(ClusterModel m, Artifact artifact, BlueprintId id) {
+    /// The mirror counts `artifact` among the slices of `id`.
+    static boolean indexed(ClusterModel m, Artifact artifact, BlueprintId id) {
         return Idx.members(m.blueprintsByArtifact, artifact).contains(id);
     }
 
-    /// The mirror holds the record of `id` without its slices ([Indexer#indexRefused]): it declares a slice another blueprint owns, so it claims
-    /// nothing, deploys nothing and declares no route. It stays so until it is published again, or a target names it as the owner.
+    /// The mirror holds the stored version of `id` without all of its slices ([Indexer#indexRefused]): its publish was refused, so it owns only the
+    /// slices whose committed target names it. It stays so until it is published again, or the targets of all its slices name it.
     static boolean isRefused(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
                            .map(value -> value.blueprint()
@@ -426,9 +427,10 @@ public sealed interface Blueprints {
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         warnRejected(m, ctx, id, value);
 
-        return keepsSlices(m, id)
-               ? Reconcile.request(noteRefusedPublish(m, id, value), ctx)
-               : Indexer.indexRefused(m, id, value);
+        return Reconcile.request(keepsSlices(m, id)
+                                 ? noteRefusedPublish(m, id, value)
+                                 : Indexer.indexRefused(m, id, value),
+                                 ctx);
     }
 
     /// A blueprint the mirror already holds with its slices keeps them when a later publish of it is refused: they run, and the committed targets
@@ -478,6 +480,13 @@ public sealed interface Blueprints {
                            .or(false);
     }
 
+    /// The committed target of `base` names exactly `id`.
+    static boolean ownsTarget(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.targets.get(base)
+                        .map(target -> SliceOwnership.mayRemove(target, id))
+                        .or(false);
+    }
+
     /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
     static ClusterModel warnRefusedApplies(ClusterModel m, Ctx ctx) {
         m.blueprints.entries()
@@ -508,7 +517,7 @@ public sealed interface Blueprints {
                       .toList();
     }
 
-    /// A rollout may start a refused blueprint once the owner of its slices is gone; the target it commits names the blueprint.
+    /// A target that lands gives its slice to the refused blueprint it names: one a rollout started, or a put in flight at the refusal.
     private static ClusterModel admitOwner(ClusterModel m, SliceTargetValue target) {
         m.blueprints.get(target.owningBlueprint())
                     .filter(value -> isRefused(m,
@@ -1044,7 +1053,7 @@ public sealed interface Blueprints {
         var artifact = base.withVersion(pending.currentVersion());
         var landed = landed(m, base, pending);
 
-        if (landed || !m.blueprintsByArtifact.containsKey(artifact) || !ownerDeclares(m, pending, artifact)) {
+        if (landed || !ownerDeclares(m, pending, artifact)) {
             return forgetPending(m,
                                  ctx,
                                  artifact,

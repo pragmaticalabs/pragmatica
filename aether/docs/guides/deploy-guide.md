@@ -30,6 +30,12 @@ If the new version cannot start, the slices stay down until a rollback has loade
 
 A canary, blue-green or rolling deployment keeps the old version loaded until you `complete` it.
 
+**Known limit:** A slice target that was still being written when its publish was refused can be missing after a leader change. Publish the wanted version again.
+
+**Known limit:** The rollback of a failed publish can stop a version that was running, in two cases: (1) a version was registered, then published under the same id, and that publish failed; (2) an older version was published again after a newer one, and that publish, or a later publish of the newer version, failed. Publish the version that was running again.
+
+**Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait until one publish has finished deploying, or has been rolled back, before you start the next.
+
 ## What a rollout does to traffic
 
 **Rollouts do not split traffic by percentage yet.** A rollout records a routing value (`new:old`) that `promote` advances, but no path uses it to give the new version a share of the work. The new version does real work from the start, including at `0:1`.
@@ -200,6 +206,8 @@ aether deploy rollback <id>
 Starts the new version with routing value `0:1`. The first `promote` records `1:0` in one step: there are no intermediate ratios and no gradual shift of traffic.
 
 **Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
+**Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it), and the refused version's route is already declared when the publish is refused. Publish the wanted version again.
 
 ### Workflow
 
