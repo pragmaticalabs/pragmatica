@@ -450,7 +450,9 @@ class CommunityPlacementTerminateGateTest {
         when(config.self()).thenReturn(CORE);
         when(config.autoHeal()).thenReturn(AutoHealConfig.DEFAULT);
         // The drain request to OLD: `Promise` is sealed, so a deep stub cannot answer it.
-        doReturn(Promise.success(new WriteOutcome.Sent(OLD))).when(clusterNode.network()).send(any(), any());
+        var network = clusterNode.network();
+
+        doReturn(Promise.success(new WriteOutcome.Sent(OLD))).when(network).send(any(), any());
 
         return TopologyAssembly.placementReconciler(new TopologyAssembly.PlacementReconcilerInputs(config,
                                                                                                    store,
