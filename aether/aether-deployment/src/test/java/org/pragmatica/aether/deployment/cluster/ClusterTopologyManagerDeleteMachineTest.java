@@ -86,6 +86,7 @@ class ClusterTopologyManagerDeleteMachineTest {
     private static final NodeId NEXT = nodeId("node-next").unwrap();
     private static final NodeId REMOVED = nodeId("core-old").unwrap();
     private static final NodeInfo INFO_SELF = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
+    private static final NodeInfo INFO_NEXT = NodeInfo.nodeInfo(NEXT, NodeAddress.nodeAddress("localhost", 5001).unwrap());
     private static final CapacityReservationKey RESERVATION_KEY = new CapacityReservationKey(REMOVED);
     private static final String BINDING = "binding";
     private static final String MACHINE = "i-1";
@@ -357,9 +358,15 @@ class ClusterTopologyManagerDeleteMachineTest {
         return command instanceof KVCommand.LeaderTransaction<?, ?> transaction && transaction.mutations().isEmpty();
     }
 
+    /// Read from the value: the text of a mutation does not show it.
     private static boolean writesDeleting(KVCommand<?> command) {
         return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
-               && transaction.mutations().toString().contains(AdmissionState.DELETING.name());
+               && transaction.mutations().stream().anyMatch(mutation -> isDeleting(mutation.replacement()));
+    }
+
+    private static boolean isDeleting(Option<?> replacement) {
+        return replacement.filter(value -> value instanceof CapacityReservationValue next && next.admission() == AdmissionState.DELETING)
+                          .isPresent();
     }
 
     private MembershipLiveness liveness() {
@@ -373,7 +380,7 @@ class ClusterTopologyManagerDeleteMachineTest {
     }
 
     private ClusterTopologyManager managerOn(NodeId self) {
-        var config = new TopologyConfig(self, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(INFO_SELF));
+        var config = new TopologyConfig(self, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(INFO_SELF, INFO_NEXT));
         var snapshotSource = new StubSnapshotSource();
         var observerRouter = quietRouter();
         var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
