@@ -16,6 +16,8 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -24,6 +26,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
@@ -134,6 +138,35 @@ class RefusedRepublishTest {
         assertThat(stored(h)).as("control: it has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
         assertThat(routes(h)).as("the routes").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
         assertThat(running(h)).as("the instances").hasSize(3);
+    }
+
+    /// The leader learns the refused version before its notification: the goal that replaces a lost instance expects the stored version, so its refusal
+    /// carries the refused one. Red when: the leader takes it in without the version that runs, so the application loses its claim and its route
+    /// before the rollback commits.
+    @Test
+    void aChangedRoute_learnedFromARefusalAheadOfItsNotification_theRouteOfTheRunningVersionStaysLive() {
+        var h = running(ROUTE);
+        var goal = heldGoalOfALostInstance(h);
+        var publish = commitUnnoticed(h, republished(NEW_ROUTE));
+        var refusal = h.applyHeld(goal.correlationId());
+
+        assertThat(refusal).as("control: the goal is refused with the refused version")
+                           .isInstanceOfSatisfying(Settlement.Refused.class,
+                                                   refused -> assertThat(refused.values()).containsEntry(new AppBlueprintKey(APP),
+                                                                                                         h.store.get(new AppBlueprintKey(APP))));
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        h.clearLog();
+        h.settleHeld(goal, refusal);
+        assertThat(claimants(h, ORDERS)).as("the claim ahead of the notification").containsExactly(APP);
+        h.advanceBySeconds(5);
+        assertThat(routes(h)).as("the routes ahead of the notification").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
+        publish.forEach(h::deliver);
+        follow(h, 2);
+
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("control: the rollback is sent").hasSize(1);
+        assertThat(stored(h)).as("control: it has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
+        assertThat(claimants(h, ORDERS)).as("the claim").containsExactly(APP);
+        assertThat(routes(h)).as("the routes").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
     }
 
     /// The slice and its route are the same in both versions, so nothing that runs is replaced or removed.
@@ -370,6 +403,31 @@ class RefusedRepublishTest {
 
         publishRefused(h, route);
         assertRolledBack(h, before);
+    }
+
+    private static ClusterEffect.Submit heldGoalOfALostInstance(FsmHarness h) {
+        h.holdKinds = Set.of(SubmitKind.GOALS);
+        lose(h, CORE_1);
+        h.advanceBySeconds(5);
+        assertThat(h.held).as("control: the goal of the lost instance is in flight").hasSize(1);
+
+        return h.held.values()
+                     .iterator()
+                     .next();
+    }
+
+    /// Commits what [LcSupport#publish] does for `value`, without telling the FSM; returns the notifications it has yet to get.
+    private static List<ClusterInput> commitUnnoticed(FsmHarness h, AppBlueprintValue value) {
+        var previous = stored(h);
+        var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, value.attemptId());
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP, value.attemptId(), previous, h.wallMs, h.targetsBefore(value, previous));
+        var puts = List.of(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP), outcome),
+                           new ClusterInput.KvPut(DeploymentApplyKey.deploymentApplyKey(APP), apply),
+                           new ClusterInput.KvPut(new AppBlueprintKey(APP), value));
+
+        puts.forEach(put -> h.seedQuietly(put.key(), put.value()));
+
+        return List.copyOf(puts);
     }
 
     private static void publishRefused(FsmHarness h, DeclaredRoute route) {

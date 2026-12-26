@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +36,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -42,6 +44,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
@@ -77,6 +80,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -111,6 +115,9 @@ class SecondPublishTest {
     private ClusterNode<KVCommand<AetherKey>> cluster;
     private BlueprintService service;
     private Repository repository;
+
+    /// The slices no node ever starts, so their deployment misses its deadline.
+    private final Set<Artifact> stuck = new HashSet<>();
 
     /// What another client commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
@@ -541,6 +548,126 @@ class SecondPublishTest {
         accepted(service.delete(blueprintId(id)).await());
         h.drain();
         assertThat(storedBlueprint(id).isPresent()).as("control: %s is deleted", id).isFalse();
+    }
+
+    // -- two publishes that overlap ---------------------------------------------------------------------------------------
+    /// Both publishes reach the store before the leader acts on either, so the refusal is the service's alone. With `raced`, the first one commits
+    /// between the read and the write of the second. No node ever starts the second version. Red when: the second is accepted, or the first does not
+    /// run once the deadline has passed.
+    @ParameterizedTest(name = "{0} first, raced: {2}")
+    @CsvSource({"1.0.0, 2.0.0, false", "1.0.0, 2.0.0, true", "2.0.0, 1.0.0, false", "2.0.0, 1.0.0, true"})
+    void secondPublish_beforeTheLeaderActsOnTheFirst_isRefused_andTheFirstRuns(String first, String second, boolean raced) throws IOException {
+        ordersServeTheirRoute();
+        stuck.add(orders(second));
+        var answer = publishOver(first, second, raced, SecondPublishTest::nothing);
+
+        assertThat(target(ORDERS)).as("control: the leader has not acted on a publish").isEqualTo(Option.none());
+        h.drain();
+        theDeadlinePasses();
+        assertOnlyTheFirstRuns(first, second, answer);
+    }
+
+    /// 2.0.0 commits first and the leader acts on it, then 1.0.0 is published, which no node ever starts. The deadlines of two open deployments
+    /// would expire in one sweep: no time between the publishes, or a new leader, which counts every deadline anew. Red when: 1.0.0 is accepted, or
+    /// 2.0.0 does not run once the deadline has passed.
+    @ParameterizedTest(name = "gap {0} s, raced: {1}, leader lost: {2}")
+    @CsvSource({"0, false, false", "0, true, false", "60, false, true", "60, true, true"})
+    void secondPublish_afterTheLeaderActsOnTheFirst_isRefused_andTheFirstRuns(int gap, boolean raced, boolean leaderLost) throws IOException {
+        ordersServeTheirRoute();
+        stuck.add(ORDERS);
+        var answer = publishOver("2.0.0", "1.0.0", raced, () -> theLeaderActs(gap));
+
+        h.drain();
+        assertOpen(SHOP_V2);
+        if (leaderLost) {
+            changeLeader();
+        }
+
+        theDeadlinePasses();
+        assertOnlyTheFirstRuns("2.0.0", "1.0.0", answer);
+    }
+
+    /// The answer to the publish of `second`; `between` runs after the commit of `first`.
+    private Result<?> publishOver(String first, String second, boolean raced, Runnable between) {
+        if (raced) {
+            beforeTheNextWrite = () -> commit(first, between);
+        } else {
+            commit(first, between);
+        }
+
+        return publishAny(shop(second), orders(second), false);
+    }
+
+    private void commit(String version, Runnable then) {
+        accepted(publishAny(shop(version), orders(version), false));
+        then.run();
+    }
+
+    private void theLeaderActs(int seconds) {
+        h.drain();
+        h.advanceBySeconds(seconds);
+    }
+
+    private void theDeadlinePasses() {
+        nodesServeWhatTheyRun();
+        h.advanceBySeconds(16 * 60);
+        nodesServeWhatTheyRun();
+    }
+
+    private void nodesServeWhatTheyRun() {
+        nodesFollowTheirGoals();
+        CORES.forEach(core -> List.of(ORDERS, ORDERS_V2).forEach(slice -> serveRoute(core, slice)));
+        nodesFollowTheirGoals();
+    }
+
+    /// A node publishes the routes of a slice while it runs it.
+    private void serveRoute(NodeId core, Artifact slice) {
+        var key = new NodeRoutesKey(core, slice);
+
+        if (running(slice).contains(core)) {
+            RouteFixtures.publishRoutes(h, core, slice);
+        } else if (h.store.get(key).isPresent()) {
+            h.seedRemove(key);
+        }
+    }
+
+    private void assertOnlyTheFirstRuns(String first, String second, Result<?> answer) {
+        var attempt = attemptOf(shop(first));
+
+        Assertions.assertAll(() -> assertThat(runningOrders()).as("what runs")
+                                             .isEqualTo(first + " of " + shop(first) + " on 3 nodes"),
+                             () -> assertThat(routeOfOrders()).as("the route")
+                                             .isEqualTo("Published at " + attempt + ", served by 3 nodes"),
+                             () -> assertThat(statusOf(shop(first))).as("the first deployment").isEqualTo("SUCCEEDED"),
+                             () -> assertThat(statusOf(shop(second))).as("the second deployment").isEqualTo("none"),
+                             () -> assertThat(storedSlices(shop(second))).as("the second version").isEmpty(),
+                             () -> assertRefusedForTheOpenDeployment(answer, shop(first), attempt));
+    }
+
+    private String routeOfOrders() {
+        var running = target(ORDERS).map(target -> orders(target.currentVersion().withQualifier()));
+        var serving = CORES.stream()
+                           .filter(core -> running.filter(slice -> h.store.get(new NodeRoutesKey(core, slice)).isPresent())
+                                                  .isPresent())
+                           .count();
+
+        return h.store.getTyped(RouteFixtures.key(RouteFixtures.LIST),
+                                DeclaredRouteValue.class)
+                      .map(row -> row.state().getClass().getSimpleName() + " at " + row.attemptId())
+                      .or("none") + ", served by " + serving + " nodes";
+    }
+
+    private void ordersServeTheirRoute() throws IOException {
+        routedJar(ORDERS);
+        routedJar(ORDERS_V2);
+    }
+
+    private static String shop(String version) {
+        return "org.example:shop:" + version;
+    }
+
+    private static Artifact orders(String version) {
+        return artifact("org.example:orders:" + version);
     }
 
     // -- the running version published again without the slices it runs ------------------------------------------------------
@@ -1314,16 +1441,19 @@ class SecondPublishTest {
     private void assertRefusedForTheOpenDeployment(Supplier<Result<?>> publish) {
         var attempt = outcomeOf(SHOP_V2).map(DeploymentOutcomeValue::attemptId).unwrap();
         var before = recordsOfTheShop();
-        var published = publish.get();
 
-        published.onSuccess(_ -> Assertions.fail("accepted while the deployment of " + SHOP_V2 + " is open"))
+        assertRefusedForTheOpenDeployment(publish.get(), SHOP_V2, attempt);
+        assertThat(recordsOfTheShop()).as("records of the application").isEqualTo(before);
+    }
+
+    private static void assertRefusedForTheOpenDeployment(Result<?> published, String open, String attempt) {
+        published.onSuccess(_ -> Assertions.fail("accepted while the deployment of " + open + " is open"))
                  .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(HttpStatusAware.class,
                                                                               refusal -> assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT)))
                  .onFailure(cause -> assertThat(cause.message()).as("open blueprint and attempt in the answer")
-                                               .contains(SHOP_V2,
+                                               .contains(open,
                                                          attempt,
-                                                         "aether blueprints abort " + SHOP_V2 + " --attempt " + attempt));
-        assertThat(recordsOfTheShop()).as("records of the application").isEqualTo(before);
+                                                         "aether blueprints abort " + open + " --attempt " + attempt));
     }
 
     /// The blueprint and the outcome of every version, as committed.
@@ -1408,7 +1538,9 @@ class SecondPublishTest {
     private void followGoals(NodeId core) {
         var node = LcSupport.node(h, core, 11);
 
-        SLICES.forEach(node::follows);
+        SLICES.stream()
+              .filter(artifact -> !stuck.contains(artifact))
+              .forEach(node::follows);
     }
 
     private void dropUnloaded(NodeId core) {
@@ -1466,6 +1598,25 @@ class SecondPublishTest {
     }
 
     private Path jar(Artifact artifact, String dependencies) throws IOException {
+        return jar(artifact, Map.of("META-INF/dependencies/org.example.Slice", dependencies));
+    }
+
+    /// The jar of `artifact` again, declaring the route [RouteFixtures#LIST].
+    private void routedJar(Artifact artifact) throws IOException {
+        var topology = """
+            slice.name=Orders
+            routes.count=1
+            route.0.method=GET
+            route.0.path=/orders
+            route.0.handler=list
+            route.0.version=0
+            """;
+
+        jar(artifact,
+            Map.of("META-INF/dependencies/org.example.Slice", "", "META-INF/slice/Orders.manifest", topology));
+    }
+
+    private Path jar(Artifact artifact, Map<String, String> entries) throws IOException {
         var name = artifact.artifactId().id() + "-" + artifact.version().withQualifier();
         var sliceClass = "org.example.Slice";
         var manifest = new Manifest();
@@ -1478,9 +1629,11 @@ class SecondPublishTest {
         var target = tempDir.resolve(name + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
-            out.putNextEntry(new ZipEntry("META-INF/dependencies/" + sliceClass));
-            out.write(dependencies.getBytes(StandardCharsets.UTF_8));
-            out.closeEntry();
+            for (var entry : entries.entrySet()) {
+                out.putNextEntry(new ZipEntry(entry.getKey()));
+                out.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
         }
 
         return target;
