@@ -257,6 +257,14 @@ public sealed interface ClusterInitError extends Cause {
         }
     }
 
+    /// [InvalidValue] for a field that carries a secret or names its variable: what was typed is not repeated.
+    record InvalidSecretField(String field, String expected) implements ClusterInitError {
+        @Override
+        public String message() {
+            return "Invalid " + field + ": " + expected;
+        }
+    }
+
     /// Standard input ran out while a required question was still unanswered.
     ///
     /// Distinct from [Aborted]: nobody typed `abort`, the input simply ended. Reported rather than

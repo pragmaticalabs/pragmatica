@@ -3,6 +3,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster.init;
 
+import org.pragmatica.lang.Cause;
+
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -111,17 +113,23 @@ class InputValidatorsTest {
         }
 
         @Test
-        void validateEnvVarName_lowercase_returnsInvalidValue() {
+        void validateEnvVarName_lowercase_returnsInvalidSecretField() {
             InputValidators.validateEnvVarName("my_var")
                             .onSuccess(v -> fail("Expected failure but got " + v))
-                            .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterInitError.InvalidValue.class));
+                            .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterInitError.InvalidSecretField.class)
+                                                                 .extracting(Cause::message)
+                                                                 .asString()
+                                                                 .doesNotContain("my_var"));
         }
 
         @Test
-        void validateEnvVarName_startingWithDigit_returnsInvalidValue() {
+        void validateEnvVarName_startingWithDigit_returnsInvalidSecretField() {
             InputValidators.validateEnvVarName("1VAR")
                             .onSuccess(v -> fail("Expected failure but got " + v))
-                            .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterInitError.InvalidValue.class));
+                            .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterInitError.InvalidSecretField.class)
+                                                                 .extracting(Cause::message)
+                                                                 .asString()
+                                                                 .doesNotContain("1VAR"));
         }
     }
 

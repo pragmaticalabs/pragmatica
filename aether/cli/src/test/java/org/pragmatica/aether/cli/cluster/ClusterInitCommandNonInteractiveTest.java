@@ -232,7 +232,8 @@ class ClusterInitCommandNonInteractiveTest {
             var output = tmp.resolve("cluster-config.toml");
             var err = runCapturingStderr(argsFor(output, "aws", "--credential-env", "api_token=X"));
 
-            assertThat(err).contains("api_token");
+            assertThat(err).contains("--credential-env")
+                           .doesNotContain("api_token");
             assertThat(Files.exists(output)).isFalse();
         }
 
