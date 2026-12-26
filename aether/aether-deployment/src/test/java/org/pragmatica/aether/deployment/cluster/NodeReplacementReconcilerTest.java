@@ -619,6 +619,33 @@ class NodeReplacementReconcilerTest {
         assertThat(model.announcements.getLast()).startsWith("FAILED_KEPT_BOTH");
     }
 
+    /// am8: the time the drain gate holds the old node does not count toward the retiring budget. A leader that takes over reads the deadline
+    /// from the record, so it still has the full budget when the gate lets go, and the hold costs no commit per tick.
+    @Test
+    void retirementHeldByTheDrainGate_keepsItsFullBudget_forTheNextLeaderToo_withoutACommitPerTick() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.RETIRING_OLD);
+        model.retireResult = new EffectResult.Deferred("termination waits for the drain");
+        model.drainMayStillRun = true;
+        for (int tick = 0; tick < 1_000; tick++) {
+            driver(model).reconcile().await();
+            model.clock.addAndGet(100);
+        }
+
+        assertThat(model.phases).as("held for ten budgets: never FAILED_KEPT_BOTH").containsOnly(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(model.commitAttempts).as("commits in 100 s of 1000 ticks").isLessThanOrEqualTo(4);
+
+        model.drainMayStillRun = false;
+        model.clock.addAndGet(TIMINGS.retiringMs() - 200);
+        driver(model).reconcile().await();
+        assertThat(model.records.get(OLD).phase()).as("a new leader, just inside the budget that starts at the release").isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+
+        model.clock.addAndGet(60_000);
+        driver(model).reconcile().await();
+        assertThat(model.records.get(OLD).phase()).as("the provider never deletes").isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+    }
+
     @Test
     void retirement_retries_andIsDoneOnceTheTerminationIsConfirmed() {
         var model = new Model();

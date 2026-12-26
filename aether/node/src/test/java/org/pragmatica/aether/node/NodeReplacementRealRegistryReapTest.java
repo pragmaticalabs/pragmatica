@@ -672,6 +672,40 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(terminates.get()).as("the bound from the command is over").isEqualTo(1);
     }
 
+    /// am8: the old node waits more than 300 s behind other drains, five times the retiring budget of this harness. The wait never ends the
+    /// replacement: the node is drained, then deleted.
+    @Test
+    void aReplacedNodeQueuedLongerThanTheRetiringBudget_isDrainedThenDeleted_neverKeptBoth() {
+        var now = new AtomicLong(1_000L);
+        var settled = new AtomicBoolean();
+        var registry = registryAt(now);
+        var queued = new AtomicReference<>(Set.of(OLD));
+        var replacements = gatedReplacements(ctmUnderTest, registry, _ -> settled.get(), queued::get, now);
+
+        hosted(OLD);
+        states.put(OLD, "Departing");
+        record(new NodeReplacementValue(FRESH, "core", NodeReplacementPhase.RETIRING_OLD, 61_000L, "west", "", NodeReplacementValue.MODE_CTM, 0, "", 1L));
+        for (int i = 0; i < 31; i++) {
+            passes(replacements);
+            now.addAndGet(10_000L);
+        }
+
+        assertThat(committed().unwrap().phase()).as("queued for 310 s").isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(terminates.get()).as("not drained yet").isZero();
+
+        registry.projectExactly(Option.some(commandOf(OLD)), 1L);
+        queued.set(Set.of());
+        passes(replacements);
+        assertThat(terminates.get()).as("its drain runs").isZero();
+
+        now.addAndGet(3_000L);
+        settled.set(true);
+        states.put(OLD, "Dead");
+        passes(replacements);
+        assertThat(terminates.get()).as("deleted once drained").isEqualTo(1);
+        assertThat(committed().unwrap().phase()).isNotEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+    }
+
     /// An old node that is up in RETIRING_OLD with no drain under way (it came back) is drained by the retirement itself, never deleted undrained.
     @Test
     void anUndrainedOldNodeThatIsStillUp_isDrainedByItsRetirement_beforeItIsDeleted() {
