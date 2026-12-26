@@ -135,7 +135,7 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// live node answers with a pong, so that one exchange carries liveness in BOTH directions. A node
     /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core reads a member
     /// it has had no pong from for `communityAbsence` as absent. Re-placement does not wait for that window: a
-    /// worker declared Dead has its slots held for [ClusterTimeouts#workerStopBound] and refilled after it
+    /// worker declared Dead or found stale has its slots held for [ClusterTimeouts#workerStopBound] and refilled after it
     /// (#3374). (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
     /// that loop only activates once a spokesman role is assigned, and nothing currently assigns one.)
     ///
@@ -185,7 +185,7 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
 
         /// How long after a worker lost the core it may still run (#3374): [#latestFence] and the grace its drain gets. The one
-        /// definition: the leader holds the slots of a worker declared Dead for this long, 17 s at the defaults. It bounds a process that
+        /// definition: the leader holds the slots of a worker declared Dead or found stale for this long, 17 s at the defaults. It bounds a process that
         /// runs; one paused for longer (a stopped VM) is outside it.
         public TimeSpan workerStopBound() {
             return latestFence().plus(CORE_ABSENCE_DRAIN_GRACE);
