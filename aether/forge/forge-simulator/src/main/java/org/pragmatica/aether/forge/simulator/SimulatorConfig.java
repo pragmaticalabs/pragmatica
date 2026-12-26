@@ -407,7 +407,7 @@ public record SimulatorConfig(Map<String, EntryPointConfig> entryPoints,
                                                                                           multiplier));
     }
 
-    private static final Pattern ENTRY_POINT_PATTERN = Pattern.compile("\"(\\w+)\"\\s*:\\s*\\{[^}]*\"callsPerSecond\"\\s*:\\s*(\\d+)");
+    private static final Pattern ENTRY_POINT_PATTERN = Pattern.compile("\"(\\w+)\"\\s*:\\s*\\{[^{}]*\"callsPerSecond\"\\s*:\\s*(\\d+)");
 
     private static Result<Unit> parseEntryPointRates(String json, Map<String, EntryPointConfig> entryPoints) {
         return Result.allOf(ENTRY_POINT_PATTERN.matcher(json)
