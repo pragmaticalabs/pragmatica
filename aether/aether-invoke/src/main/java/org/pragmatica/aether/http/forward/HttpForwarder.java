@@ -365,6 +365,7 @@ public interface HttpForwarder {
             /// client (or the forwarding sender) is gone, so starting one only feeds zombie work.
             private static final TimeSpan BUDGET_FLOOR = timeSpan(200).millis();
             private static final Cause BUDGET_EXHAUSTED = Causes.cause("Request budget exhausted before a node answered");
+            private static final Cause LINK_ENDED = Causes.cause("Link to the target node ended");
 
             /// RFC 9110 §9.2.2, for application requests. Every other method, and any method this node cannot name, is
             /// treated as non-idempotent: a forwarded attempt that may have been delivered is never re-sent for it.
@@ -464,7 +465,6 @@ public interface HttpForwarder {
                                  Math.min(connectedNodes.size() - 1, maxForwardRetries),
                                  Pipeline.APP,
                                  Deadline.current(),
-                                 1,
                                  false);
 
                 return resultPromise;
@@ -493,7 +493,6 @@ public interface HttpForwarder {
                                  Math.min(connectedNodes.size() - 1, maxForwardRetries),
                                  Pipeline.APP,
                                  Deadline.current(),
-                                 1,
                                  false);
 
                 return resultPromise;
@@ -590,7 +589,7 @@ public interface HttpForwarder {
                 // /api/cluster/status reads as if it came from the node that received the request,
                 // not the leader that produced it (the "hall of mirrors" that nearly defeated
                 // tonight's zero-leader diagnosis).
-                return forwardToSpecificNode(requestContext, leader, requestId, deadline, 1).map(response -> withServedBy(response,
+                return forwardToSpecificNode(requestContext, leader, requestId, deadline).map(response -> withServedBy(response,
                                                                                                                           leader));
             }
 
@@ -629,7 +628,6 @@ public interface HttpForwarder {
                                  Math.min(connectedCoreNodes.size() - 1, maxForwardRetries),
                                  Pipeline.MANAGEMENT,
                                  deadline,
-                                 1,
                                  false);
 
                 return resultPromise;
@@ -707,7 +705,7 @@ public interface HttpForwarder {
                     return;
                 }
 
-                forwardToSpecificNode(requestContext, owner, requestId, deadline, retriesRemaining + 1).onSuccess(resultPromise::succeed)
+                forwardToSpecificNode(requestContext, owner, requestId, deadline).onSuccess(resultPromise::succeed)
                                      .onFailure(cause -> onTaskGroupForwardFailure(group,
                                                                                    owner,
                                                                                    requestContext,
@@ -791,14 +789,10 @@ public interface HttpForwarder {
                        : last;
             }
 
-            /// `budgetShares` counts the attempts an OUTER retry loop still has ahead of it (the
-            /// task-group path passes its retries-remaining + 1) so the hop share divides across
-            /// them; single-shot callers pass 1.
             private Promise<HttpResponseData> forwardToSpecificNode(HttpRequestContext requestContext,
                                                                     NodeId targetNode,
                                                                     String requestId,
-                                                                    Deadline deadline,
-                                                                    int budgetShares) {
+                                                                    Deadline deadline) {
                 var resultPromise = Promise.<HttpResponseData> promise();
                 var routeIdentity = "MANAGEMENT:" + targetNode.id();
 
@@ -811,7 +805,6 @@ public interface HttpForwarder {
                                  0,
                                  Pipeline.MANAGEMENT,
                                  deadline,
-                                 budgetShares,
                                  false);
 
                 return resultPromise;
@@ -874,7 +867,7 @@ public interface HttpForwarder {
                     return ManagementRouteError.targetDisconnected(target.id()).<HttpResponseData> promise();
                 }
 
-                return forwardToSpecificNode(requestContext, target, requestId, deadline, 1);
+                return forwardToSpecificNode(requestContext, target, requestId, deadline);
             }
 
             /// Forward to the deterministic HRW owner of the stream partition this request names
@@ -946,7 +939,7 @@ public interface HttpForwarder {
                 // Stamped for the same reason the leader path stamps it: the body describes the OWNER's
                 // registry, and without the header a caller cannot tell that view from the receiving
                 // node's own — the distinction #1039 exists to restore.
-                return forwardToSpecificNode(requestContext, owner, requestId, deadline, 1).map(response -> withServedBy(response,
+                return forwardToSpecificNode(requestContext, owner, requestId, deadline).map(response -> withServedBy(response,
                                                                                                                          owner));
             }
 
@@ -1062,7 +1055,6 @@ public interface HttpForwarder {
                                           int retriesRemaining,
                                           Pipeline pipeline,
                                           Deadline deadline,
-                                          int budgetShares,
                                           boolean delivered) {
                 if (deadline.expired(BUDGET_FLOOR)) {
                     log.warn("Request budget exhausted for {} [{}], not trying further nodes", routeIdentity, requestId);
@@ -1081,7 +1073,6 @@ public interface HttpForwarder {
                                        retriesRemaining,
                                        pipeline,
                                        deadline,
-                                       budgetShares,
                                        delivered);
 
                     return;
@@ -1096,7 +1087,7 @@ public interface HttpForwarder {
                               targetNode,
                               requestId,
                               pipeline,
-                              hopTimeout(Math.max(budgetShares, retriesRemaining + 1), deadline),
+                              hopTimeout(deadline),
                               deadline,
                               failure -> handleRetryOrExhausted(requestContext,
                                                                 resultPromise,
@@ -1106,22 +1097,19 @@ public interface HttpForwarder {
                                                                 retriesRemaining,
                                                                 pipeline,
                                                                 deadline,
-                                                                budgetShares,
                                                                 delivered,
                                                                 failure));
             }
 
-            /// A hop's slice of the remaining budget: the configured per-hop timeout, capped so the
-            /// attempts still ahead of us each keep a share of what is left. `shareParts` counts ALL
-            /// attempts still ahead — the inner hunt's own retries or an outer retry loop's (the
-            /// task-group path re-enters with a single-node hunt per attempt, and dividing by 1 there
-            /// would hand the first attempt the whole budget and starve the attempts behind it).
-            /// Unbounded deadlines keep the configured timeout unchanged.
-            private TimeSpan hopTimeout(int shareParts, Deadline deadline) {
-                var share = deadline.remainingShare(shareParts);
+            /// How long one attempt may wait: the whole remaining budget, capped by the configured forward timeout. It is
+            /// not divided among the candidates (#4766): the next one is tried only when this one refused the request,
+            /// its link ended or it departed, and each of these ends the wait at once. A receiver that hangs is
+            /// found by the health check and then departs. An unbounded deadline leaves the configured timeout.
+            private TimeSpan hopTimeout(Deadline deadline) {
+                var remaining = deadline.remainingShare(1);
 
-                return share.compareTo(forwardTimeout) < 0
-                       ? share
+                return remaining.compareTo(forwardTimeout) < 0
+                       ? remaining
                        : forwardTimeout;
             }
 
@@ -1132,7 +1120,6 @@ public interface HttpForwarder {
                                             int retriesRemaining,
                                             Pipeline pipeline,
                                             Deadline deadline,
-                                            int budgetShares,
                                             boolean delivered) {
                 if (retriesRemaining > 0) {
                     if (deadline.expired(BUDGET_FLOOR)) {
@@ -1158,7 +1145,6 @@ public interface HttpForwarder {
                                                           retriesRemaining,
                                                           pipeline,
                                                           deadline,
-                                                          budgetShares,
                                                           delivered));
 
                     return;
@@ -1175,7 +1161,6 @@ public interface HttpForwarder {
                                          int retriesRemaining,
                                          Pipeline pipeline,
                                          Deadline deadline,
-                                         int budgetShares,
                                          boolean delivered) {
                 var freshNodes = freshCandidatesForRoute(routeIdentity, pipeline);
 
@@ -1188,7 +1173,6 @@ public interface HttpForwarder {
                                  retriesRemaining - 1,
                                  pipeline,
                                  deadline,
-                                 budgetShares,
                                  delivered);
             }
 
@@ -1200,7 +1184,6 @@ public interface HttpForwarder {
                                                 int retriesRemaining,
                                                 Pipeline pipeline,
                                                 Deadline deadline,
-                                                int budgetShares,
                                                 boolean delivered,
                                                 Cause failure) {
                 var deliveredSoFar = delivered || mayHaveBeenDelivered(failure);
@@ -1230,7 +1213,6 @@ public interface HttpForwarder {
                                      retriesRemaining - 1,
                                      pipeline,
                                      deadline,
-                                     budgetShares,
                                      deliveredSoFar);
                 } else {
                     log.error("All retries exhausted for [{}]", requestId);
@@ -1260,12 +1242,16 @@ public interface HttpForwarder {
                 return ! (failure instanceof Undelivered);
             }
 
+            /// A timeout is never followed by another attempt, whatever the method (#4766): the target is alive and may
+            /// still run the request.
+            ///
             /// A1: re-sending is safe when the failure proves the frame never left or was never dispatched, or when the
             /// method may be repeated on this pipeline. Otherwise it is not re-sent, because a second node would process
             /// it a second time. This one decision serves both loops: it answers with the terminal
             /// [ForwardError.NotRetried], which the task-group loop does not re-send either.
             private static boolean mustNotResend(String method, Pipeline pipeline, Cause failure) {
-                return mayHaveBeenDelivered(failure) && !isRepeatable(method, pipeline);
+                return failure instanceof CoreError.Timeout
+                       || mayHaveBeenDelivered(failure) && !isRepeatable(method, pipeline);
             }
 
             private static boolean isRepeatable(String method, Pipeline pipeline) {
@@ -1350,13 +1336,14 @@ public interface HttpForwarder {
                 // `internalPromise` itself (see Promise#timeout javadoc), so this still arms the timeout
                 // even though the derived promise it returns here is never used.
                 internalPromise.timeout(hopTimeout);
-                // hopTimeout is the wait that just started and the moment the caller retries elsewhere, so the frame must
-                // not outlive it in an offline buffer (#1996). Always bounded here: `remainingMillis` may be NO_BUDGET,
+                // hopTimeout is the wait that just started and the moment the client is answered without this node, so the
+                // frame must not outlive it in an offline buffer (#1996). Always bounded here: `remainingMillis` may be NO_BUDGET,
                 // but the hop wait never is.
                 // The outcome tells a refusal before write (provably not sent: retry is safe for every method) from a
-                // frame that may be delivered. A refusal fails the hop now instead of waiting out the hop timeout.
+                // frame that may be delivered. A refusal or an ended link fails the hop now instead of waiting out the hop
+                // timeout.
                 clusterNetwork.send(targetNode, forwardRequest, hopTimeout)
-                              .onSuccess(outcome -> failHopIfRefused(outcome, internalPromise, requestId));
+                              .onSuccess(outcome -> failHopIfNotSent(outcome, internalPromise, requestId));
                 log.trace("Forwarded request to {} [{}] correlationId={}", targetNode, requestId, correlationId);
                 internalPromise.onSuccess(resultPromise::succeed)
                                .onFailure(cause -> handleInternalFailure(cause,
@@ -1386,14 +1373,19 @@ public interface HttpForwarder {
                 onFailure.accept(cause);
             }
 
-            /// `Sent` and `ConnectionDead` leave the hop waiting: a frame reported under either may still be delivered
-            /// from the offline buffer (see [ClusterNetwork#send(NodeId, org.pragmatica.consensus.ProtocolMessage, TimeSpan)]).
-            private static void failHopIfRefused(WriteOutcome outcome,
+            /// Only `Sent` leaves the hop waiting. `ConnectionDead` ends it at once (#4766), but not as [Undelivered]: the
+            /// frame may still be delivered from the offline buffer (see
+            /// [ClusterNetwork#send(NodeId, org.pragmatica.consensus.ProtocolMessage, TimeSpan)]), so only a repeatable
+            /// request moves on to another node.
+            private static void failHopIfNotSent(WriteOutcome outcome,
                                                  Promise<HttpResponseData> hop,
                                                  String requestId) {
                 if (outcome.provablyNotSent()) {
                     log.debug("Forward [{}] refused before write: {}", requestId, outcome);
                     hop.fail(Undelivered.SEND_REFUSED);
+                } else if (!outcome.isSent()) {
+                    log.debug("Forward [{}] lost its link: {}", requestId, outcome);
+                    hop.fail(LINK_ENDED);
                 }
             }
 
