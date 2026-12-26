@@ -1284,11 +1284,7 @@ public final class ConfigLoader {
                                                      parseTimeSpan(doc,
                                                                    "timeouts.forwarding",
                                                                    "management_request_budget",
-                                                                   d.managementRequestBudget()),
-                                                     parseTimeSpan(doc,
-                                                                   "timeouts.forwarding",
-                                                                   "stored_upload_timeout",
-                                                                   d.storedUploadTimeout()));
+                                                                   d.managementRequestBudget()));
     }
 
     private static TimeoutsConfig.DeploymentTimeouts parseDeploymentTimeouts(TomlDocument doc,
