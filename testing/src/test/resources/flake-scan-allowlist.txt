@@ -24,9 +24,6 @@ aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membersh
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipFsmTest.java|SHORT_AWAIT|912f0f8f5e4e
-aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java|SLEEP|1f4805059d22
-aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java|SLEEP|2fb4b9aea2fe
-aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java|SLEEP|c8bc6f0af5bf
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/QuorumlessReadmissionCycleTest.java|SHORT_AWAIT|8c187d8d5c73
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/ntt/HoldAnswerSeamTest.java|SHORT_AWAIT|09971b0e2d7b
 aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/ntt/HoldAnswerSeamTest.java|SHORT_AWAIT|09971b0e2d7b
