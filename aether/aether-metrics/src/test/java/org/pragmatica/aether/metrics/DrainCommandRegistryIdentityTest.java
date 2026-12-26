@@ -10,20 +10,25 @@ import org.pragmatica.aether.metrics.DrainCommandRegistry.Head;
 import org.pragmatica.aether.metrics.DrainCommandRegistry.Requester;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #2315: a pin records the identity (boot token, incarnation) the registry read when the projection made it. Every case drives the
 /// registry boundary through [DrainCommandRegistry#projectExactly], the one writer of pins (#3980 D1).
 class DrainCommandRegistryIdentityTest {
     private static final NodeId NODE = NodeId.nodeId("drained").unwrap();
 
+    private static final TimeSpan BOUND = timeSpan(40).seconds();
+
+    private final AtomicLong nanos = new AtomicLong();
     private final AtomicLong process = new AtomicLong(0);
     private final AtomicLong incarnation = new AtomicLong(0);
     private final DrainCommandRegistry registry = boundRegistry();
 
     private DrainCommandRegistry boundRegistry() {
-        var created = DrainCommandRegistry.drainCommandRegistry();
+        var created = DrainCommandRegistry.drainCommandRegistry(nanos::get);
 
         created.bindSubject(DrainSubject.drainSubject(_ -> incarnation.get()));
         return created;
@@ -62,23 +67,24 @@ class DrainCommandRegistryIdentityTest {
     /// #4761: the time of an order outlives its pin, is dropped on request only once no order stands, and a later order of the same id
     /// starts its own.
     @Test
-    void orderedAt_outlivesThePin_andAReusedIdStartsWithoutIt() {
+    void theCommandTime_outlivesThePin_andAReusedIdStartsWithoutIt() {
         project(NODE);
+        nanos.addAndGet(BOUND.nanos() - 1);
         registry.forgetOrder(NODE);
-        assertThat(registry.orderedAt(NODE).isPresent()).as("an order still pinned stands").isTrue();
-
-        var stamped = registry.orderedAt(NODE);
+        assertThat(registry.commandedWithin(NODE, BOUND)).as("an order still pinned stands").isTrue();
 
         registry.projectExactly(Option.none(), 1L);
-        assertThat(registry.orderedAt(NODE)).as("kept, unchanged, after the pin is dropped").isEqualTo(stamped);
-        assertThat(registry.orderedAt(NODE).isPresent()).isTrue();
+        assertThat(registry.commandedWithin(NODE, BOUND)).as("kept after the pin is dropped").isTrue();
+        nanos.incrementAndGet();
+        assertThat(registry.commandedWithin(NODE, BOUND)).as("unchanged: the bound ends counted from the command").isFalse();
+        nanos.decrementAndGet();
 
         registry.forgetOrder(NODE);
-        assertThat(registry.orderedAt(NODE).isPresent()).isFalse();
+        assertThat(registry.commandedWithin(NODE, BOUND)).isFalse();
 
         incarnation.set(1);
         project(NODE);
-        assertThat(registry.orderedAt(NODE).isPresent()).isTrue();
+        assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
     }
 
     @Test

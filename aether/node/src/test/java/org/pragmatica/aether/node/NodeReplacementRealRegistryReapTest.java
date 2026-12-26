@@ -10,6 +10,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.AfterEach;
@@ -115,6 +117,8 @@ class NodeReplacementRealRegistryReapTest {
     private static final SourceName WEST = SourceName.sourceName("west").unwrap();
     private static final String DRAIN_MARKER = "test-drain";
     private static final long DRAIN_LIMIT_SECONDS = 5;
+    /// The first attempt of a reap and its 12 retries.
+    private static final int REAP_ATTEMPTS = 13;
     private static final org.pragmatica.lang.io.TimeSpan HELD_COMMIT = timeSpan(10).seconds();
 
     private final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(), new Serializer() {
@@ -572,8 +576,7 @@ class NodeReplacementRealRegistryReapTest {
         ctmUnderTest.setOrderedDrains(TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry,
                                                                                                     _ -> settled.get(),
                                                                                                     Set::of,
-                                                                                                    _ -> true,
-                                                                                                    System::currentTimeMillis));
+                                                                                                    _ -> true));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(4, 1, true));
         put(new AetherKey.CapacityReservationKey(worker), new CapacityReservationValue("west", realBinding, "worker", CapacityReservationPhase.OBSERVED));
         listing.set(Promise.success(List.of(instance(worker, "i-w", InstanceStatus.RUNNING))));
@@ -585,6 +588,56 @@ class NodeReplacementRealRegistryReapTest {
         settled.set(true);
         lifecycle.terminateNode(worker, WEST).await();
         assertThat(terminates.get()).as("the drain ended").isEqualTo(1);
+    }
+
+    /// A hold of the gate is "not yet", never a failure: it outlasts the retries a failing reap has, marks nothing and warns nobody. The manager
+    /// is told of no drain, so that only the gate at the provider call holds the reap.
+    @Test
+    void aReapHeldAtTheProviderCall_spendsNoRetry_andDeletesOnceTheDrainEnded() {
+        var mayStillRun = new AtomicBoolean(true);
+        var asked = new AtomicInteger();
+
+        lifecycle.setOrderedDrains(drains(_ -> asked.incrementAndGet() > 0 && mayStillRun.get(), _ -> {}));
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
+        listing.set(Promise.success(List.of(instance(OLD, "i-1", InstanceStatus.RUNNING))));
+        retire(OLD);
+
+        time.until(() -> asked.get() > 2 * REAP_ATTEMPTS, timeSpan(1).hours());
+        assertThat(terminates.get()).as("held").isZero();
+        assertThat(warnings()).as("no operator event for a hold").isEmpty();
+
+        mayStillRun.set(false);
+        time.until(() -> terminates.get() == 1, timeSpan(1).hours());
+        within(10, () -> assertThat(reservation(OLD).isEmpty()).as("and confirmed").isTrue());
+    }
+
+    /// The registry keeps the time of an order that is still pinned, so the time is dropped only after the pending drain is cleared.
+    @Test
+    void aNodeThatJoinsAgain_hasItsPendingDrainCleared_beforeItsOrderIsForgotten() {
+        var clearedAtForget = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+
+        ctmUnderTest.setOrderedDrains(drains(_ -> false, node -> clearedAtForget.add(clearedDrains.contains(node))));
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
+        retire(OLD);
+        assertThat(clearedDrains).as("control: the drain is pending").isEmpty();
+
+        joins(OLD);
+
+        assertThat(clearedAtForget).containsExactly(true);
+    }
+
+    private static ClusterTopologyManager.OrderedDrains drains(Predicate<NodeId> mayStillRun, Consumer<NodeId> forget) {
+        return new ClusterTopologyManager.OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                return mayStillRun.test(node);
+            }
+
+            @Override
+            public void forget(NodeId node) {
+                forget.accept(node);
+            }
+        };
     }
 
     // ---- #2062: every retirement reap is a confirmed reap -----------------------------------------------------------------

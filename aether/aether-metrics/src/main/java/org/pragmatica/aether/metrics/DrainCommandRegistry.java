@@ -15,6 +15,7 @@ import java.util.stream.Collectors;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 
 
 /// Membership v2 (B5a) — leader-local mirror of the committed drain ledger's head: the nodes the leader commands to DRAIN.
@@ -73,17 +74,25 @@ public final class DrainCommandRegistry {
 
     private final AtomicReference<Published> published = new AtomicReference<>(Published.EMPTY);
     private final AtomicLong sequence = new AtomicLong();
-    private final Map<NodeId, Long> orderedAt = new ConcurrentHashMap<>();
+    private final Map<NodeId, Long> commandedAt = new ConcurrentHashMap<>();
+    private final LongSupplier nanoClock;
 
     private final AtomicReference<LongSupplier> leadershipTerm = new AtomicReference<>(() -> DrainPins.NO_TERM);
 
     private final AtomicReference<DrainSubject> subject = new AtomicReference<>(DrainSubject.unknown());
 
-    private DrainCommandRegistry() {}
+    private DrainCommandRegistry(LongSupplier nanoClock) {
+        this.nanoClock = nanoClock;
+    }
 
     /// Default registry. Empty until the drain ledger writer projects a head.
     public static DrainCommandRegistry drainCommandRegistry() {
-        return new DrainCommandRegistry();
+        return drainCommandRegistry(System::nanoTime);
+    }
+
+    /// `nanoClock` is monotonic (nanoseconds) and times the commands: a wall-clock step could release a machine whose drain still runs.
+    public static DrainCommandRegistry drainCommandRegistry(LongSupplier nanoClock) {
+        return new DrainCommandRegistry(nanoClock);
     }
 
     /// Bind the identity facts the registry reads (the incarnation high-water mark). Before it is bound they read `0`, which nothing takes as evidence.
@@ -177,22 +186,24 @@ public final class DrainCommandRegistry {
                             .or(() -> newPin(head)));
     }
 
-    /// When this process last began to command a drain of `node`. Kept after the pin is dropped, which happens as soon as
-    /// membership holds the node Dead, while its drain may still be running (#4761).
-    public Option<Long> orderedAt(NodeId node) {
-        return Option.option(orderedAt.get(node));
+    /// Whether this process last began to command a drain of `node` less than `bound` ago. The time is kept after the pin is dropped,
+    /// which happens as soon as membership holds the node Dead, while its drain may still be running (#4761).
+    public boolean commandedWithin(NodeId node, TimeSpan bound) {
+        return Option.option(commandedAt.get(node))
+                     .filter(since -> nanoClock.getAsLong() - since < bound.nanos())
+                     .isPresent();
     }
 
     /// Drops the remembered time. An order still pinned stands, so its time stays.
     @Contract
     public synchronized void forgetOrder(NodeId node) {
         if (!isDrainRequested(node)) {
-            orderedAt.remove(node);
+            commandedAt.remove(node);
         }
     }
 
     private DrainPin newPin(Head head) {
-        orderedAt.put(head.node(), System.currentTimeMillis());
+        commandedAt.put(head.node(), nanoClock.getAsLong());
 
         return DrainPin.drainPin(DrainId.drainId(head.node(), sequence.incrementAndGet()),
                                  head.processToken(),
