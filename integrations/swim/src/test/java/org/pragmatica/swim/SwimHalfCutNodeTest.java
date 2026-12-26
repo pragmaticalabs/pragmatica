@@ -21,8 +21,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
@@ -41,7 +43,7 @@ class SwimHalfCutNodeTest {
 
     private record Verdict(int observer, int peer, long atMs) {}
 
-    private record Round(long seed, List<Verdict> verdicts, String firstHistory) {
+    private record Round(long seed, List<Verdict> verdicts, List<String> firstOfEachSide) {
         List<Verdict> matching(Predicate<Verdict> which) {
             return verdicts.stream().filter(which).toList();
         }
@@ -61,7 +63,7 @@ class SwimHalfCutNodeTest {
                            + ": others about node 0 " + round.matching(verdict -> verdict.peer() == 0)
                            + "; node 0 about others " + round.matching(verdict -> verdict.observer() == 0)
                            + "; among the others " + round.matching(SwimHalfCutNodeTest::isAmongLinkedNodes));
-        round.firstHistory().lines().limit(80).forEach(line -> System.out.println("TRACE   " + line));
+        round.firstOfEachSide().forEach(System.out::println);
     }
 
     private static boolean isAmongLinkedNodes(Verdict verdict) {
@@ -85,9 +87,26 @@ class SwimHalfCutNodeTest {
         IntStream.range(RELAY + 1, SIZE).forEach(i -> loseLink(network, nodes, i));
         network.run(CUT_MS);
 
-        var history = verdicts.isEmpty() ? "" : network.historyOf(id(verdicts.getFirst().peer()), since);
+        var firstOfEachSide = verdicts.stream()
+                                      .collect(Collectors.toMap(verdict -> verdict.peer() == 0, verdict -> verdict, (first, _) -> first))
+                                      .values()
+                                      .stream()
+                                      .flatMap(verdict -> trace(network, verdict, since))
+                                      .toList();
 
-        return new Round(seed, List.copyOf(verdicts), history);
+        return new Round(seed, List.copyOf(verdicts), firstOfEachSide);
+    }
+
+    /// What the observer heard and held about the peer until its verdict.
+    private static Stream<String> trace(SwimManualNetwork network, Verdict verdict, long since) {
+        var observer = id(verdict.observer()).id();
+
+        return Stream.concat(Stream.of("TRACE  " + verdict),
+                             network.historyOf(id(verdict.peer()), since)
+                                    .lines()
+                                    .filter(line -> line.contains(" tells " + observer + " ") || line.contains(" " + observer + " holds "))
+                                    .takeWhile(line -> Long.parseLong(line.substring(1, line.indexOf(' '))) <= verdict.atMs())
+                                    .map(line -> "TRACE    " + line));
     }
 
     private static void loseLink(SwimManualNetwork network, Map<Integer, SwimProtocol> nodes, int peer) {
