@@ -261,21 +261,22 @@ class AetherNodeReplicaSetTriggersTest {
 
     // ---- FSM counted boundary -----------------------------------------------------------------------------
 
-    /// A graceful drain drops the member from placement and a withdrawn drain returns it — neither emits a
+    /// A departure drops the member from placement and its refutation returns it — neither emits a
     /// membership decision, so the FSM transition is the only announcement of either.
     @Test
-    void drainAndItsWithdrawal_moveTheMemberOutOfAndBackIntoTheReplicaSet() {
+    void departureAndItsRefutation_moveTheMemberOutOfAndBackIntoTheReplicaSet() {
         assemble(3);
 
         assertThat(replicaSet()).as("arming").containsExactlyInAnyOrder(A, B, C);
 
-        fsm.onDrainRequested(B);
+        fsm.onSwimSuspect(B, 1L);
+        fsm.onDownHysteresisMet(B);
 
         assertThat(replicaSet()).as("DEPARTING is not counted: placement drops it").containsExactlyInAnyOrder(A, C);
 
         fsm.onSwimHealthy(B, 5L);
 
-        assertThat(replicaSet()).as("a refuted drain recovers to MEMBER with no decision: placement takes it back")
+        assertThat(replicaSet()).as("a refuted silence recovers to MEMBER with no decision: placement takes it back")
                                 .containsExactlyInAnyOrder(A, B, C);
     }
 

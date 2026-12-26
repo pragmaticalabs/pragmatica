@@ -21,6 +21,7 @@ class KafkaErrorTest {
     void fromSend_metadataTimeout_isRetriable() {
         assertThat(KafkaError.fromSend(new TimeoutException("Failed to update metadata after 1000 ms."))).isInstanceOf(KafkaError.Retriable.class);
         assertThat(KafkaError.fromSend(new TimeoutException("Topic t not present in metadata after 1000 ms."))).isInstanceOf(KafkaError.Retriable.class);
+        assertThat(KafkaError.fromSend(new TimeoutException("Partition 5 of topic t with partition count 1 is not present in metadata after 1000 ms."))).isInstanceOf(KafkaError.Retriable.class);
     }
 
     @Test
