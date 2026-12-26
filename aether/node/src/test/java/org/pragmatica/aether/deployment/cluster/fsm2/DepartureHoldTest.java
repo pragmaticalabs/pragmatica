@@ -182,6 +182,15 @@ class DepartureHoldTest {
         assertHeldForTheBound(recordedBeforeRebuild(DepartureCause.STALE));
     }
 
+    // Red when: a STALE worker that was draining is refilled like one that acknowledged a commanded drain, before its stop bound has passed.
+    @Test
+    void staleRecordOfADrainingWorker_slotWaitsTheFullBound() {
+        var w = recordedBeforeRebuild(DepartureCause.STALE);
+
+        w.refreshSeams(seams -> seams.withDraining(Set.of(dead)));
+        assertHeldForTheBound(w);
+    }
+
     // Red when: the record of a STALE worker goes before its stop bound, so that the cores contact it again and its fence never fires (#4678); or
     // its directive does, which is what lets the leader probe it for admission.
     @Test

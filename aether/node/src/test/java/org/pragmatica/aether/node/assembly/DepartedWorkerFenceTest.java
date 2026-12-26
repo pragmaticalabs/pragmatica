@@ -103,6 +103,10 @@ class DepartedWorkerFenceTest {
     private final ClusterSyncCollector core = ClusterSyncCollector.clusterSyncCollector(CORE, coreNetwork);
     private final ClusterSyncContext corePings = context(CORE, coreNetwork, core);
 
+    private final AtomicReference<NodeReportedState> workerState = new AtomicReference<>(NodeReportedState.READY);
+    private final AtomicInteger pingsToWorker = new AtomicInteger();
+    private final AtomicReference<String> lastReport = new AtomicReference<>("");
+
     private WorkerSide worker;
 
     private record WorkerSide(ClusterSyncCollector collector, ClusterSyncContext pings, CoreAbsenceDetector fence, AtomicInteger fences) {}
@@ -172,6 +176,38 @@ class DepartedWorkerFenceTest {
         admission.request(WORKER);
         ticks(3 * FENCE_BOUND_TICKS);
         assertThat(worker.fence().isArmed()).as("the core is in contact again").isTrue();
+        assertThat(worker.fences()).hasValue(0);
+    }
+
+    /// The refill counts on the fence, so a worker that was not recorded as an acknowledged drainer gets no ping after its record, also when its
+    /// last report was `DRAINING`: its own drain timer may end later than the fence.
+    @ParameterizedTest
+    @EnumSource(value = DepartureCause.class, names = {"NODE_REMOVED", "WORKER_LEAVE", "STALE"})
+    void departedWorkerThatWasDraining_getsNoPing_andIsFencedWithinTheBound(DepartureCause cause) {
+        workerState.set(NodeReportedState.DRAINING);
+        ticks(5);
+        assertThat(lastReport).as("control: the core got the drain report").hasValue(NodeReportedState.DRAINING.name());
+        assertThat(pingsToWorker).as("control: pinged before its record").hasPositiveValue();
+        depart(WORKER, cause);
+        pingsToWorker.set(0);
+        ticks(FENCE_BOUND_TICKS);
+        assertThat(pingsToWorker).hasValue(0);
+        assertThat(worker.fences()).hasValue(1);
+    }
+
+    /// #4715: the leader learns the end of an acknowledged drain only from an answer to its ping.
+    @Test
+    void acknowledgedDrain_isPingedUntilItAnsweredSettled() {
+        workerState.set(NodeReportedState.DRAINING);
+        ticks(5);
+        depart(WORKER, DepartureCause.SELF_SHUTDOWN);
+        pingsToWorker.set(0);
+        ticks(FENCE_BOUND_TICKS);
+        assertThat(pingsToWorker).hasValue(FENCE_BOUND_TICKS);
+        assertThat(core.reportedSettled(WORKER)).as("still draining").isFalse();
+        workerState.set(NodeReportedState.SETTLED);
+        tick();
+        assertThat(core.reportedSettled(WORKER)).isTrue();
         assertThat(worker.fences()).hasValue(0);
     }
 
@@ -272,7 +308,7 @@ class DepartedWorkerFenceTest {
         fence.start();
         collector.setPingAuthority(CORE::equals, CORE::equals);
         collector.setCorePingObserver(fence::recordCorePing);
-        collector.setNodeReportedStateSupplier(() -> NodeReportedState.READY);
+        collector.setNodeReportedStateSupplier(workerState::get);
 
         return new WorkerSide(collector, context(WORKER, network, collector), fence, fences);
     }
@@ -299,12 +335,28 @@ class DepartedWorkerFenceTest {
                        : worker.collector();
 
         switch (message) {
-            case ClusterSyncPing ping -> receiver.onClusterSyncPing(ping);
-            case ClusterSyncPong pong -> receiver.onClusterSyncPong(pong);
+            case ClusterSyncPing ping -> deliverPing(peer, receiver, ping);
+            case ClusterSyncPong pong -> deliverPong(receiver, pong);
             default -> {}
         }
 
         return Promise.success(new WriteOutcome.Sent(peer));
+    }
+
+    private void deliverPing(NodeId peer, ClusterSyncCollector receiver, ClusterSyncPing ping) {
+        if (WORKER.equals(peer)) {
+            pingsToWorker.incrementAndGet();
+        }
+
+        receiver.onClusterSyncPing(ping);
+    }
+
+    private void deliverPong(ClusterSyncCollector receiver, ClusterSyncPong pong) {
+        if (WORKER.equals(pong.sender())) {
+            lastReport.set(pong.lifecycleState());
+        }
+
+        receiver.onClusterSyncPong(pong);
     }
 
     private static ClusterSyncContext context(NodeId self, ClusterNetwork network, ClusterSyncCollector collector) {
