@@ -7,9 +7,11 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -231,16 +233,13 @@ class DemotionManagerTest {
     /// every tier that holds the block.
     @Nested
     class RefusedDeleteTests {
+        private static final Cause CLOSED = WriterGate.Closed.closed("block delete");
 
         @Test
         void demote_deleteAtTheSourceRefused_recordNamesBothTiers() {
             var id = storeInMemory(BLOCK_A);
-            var dm = demotionManager(List.of(new UndeletableTier(memoryTier), diskTier),
-                                     metadataStore,
-                                     demotionConfig(DemotionStrategy.LRU, 0.01, 0.005, 100));
-            dm.activate();
 
-            var demoted = dm.demote();
+            var demoted = demoteFrom(new UndeletableTier(memoryTier, CLOSED));
 
             assertThat(demoted).as("a block that stayed at the source is not demoted").isZero();
             assertThat(diskTier.exists(id).await().or(false)).as("the copy in the target tier is written").isTrue();
@@ -253,15 +252,42 @@ class DemotionManagerTest {
             memoryTier.put(id, BLOCK_A).await().unwrap();
             metadataStore.createLifecycle(BlockLifecycle.cacheOnlyLifecycle(id, Set.of(TierLevel.MEMORY)));
             var before = metadataStore.getLifecycle(id);
-            var dm = demotionManager(List.of(new UndeletableTier(memoryTier), diskTier),
+
+            var demoted = demoteFrom(new UndeletableTier(memoryTier, CLOSED));
+
+            assertThat(demoted).as("a cached copy that stayed is not evicted").isZero();
+            assertThat(metadataStore.getLifecycle(id)).isEqualTo(before);
+        }
+
+        /// The storage is closed for good, so copying the next blocks down would only repeat the refusal.
+        @Test
+        void demote_deleteAtTheSourceRefused_endsThePass() {
+            storeInMemory(BLOCK_A);
+            storeInMemory(BLOCK_B);
+
+            demoteFrom(new UndeletableTier(memoryTier, CLOSED));
+
+            assertThat(diskTier.usedBytes()).as("one block was copied, then the pass ended").isEqualTo(BLOCK_A.length);
+        }
+
+        /// One file that cannot be deleted must not keep the blocks behind it from being demoted.
+        @Test
+        void demote_deleteAtTheSourceFailsOtherwise_goesOnWithTheNextBlock() {
+            storeInMemory(BLOCK_A);
+            storeInMemory(BLOCK_B);
+
+            demoteFrom(new UndeletableTier(memoryTier, Causes.cause("disk error")));
+
+            assertThat(diskTier.usedBytes()).as("both blocks were tried").isEqualTo(BLOCK_A.length + BLOCK_B.length);
+        }
+
+        private int demoteFrom(StorageTier source) {
+            var dm = demotionManager(List.of(source, diskTier),
                                      metadataStore,
                                      demotionConfig(DemotionStrategy.LRU, 0.01, 0.005, 100));
             dm.activate();
 
-            var demoted = dm.demote();
-
-            assertThat(demoted).as("a cached copy that stayed is not evicted").isZero();
-            assertThat(metadataStore.getLifecycle(id)).isEqualTo(before);
+            return dm.demote();
         }
 
         private Set<TierLevel> presentIn(BlockId id) {
@@ -269,9 +295,8 @@ class DemotionManagerTest {
         }
     }
 
-    /// Reads and writes like its delegate and refuses every delete, as a disk tier does once the storage is closed
-    /// to writers.
-    private record UndeletableTier(MemoryTier delegate) implements StorageTier {
+    /// Reads and writes like its delegate and fails every delete with `refusal`.
+    private record UndeletableTier(MemoryTier delegate, Cause refusal) implements StorageTier {
         @Override
         public Promise<Option<byte[]>> get(BlockId id) {
             return delegate.get(id);
@@ -284,7 +309,7 @@ class DemotionManagerTest {
 
         @Override
         public Promise<Unit> delete(BlockId id) {
-            return WriterGate.Closed.closed("block delete").promise();
+            return refusal.promise();
         }
 
         @Override
