@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.pragmatica.aether.node.assembly.ReplicaClientAssembly.DirectoryInstall;
@@ -27,6 +28,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -166,6 +168,33 @@ class ReplicaClientAssemblyTest {
 
         assertThat(installer.isInstalled()).isTrue();
         assertThat(peersInstalled).as("the failed attempt was retried").hasSize(2);
+    }
+
+    /// A directory the peers refuse is retried every tick, and the node stays not ready: the reason is said once per cause, and again after an
+    /// install in between. Mutation: drop the `onFailure` of `installNow`, say it on every tick, or keep the causes after an install.
+    @Test
+    void tick_aRefusedDirectory_isSaidOncePerCause_andAgainAfterAnInstall() {
+        try (var capture = LogCapture.capture(DirectoryInstaller.class, Level.WARN, false)) {
+            held.set(Option.some(directory(1, 1, 1, 1)));
+            peersResult.set(Causes.cause("no core node listed").result());
+            installer.tick();
+            installer.tick();
+            peersResult.set(Causes.cause("not a passive client").result());
+            installer.tick();
+            installer.tick();
+
+            assertThat(capture.messages()).hasSize(2);
+            assertThat(capture.messages().getFirst()).contains("no core node listed").contains("not ready");
+            assertThat(capture.messages().getLast()).contains("not a passive client");
+
+            peersResult.set(Result.success(Unit.unit()));
+            installer.tick();
+            held.set(Option.some(directory(1, 1, 2, 2)));
+            peersResult.set(Causes.cause("no core node listed").result());
+            installer.tick();
+
+            assertThat(capture.messages()).as("a refusal after an install is a new one").hasSize(3);
+        }
     }
 
     /// I-W6. Mutation: `setPassiveClientReady` only on the rising edge (today's latch), or run `workerReady` on the falling edge.

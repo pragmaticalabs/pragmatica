@@ -1206,6 +1206,45 @@ class KvBackupServiceTest {
                                 .containsExactly(Code.BACKUP_STOP_FLUSH_FAILED, Code.BACKUP_STOP_FLUSH_RECOVERED);
         }
 
+        /// The marker cannot be deleted (a non-empty directory stands in its place): the backup is current all the same, so the open warning is
+        /// closed once and the node log names the marker once, however many flushes follow. Mutation: drop the `onFailure`, or its once-guard.
+        @Test
+        void aStopFlushMarkerThatCannotBeDeleted_stillClosesTheWarning_once() throws IOException {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = leaderService(Option.some(remote));
+
+            put(service, ConfigKey.forKey("a"), ConfigValue.configValue("a", "1"));
+            var hook = installRefusingHook(remote);
+            settle(service.stopFlushed(DEADLINE));
+            deleteFile(hook);
+
+            var marker = onlyStopFlushMarker();
+
+            Files.delete(marker);
+            Files.createDirectory(marker);
+            Files.writeString(marker.resolve("kept"), "x");
+
+            try (var capture = LogCapture.capture(KvBackupService.class, Level.WARN, false)) {
+                var restarted = leaderService(Option.some(remote));
+
+                put(restarted, ConfigKey.forKey("b"), ConfigValue.configValue("b", "1"));
+                scheduler.runUntilIdle();
+                put(restarted, ConfigKey.forKey("c"), ConfigValue.configValue("c", "1"));
+                scheduler.runUntilIdle();
+
+                assertThat(capture.messages()).filteredOn(line -> line.contains("marker")).hasSize(1);
+            }
+
+            assertThat(warnings).extracting(BackupWarning::code)
+                                .containsExactly(Code.BACKUP_STOP_FLUSH_FAILED, Code.BACKUP_STOP_FLUSH_RECOVERED);
+        }
+
+        private Path onlyStopFlushMarker() throws IOException {
+            try (var files = Files.walk(temp)) {
+                return files.filter(file -> file.toString().endsWith(".stop-flush-failed")).findFirst().orElseThrow();
+            }
+        }
+
         /// A leader whose cluster has no committed incarnation yet has no backup to write: the stop is quiet.
         @Test
         void stopFlushed_isQuiet_whenNoIncarnationIsCommittedYet() {

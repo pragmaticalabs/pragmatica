@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import javax.crypto.AEADBadTagException;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -33,6 +34,7 @@ import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 import org.pragmatica.testing.Pause;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.stream.segment.SealedSegment.sealedSegment;
@@ -236,6 +238,46 @@ class RetentionAgeLearningBoundsTest {
         first.await();
 
         assertThat(passes.get()).as("the joiner's follow-up call ran a pass of its own").isEqualTo(2);
+    }
+
+    /// A scheduled pass that fails reclaims nothing and reports no disk pressure: the tick says so once, and again after a pass succeeded in
+    /// between. Mutation: drop the `onFailure` of `enforce`, or never clear its once-guard.
+    @Test
+    void enforce_aFailedPass_isSaidOnce_andAgainAfterASuccess() {
+        var setup = restartedWith(new CountingTier(), 1);
+        var broken = new AtomicBoolean(true);
+        var enforcer = RetentionEnforcer.retentionEnforcer(setup.storage(),
+                                                           setup.index(),
+                                                           WINDOW_MS,
+                                                           RetentionEnforcer.SegmentRetentionFloor.NONE,
+                                                           RefDurability.LIVE,
+                                                           SegmentReader.segmentReader(setup.storage(), setup.index()),
+                                                           () -> pressureOrThrow(broken),
+                                                           () -> 0);
+
+        try (var capture = LogCapture.capture(RetentionEnforcer.class, Level.WARN, false)) {
+            enforcer.enforce();
+            enforcer.enforceNow().await();
+            enforcer.enforce();
+            enforcer.enforceNow().await();
+            assertThat(capture.messages()).singleElement().asString().contains("Retention pass failed");
+
+            broken.set(false);
+            enforcer.enforce();
+            enforcer.enforceNow().await();
+            broken.set(true);
+            enforcer.enforce();
+            enforcer.enforceNow().await();
+            assertThat(capture.messages()).hasSize(2);
+        }
+    }
+
+    private static double pressureOrThrow(AtomicBoolean broken) {
+        if (broken.get()) {
+            throw new IllegalStateException("pressure gauge failed");
+        }
+
+        return 0.0;
     }
 
     private static Setup restartedWith(CountingTier tier, int segments) {

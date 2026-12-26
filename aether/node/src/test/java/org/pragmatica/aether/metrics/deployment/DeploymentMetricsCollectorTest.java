@@ -5,6 +5,7 @@
 
 package org.pragmatica.aether.metrics.deployment;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -229,6 +231,20 @@ class DeploymentMetricsCollectorTest {
 
         var all = collector.allDeploymentMetrics();
         assertThat(all).containsKey(remoteArtifact);
+    }
+
+    /// Metrics under an artifact name this node cannot read are left out; the log says so once per name, not on every ping.
+    /// Mutation: drop the `onFailure` of `storeRemoteArtifactMetrics`, or its once-guard.
+    @Test
+    void onDeploymentMetricsPing_unreadableArtifactName_isSaidOncePerName() {
+        try (var capture = LogCapture.capture(DeploymentMetricsCollectorImpl.class, Level.WARN, false)) {
+            collector.onDeploymentMetricsPing(new DeploymentMetricsPing(remoteNode, Map.of("not-an-artifact", List.of())));
+            collector.onDeploymentMetricsPing(new DeploymentMetricsPing(remoteNode, Map.of("not-an-artifact", List.of())));
+            assertThat(capture.messages()).singleElement().asString().contains("not-an-artifact");
+
+            collector.onDeploymentMetricsPing(new DeploymentMetricsPing(remoteNode, Map.of("another", List.of())));
+            assertThat(capture.messages()).hasSize(2);
+        }
     }
 
     @Test
