@@ -64,6 +64,6 @@ public record PrefetchStats(boolean active,
 
     /// A manager that does nothing: inactive, with nothing counted.
     public static PrefetchStats empty() {
-        return new PrefetchStats(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return new PrefetchStats(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }
