@@ -52,7 +52,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
 /// leader drops its connection, so only the link between the two is cut. Either way, what the leader learns comes through the follower.
 ///
-/// **What these tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
+/// **The drain without a cut.** `longDrainWithoutCut_drainEndsByItself` cuts nothing: every core reaches every other one, and the request
+/// is answered shortly before the grace period ends. Nothing but the drain itself may end the core (#4761).
+///
+/// **What the refutation tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
 /// outcome, the leader's SWIM holding the core FAULTY: the leader saw only SUSPECT or ALIVE. That case is not covered by a cluster
 /// test; the simulated SWIM rows of `ReturnedNodeMembershipTest` cover it.
 @PortBudget
@@ -78,6 +81,10 @@ class EmberDrainedNodeRefutationTest {
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(90);
     /// SWIM detection (about 16 s) and the eviction backstop (15 s) with margin for a loaded host.
     private static final Duration GONE_DEADLINE = Duration.ofSeconds(150);
+
+    /// Longer than the eviction backstop (15 s) and two reap re-checks (5 s each), shorter than the drain grace (30 s). Counted from the
+    /// moment the leader holds the draining core as leaving, a second or two into the drain.
+    private static final Duration LONG_REQUEST = Duration.ofSeconds(26);
 
     private static final String HELD = "held as ordered";
 
@@ -109,6 +116,23 @@ class EmberDrainedNodeRefutationTest {
 
         scene.cutFromLeader();
         drainEndsAfterRefutation(scene, suspected);
+    }
+
+    @Test
+    @Timeout(480)
+    void longDrainWithoutCut_drainEndsByItself() {
+        var scene = drainingScene("Departing", "drlong");
+        var answerAt = System.nanoTime() + LONG_REQUEST.toNanos();
+
+        awaitTrue(scene,
+                  "the request is due for its answer, or the core is gone",
+                  EXIT_DEADLINE,
+                  () -> System.nanoTime() - answerAt >= 0 || scene.hasExited());
+        assertThat(scene.isStoppedWhileDraining()).as("the core was stopped with its request still in flight:%n%s", scene.text())
+                  .isFalse();
+        scene.inFlight().exit();
+        scene.note("request answered");
+        exitedByItself(scene);
     }
 
     /// A formed cluster with one core draining, held in the drain by one request, once the leader's record of it is `leaderRecord`.
@@ -225,6 +249,10 @@ class EmberDrainedNodeRefutationTest {
         boolean hasExited() {
             return running.getNode(drained.self().id())
                           .isEmpty();
+        }
+
+        boolean isStoppedWhileDraining() {
+            return hasExited() && drain.state() == DrainState.DRAINING;
         }
 
         boolean isGoneAtLeader() {
