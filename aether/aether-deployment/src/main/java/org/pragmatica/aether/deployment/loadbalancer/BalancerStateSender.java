@@ -130,7 +130,7 @@ final class BalancerStateSender {
 
         changed = false;
         running = true;
-        arm(ANSWER_BOUND, () -> answered(call, NO_ANSWER.result()));
+        arm(ANSWER_BOUND, () -> giveUp(call));
         react.react("load balancer state", () -> run(call));
     }
 
@@ -147,6 +147,14 @@ final class BalancerStateSender {
             return running && call == latest;
         } finally {
             lock.unlock();
+        }
+    }
+
+    /// A bound that fires past its cancel is no answer of the provider and does nothing.
+    @Contract
+    private void giveUp(long call) {
+        if (isRunning(call)) {
+            answered(call, NO_ANSWER.result());
         }
     }
 
