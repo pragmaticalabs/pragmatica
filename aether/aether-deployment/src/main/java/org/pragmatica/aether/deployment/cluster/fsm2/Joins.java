@@ -347,10 +347,16 @@ public sealed interface Joins {
 
     /// #3828: a directive in flight keeps the join pending, and so does a withheld issue (a receipt binds the node id, so `Directory.issue`
     /// queued nothing): the join is retried each reconcile pass and is issued once the receipt is retired, instead of being dropped.
+    /// #4398: so does a worker whose community policy is unknown: it is placed by the first pass after a readable configuration is committed.
     private static ClusterModel trackIfQueued(ClusterModel m, NodeId node, PendingJoin join) {
-        return Directory.directiveInFlight(m, node) || !Directory.mayIssue(m.receipts, node)
+        return Directory.directiveInFlight(m, node) || !Directory.mayIssue(m.receipts, node) || awaitsPolicy(m, join)
                ? track(m, node, join)
                : m;
+    }
+
+    /// Workers only: a core needs no policy, and a superseded core gets no directive by design.
+    private static boolean awaitsPolicy(ClusterModel m, PendingJoin join) {
+        return join.worker() && CommunityPolicies.unknown(m);
     }
 
     /// J9: no row matched. It is visible and retried, never silently left uncounted. #3274: every evaluation is evidence; the warning is

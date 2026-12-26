@@ -436,7 +436,9 @@ public sealed interface Directory {
 
     // FER (degrade forward), as `unplaceable`: the community policies cannot be told (#4398: the stored cluster configuration cannot be read
     // and no readable one was seen), so the worker gets no directive now rather than a derived community the operator may not want.
-    // Guarantee: visible, never silent. Mechanism: the same warning, closed the same way at the worker's next join.
+    // Guarantee: visible, never silent, and under the same leader the worker is placed once a readable configuration is committed.
+    // Mechanism: the same warning, closed the same way; `Joins.trackIfQueued` keeps the join pending, so each reconcile pass tries it again.
+    // Known limit: the pending join is this leader's memory, so after a leader change the worker is placed only when it joins again.
     private static ClusterModel unknownPolicy(ClusterModel m, Ctx ctx, NodeId node, String source) {
         return Warnings.raise(m,
                               Warnings.NO_POLICY,
@@ -445,7 +447,7 @@ public sealed interface Directory {
                               Warnings.SINGLE,
                               "The stored cluster configuration cannot be read, so the community of worker " + node.id()
                              + " of source " + source
-                             + " is not known; it gets no directive");
+                             + " is not known; it gets no directive until the configuration can be read. If the leader changes before that, restart the worker");
     }
 
     // -- J5: a derived community (R-CF.16, R-CF.17, #241) ------------------------------------------------------------
