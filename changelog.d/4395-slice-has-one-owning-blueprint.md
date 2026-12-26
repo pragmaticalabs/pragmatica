@@ -38,7 +38,7 @@
 - **Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait until one publish has finished deploying, or has been rolled back, before you start the next.
 - The start of a rolling update is refused with 409 while an apply of a version of the blueprint is open, because that apply still decides which
   versions run; start it again once the apply has ended. [verified: CrossBlueprintDependencyTest]
-- **Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+- **Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 - Nothing is rolled back automatically while any slice the blueprint declares is in a rolling update, because the rolling update decides which
   versions run; the apply stays open and is decided again once the rolling update ends. [verified: SlBlueprintTest, for a failure of the slice
   being updated; mechanism: the check covers every declared slice]
