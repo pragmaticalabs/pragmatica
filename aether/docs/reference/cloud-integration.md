@@ -153,6 +153,8 @@ For every provider (`hetzner`, `aws`, `gcp`, `azure`, `docker`), a setting in th
 
 `[cloud.load_balancer]` and `[cloud.discovery]` values are not interpolated, so an `${env:...}` reference in a number or a cluster name there is refused.
 
+A number with spaces around it (`" 15000"`) is refused, on every provider; only the items of a comma-separated list may have spaces around them.
+
 Docker port bases: `AETHER_MGMT_PORT_BASE` and `AETHER_APP_PORT_BASE` win over `management_port_base` and `app_port_base`, and an unreadable variable is refused by its own name. In these two keys only, a value that is exactly `${env:NAME}` counts as not set while `NAME` is unset or blank, so the default (5150 or 8070) applies. The shipped image relies on this. Any other text that is not a number is refused, and so is an unresolved reference in `cluster_port` or `expose_host_ports`.
 
 The `aether-port` tag or label of a discovered machine is different: if it cannot be read, the peer keeps port 9100 and the node logs one warning per machine and value.

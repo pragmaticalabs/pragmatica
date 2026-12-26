@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.environment.azure;
 
+import java.util.List;
 import java.util.Map;
 
 import org.pragmatica.aether.environment.CloudConfig;
@@ -42,12 +43,37 @@ class AzureFactorySettingsTest {
 
     @Test
     void absentAndBlankSettings_keepTheirDefaults() {
-        assertThat(created(create(Map.of(), Map.of())).loadBalancer().isPresent()).isFalse();
-        assertThat(created(create(Map.of("load_balancer_name", "", "vnet_id", " "), Map.of("poll_interval_ms", "", "cluster_name", " "))).loadBalancer().isPresent()).isFalse();
+        for (var integration : List.of(created(create(Map.of(), Map.of())), created(create(Map.of("load_balancer_name", "", "vnet_id", " "), Map.of("poll_interval_ms", "", "cluster_name", " "))))) {
+            assertThat(integration.loadBalancer().isPresent()).isFalse();
+            assertThat(integration.discovery().isPresent()).isFalse();
+        }
+    }
+
+    @Test
+    void aReadableClusterName_givesDiscovery() {
+        assertThat(created(create(Map.of(), Map.of("cluster_name", "prod", "poll_interval_ms", "15000"))).discovery().isPresent()).isTrue();
+    }
+
+    @Test
+    void thePollInterval_isReadFromTheKey_andIsThirtySecondsWithoutIt() {
+        assertThat(pollInterval(Map.of())).isEqualTo(30_000L);
+        assertThat(pollInterval(Map.of("poll_interval_ms", " "))).isEqualTo(30_000L);
+        assertThat(pollInterval(Map.of("poll_interval_ms", "15000"))).isEqualTo(15_000L);
+    }
+
+    private static long pollInterval(Map<String, String> discovery) {
+        return AzureEnvironmentIntegrationFactory.buildEnvironmentConfig(config(Map.of(), discovery))
+                                                 .onFailure(cause -> fail(cause.message()))
+                                                 .unwrap()
+                                                 .discoveryPollIntervalMs();
+    }
+
+    private static CloudConfig config(Map<String, String> balancer, Map<String, String> discovery) {
+        return new CloudConfig("azure", CREDENTIALS, Map.of(), balancer, discovery, Map.of(), Map.of());
     }
 
     private static Result<EnvironmentIntegration> create(Map<String, String> balancer, Map<String, String> discovery) {
-        return new AzureEnvironmentIntegrationFactory().create(new CloudConfig("azure", CREDENTIALS, Map.of(), balancer, discovery, Map.of(), Map.of()));
+        return new AzureEnvironmentIntegrationFactory().create(config(balancer, discovery));
     }
 
     private static EnvironmentIntegration created(Result<EnvironmentIntegration> result) {

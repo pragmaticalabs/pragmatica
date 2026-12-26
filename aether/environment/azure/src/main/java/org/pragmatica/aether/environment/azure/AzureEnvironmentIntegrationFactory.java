@@ -33,7 +33,7 @@ public record AzureEnvironmentIntegrationFactory() implements EnvironmentIntegra
                                      .map(EnvironmentIntegration.class::cast);
     }
 
-    private static Result<AzureEnvironmentConfig> buildEnvironmentConfig(CloudConfig config) {
+    static Result<AzureEnvironmentConfig> buildEnvironmentConfig(CloudConfig config) {
         return validateCredentials(config.credentials()).flatMap(creds -> buildFromValidated(creds, config));
     }
 
