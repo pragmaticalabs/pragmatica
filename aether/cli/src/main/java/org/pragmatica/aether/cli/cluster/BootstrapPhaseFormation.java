@@ -37,7 +37,13 @@ sealed interface BootstrapPhaseFormation {
     long STORE_RETRY_BUDGET_MS = 60_000L;
     long STORE_RETRY_INTERVAL_MS = 2_000L;
 
+    String CONFIGURED_KEYS = "[app-http.api-keys] of the cluster configuration";
+
     static Result<BootstrapContext> execute(BootstrapContext ctx) {
+        return managementKey(ctx).flatMap(managementKey -> formCluster(ctx, managementKey));
+    }
+
+    private static Result<BootstrapContext> formCluster(BootstrapContext ctx, Option<ApiKey> managementKey) {
         ClusterBootstrapOrchestrator.logPhase(CLUSTER_FORMATION, "Establishing cluster quorum");
         var apiKey = ClusterBootstrapOrchestrator.generateApiKey();
 
@@ -48,7 +54,6 @@ sealed interface BootstrapPhaseFormation {
         var healthTimeoutMs = waits.healthMs();
         var quorumTimeoutMs = waits.quorumMs();
         var requiredCores = ctx.config().derivedCoreCount();
-        var managementKey = resolveManagementKey(ctx);
 
         return waitForHealth(ctx.addresses(),
                              managementPort,
@@ -166,7 +171,7 @@ sealed interface BootstrapPhaseFormation {
                                       long timeoutMs,
                                       int requiredCores,
                                       String scheme,
-                                      Option<String> apiKey) {
+                                      Option<ApiKey> apiKey) {
         if (addresses.isEmpty()) {
             return Result.unitResult();
         }
@@ -224,7 +229,7 @@ sealed interface BootstrapPhaseFormation {
                                          String scheme,
                                          int requiredCores,
                                          int quorumFloor,
-                                         Option<String> apiKey) {
+                                         Option<ApiKey> apiKey) {
         if (requiredCores <= 1) {
             var readyUrl = scheme + "://" + endpoint + "/health/ready";
 
@@ -242,7 +247,7 @@ sealed interface BootstrapPhaseFormation {
     /// The member count the cluster's own health view reports, or empty when that view could not be
     /// read (unreachable, 401, unparseable body). Empty is NOT zero, and the two must not be
     /// conflated in an error message — see [BootstrapError.QuorumNotEstablished].
-    private static Option<Integer> observedNodeCount(String endpoint, String scheme, Option<String> apiKey) {
+    private static Option<Integer> observedNodeCount(String endpoint, String scheme, Option<ApiKey> apiKey) {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
@@ -275,13 +280,11 @@ sealed interface BootstrapPhaseFormation {
                                                                         .stream()
                                                                         .map(SshPublicKey::value)
                                                                         .toList());
-        var managementKey = resolveManagementKey(ctx);
 
-        return buildConfigJson(persistedToml).flatMap(configJson -> retryFormationPost(endpoint
-                                                                                      + "/api/v1/cluster/config",
-                                                                                       configJson,
-                                                                                       "cluster config",
-                                                                                       managementKey))
+        return buildConfigJson(persistedToml).flatMap(configJson -> formationPost(ctx,
+                                                                                  endpoint + "/api/v1/cluster/config",
+                                                                                  configJson,
+                                                                                  "cluster config"))
                               .onSuccess(_ -> System.out.println("  Cluster config stored in KV-Store"));
     }
 
@@ -300,9 +303,8 @@ sealed interface BootstrapPhaseFormation {
         var keyJson = "{\"keyId\":\"" + keyId
                     + "\",\"keyHash\":\"" + keyHash
                     + "\",\"authorizationRole\":\"ADMIN\",\"gracePeriodMs\":300000,\"auditAction\":\"CREATED\",\"operatorHint\":\"bootstrap\"}";
-        var managementKey = resolveManagementKey(ctx);
 
-        return retryFormationPost(endpoint + "/api/v1/cluster/keys", keyJson, "API key", managementKey).onSuccess(_ -> System.out.printf("  API key stored (keyId=%s)%n",
+        return formationPost(ctx, endpoint + "/api/v1/cluster/keys", keyJson, "API key").onSuccess(_ -> System.out.printf("  API key stored (keyId=%s)%n",
                                                                                                                                          keyId));
     }
 
@@ -322,6 +324,13 @@ sealed interface BootstrapPhaseFormation {
     /// carry no key, leaving a non-secured cluster unaffected.
     static Option<String> resolveManagementKey(BootstrapContext ctx) {
         return findAdminKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
+    }
+
+    /// [#resolveManagementKey] as a key that can be sent. Only a configured key can fail: the derived one is plain text.
+    static Result<Option<ApiKey>> managementKey(BootstrapContext ctx) {
+        return resolveManagementKey(ctx).map(key -> ApiKey.apiKey(CONFIGURED_KEYS, key))
+                                   .fold(() -> Result.success(Option.none()),
+                                         key -> key.map(Option::some));
     }
 
     private static Option<String> derivedAdminKey(String clusterSecret) {
@@ -353,7 +362,11 @@ sealed interface BootstrapPhaseFormation {
                                  .findFirst());
     }
 
-    private static Result<Unit> retryFormationPost(String url, String body, String operation, Option<String> apiKey) {
+    private static Result<Unit> formationPost(BootstrapContext ctx, String url, String body, String operation) {
+        return managementKey(ctx).flatMap(managementKey -> retryFormationPost(url, body, operation, managementKey));
+    }
+
+    private static Result<Unit> retryFormationPost(String url, String body, String operation, Option<ApiKey> apiKey) {
         var deadline = System.currentTimeMillis() + STORE_RETRY_BUDGET_MS;
         var start = System.currentTimeMillis();
         var attempts = 0;

@@ -273,7 +273,10 @@ class ClusterBootstrapCommand implements Callable<Integer> {
             return;
         }
 
-        ClusterHttpClient.setApiKeyOverride(result.apiKey());
+        ApiKey.apiKey("the bootstrap",
+                      result.apiKey())
+              .onSuccess(ClusterHttpClient::setApiKeyOverride)
+              .onFailure(cause -> System.err.println("Warning: " + cause.message()));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")

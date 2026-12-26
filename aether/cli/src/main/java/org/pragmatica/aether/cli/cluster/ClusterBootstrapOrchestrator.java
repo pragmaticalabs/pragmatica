@@ -538,7 +538,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         return ClusterHttpClient.postDirect(url, body);
     }
 
-    static Result<String> httpPost(String url, String body, Option<String> apiKey) {
+    static Result<String> httpPost(String url, String body, Option<ApiKey> apiKey) {
         return ClusterHttpClient.postDirect(url, body, apiKey);
     }
 
@@ -546,7 +546,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         return ClusterHttpClient.getDirect(url);
     }
 
-    static Result<String> httpGet(String url, Option<String> apiKey) {
+    static Result<String> httpGet(String url, Option<ApiKey> apiKey) {
         return ClusterHttpClient.getDirect(url, apiKey);
     }
 

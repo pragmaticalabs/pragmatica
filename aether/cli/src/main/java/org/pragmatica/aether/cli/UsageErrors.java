@@ -5,9 +5,11 @@ package org.pragmatica.aether.cli;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -27,7 +29,11 @@ import static org.pragmatica.lang.Option.option;
 
 /// Every message about a refused command line is built here, from the kind of error, the command's own options and the
 /// position of the refused argument. picocli's message and the refused value are never read: both repeat what was typed.
+/// A command that throws is reported here too, by classes and frames: the message of an exception can hold any value.
 sealed interface UsageErrors {
+    /// A chain of causes can be a cycle.
+    int CAUSES_SHOWN = 16;
+
     String LINE_REFUSED = "The command line was refused.";
 
     String LINE_CONFIG_REFUSED = "Error: --config is read only when a session is started, so this line would ignore it. "
@@ -38,6 +44,7 @@ sealed interface UsageErrors {
     /// typed on the line.
     static int execute(CommandLine command, String[] typed, String[] line) {
         command.setParameterExceptionHandler((error, _) -> report(error, typed));
+        command.setExecutionExceptionHandler((error, failed, _) -> reportThrown(error, failed));
 
         return position(typed,
                         i -> isFile(typed[i]) && expand(typed[i]).isFailure()).map(unreadable -> refuseFile(command,
@@ -70,6 +77,27 @@ sealed interface UsageErrors {
 
         return command.getCommandSpec()
                       .exitCodeOnInvalidInput();
+    }
+
+    /// picocli prints the stack trace with every message in it; the exit code is the one it answers with.
+    private static int reportThrown(Exception error, CommandLine command) {
+        var spec = command.getCommandSpec();
+
+        print(command,
+              "The command '" + spec.qualifiedName() + "' failed: " + Stream.<Throwable> iterate(error,
+                                                                                     Objects::nonNull,
+                                                                                     Throwable::getCause)
+                                                                            .limit(CAUSES_SHOWN)
+                                                                            .map(UsageErrors::classAndFrames)
+                                                                            .collect(Collectors.joining("\nCaused by: ")));
+
+        return spec.exitCodeOnExecutionException();
+    }
+
+    private static String classAndFrames(Throwable error) {
+        return Stream.concat(Stream.of(error.getClass().getName()),
+                             Arrays.stream(error.getStackTrace()).map(frame -> "\tat " + frame))
+                     .collect(Collectors.joining("\n"));
     }
 
     private static void print(CommandLine command, String message) {

@@ -80,12 +80,17 @@ public sealed interface InputValidators {
     }
 
     static Result<String> validateEnvVarName(String raw) {
+        return validateEnvVarName("env var name", raw);
+    }
+
+    /// The variable carries a secret, and the secret itself may be typed in its place: the refusal names `field` only.
+    static Result<String> validateEnvVarName(String field, String raw) {
         var value = raw == null
                     ? ""
                     : raw.trim();
 
         if (!ENV_VAR_PATTERN.matcher(value).matches()) {
-            return new ClusterInitError.InvalidValue("env var name", value, "must match [A-Z_][A-Z0-9_]*").result();
+            return new ClusterInitError.InvalidSecretField(field, "must match [A-Z_][A-Z0-9_]*").result();
         }
 
         return Result.success(value);

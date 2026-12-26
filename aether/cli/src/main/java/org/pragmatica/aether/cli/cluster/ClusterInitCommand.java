@@ -254,7 +254,7 @@ class ClusterInitCommand implements Callable<Integer> {
 
         if (p == CloudProviderName.HETZNER) {
             return given.size() == 1
-                   ? InputValidators.validateEnvVarName(given.getFirst()).map(name -> Map.of("api_token", name))
+                   ? InputValidators.validateEnvVarName("--credential-env", given.getFirst()).map(name -> Map.of("api_token", name))
                    : new ClusterInitError.MissingField("--credential-env").result();
         }
 
@@ -265,12 +265,12 @@ class ClusterInitCommand implements Callable<Integer> {
                       : entry.substring(0, eq).trim();
 
             if (!envVars.containsKey(key)) {
-                return new ClusterInitError.FlagNotApplicable("--credential-env " + entry,
+                return new ClusterInitError.FlagNotApplicable("This --credential-env entry",
                                                               p.value() + " cloud",
                                                               "use <key>=<ENV_VAR> with a key from " + envVars.keySet()).result();
             }
 
-            var validated = InputValidators.validateEnvVarName(entry.substring(eq + 1).trim());
+            var validated = InputValidators.validateEnvVarName("--credential-env " + key, entry.substring(eq + 1).trim());
 
             if (validated.isFailure()) return validated.map(_ -> envVars);
 
@@ -381,7 +381,7 @@ class ClusterInitCommand implements Callable<Integer> {
 
         if (dbPasswordEnv == null) return new ClusterInitError.MissingField("--db-password-env (--db-host given)").result();
 
-        return InputValidators.validateHostnameOrIp(dbHost).flatMap(host -> InputValidators.validateEnvVarName(dbPasswordEnv).map(envVar -> org.pragmatica.lang.Option.some(new DatabaseAnswers(host,
+        return InputValidators.validateHostnameOrIp(dbHost).flatMap(host -> InputValidators.validateEnvVarName("--db-password-env", dbPasswordEnv).map(envVar -> org.pragmatica.lang.Option.some(new DatabaseAnswers(host,
                                                                                                                                                                                                 dbPort,
                                                                                                                                                                                                 dbName,
                                                                                                                                                                                                 dbUser,
@@ -478,7 +478,7 @@ class ClusterInitCommand implements Callable<Integer> {
             return new ClusterInitError.MissingField("--tls-key-env (--tls=env)").result();
         }
 
-        return InputValidators.validateEnvVarName(tlsCertEnv).flatMap(certOk -> InputValidators.validateEnvVarName(tlsKeyEnv).map(keyOk -> new TlsAnswers.Manual(certOk,
+        return InputValidators.validateEnvVarName("--tls-cert-env", tlsCertEnv).flatMap(certOk -> InputValidators.validateEnvVarName("--tls-key-env", tlsKeyEnv).map(keyOk -> new TlsAnswers.Manual(certOk,
                                                                                                                                                                  keyOk)));
     }
 
@@ -494,7 +494,7 @@ class ClusterInitCommand implements Callable<Integer> {
         return switch (mode) {
             case "auto" -> Result.success(new SecretAnswers.AutoGenerate());
             case "env" -> buildSecretFromEnv();
-            default -> new ClusterInitError.InvalidValue("--secret", mode, "expected 'auto' or 'env'").result();
+            default -> new ClusterInitError.InvalidSecretField("--secret", "expected 'auto' or 'env'").result();
         };
     }
 
@@ -503,7 +503,7 @@ class ClusterInitCommand implements Callable<Integer> {
             return new ClusterInitError.MissingField("--secret-env (--secret=env)").result();
         }
 
-        return InputValidators.validateEnvVarName(secretEnv).map(SecretAnswers.FromEnv::new);
+        return InputValidators.validateEnvVarName("--secret-env", secretEnv).map(SecretAnswers.FromEnv::new);
     }
 
     private static Result<SourceType> parseTarget(String raw) {

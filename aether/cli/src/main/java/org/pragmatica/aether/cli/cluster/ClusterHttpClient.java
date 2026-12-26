@@ -136,10 +136,11 @@ public sealed interface ClusterHttpClient {
 
     Duration DEFAULT_REQUEST_TIMEOUT = TimeSpan.timeSpan(130).seconds().duration();
     AtomicReference<String> ENDPOINT_OVERRIDE = new AtomicReference<>();
-    AtomicReference<String> API_KEY_OVERRIDE = new AtomicReference<>();
+    AtomicReference<ApiKey> API_KEY_OVERRIDE = new AtomicReference<>();
     /// The key the operator typed (`--api-key` / `AETHER_API_KEY`), kept apart from [#API_KEY_OVERRIDE], which
-    /// `--cluster` and `destroy` overwrite: it is what stands in for a broken saved key file (#2745).
-    AtomicReference<Option<String>> EXPLICIT_API_KEY = new AtomicReference<>(Option.empty());
+    /// `--cluster` and `destroy` overwrite: it is what stands in for a broken saved key file (#2745). A key that cannot
+    /// be sent is kept as its refusal, which the request that needs the key reports.
+    AtomicReference<Option<Result<ApiKey>>> EXPLICIT_API_KEY = new AtomicReference<>(Option.empty());
     AtomicReference<Duration> REQUEST_TIMEOUT = new AtomicReference<>(DEFAULT_REQUEST_TIMEOUT);
     /// #584 — the credential follows the endpoint's SOURCE. `true` only while the endpoint in force
     /// was supplied by the registry's active context (set by `AetherCli.main` through
@@ -156,8 +157,8 @@ public sealed interface ClusterHttpClient {
                            boolean tlsSkipVerify,
                            String endpoint,
                            boolean endpointFromContext,
-                           String apiKey,
-                           Option<String> explicitApiKey,
+                           ApiKey apiKey,
+                           Option<Result<ApiKey>> explicitApiKey,
                            Duration requestTimeout) {
         static ConnectionState connectionState() {
             return new ConnectionState(HTTP_OPS_REF.get(),
@@ -195,17 +196,21 @@ public sealed interface ClusterHttpClient {
     }
 
     @Contract
-    static void setApiKeyOverride(String apiKey) {
+    static void setApiKeyOverride(ApiKey apiKey) {
         API_KEY_OVERRIDE.set(apiKey);
     }
 
+    /// `source` names where the operator gave the key ([ApiKey#apiKey]). A blank one is no key.
     @Contract
-    static void setExplicitApiKey(String apiKey) {
-        EXPLICIT_API_KEY.set(option(apiKey).filter(key -> !key.isBlank()));
-        setApiKeyOverride(apiKey);
+    static void setExplicitApiKey(String source, String apiKey) {
+        var explicit = option(apiKey).filter(key -> !key.isBlank())
+                             .map(key -> ApiKey.apiKey(source, key));
+
+        EXPLICIT_API_KEY.set(explicit);
+        API_KEY_OVERRIDE.set(explicit.flatMap(Result::option).or((ApiKey) null));
     }
 
-    static Option<String> explicitApiKey() {
+    static Option<Result<ApiKey>> explicitApiKey() {
         return EXPLICIT_API_KEY.get();
     }
 
@@ -392,8 +397,8 @@ public sealed interface ClusterHttpClient {
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
-    private static Result<String> send(HttpRequest.Builder builder, Option<String> apiKey) {
-        apiKey.onPresent(key -> builder.header("X-API-Key", key));
+    private static Result<String> send(HttpRequest.Builder builder, Option<ApiKey> apiKey) {
+        apiKey.onPresent(key -> key.attachTo(builder));
         applyTimeout(builder);
 
         return HTTP_OPS_REF.get()
@@ -409,13 +414,16 @@ public sealed interface ClusterHttpClient {
     }
 
     /// Fails, so that nothing is sent, when the context's saved key file is broken ([ClusterTargetMixin#apiKeyOf]).
-    private static Result<Option<String>> resolveApiKey() {
-        var override = API_KEY_OVERRIDE.get();
+    /// The installed key, else the refusal of the operator's own key, else the context's: a refused key is never
+    /// replaced by another one.
+    private static Result<Option<ApiKey>> resolveApiKey() {
+        return option(API_KEY_OVERRIDE.get()).map(Result::success)
+                     .orElse(ClusterHttpClient::explicitApiKey)
+                     .fold(ClusterHttpClient::contextApiKey,
+                           key -> key.map(Option::some));
+    }
 
-        if (override != null && !override.isBlank()) {
-            return Result.success(option(override));
-        }
-
+    private static Result<Option<ApiKey>> contextApiKey() {
         return contextSuppliedTheEndpoint()
                ? ClusterRegistry.load()
                                 .option()
@@ -440,10 +448,10 @@ public sealed interface ClusterHttpClient {
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
-    static Result<String> getDirect(String url, Option<String> apiKey) {
+    static Result<String> getDirect(String url, Option<ApiKey> apiKey) {
         var builder = HttpRequest.newBuilder().uri(URI.create(url)).GET();
 
-        apiKey.onPresent(key -> builder.header("X-API-Key", key));
+        apiKey.onPresent(key -> key.attachTo(builder));
         applyTimeout(builder);
 
         return HTTP_OPS_REF.get()
@@ -458,13 +466,13 @@ public sealed interface ClusterHttpClient {
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
-    static Result<String> postDirect(String url, String jsonBody, Option<String> apiKey) {
+    static Result<String> postDirect(String url, String jsonBody, Option<ApiKey> apiKey) {
         var builder = HttpRequest.newBuilder()
                                  .uri(URI.create(url))
                                  .header("Content-Type", "application/json")
                                  .POST(HttpRequest.BodyPublishers.ofString(jsonBody));
 
-        apiKey.onPresent(key -> builder.header("X-API-Key", key));
+        apiKey.onPresent(key -> key.attachTo(builder));
         applyTimeout(builder);
 
         return HTTP_OPS_REF.get()
