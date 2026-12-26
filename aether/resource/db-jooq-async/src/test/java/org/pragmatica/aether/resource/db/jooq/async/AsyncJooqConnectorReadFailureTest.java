@@ -45,7 +45,8 @@ class AsyncJooqConnectorReadFailureTest {
 
     private static final Field<String> ERRING = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(erring()));
 
-    private static final Field<String> UNREADABLE = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(unreadable()));
+    private static final Field<String> UNREADABLE = DSL.field("name",
+                                                              SQLDataType.VARCHAR.asConvertedDataType(unreadable()));
 
     private Connection keeper;
     private JooqConnector connector;
@@ -206,10 +207,7 @@ class AsyncJooqConnectorReadFailureTest {
     }
 
     private static Converter<String, String> unreadable() {
-        return Converter.of(String.class,
-                            String.class,
-                            AsyncJooqConnectorReadFailureTest::failAsDriver,
-                            user -> user);
+        return Converter.of(String.class, String.class, AsyncJooqConnectorReadFailureTest::failAsDriver, user -> user);
     }
 
     private static String failAsDriver(String stored) {
@@ -225,7 +223,8 @@ class AsyncJooqConnectorReadFailureTest {
                   .insertInto(ITEMS,
                               DSL.field("id", Integer.class),
                               DSL.field("name", String.class))
-                  .values(DSL.val(3), value);
+                  .values(DSL.val(3),
+                          value);
     }
 
     private static <T> ResultQuery<Record1<T>> select(Field<T> field) {

@@ -144,10 +144,20 @@ final class AsyncJooqConnector implements JooqConnector {
 
     private <T> Promise<T> beginAndExecute(Connection conn, JooqConnector.TransactionCallback<T> callback) {
         return ReactiveOperations.fromVoidPublisher(conn.beginTransaction())
-                                 .flatMap(_ -> callback.execute(new TransactionalAsyncJooqConnector(config,
-                                                                                                    conn,
-                                                                                                    dialect)))
+                                 .flatMap(_ -> runCallback(callback,
+                                                           new TransactionalAsyncJooqConnector(config, conn, dialect)))
                                  .flatMap(result -> commitAndResolve(conn, result));
+    }
+
+    /// What the callback throws may quote a value it read, so it is mapped as a failed row read is.
+    private static <T> Promise<T> runCallback(JooqConnector.TransactionCallback<T> callback, JooqConnector connector) {
+        return Result.lift(AsyncJooqConnector::callbackFailure,
+                           () -> callback.execute(connector))
+                     .fold(Cause::promise, promise -> promise);
+    }
+
+    private static Cause callbackFailure(Throwable throwable) {
+        return toConnectorError(R2dbcError.fromException(throwable));
     }
 
     private static <T> Promise<T> commitAndResolve(Connection conn, T result) {
