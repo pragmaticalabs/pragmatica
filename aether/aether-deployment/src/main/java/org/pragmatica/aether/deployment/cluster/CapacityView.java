@@ -62,7 +62,9 @@ public interface CapacityView {
 
     /// Whether `node` may be given work or a vote, as its committed reservation says. A node without a reservation may.
     default boolean takesWork(NodeId node) {
-        return true;
+        return reservation(node).map(reservation -> reservation.admission()
+                                                               .takesWork())
+                          .or(true);
     }
 
     /// Those of `nodes` that may be given work or a vote ([#takesWork]).

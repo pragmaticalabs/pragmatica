@@ -1411,10 +1411,44 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return source(node).orElse(() -> delegate.committedSourceOf(node));
     }
 
-    /// Records that `node` is let in: its reservation goes from NOT_ADMITTED to ADMITTED. Succeeds when the node may be given work: the step is
-    /// committed, was committed before, or the node has no reservation that says otherwise.
+    /// Records that `node` is let in: its reservation goes from NOT_ADMITTED to ADMITTED. Any other reservation, or none, has nothing to commit and
+    /// succeeds, except DELETING, which is refused. Success is not a permission to place work: [CapacityView#takesWork] is.
     public Promise<Unit> admit(NodeId node) {
-        return Promise.unitPromise();
+        return records().reservation(node)
+                      .fold(Promise::unitPromise,
+                            read -> admit(node, read));
+    }
+
+    private Promise<Unit> admit(NodeId node, CapacityReservationValue read) {
+        return switch (read.admission()) {
+            case NOT_ADMITTED -> commitAdmitted(node, read);
+            case DELETING -> notAdmitted(node);
+            case ADMITTED, DRAINED, KEPT, UNKNOWN -> Promise.unitPromise();
+        };
+    }
+
+    /// The commit holds only while the reservation is still `read`. When another step came first, that step decides.
+    private Promise<Unit> commitAdmitted(NodeId node, CapacityReservationValue read) {
+        var admitted = records().replace(node, read, read.withAdmission(AdmissionState.ADMITTED));
+
+        return transact(records().recordKey(node), List.of(admitted)).flatMap(done -> admissionOutcome(node, done));
+    }
+
+    private Promise<Unit> admissionOutcome(NodeId node, boolean committed) {
+        return committed || tookWorkMeanwhile(node)
+               ? Promise.unitPromise()
+               : notAdmitted(node);
+    }
+
+    private boolean tookWorkMeanwhile(NodeId node) {
+        return records().reservation(node)
+                      .filter(current -> current.admission()
+                                                .takesWork())
+                      .isPresent();
+    }
+
+    private static Promise<Unit> notAdmitted(NodeId node) {
+        return Causes.cause("The reservation of " + node.id() + " does not let the node in").promise();
     }
 
     private static final int READMISSION_ATTEMPTS = 3;
