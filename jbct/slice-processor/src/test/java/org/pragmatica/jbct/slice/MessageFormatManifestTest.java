@@ -297,6 +297,15 @@ class MessageFormatManifestTest {
         assertThat(fingerprint(order, both.formatted("A, B"))).isNotEqualTo(fingerprint(order, both.formatted("B, A")));
     }
 
+    /// `Body<String>` is never a `Number`, but the declaration of `Body` has it as a variant.
+    @Test
+    void fingerprint_changes_whenVariantThisUseCannotReachChanges() throws IOException {
+        var order = "public record Order(Body<String> body) {}";
+        var body = "public sealed interface Body<T> { record Text(String value) implements Body<String> {} record Number(%s value) implements Body<Integer> {} }";
+
+        assertThat(fingerprint(order, body.formatted("int"))).isNotEqualTo(fingerprint(order, body.formatted("long")));
+    }
+
     @Test
     void fingerprint_changes_whenBoundOfTypeVariableChanges() throws IOException {
         var order = "public record Order(Box<Integer> box) {}";
