@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
@@ -18,6 +19,10 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.NodeReplacementWiring;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.quic.PeerState;
+import org.pragmatica.consensus.net.quic.QuicClusterNetwork;
+import org.pragmatica.consensus.net.quic.QuicPeerConnection;
+import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -147,9 +152,78 @@ class SilentNodeTimeToDeadTest {
                   .allMatch(ms -> ms >= NEVER_HEALTHY_DEAD_MIN_MS && ms <= NEVER_HEALTHY_DEAD_MAX_MS);
     }
 
-    /// Re-applies the cut every few milliseconds until it has outlived the start of the victim's SWIM transport, and answers when the
-    /// first survivor had a channel to it.
+    /// #4835: the scene above, and the leader's first link to the victim closes within milliseconds of its opening, so both fall
+    /// into one presence sample (1 s). The close is planted on the leader's side; the victim's later dials reconnect as they like.
+    @Test
+    @Timeout(600)
+    void silentAndNeverSeenHealthy_leadersFirstLinkClosesAtOnce_isDeadWithin18sForEverySurvivor() {
+        var victimId = NodeId.nodeId("shc-" + CORES).unwrap();
+
+        cluster = startedCluster(CORES,
+                                 victimId,
+                                 Set.of(victimId.id()));
+        var survivors = survivorsOf(victimId);
+
+        await("the survivors elect a leader",
+              () -> survivors.stream()
+                             .anyMatch(AetherNode::isLeader));
+        var leader = survivors.stream()
+                              .filter(AetherNode::isLeader)
+                              .findFirst()
+                              .orElseThrow();
+        var victim = built.get(victimId.id());
+        var planted = new AtomicBoolean();
+
+        victim.blackhole(true);
+        cluster.startHeldBackNodes().onResult(result -> System.out.println("T4835 victim start settled: " + result));
+        var attachedAt = cutUntilAttached(victim, victimId, survivors, () -> closeFirstLink(leader, victimId, planted));
+        var observed = observe(survivors, victimId, attachedAt);
+
+        report("never-healthy-first-link-closed", observed, victimId);
+        assertThat(planted).as("the leader's first link to the victim was closed").isTrue();
+        assertThat(observed.everHealthy()).as("no survivor's SWIM ever read the victim healthy").isEmpty();
+        assertThat(observed.deadAt().values()).as("ms until each survivor reads the victim Dead, between %d and %d: %s",
+                                                  NEVER_HEALTHY_DEAD_MIN_MS,
+                                                  NEVER_HEALTHY_DEAD_MAX_MS,
+                                                  observed.deadAt())
+                  .hasSize(CORES - 1)
+                  .allMatch(ms -> ms >= NEVER_HEALTHY_DEAD_MIN_MS && ms <= NEVER_HEALTHY_DEAD_MAX_MS);
+    }
+
+    /// Closes `node`'s first link to `peer` as soon as it is seen, once.
+    private static void closeFirstLink(AetherNode node, NodeId peer, AtomicBoolean closed) {
+        if (closed.get()) {
+            return;
+        }
+
+        activeLink(node, peer).filter(_ -> closed.compareAndSet(false, true))
+                              .onPresent(link -> link.close()
+                                                     .onResult(result -> System.out.println("T4835 link of " + node.self() + " closed: " + result)));
+    }
+
+    @SuppressWarnings({"unchecked", "JBCT-EX-01"})
+    private static Option<QuicPeerConnection> activeLink(AetherNode node, NodeId peer) {
+        var network = StreamTripwireSupport.component(node, "clusterNode", RabiaNode.class).network();
+
+        try {
+            var field = QuicClusterNetwork.class.getDeclaredField("peers");
+
+            field.setAccessible(true);
+
+            return Option.option(((Map<NodeId, PeerState>) field.get(network)).get(peer))
+                         .flatMap(PeerState::activeConnection);
+        } catch (NoSuchFieldException | IllegalAccessException e) {
+            throw new AssertionError("QuicClusterNetwork seam moved: no readable field 'peers'", e);
+        }
+    }
+
     private static long cutUntilAttached(AetherNode victim, NodeId victimId, List<AetherNode> survivors) {
+        return cutUntilAttached(victim, victimId, survivors, () -> {});
+    }
+
+    /// Re-applies the cut every few milliseconds until it has outlived the start of the victim's SWIM transport, and answers when the
+    /// first survivor had a channel to it. `eachPass` runs after each look at the channels.
+    private static long cutUntilAttached(AetherNode victim, NodeId victimId, List<AetherNode> survivors, Runnable eachPass) {
         var deadline = System.currentTimeMillis() + BOUND_MS;
         var attachedAt = -1L;
 
@@ -159,6 +233,7 @@ class SilentNodeTimeToDeadTest {
                 attachedAt = System.currentTimeMillis();
             }
 
+            eachPass.run();
             assertThat(System.currentTimeMillis()).as("the silent victim attaches a channel in time")
                       .isLessThan(deadline);
             pause(Duration.ofMillis(CUT_MS));

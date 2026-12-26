@@ -251,6 +251,30 @@ class PresenceSamplerTest {
             assertThat(crossings).containsExactly(A);
         }
 
+        /// #4508: a peer dropped once and then seen too briefly to be admitted again is absent anew, so its
+        /// second absence is reported like the first.
+        @Test
+        void advanceOne_droppedPeerSeenBrieflyThenAbsent_firesSecondDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            assertThat(crossings).containsExactly(A);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP - 1); // seen, but not admitted again
+            absent(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            assertThat(crossings).containsExactly(A);
+
+            sampleTimes(sampler, 1);
+
+            assertThat(crossings).containsExactly(A, A);
+        }
+
         @Test
         void advanceOne_presentSampleInsideWindow_resetsRefireCadence() {
             var crossings = new ArrayList<NodeId>();
@@ -428,6 +452,143 @@ class PresenceSamplerTest {
             sampleTimes(sampler, K_UP);
             assertThat(sampler.currentMembers()).containsExactly(SELF);
             assertThat(reconcileInvocations.get()).isZero();
+        }
+
+        /// A link that opens and closes between two samples leaves one hint, ABSENT. The peer was still
+        /// connected once, so its absence is counted from that sample and reported.
+        @Test
+        void onQuicDisconnect_afterReconnectWithinOneSample_firesDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            assertThat(crossings).isEmpty();
+
+            sampleTimes(sampler, 1); // K_DOWN-th consecutive absent sample
+
+            assertThat(crossings).containsExactly(A);
+            assertThat(sampler.currentMembers()).containsExactly(SELF);
+            assertThat(reconcileInvocations.get()).isZero();
+        }
+
+        /// A second disconnect hint in the same sample must not erase the memory of the connection.
+        @Test
+        void onQuicDisconnect_repeatedAfterReconnectWithinOneSample_firesDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN);
+
+            assertThat(crossings).containsExactly(A);
+        }
+
+        /// #4508 with a link that opens and closes inside one sample: the second absence is counted in full
+        /// from that sample, not from the first absence, so the peer is not reported early.
+        @Test
+        void onQuicDisconnect_droppedPeerReconnectedWithinOneSample_firesAfterFullDownWindow() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN * 2 - 1); // reported once; one sample before a multiple of K_DOWN
+            assertThat(crossings).containsExactly(A);
+
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            assertThat(crossings).containsExactly(A);
+
+            sampleTimes(sampler, 1);
+
+            assertThat(crossings).containsExactly(A, A);
+        }
+
+        /// Each such link of a dropped peer starts the count anew: the peer is reported a full window after the LAST
+        /// link, never one counted from an earlier link.
+        @Test
+        void onQuicDisconnect_droppedPeerReconnectedTwiceWithinOneSampleEach_firesAfterFullWindowSinceTheLast() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+
+            sampleTimes(sampler, 1);
+
+            assertThat(crossings).as("one sample after the last link").containsExactly(A);
+        }
+
+        /// Admission ends the memory of the short link: a member admitted again and then lost is reported once, at its
+        /// removal, like any other member.
+        @Test
+        void onQuicDisconnect_droppedPeerSeenThenAdmittedAgain_firesOnlyAtTheNextRemovalEdge() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, 1);
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+
+            sampleTimes(sampler, K_DOWN * 3);
+
+            assertThat(crossings).containsExactly(A, A);
+        }
+
+        /// A stable member that is already absent keeps its removal time: such a link neither delays nor
+        /// hastens it.
+        @Test
+        void onQuicDisconnect_absentStableMemberReconnectedWithinOneSample_keepsRemovalTime() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN - 2);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, 1);
+            assertThat(crossings).isEmpty();
+
+            sampleTimes(sampler, 1); // K_DOWN-th absent sample
+
+            assertThat(crossings).containsExactly(A);
+        }
+
+        /// A disconnect hint alone is no evidence that the peer was ever present: it starts no
+        /// down-streak, so a removed or unknown peer is never reported, however long it stays absent.
+        @Test
+        void onQuicDisconnect_peerNeverPresent_neverFiresDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN * 2);
+
+            assertThat(crossings).isEmpty();
         }
     }
 

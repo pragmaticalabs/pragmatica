@@ -13,6 +13,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.swim.HealthSnapshot;
 import org.pragmatica.swim.SwimHealth;
+import org.pragmatica.swim.SwimObservation.HealthyObserved;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -81,6 +82,70 @@ class PresenceSamplerFsmWiringTest {
 
         assertThat(fsm.memberStates()).containsEntry(C, "Departing");
         assertThat(fsm.coreMembers()).doesNotContain(C);
+    }
+
+    /// The transport taps in production order (connect: sampler, then FSM; disconnect: sampler, then FSM),
+    /// both inside one sample, for a core that no sample ever saw healthy.
+    @Test
+    void sample_coreLinkOpenedAndClosedWithinOneSample_departsAndLeavesCoreMembers() {
+        promoteCore(C);
+        liveness.remove(C);
+        openAndCloseLink(C);
+        assertThat(fsm.memberStates()).containsEntry(C, "Suspect");
+
+        sampleTimes(K_DOWN);
+
+        assertThat(fsm.memberStates()).containsEntry(C, "Departing");
+        assertThat(fsm.coreMembers()).doesNotContain(C);
+    }
+
+    /// #4508 through the FSM: a core dropped once, whose link then opens and closes within one sample, departs
+    /// after a full window and not before.
+    @Test
+    void sample_droppedCoreLinkOpenedAndClosedWithinOneSample_departsAfterFullWindow() {
+        admitThenDrop(C);
+        openAndCloseLink(C);
+
+        sampleTimes(K_DOWN - 1);
+        assertThat(fsm.memberStates()).containsEntry(C, "Suspect");
+
+        sampleTimes(1);
+        assertThat(fsm.memberStates()).containsEntry(C, "Departing");
+    }
+
+    /// A dropped core that SWIM reads healthy again, with a second short link inside the last sample of the window
+    /// opened by the first one, was connected a moment ago: it stays Suspect.
+    @Test
+    void sample_droppedCoreHealthyAgainWithinLastSampleOfWindow_isNotDeparted() {
+        admitThenDrop(C);
+        openAndCloseLink(C);
+        sampleTimes(K_DOWN - 1);
+        assertThat(fsm.memberStates()).containsEntry(C, "Suspect");
+
+        fsm.onSwimHealthy(C, 2L);
+        sampler.onSwimObservation(new HealthyObserved(C, 2L));
+        assertThat(fsm.memberStates()).containsEntry(C, "Member");
+        openAndCloseLink(C);
+        sampleTimes(1);
+
+        assertThat(fsm.memberStates()).containsEntry(C, "Suspect");
+    }
+
+    private void admitThenDrop(NodeId id) {
+        promoteCore(id);
+        sampleTimes(K_UP);
+        liveness.remove(id);
+        sampleTimes(K_DOWN);
+        assertThat(sampler.currentMembers()).containsExactly(SELF);
+        assertThat(fsm.memberStates()).containsEntry(id, "Member");
+    }
+
+    /// The transport taps in production order, both inside one sample.
+    private void openAndCloseLink(NodeId id) {
+        sampler.onQuicReconnect(id);
+        fsm.onPeerConnected(id);
+        sampler.onQuicDisconnect(id);
+        fsm.onLivenessGone(id);
     }
 
     private void promoteCore(NodeId id) {
