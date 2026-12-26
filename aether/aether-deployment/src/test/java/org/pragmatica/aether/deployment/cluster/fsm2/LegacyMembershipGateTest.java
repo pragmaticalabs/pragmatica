@@ -197,6 +197,31 @@ class LegacyMembershipGateTest {
         assertThat(rig.model().joined.contains(D)).as("the record's put ends the join").isFalse();
     }
 
+    /// Failing input: the leader alone recorded the departure of a node that has no membership record, and the same process joins again. The
+    /// row is final whoever wrote it: the join supersedes nothing and writes no ADMITTED over it.
+    @Test
+    void staleRowWithoutARecord_sameProcessJoin_staysDeparted() {
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), departedRow(D, DepartureCause.STALE));
+
+        assertThat(rig.model().departed.contains(D)).as("precondition: departed by its row").isTrue();
+        rig.step(new ClusterInput.NodeJoined(D, Admission.admission(P1)));
+        rig.step(new ClusterInput.Reconcile());
+
+        assertThat(rig.rowsOf(D)).as("no row is written over the final one").isEmpty();
+        assertThat(rig.model().departed.contains(D)).as("the node stays departed").isTrue();
+    }
+
+    /// Control: the row ends one process, not the id. Another boot token is admitted.
+    @Test
+    void staleRowWithoutARecord_anotherProcessJoin_isAdmitted() {
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), departedRow(D, DepartureCause.STALE));
+
+        rig.step(new ClusterInput.NodeJoined(D, Admission.admission(P2)));
+
+        assertThat(rig.rowsOf(D)).extracting(NodeDepartureValue::state, NodeDepartureValue::process)
+                                 .containsExactly(tuple(DepartureState.ADMITTED, P2));
+    }
+
     // -- the committed record departs the node ---------------------------------------------------------------------------
     /// Failing input: a refusal carries the departed record of a counted core that holds no key, before that record's put arrives; the put
     /// finds the node departed already and leaves it counted until the next pass.
