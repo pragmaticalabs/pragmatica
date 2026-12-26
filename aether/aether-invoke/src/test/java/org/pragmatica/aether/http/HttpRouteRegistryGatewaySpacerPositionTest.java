@@ -20,6 +20,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.http.routing.UploadSpec;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -151,6 +152,51 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
                                 "/users/edit/edit")).as(artifact.asString())
                       .isEqualTo(SecurityPolicy.roleRequired("admin").asString());
         }
+    }
+
+    /// `/users/edit/edit` is served by whichever of the two siblings the host takes, and the host checks no limit on a
+    /// forwarded request: the gateway must bound it by the smallest.
+    @Test
+    void gateway_pathBothSiblingsAdmit_isBoundedByTheStrictestLimit() {
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictFirstSlice()),
+                               "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
+    }
+
+    @Test
+    void gateway_siblingsDeclaredInReverseOrder_areBoundedByTheStrictestLimit() {
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictLastSlice()),
+                               "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
+    }
+
+    @Test
+    void gateway_limitsSwappedBetweenSiblings_areBoundedByTheStrictestLimit() {
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.SwappedSlice()),
+                               "/users/edit/edit")).isEqualTo(SpacerPositionLimitSliceRoutes.SMALL);
+    }
+
+    @Test
+    void gateway_pathOneSiblingAdmits_keepsThatSiblingsLimit() {
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.StrictFirstSlice()),
+                               "/users/edit/42")).isEqualTo(SpacerPositionLimitSliceRoutes.LARGE);
+    }
+
+    /// The collection route admits `/users/42` by prefix, but a host that has the item route never serves that path
+    /// with it, so its limit must not bound the item route.
+    @Test
+    void gateway_collectionLimit_doesNotBoundTheItemRoute() {
+        assertThat(bodyLimitAt(limitRoute(new SpacerPositionLimitSliceRoutes.CollectionAndItemSlice()),
+                               "/users/42")).isEqualTo(SpacerPositionLimitSliceRoutes.LARGE);
+    }
+
+    private static HttpRouteRegistry.RouteInfo limitRoute(Object slice) {
+        return gatewayRoute(publish(PEER, ID_THEN_EDIT, slice));
+    }
+
+    private static long bodyLimitAt(HttpRouteRegistry.RouteInfo route, String path) {
+        return route.matchingShape(path)
+                    .map(HttpRouteRegistry.RouteInfo::uploadSpec)
+                    .map(UploadSpec::maxBodyBytes)
+                    .or(-1L);
     }
 
     private static SliceInvokerFacade stubInvokerFacade() {
