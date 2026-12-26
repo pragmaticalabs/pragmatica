@@ -47,7 +47,8 @@ public record ReconfigurationCommand(long baseEpoch, ClusterConfig target) {
     /// The voters `target` adds to `current` plus the ones it drops from it.
     public long changedVoters(VoterConfiguration current) {
         var added = target.members().stream().filter(node -> !current.contains(node)).count();
-        var removed = current.members().stream().filter(node -> !target.members().contains(node)).count();
+        var removed = current.members().stream().filter(node -> !target.members()
+                                                                       .contains(node)).count();
 
         return added + removed;
     }
