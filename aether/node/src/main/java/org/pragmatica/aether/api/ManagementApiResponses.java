@@ -245,18 +245,16 @@ public sealed interface ManagementApiResponses {
                                   String attempt,
                                   Option<String> restored,
                                   Option<String> waitingOn) implements StatusBearingResponse {
-        private static final String PENDING = "abort_pending";
+        public static final String ABORTED = "aborted";
+        public static final String ALREADY_ABORTED = "already_aborted";
+        public static final String PENDING = "abort_pending";
 
-        public static BlueprintAbortResponse aborted(String id, String attempt, Option<String> restored) {
-            return new BlueprintAbortResponse("aborted", id, attempt, restored, Option.none());
-        }
-
-        public static BlueprintAbortResponse alreadyAborted(String id, String attempt) {
-            return new BlueprintAbortResponse("already_aborted", id, attempt, Option.none(), Option.none());
-        }
-
-        public static BlueprintAbortResponse abortPending(String id, String attempt, String waitingOn) {
-            return new BlueprintAbortResponse(PENDING, id, attempt, Option.none(), Option.some(waitingOn));
+        public static BlueprintAbortResponse blueprintAbortResponse(String status,
+                                                                    String id,
+                                                                    String attempt,
+                                                                    Option<String> restored,
+                                                                    Option<String> waitingOn) {
+            return new BlueprintAbortResponse(status, id, attempt, restored, waitingOn);
         }
 
         @Override

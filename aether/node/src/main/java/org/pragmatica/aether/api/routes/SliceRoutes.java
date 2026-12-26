@@ -68,6 +68,10 @@ import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Result.success;
+import static org.pragmatica.lang.utils.Causes.cause;
 import static org.pragmatica.http.routing.PathParameter.aString;
 import static org.pragmatica.aether.api.ManagementApiResponses.*;
 
@@ -99,7 +103,11 @@ public final class SliceRoutes implements RouteSource {
     /// `force` (#834): accept a publish that re-applies schema versions an operator undid or baselined; absent means false.
     record BlueprintDeployRequest(String artifact, Option<Boolean> force) {}
 
-    record BlueprintAbortRequest(Option<String> attempt) {}
+    record BlueprintAbortRequest(Option<String> attempt) {
+        static BlueprintAbortRequest blueprintAbortRequest(Option<String> attempt) {
+            return new BlueprintAbortRequest(attempt);
+        }
+    }
 
     @Override
     public Stream<Route<?>> routes() {
@@ -648,13 +656,16 @@ public final class SliceRoutes implements RouteSource {
     private Promise<BlueprintAbortResponse> abortBlueprint(BlueprintId blueprintId,
                                                            String attempt,
                                                            RequestOrigin origin) {
+        return submitAbort(blueprintId, attempt).onSuccess(result -> auditAndEmitAccepted(result, origin))
+                          .flatMap(result -> abortAnswer(blueprintId, attempt, result).async())
+                          .onFailure(cause -> log.warn("Blueprint abort failed: {}",
+                                                       cause.message()));
+    }
+
+    private Promise<AbortResult> submitAbort(BlueprintId blueprintId, String attempt) {
         return nodeSupplier.get()
                            .blueprintService()
-                           .abort(blueprintId, attempt)
-                           .onSuccess(result -> auditAndEmitAccepted(result, origin))
-                           .flatMap(result -> abortAnswer(blueprintId, attempt, result).async())
-                           .onFailure(cause -> log.warn("Blueprint abort failed: {}",
-                                                        cause.message()));
+                           .abort(blueprintId, attempt);
     }
 
     private void auditAndEmitAccepted(AbortResult result, RequestOrigin origin) {
@@ -674,10 +685,9 @@ public final class SliceRoutes implements RouteSource {
                                                               String attempt,
                                                               AbortResult result) {
         return switch (result) {
-            case AbortResult.Aborted aborted -> Result.success(abortedResponse(aborted));
-            case AbortResult.Pending pending -> Result.success(pendingResponse(pending));
-            case AbortResult.AlreadyAborted ended -> Result.success(BlueprintAbortResponse.alreadyAborted(ended.id().asString(),
-                                                                                                          ended.attempt()));
+            case AbortResult.Aborted aborted -> success(abortedResponse(aborted));
+            case AbortResult.Pending pending -> success(pendingResponse(pending));
+            case AbortResult.AlreadyAborted ended -> success(alreadyAbortedResponse(ended));
             case AbortResult.StaleAttempt stale -> staleRefusal(blueprintId, attempt, stale).result();
             case AbortResult.NothingOpen nothing -> nothingOpenRefusal(blueprintId, attempt, nothing.ended()).result();
             case AbortResult.UnknownBlueprint _ -> BLUEPRINT_NOT_FOUND.result();
@@ -685,15 +695,27 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private static BlueprintAbortResponse abortedResponse(AbortResult.Aborted aborted) {
-        return BlueprintAbortResponse.aborted(aborted.id().asString(),
-                                              aborted.attempt(),
-                                              aborted.restored().map(BlueprintId::asString));
+        return BlueprintAbortResponse.blueprintAbortResponse(BlueprintAbortResponse.ABORTED,
+                                                             aborted.id().asString(),
+                                                             aborted.attempt(),
+                                                             aborted.restored().map(BlueprintId::asString),
+                                                             none());
+    }
+
+    private static BlueprintAbortResponse alreadyAbortedResponse(AbortResult.AlreadyAborted ended) {
+        return BlueprintAbortResponse.blueprintAbortResponse(BlueprintAbortResponse.ALREADY_ABORTED,
+                                                             ended.id().asString(),
+                                                             ended.attempt(),
+                                                             none(),
+                                                             none());
     }
 
     private static BlueprintAbortResponse pendingResponse(AbortResult.Pending pending) {
-        return BlueprintAbortResponse.abortPending(pending.id().asString(),
-                                                   pending.attempt(),
-                                                   waitingOn(pending.rollingUpdates()));
+        return BlueprintAbortResponse.blueprintAbortResponse(BlueprintAbortResponse.PENDING,
+                                                             pending.id().asString(),
+                                                             pending.attempt(),
+                                                             none(),
+                                                             some(waitingOn(pending.rollingUpdates())));
     }
 
     private static String waitingOn(List<ArtifactBase> rollingUpdates) {
@@ -729,7 +751,7 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private static Cause conflict(String message) {
-        return new ManagementServerError.Conflict(Causes.cause(message));
+        return new ManagementServerError.Conflict(cause(message));
     }
 
     private Promise<BlueprintDeleteResponse> handleDeleteBlueprint(String id) {

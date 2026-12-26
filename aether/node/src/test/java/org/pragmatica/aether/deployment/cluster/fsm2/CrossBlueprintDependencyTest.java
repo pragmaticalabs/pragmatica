@@ -1644,9 +1644,10 @@ class CrossBlueprintDependencyTest {
 
         published.await().onFailure(cause -> Assertions.fail("publish: " + cause.message()));
         var openedAt = applyOf(SHOP_V3).map(DeploymentApplyValue::openedAt).unwrap();
+        var attemptId = applyOf(SHOP_V3).map(DeploymentApplyValue::attemptId).unwrap();
 
         started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
-               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_WITH_STOCK), blueprintId(SHOP_V3), applyOf(SHOP_V3).map(DeploymentApplyValue::attemptId).unwrap(), openedAt)));
+               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_WITH_STOCK), blueprintId(SHOP_V3), attemptId, openedAt)));
         assertNoRolloutOfTheNextShop();
     }
 
@@ -1873,11 +1874,12 @@ class CrossBlueprintDependencyTest {
 
     private void assertRefusedForTheApplyOf(String applying, Result<Deployment> started) {
         var openedAt = applyOf(applying).map(DeploymentApplyValue::openedAt).unwrap();
+        var attemptId = applyOf(applying).map(DeploymentApplyValue::attemptId).unwrap();
 
         started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
                .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_V2),
                                                                                   blueprintId(applying),
-                                                                                  applyOf(applying).map(DeploymentApplyValue::attemptId).unwrap(),
+                                                                                  attemptId,
                                                                                   openedAt)));
         assertNoRolloutOfTheNextShop();
     }

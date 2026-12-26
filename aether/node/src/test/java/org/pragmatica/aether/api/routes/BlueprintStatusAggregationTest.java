@@ -64,9 +64,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.messaging.MessageRouter;
-import io.netty.buffer.ByteBuf;
-import org.pragmatica.serialization.Serializer;
-import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManager;
@@ -87,9 +84,14 @@ import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.messaging.Message;
 import org.pragmatica.net.tcp.security.CertificateRenewalScheduler;
 
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
+import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.http.HttpHeaders;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintSliceStatus;
 import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintStatusResponse;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -365,8 +367,8 @@ class BlueprintStatusAggregationTest {
         openApply(store, BLUEPRINT_ID, "attempt-7");
         var node = new StatusManageableNode(statusBlueprintService(), deploymentMapOver(Map.of()), store);
 
-        assertThat(statusOf(node, BLUEPRINT_ID).openAttempt()).isEqualTo(Option.some("attempt-7"));
-        assertThat(statusResponseOver(statusBlueprintService()).openAttempt()).isEqualTo(Option.none());
+        assertThat(statusOf(node, BLUEPRINT_ID).openAttempt()).isEqualTo(some("attempt-7"));
+        assertThat(statusResponseOver(statusBlueprintService()).openAttempt()).isEqualTo(none());
     }
 
     private static KVStore<AetherKey, AetherValue> emptyStore() {
@@ -379,7 +381,7 @@ class BlueprintStatusAggregationTest {
                                                 new Put<>(DeploymentApplyKey.deploymentApplyKey(id.base()),
                                                           DeploymentApplyValue.deploymentApplyValue(id,
                                                                                                     attempt,
-                                                                                                    Option.none(),
+                                                                                                    none(),
                                                                                                     1L)))));
     }
 
@@ -387,8 +389,8 @@ class BlueprintStatusAggregationTest {
         var route = SliceRoutes.sliceRoutes(() -> node)
                                .routes()
                                .filter(candidate -> candidate.name().equals(ManagementRoute.BLUEPRINT_STATUS.name()))
-                               .findFirst()
-                               .orElseThrow();
+                               .toList()
+                               .getFirst();
 
         return (BlueprintStatusResponse) route.handler()
                                               .handle(new StatusRequestContext(List.of(id.asString())))

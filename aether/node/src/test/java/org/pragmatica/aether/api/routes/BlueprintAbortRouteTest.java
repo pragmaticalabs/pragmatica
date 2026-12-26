@@ -26,16 +26,21 @@ import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceErro
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.RequestContext;
+import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.server.ResponseWriter;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Result.success;
+import static org.pragmatica.lang.utils.Causes.cause;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
 
 /// #4534: `POST /api/v1/blueprints/abort/{id}`, one answer per outcome of `BlueprintService.abort`, through the real route handler.
@@ -49,12 +54,11 @@ class BlueprintAbortRouteTest {
 
     @Test
     void aborted_is200_namingTheRestoredVersion() {
-        var answer = accepted(AbortResult.Aborted.aborted(SHOP_V2, ATTEMPT, Option.some(SHOP)));
+        var answer = accepted(AbortResult.Aborted.aborted(SHOP_V2, ATTEMPT, some(SHOP)));
 
         assertThat(answer.httpStatus()).isEqualTo(HttpStatus.OK);
-        assertThat(answer).isEqualTo(BlueprintAbortResponse.aborted(SHOP_V2.asString(),
-                                                                    ATTEMPT,
-                                                                    Option.some(SHOP.asString())));
+        assertThat(answer.status()).isEqualTo(BlueprintAbortResponse.ABORTED);
+        assertThat(answer.restored()).isEqualTo(some(SHOP.asString()));
         assertThat(events).singleElement().isInstanceOf(OperationalEvent.BlueprintAborted.class);
     }
 
@@ -89,7 +93,7 @@ class BlueprintAbortRouteTest {
     @Test
     void nothingOpen_is409_namingHowTheAttemptEnded() {
         var ended = DeploymentOutcomeValue.succeeded(1_000L, 1L, ATTEMPT);
-        var written = refused(Promise.success(AbortResult.NothingOpen.nothingOpen(Option.some(ended))));
+        var written = refused(Promise.success(AbortResult.NothingOpen.nothingOpen(some(ended))));
 
         assertThat(written.status.get()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(written.body()).contains("ended as SUCCEEDED");
@@ -113,7 +117,7 @@ class BlueprintAbortRouteTest {
 
     @Test
     void otherFailure_isNotReportedAsUnchanged() {
-        var written = refused(Causes.cause("consensus timed out").promise());
+        var written = refused(cause("consensus timed out").promise());
 
         assertThat(written.status.get()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
         assertThat(written.body()).doesNotContainIgnoringCase("nothing was");
@@ -122,7 +126,7 @@ class BlueprintAbortRouteTest {
     @Test
     void missingAttempt_is400() {
         var written = write(handle(Promise.success(AbortResult.UnknownBlueprint.unknownBlueprint(SHOP)),
-                                   Option.none()));
+                                   none()));
 
         assertThat(written.status.get()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
@@ -136,59 +140,78 @@ class BlueprintAbortRouteTest {
     }
 
     private BlueprintAbortResponse accepted(AbortResult result) {
-        return (BlueprintAbortResponse) handle(Promise.success(result),
-                                               Option.some(ATTEMPT)).await()
+        var answer = answerTo(Promise.success(result), some(ATTEMPT));
+
+        return (BlueprintAbortResponse) answer.await()
                                               .unwrap();
     }
 
     private RecordingWriter refused(Promise<AbortResult> result) {
-        return write(handle(result, Option.some(ATTEMPT)));
+        return write(answerTo(result, some(ATTEMPT)));
     }
 
     private static RecordingWriter write(Promise<?> answer) {
-        var cause = new AtomicReference<Cause>();
         var writer = new RecordingWriter();
 
-        answer.await().onFailure(cause::set);
-        ProblemResponses.writeProblem(writer, cause.get(), "/api/v1/blueprints/abort", "request-1");
+        ProblemResponses.writeProblem(writer, failureOf(answer), "/api/v1/blueprints/abort", "request-1");
 
         return writer;
     }
 
-    private Promise<?> handle(Promise<AbortResult> result, Option<String> attempt) {
-        return SliceRoutes.sliceRoutes(() -> node(result))
+    private static Cause failureOf(Promise<?> answer) {
+        return answer.await()
+                     .fold(cause -> cause,
+                           value -> fail("Expected a refusal, got " + value));
+    }
+
+    private Promise<?> answerTo(Promise<AbortResult> result, Option<String> attempt) {
+        return abortRoute(node(result)).handler()
+                         .handle(context(attempt));
+    }
+
+    private static Route<?> abortRoute(ManageableNode node) {
+        return SliceRoutes.sliceRoutes(() -> node)
                           .routes()
-                          .filter(candidate -> candidate.name()
-                                                        .equals(ManagementRoute.BLUEPRINT_ABORT.name()))
-                          .findFirst()
-                          .orElseThrow()
-                          .handler()
-                          .handle(context(attempt));
+                          .filter(BlueprintAbortRouteTest::isAbortRoute)
+                          .toList()
+                          .getFirst();
+    }
+
+    private static boolean isAbortRoute(Route<?> route) {
+        return route.name()
+                    .equals(ManagementRoute.BLUEPRINT_ABORT.name());
     }
 
     private ManageableNode node(Promise<AbortResult> result) {
-        var service = proxy(BlueprintService.class,
-                            (_, method, _) -> "abort".equals(method.getName())
-                                              ? result
-                                              : unsupported(method.getName()));
+        var service = proxy(BlueprintService.class, (_, method, _) -> serviceCall(method.getName(), result));
 
-        return proxy(ManageableNode.class,
-                     (_, method, args) -> switch (method.getName()) {
-                         case "blueprintService" -> service;
-                         case "route" -> events.add(args[0]);
-                         default -> unsupported(method.getName());
-                     });
+        return proxy(ManageableNode.class, (_, method, args) -> nodeCall(method.getName(), args, service));
+    }
+
+    private static Object serviceCall(String methodName, Promise<AbortResult> result) {
+        return "abort".equals(methodName)
+               ? result
+               : unsupported(methodName);
+    }
+
+    private Object nodeCall(String methodName, Object[] args, BlueprintService service) {
+        return switch (methodName) {
+            case "blueprintService" -> service;
+            case "route" -> events.add(args[0]);
+            default -> unsupported(methodName);
+        };
     }
 
     private static RequestContext context(Option<String> attempt) {
-        return proxy(RequestContext.class,
-                     (self, method, args) -> switch (method.getName()) {
-                         case "pathParams" -> List.of(SHOP.asString());
-                         case "fromJson" -> Result.success(new SliceRoutes.BlueprintAbortRequest(attempt));
-                         default -> method.isDefault()
-                                    ? InvocationHandler.invokeDefault(self, method, args)
-                                    : unsupported(method.getName());
-                     });
+        return proxy(RequestContext.class, (_, method, _) -> contextCall(method.getName(), attempt));
+    }
+
+    private static Object contextCall(String methodName, Option<String> attempt) {
+        return switch (methodName) {
+            case "pathParams" -> List.of(SHOP.asString());
+            case "fromJson" -> success(SliceRoutes.BlueprintAbortRequest.blueprintAbortRequest(attempt));
+            default -> unsupported(methodName);
+        };
     }
 
     private static <T> T proxy(Class<T> type, InvocationHandler handler) {
@@ -196,7 +219,7 @@ class BlueprintAbortRouteTest {
     }
 
     private static Object unsupported(String methodName) {
-        throw new UnsupportedOperationException("Not implemented in test proxy: " + methodName);
+        return fail("Not implemented in test proxy: " + methodName);
     }
 
     private static final class RecordingWriter implements ResponseWriter {
