@@ -43,6 +43,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DurableResource;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityArcWaiverValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityArcWaiverValue.WaiverCase;
@@ -939,7 +940,13 @@ class BackupEntryCodecTest {
 
         return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId("org.example:orders-app:1.2.3")
                                                                                                   .unwrap(),
-                                                                                       List.of(slice)), 1L);
+                                                                                       List.of(slice)),
+                                                   false,
+                                                   AppBlueprintValue.NO_ATTEMPT,
+                                                   Map.of(),
+                                                   Map.of(slice.artifact(),
+                                                          List.of(DurableResource.durableResource(DurableResource.ENTITY, "entities.order", "entities.order"))),
+                                                   1L);
     }
 
     private static boolean roundTripsAlone(Fixture fixture) {

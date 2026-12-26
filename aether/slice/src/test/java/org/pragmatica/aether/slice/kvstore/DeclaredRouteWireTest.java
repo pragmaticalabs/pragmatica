@@ -19,6 +19,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.RuntimeKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DurableResource;
+import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.SliceCodec;
 
 import io.netty.buffer.Unpooled;
@@ -174,6 +176,30 @@ class DeclaredRouteWireTest {
             assertThat(decoded.declaredRoutes().get(ARTIFACT)).containsExactly(DeclaredRoute.declaredRoute("POST", "/orders"),
                                                                               DeclaredRoute.declaredRoute("GET", "/orders/{id}"),
                                                                               DeclaredRoute.declaredRoute("DELETE", "/orders/{id}"));
+        }
+
+        @Test
+        void appBlueprintValue_roundTrips_withDurableResources() {
+            var resources = Map.of(ARTIFACT,
+                                   List.of(DurableResource.durableResource(DurableResource.STREAM, "streams.orders", "orders-address"),
+                                           DurableResource.durableResource(DurableResource.ENTITY, "entities.order", "entities.order")),
+                                   OTHER,
+                                   List.<DurableResource>of());
+            var original = AppBlueprintValue.appBlueprintValue(blueprint(), false, "attempt-9", Map.of(), resources, 1L);
+
+            var decoded = roundTrip(original);
+
+            assertThat(decoded).isEqualTo(original);
+            assertThat(decoded.durableResourcesOf(ARTIFACT)).isEqualTo(Option.some(resources.get(ARTIFACT)));
+            assertThat(decoded.durableResourcesOf(OTHER)).isEqualTo(Option.some(List.of()));
+        }
+
+        /// A slice the publish recorded nothing for is told apart from one that uses nothing.
+        @Test
+        void appBlueprintValue_withoutDurableResources_doesNotSayWhatASliceUses() {
+            var decoded = roundTrip(AppBlueprintValue.appBlueprintValue(blueprint(), 1L));
+
+            assertThat(decoded.durableResourcesOf(ARTIFACT)).isEqualTo(Option.none());
         }
 
         @Test
