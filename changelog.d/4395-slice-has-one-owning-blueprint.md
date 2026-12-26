@@ -13,8 +13,11 @@
   `blueprint-rejected` for the other. [verified: CrossBlueprintDependencyTest]
 - A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is no target, the blueprint
   whose deployment opened first is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
-  blueprint deploys nothing and declares no route, and removing it changes nothing of the owner's. Before, two blueprints that declared the same slice
-  both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
+  blueprint owns only the slices it declares whose committed target names it, because a slice belongs to the blueprint its target names, and removing
+  it changes nothing of another application's. Before, two blueprints that declared the same slice both claimed it after a leader change.
+  [verified: CrossBlueprintDependencyTest]
+- When a publish is refused, the leader holds the stored version of the blueprint and gives it each slice it declares whose committed target names it,
+  because a new leader reads the same from the store. [verified: RefusedRepublishTest]
 - A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of the same blueprint version
   is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.

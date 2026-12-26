@@ -429,6 +429,7 @@ class CrossBlueprintDependencyTest {
     /// Before the rule both blueprints deployed, so a target can name the refused one. Its goals are committed before the record arrives: a load
     /// goal witnesses the owner's record, so the refusal of a later one would bring the record into the mirror by itself. Red when: the cluster
     /// does not keep the record of a blueprint it refuses, so it removes that target as an orphan and unloads a running slice.
+    /// A slice whose committed target names the refused blueprint belongs to it, so the mirror holds what the blueprint declares for that slice.
     @Test
     void refusedBlueprint_theTargetThatNamesIt_isNotRemovedAsAnOrphan() {
         h.seed(new SliceTargetKey(BILLING.base()),
@@ -438,7 +439,9 @@ class CrossBlueprintDependencyTest {
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
         h.advanceBySeconds(120);
 
-        assertThat(dependenciesOf(BILLING)).as("control: the payments blueprint is refused").isEmpty();
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("control: the payments blueprint is refused").isTrue();
+        assertThat(dependenciesOf(BILLING)).as("control: the slice its target gives it").containsExactly(ORDERS);
+        assertThat(dependenciesOf(ORDERS)).as("control: the slice of the shop").isEmpty();
         assertThat(h.submits(ClusterModel.SubmitKind.ORPHAN_TARGET)).isEmpty();
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
