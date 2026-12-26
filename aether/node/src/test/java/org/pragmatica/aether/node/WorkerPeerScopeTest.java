@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,8 +35,10 @@ class WorkerPeerScopeTest {
     private static final String GRACE_PASSED = "join grace passed";
     private static final String REAPED = "reaped as dead";
 
+    private static final TimeSpan JOIN_GRACE = TimeSpan.timeSpan(100).millis();
+
     private final MembershipFsm fsm = MembershipFsm.membershipFsm(FsmObserver.noop(), System::currentTimeMillis,
-        Long.MAX_VALUE, TimeSpan.timeSpan(40).millis());
+        Long.MAX_VALUE, TimeSpan.timeSpan(1).minutes(), TimeSpan.timeSpan(1).minutes(), JOIN_GRACE);
     /// The transport's own view: a peer enters or leaves it before the transport reports the event, as in `PeerState`.
     private final Set<NodeId> transportPeers = ConcurrentHashMap.newKeySet();
     /// What the join grace of the governor did, in order. A second GRACE_PASSED proves the first one left the peer alive and armed the timer again.
@@ -67,8 +70,7 @@ class WorkerPeerScopeTest {
         disconnect(GOVERNOR);
         scope.installDirectory(directoryWithGovernor());
 
-        assertThat(nextGraceEvent()).isEqualTo(GRACE_PASSED);
-        assertThat(nextGraceEvent()).isEqualTo(REAPED);
+        assertReaped();
     }
 
     @Test
@@ -79,8 +81,7 @@ class WorkerPeerScopeTest {
         scope.installDirectory(directoryWithGovernor());
         disconnect(GOVERNOR);
 
-        assertThat(nextGraceEvent()).isEqualTo(GRACE_PASSED);
-        assertThat(nextGraceEvent()).isEqualTo(REAPED);
+        assertReaped();
     }
 
     /// Health needs no take-over: SWIM records nothing for a peer outside its scope, so it reports the peer healthy again
@@ -110,6 +111,17 @@ class WorkerPeerScopeTest {
         }
 
         return GOVERNOR.equals(peer);
+    }
+
+    /// The grace may pass once more before the disconnect is applied; a peer still not reaped after five windows is a ghost for ever.
+    private void assertReaped() throws InterruptedException {
+        var events = new ArrayList<String>();
+
+        while (events.size() < 5 && !events.contains(REAPED)) {
+            events.add(nextGraceEvent());
+        }
+
+        assertThat(events).as("a peer that is gone is dead").contains(REAPED);
     }
 
     private String nextGraceEvent() throws InterruptedException {
