@@ -188,10 +188,10 @@ curl -s -i http://localhost:8080/api/hello/%20
 
 <!-- output -->
 ```
-HTTP/1.1 422 Unprocessable Content
+HTTP/1.1 422 Unprocessable Entity
 content-type: application/problem+json
 ...
-{"type":"urn:pragmatica:problem:greet-error.invalid-name","title":"Unprocessable Content","status":422,"detail":"Name cannot be empty","instance":"/api/hello/ ","requestId":"..."}
+{"type":"urn:pragmatica:problem:greet-error.invalid-name","title":"Unprocessable Entity","status":422,"detail":"Name cannot be empty","instance":"/api/hello/ ","requestId":"..."}
 ```
 
 Stop the service with Ctrl+C.
