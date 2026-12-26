@@ -345,7 +345,7 @@ class ReplicaFilterTripwireTest {
         }
 
         void commit(Collection<AetherKey> keys) {
-            var puts = keys.stream().map(key -> new KVCommand.Put<AetherKey, AetherValue>(key, valueOf(key))).toList();
+            var puts = keys.stream().<KVCommand<AetherKey>>map(key -> new KVCommand.Put<AetherKey, AetherValue>(key, valueOf(key))).toList();
 
             revision++;
             core.processCommitted(core.createBatch(puts), revision);
