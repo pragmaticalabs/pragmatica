@@ -570,7 +570,7 @@ class EmptyAudienceWarningTest {
         return new SliceTargetValue(ORDERS.version(),
                                     1,
                                     1,
-                                    Option.none(),
+                                    TARGET_OWNER,
                                     "WORKERS_ONLY",
                                     FsmHarness.START_WALL,
                                     Option.none(),

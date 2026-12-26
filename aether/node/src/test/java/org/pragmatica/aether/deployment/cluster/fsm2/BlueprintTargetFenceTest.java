@@ -244,15 +244,15 @@ class BlueprintTargetFenceTest {
         assertThat(h.store.get(ORDERS_TARGET)).as("control: the routing was the only holder").isEqualTo(Option.none());
     }
 
-    // CF-8, the declared-base guard (the restore guard's direct form): a present blueprint of another id declaring the base re-owns the slice
-    // Red when: the orphan step removes the target of a base a present blueprint declares (the owner id it names is absent).
+    // CF-8, the declared-base guard (the restore guard's direct form): a deployed blueprint of another id declaring the base re-owns the slice
+    // Red when: the orphan step removes the target of a base a deployed blueprint declares (the owner id it names is absent).
     @Test
     void orphanTarget_isKeptWhileAnotherBlueprintDeclaresTheBase() {
         var h = orphanAtRebuild();
         var other = blueprintId("org.example:app:2.0.0");
 
         h.seed(new AppBlueprintKey(other),
-               blueprint("org.example:app:2.0.0", true, "attempt-2", slice(ORDERS, 1, 1, Set.of())));
+               blueprint("org.example:app:2.0.0", false, "attempt-2", slice(ORDERS, 1, 1, Set.of())));
         h.drain();
         h.advance(h.settings.timing().tick() * 6);
         assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).as("no removal while a blueprint declares the base").isEmpty();

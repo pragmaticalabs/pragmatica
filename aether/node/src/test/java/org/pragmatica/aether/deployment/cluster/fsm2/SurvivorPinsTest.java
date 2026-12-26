@@ -110,7 +110,7 @@ class SurvivorPinsTest {
         var h = LcSupport.active();
 
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         new NodeSim(h, CORE_1, process(11L)).writes(ORDERS, SliceObservedState.LOADING);
         h.drain();

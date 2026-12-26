@@ -220,21 +220,6 @@ class GapFailureTest {
                           .map(value -> ((DeploymentOutcomeValue) value).cause())).isEqualTo(Option.some("boom"));
     }
 
-    /// Red when: a failed slice that no blueprint declares or owns writes an outcome record.
-    @Test
-    void fatalFailure_bestEffort_withNoOwningBlueprint_writesNoOutcome() {
-        var h = LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1);
-
-        SlFixtures.seedTarget(h, ORDERS, 1, 1);
-        SlFixtures.seedGoal(h, CORE_1, ORDERS, SliceGoal.LOADED, SlFixtures.G1);
-        SlFixtures.seedRow(h, CORE_1, ORDERS, SliceObservedState.LOADING, SlFixtures.G1, 11L);
-        h.activate();
-        node(h, CORE_1, 11L).fails(ORDERS, true);
-        h.drain();
-        assertThat(h.model().judgment(ORDERS).isPresent()).as("control: the failure was judged").isTrue();
-        assertThat(h.mutations(DeploymentOutcomeKey.class)).isEmpty();
-    }
-
     /// Red when: the failing slices an earlier attempt recorded are carried into the outcome of the current attempt.
     @Test
     void outcome_ofAnEarlierAttempt_isNotMergedIntoTheCurrentOne() {

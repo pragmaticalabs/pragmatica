@@ -54,10 +54,13 @@ public sealed interface Routes {
     /// unchanged value and no comparison of content could tell it from nothing. `RESTORED` also requires that a put notification had delivered that
     /// attempt, or that the mirror held it before a refusal reindex (#3864); `NEW_ATTEMPT` includes the first put of an attempt learned only from
     /// a refusal. A restore is the only put under which a row `Failed` at the blueprint's current attempt is opened again: the rollback ended the
-    /// failure that row recorded. `NONE` is a reconcile with no put behind it (the sweep, a removal), which opens nothing.
+    /// failure that row recorded. `NONE` is a reconcile with no put behind it (the sweep, a removal), which opens nothing. `ACTIVATED` is the
+    /// registered row put as [AppBlueprintValue#activated] beside the target its version was handed: it starts nothing, because that
+    /// transaction decided the targets.
     enum Put {
         NONE,
         NEW_ATTEMPT,
+        ACTIVATED,
         RESTORED;
         boolean reopens() {
             return this == RESTORED;
@@ -71,9 +74,12 @@ public sealed interface Routes {
                                                                    .equals(value.attemptId()));
         var unnotified = m.unnotifiedAttempts.get(id).filter(value.attemptId()::equals);
 
-        return mirrored.isPresent() && unnotified.isEmpty()
-               ? Put.RESTORED
-               : Put.NEW_ATTEMPT;
+        return mirrored.filter(_ -> unnotified.isEmpty())
+                       .map(before -> before.registerOnly() && before.activated()
+                                                                     .equals(value)
+                                      ? Put.ACTIVATED
+                                      : Put.RESTORED)
+                       .or(Put.NEW_ATTEMPT);
     }
 
     /// Where a committed row stands against the blueprint that claims its key. `STALE` is a row of another owner or of an earlier attempt, whatever its
@@ -361,7 +367,7 @@ public sealed interface Routes {
     /// The SliceTarget row's owning blueprint of `base`: the one reading of that relation, shared by the gate and by [#claimant].
     private static Option<BlueprintId> targetOwner(Function<AetherKey, Option<AetherValue>> read, ArtifactBase base) {
         return typed(read.apply(new AetherKey.SliceTargetKey(base)),
-                     SliceTargetValue.class).flatMap(SliceTargetValue::owningBlueprint);
+                     SliceTargetValue.class).map(SliceTargetValue::owningBlueprint);
     }
 
     /// The one function that names the blueprint speaking for a declared row key (#3836): the SliceTarget owner of the key's base when it is
@@ -381,6 +387,9 @@ public sealed interface Routes {
 
     private static boolean declares(ClusterModel m, BlueprintId id, DeclaredRouteKey key) {
         return m.blueprints.get(id)
+                           .filter(_ -> Blueprints.indexed(m,
+                                                           key.artifact(),
+                                                           id))
                            .map(value -> declaredKeys(value,
                                                       key.artifact()).contains(key))
                            .or(false);
@@ -429,7 +438,7 @@ public sealed interface Routes {
     }
 
     /// The removal of every row `id` owns that no declared route names and that no committed blueprint claims, each at its committed value: a key
-    /// another blueprint claims is taken over by its claimant's DECLARE, never removed.
+    /// another blueprint claims is taken over by its claimant's DECLARE, never removed, and a row [#keepsRunning] names stays.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removals(ClusterModel m,
                                                                              BlueprintId id,
                                                                              Set<DeclaredRouteKey> wanted) {
@@ -452,9 +461,24 @@ public sealed interface Routes {
         return m.declaredRoutes.get(key)
                                .filter(row -> owns(row, id))
                                .filter(_ -> claimant(m, key).isEmpty())
+                               .filter(_ -> !keepsRunning(m, id, key))
                                .map(row -> new KVCommand.Mutation<AetherKey, AetherValue>(key,
                                                                                           Option.some((AetherValue) row),
                                                                                           Option.none()));
+    }
+
+    /// A refused blueprint keeps the rows of the slice version its committed target names when its stored version does not declare that version,
+    /// because that version is the one that runs.
+    private static boolean keepsRunning(ClusterModel m, BlueprintId id, DeclaredRouteKey key) {
+        var artifact = key.artifact();
+
+        return Blueprints.isRefused(m, id)
+               && Blueprints.ownsTarget(m, id, artifact.base())
+               && m.targets.get(artifact.base())
+                           .filter(target -> target.currentVersion()
+                                                   .equals(artifact.version()))
+                           .isPresent()
+               && !Blueprints.indexed(m, artifact, id);
     }
 
     private static boolean owns(DeclaredRouteValue row, BlueprintId id) {

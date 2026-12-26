@@ -15,6 +15,7 @@ import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.DiscoveryProvider;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.PeerInfo;
+import org.pragmatica.aether.environment.PeerPortTag;
 import org.pragmatica.cloud.hetzner.HetznerClient;
 import org.pragmatica.cloud.hetzner.api.Server;
 import org.pragmatica.lang.Cause;
@@ -22,7 +23,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.concurrent.StoppableThread;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.parse.Number;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,7 +33,6 @@ import static org.pragmatica.lang.Unit.unit;
 
 public final class HetznerDiscoveryProvider implements DiscoveryProvider {
     private static final Logger log = LoggerFactory.getLogger(HetznerDiscoveryProvider.class);
-    private static final int DEFAULT_PORT = 9100;
     private static final String LABEL_CLUSTER = "aether-cluster";
     private static final String LABEL_PORT = "aether-port";
     private static final String LABEL_ROLE = "aether-role";
@@ -45,30 +44,41 @@ public final class HetznerDiscoveryProvider implements DiscoveryProvider {
     private final String clusterName;
     private final Option<Long> selfServerId;
     private final long pollIntervalMs;
+    private final PeerPortTag portTag;
     private final StoppableThread watchThread = StoppableThread.stoppableThread();
 
     private HetznerDiscoveryProvider(HetznerClient client,
                                      String clusterName,
                                      Option<Long> selfServerId,
-                                     long pollIntervalMs) {
+                                     long pollIntervalMs,
+                                     PeerPortTag portTag) {
         this.client = client;
         this.clusterName = clusterName;
         this.selfServerId = selfServerId;
         this.pollIntervalMs = pollIntervalMs;
+        this.portTag = portTag;
     }
 
     public static HetznerDiscoveryProvider hetznerDiscoveryProvider(HetznerClient client,
                                                                     HetznerEnvironmentConfig config) {
+        return hetznerDiscoveryProvider(client, config, log::warn);
+    }
+
+    /// With the sink for unreadable port tags supplied, so a test can count the reports.
+    static HetznerDiscoveryProvider hetznerDiscoveryProvider(HetznerClient client,
+                                                             HetznerEnvironmentConfig config,
+                                                             Consumer<String> warn) {
         return new HetznerDiscoveryProvider(client,
                                             config.clusterName().map(ClusterName::value).or("default"),
                                             config.selfServerId(),
-                                            config.discoveryPollIntervalMs());
+                                            config.discoveryPollIntervalMs(),
+                                            PeerPortTag.peerPortTag(LABEL_PORT, warn));
     }
 
     @Override
     public Promise<List<PeerInfo>> discoverPeers() {
         return client.listServers(clusterLabelSelector())
-                     .map(HetznerDiscoveryProvider::toPeerInfoList)
+                     .map(this::toPeerInfoList)
                      .mapError(HetznerDiscoveryProvider::toDiscoveryError);
     }
 
@@ -138,13 +148,13 @@ public final class HetznerDiscoveryProvider implements DiscoveryProvider {
                       self.metadata().getOrDefault("role", DEFAULT_ROLE));
     }
 
-    private static List<PeerInfo> toPeerInfoList(List<Server> servers) {
+    private List<PeerInfo> toPeerInfoList(List<Server> servers) {
         return servers.stream()
-                      .map(HetznerDiscoveryProvider::serverToPeerInfo)
+                      .map(this::serverToPeerInfo)
                       .toList();
     }
 
-    private static PeerInfo serverToPeerInfo(Server server) {
+    private PeerInfo serverToPeerInfo(Server server) {
         return new PeerInfo(extractHost(server), extractPort(server), extractMetadata(server));
     }
 
@@ -165,14 +175,9 @@ public final class HetznerDiscoveryProvider implements DiscoveryProvider {
                      .map(Server.Ipv4::ip);
     }
 
-    private static int extractPort(Server server) {
-        return option(server.labels()).flatMap(labels -> option(labels.get(LABEL_PORT)))
-                     .map(HetznerDiscoveryProvider::parsePortOrDefault)
-                     .or(DEFAULT_PORT);
-    }
-
-    private static int parsePortOrDefault(String portStr) {
-        return Number.parseInt(portStr).or(DEFAULT_PORT);
+    private int extractPort(Server server) {
+        return portTag.portOf(String.valueOf(server.id()),
+                              option(server.labels()).flatMap(labels -> option(labels.get(LABEL_PORT))));
     }
 
     private static Map<String, String> extractMetadata(Server server) {

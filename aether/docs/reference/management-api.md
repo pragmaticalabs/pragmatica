@@ -624,6 +624,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `slice-start-deferral-ended` (INFO — the recovery: the target arrived, or the parked entry was superseded, removed or dropped as stale; raised only for a subject whose `slice-start-awaiting-target` was raised)
 - `apply-deadline-exceeded` (WARNING — an FSM2 blueprint apply (LEGACY ignores the deadline) did not resolve (every declared slice ACTIVE) within `[timeouts.deployment] apply_deadline` and was closed by the deadline: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, issue #970; `subject` is the blueprint; recovery: republish or delete the blueprint; leader churn shorter than the deadline can postpone it, see #3120)
 - `apply-deadline-cleared` (INFO — the recovery: the blueprint's outcome was replaced by a republish or removed; raised only for a subject whose `apply-deadline-exceeded` was raised)
+- `rollout-dropped-target` (INFO — the start of a rolling update dropped the version of an earlier publish that had not taken the slice yet, because the rolling update decides which version the slice runs; `subject` is the slice, and the message names the dropped version, its instance count, the application and version that published it and both versions of the rolling update, and says to publish that version again after the rolling update if it is still wanted; the leader also logs the message at WARN; not raised when the earlier publish was of the version being rolled out, because that version is deployed; a point event with no recovery)
 - `placement-audience-empty` (WARNING — a committed target is not placed because its placement audience is empty (#3815): under `WORKERS_ONLY`, no worker sits in an ACTIVE community, which on a small cluster means every community has fewer live members than `[community_policy] viability_floor` (default 3, the DHT replication factor); under the other policies, no core is ready; raised once per episode; `subject` is the target (the artifact without its version), the message names the policy, each community with its state and live members, and the floor. Add workers, or lower `viability_floor` and set `allow_below_rf = true`)
 - `placement-audience-available` (INFO — the recovery, same subject: the audience is no longer empty, the placement no longer parses, or the target was removed; published only after a published `placement-audience-empty` for the same `subject`)
 - `deployment-engine-mismatch` (WARNING — this node's deployment engine disagrees with the engine the cluster committed, or the cluster has an incarnation and no engine marker (formed by rc4 or earlier); the node refuses itself and exits when its window ends; `subject` is the node; recovery: a production node has no engine setting, so an rc4 cluster cannot be upgraded in place and its backups do not restore into rc5 (#3310): form a new cluster on this build started with `restore = "fresh"`; a wrong committed marker needs re-genesis; closed by `deployment-engine-matched`)
@@ -1013,7 +1014,7 @@ Scale a blueprint-deployed slice to a new instance count. The slice must be part
 |-------|------|----------|-------------|
 | `artifact` | string | Yes | Full artifact coordinates (group:artifact:version) |
 | `instances` | integer | Yes | Target number of instances. At least 3 (#1495: the floor holds at runtime, not only when a blueprint is declared), and at least the slice's `minAvailable`; fewer answers `400` |
-| `placement` | string | No | Placement strategy: `CORE_ONLY` (default), `WORKER_PREFERRED`, `WORKER_ONLY`. When omitted, preserves existing placement or defaults to `CORE_ONLY` for new targets. |
+| `placement` | string | No | Placement strategy: `CORE_ONLY` (default), `WORKER_PREFERRED`, `WORKER_ONLY`. When omitted, preserves the existing placement. |
 
 **Response:**
 ```json
@@ -1028,6 +1029,15 @@ Scale a blueprint-deployed slice to a new instance count. The slice must be part
 ```json
 {
   "error": "Slice is not part of any active blueprint. Deploy via blueprint."
+}
+```
+
+**Error `409` (slice not deployed):** a scale changes the count of a deployed slice and never deploys one. A registered blueprint
+(`POST /api/v1/blueprints/publish`) deploys nothing until it is deployed with `POST /api/v1/blueprints/deploy`.
+```json
+{
+  "status": 409,
+  "detail": "Slice org.example:my-slice is not deployed, so it has no target; nothing was written. Deploy the blueprint that declares the slice, then retry."
 }
 ```
 
@@ -1072,6 +1082,16 @@ rules: see [`POST /api/v1/blueprints/deploy`](#post-apiv1blueprintsdeploy). `war
 the same absent-or-list rule; see the same section.
 
 > **`"applied"` means accepted, not deployed.** This response is written before allocation runs, and it is never updated with the outcome. `targetInstances`/`activeInstances`/`failedInstances` are a live snapshot of the deployment map taken at response time — typically all-zero for a fresh publish, since nothing has had time to activate yet. `statusUrl` points directly at [`GET /api/v1/blueprints/status/{id}`](#get-apiv1blueprintsstatusid); poll it for progress. If a blueprint stays `PENDING` past its expected time, fetch [`GET /api/v1/events`](#get-apiv1events) and match `details.artifact` yourself for `DEPLOYMENT_FAILED` to see the per-node failure reason (`details.reason`) and when it happened — under the default `ALL_OR_NOTHING` mode a failure rolls back the whole blueprint and removes it from the KV store entirely, but `statusUrl` now answers with the durable terminal outcome (`FAILED`/`ROLLED_BACK`, `cause`, `failingSlices`) rather than `404` (#759 Phase 2); the event feed is still the timeline of what happened on which node, not a replacement for that summary.
+
+**Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
+**Known limit:** A slice target that was still being written when its publish was refused can be missing after a leader change. Publish the wanted version again.
+
+**Known limit:** After a publish that moves a slice to another version and is then refused by the cluster, a rolling update of that slice and its rollback do not declare the running version's route again (the running instances still answer it), and the refused version's route is already declared when the publish is refused. Publish the wanted version again.
+
+**Known limit:** The rollback of a failed publish can stop a version that was running, in two cases: (1) a version was registered, then published under the same id, and that publish failed; (2) an older version was published again after a newer one, and that publish, or a later publish of the newer version, failed. Publish the version that was running again.
+
+**Known limit:** Two publishes of one application whose waits overlap: if the later one misses its deadline (15 minutes by default), it is rolled back, and in some cases nothing runs afterwards, even if the first one had reported success. Publish the wanted version again. Wait until one publish has finished deploying, or has been rolled back, before you start the next.
 
 ### GET /api/v1/blueprints
 
@@ -1232,7 +1252,9 @@ slice(s). `[mechanism: `SliceRoutes.computeOverallStatus`; pinned through the re
 
 ### DELETE /api/v1/blueprints/{id}
 
-Delete a published blueprint.
+Delete a published blueprint. Refused with **409 Conflict** while any version of the blueprint is being rolled out, because the rollout
+and its rollback run from these versions: complete the rollout or roll it back, then retry. Refused with **503** while no core
+leader is committed. A refused delete deletes nothing.
 
 **Response:**
 ```json
@@ -1281,6 +1303,8 @@ operator undid or baselined; see [Republish over an undo or baseline](#republish
   ]
 }
 ```
+
+**Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 
 #1564 — **`warnings` lists every deploy-time warning**, each by its TOML `field`, the `rule` (the warning's
 code) and the `message`; like `rejectedStreamBindings` it is omitted when empty. A warning never blocks
@@ -1424,6 +1448,30 @@ Rules:
 [verified: `aether/node/src/test/java/org/pragmatica/aether/api/routes/BlueprintForceFieldTest.java` (the route body field reaches the service on both routes, absent reads false)]
 [mechanism: `BlueprintService.ensureNoUndoneReapplied` short-circuits on `force`; `SchemaReach.guardsRepublish` is true for UNDONE and BASELINED only; `SchemaOrchestratorService` records the reach]
 
+#### Slice owned by another blueprint (409 Conflict)
+
+A slice is owned by at most one blueprint; versions of one blueprint are the same owner. The owner is the blueprint the slice's
+committed target names. A publish (`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`) and the
+start of a rollout of a blueprint that declares a slice another one owns are refused with **409 Conflict**; a refused publish
+stores nothing. The `detail` names the refused blueprint, the slices and their owners. Deploy these slices from one blueprint, or
+delete the blueprint that owns them.
+
+The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
+is built again. A publish rewrites the targets its blueprint owns and creates none, so two publishes at the same moment that both declare a slice without a target can both
+be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]
+
+#### Publish during a rolling update (409 Conflict)
+
+A publish (`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`) that would store something is refused
+with **409 Conflict** (`BlueprintInRollout`) while a rolling update of the same blueprint is active; complete the rolling update or roll
+it back, then publish again. While no core leader is committed it is refused with **503** (`NoCommittedLeader`); retry shortly. Both
+store nothing.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`, for the
+rolling update; mechanism: a publish is one leader transaction, which needs a committed leader]
+
 ### POST /api/v1/blueprints/publish
 
 Publish a blueprint from an artifact already present in the cluster's artifact
@@ -1457,6 +1505,16 @@ CLI: `aether blueprints publish <group:artifact:version>` appends the
 `status` is always the fixed literal `published` — a register-only publish never activates the
 blueprint, so `activeInstances`/`failedInstances` are typically all-zero until a later
 `POST /api/v1/blueprints/deploy` actually targets this artifact.
+
+It is refused with **409 Conflict**, and stores nothing, while an apply of the same blueprint version is open; the `detail` says
+when the apply opened. Publish again once it has ended.
+
+It is refused with **409 Conflict** (`BlueprintRegistrationWhileRunning`), and stores nothing, when this blueprint version owns a slice
+target and the artifact has other content, because a register-only publish deploys nothing and the running slices belong to the stored
+content; publish it with `POST /api/v1/blueprints/deploy` to deploy the new content. With the same content the request succeeds and
+changes nothing.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/RegisteredVersionRolloutTest.java`]
 
 ### POST /api/v1/blueprints/validate
 
@@ -3172,6 +3230,8 @@ Start a new deployment.
 
 **Errors:** `500` when a slice of the blueprint belongs to an active rollout whose record cannot be read; the message names that rollout and ends with `end it with: rollback <id>`. Roll it back first.
 
+**Known limit:** Wait until a publish has finished deploying, or has been rolled back, before you start a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
 ### POST /api/v1/deploy/promote/{id}
 
 Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
@@ -3211,6 +3271,8 @@ Each command is decided on the deployment record as read and is written by the l
 | 409 | `NoCurrentVersion` | start | No version is running yet; publish with `POST /api/v1/blueprints/deploy` |
 | 409 | `SameVersionDeployment` | start | The requested version is already active |
 | 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint (`group:artifact`, any version), or of another blueprint that shares a slice, is active; the message names it, its blueprint and its state |
+| 409 | `BlueprintApplyOpen` | start | An apply of a version of the blueprint is open; the message names it and when it opened. Start again once it has ended |
+| 409 | `SliceOwnershipConflict` | start | The blueprint declares a slice another blueprint owns; see [Slice owned by another blueprint](#slice-owned-by-another-blueprint-409-conflict) |
 | 409 | `StartBasisChanged` | start | The blueprint's slices, or the old or new version of any of them, changed while the deployment was starting; the message lists every slice with its versions as found |
 | 409 | `InvalidTransition` | promote, rollback, complete | The deployment's state does not allow the command |
 | 409 | `DeploymentChanged` | promote, rollback, complete | Another command changed the deployment first; the message names its state and routing |
