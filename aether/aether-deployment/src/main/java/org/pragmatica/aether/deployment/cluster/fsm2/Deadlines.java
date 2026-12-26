@@ -15,7 +15,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
-import org.pragmatica.lang.Option;
 
 
 /// The apply deadline (R-4.1.7, #970): an open apply whose slices report nothing reaches a terminal instead of staying IN_PROGRESS for
@@ -203,21 +202,6 @@ public sealed interface Deadlines {
                                                      entry.getKey()));
 
         return m;
-    }
-
-    /// The cause of a deadline terminal; it names the later publish that took a slice of the blueprint over, if one did.
-    static String cause(ClusterModel m, BlueprintId id) {
-        return m.blueprints.get(id)
-                           .flatMap(value -> Option.from(Blueprints.declared(value.blueprint())
-                                                                   .stream()
-                                                                   .flatMap(slice -> Blueprints.overtaker(m,
-                                                                                                          value,
-                                                                                                          slice.artifact()
-                                                                                                               .base())
-                                                                                               .stream())
-                                                                   .findFirst()))
-                           .map(newer -> EXCEEDED + ": overtaken by " + newer.asString())
-                           .or(EXCEEDED);
     }
 
     static boolean isDeadlineTerminal(DeploymentOutcomeValue outcome) {

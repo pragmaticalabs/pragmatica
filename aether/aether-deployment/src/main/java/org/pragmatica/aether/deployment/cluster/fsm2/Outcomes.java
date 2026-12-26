@@ -497,13 +497,13 @@ public sealed interface Outcomes {
     /// ALL_OR_NOTHING: the apply that never resolved is rolled back like a retry exhaustion (#922), with the cause `apply-deadline-exceeded`
     /// and the slices that are not ACTIVE as the failing ones.
     static ClusterModel rollbackOnDeadline(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing) {
-        return rollback(m, ctx, id, failing, Deadlines.cause(m, id));
+        return rollback(m, ctx, id, failing, Deadlines.EXCEEDED);
     }
 
     /// BEST_EFFORT: the apply that never resolved is closed FAILED with the slices that are not ACTIVE, in one transaction with the apply
     /// record's removal; nothing is rolled back. The outcome of an open apply is IN_PROGRESS or absent, so no earlier failure needs merging.
     static ClusterModel failOnDeadline(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing) {
-        return fail(m, ctx, id, failing, Deadlines.cause(m, id));
+        return fail(m, ctx, id, failing, Deadlines.EXCEEDED);
     }
 
     /// Closes the open apply of `id` FAILED with `cause`, in one transaction with the apply record's removal.

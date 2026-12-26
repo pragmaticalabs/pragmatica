@@ -131,31 +131,6 @@ public sealed interface Blueprints {
                                                                                                  .isPresent();
     }
 
-    /// #4049: the published blueprint that overtook `value` on `base`: the last one published after it that declares the base. The re-drive and
-    /// the rollback leave such a base alone; a publish does not ask, or one stamped before it saw another could not take effect. A refused
-    /// blueprint ([#isRefused]) deploys nothing, so it overtakes nothing.
-    static Option<BlueprintId> overtaker(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
-        return Option.from(m.blueprints.values()
-                                       .stream()
-                                       .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other, value) > 0)
-                                       .filter(other -> declares(m,
-                                                                 other.blueprint().id(),
-                                                                 base))
-                                       .filter(other -> !isRefused(m,
-                                                                   other.blueprint().id()))
-                                       .filter(other -> !heldAgainst(m, other, base))
-                                       .max(PUBLISH_ORDER)).map(other -> other.blueprint()
-                                                                              .id());
-    }
-
-    private static List<ResolvedSlice> notOvertaken(ClusterModel m, AppBlueprintValue value) {
-        return declared(value.blueprint()).stream()
-                       .filter(slice -> overtaker(m,
-                                                  value,
-                                                  slice.artifact().base()).isEmpty())
-                       .toList();
-    }
-
     /// #4534: the targets a rollback gives back in its own transaction, so a leader lost right after the commit leaves every slice its target. The
     /// record the publish took decides: each slice goes back to the version and the owner it had then, and one that had none, or whose owner is
     /// gone, loses its target. A slice another application took meanwhile stays with it. Every mutation expects the committed value, an absent
@@ -558,9 +533,9 @@ public sealed interface Blueprints {
     /// The slices a re-drive may repeat: a rollout decides the target of its slice, and the open apply of the replaced version would put that
     /// version back.
     private static List<ResolvedSlice> redeclarable(ClusterModel m, AppBlueprintValue value) {
-        return notOvertaken(m, value).stream()
-                           .filter(slice -> !m.routings.containsKey(slice.artifact().base()))
-                           .toList();
+        return declared(value.blueprint()).stream()
+                       .filter(slice -> !m.routings.containsKey(slice.artifact().base()))
+                       .toList();
     }
 
     /// The committed target runs the slice for `id`.
