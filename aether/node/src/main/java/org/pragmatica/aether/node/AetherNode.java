@@ -2282,8 +2282,8 @@ public interface AetherNode extends ManageableNode {
             ///
             /// #4288 (ENC-A.am1, CTO 12-22): a worker's marker write goes through `switchableCluster`, which a worker
             /// switched to its `ForwardingClusterNode` at assembly (`WorkerHierarchyAssembly.workerSwitch`), so the write
-            /// is forwarded to a core. Never `clusterNode::apply` on a worker: that is the passive engine, which answers
-            /// `NodeInactive` on every attempt, and the worker's DHT tier would stay gated forever.
+            /// is forwarded to a core. Never `clusterNode::apply` on a worker: it refuses every write
+            /// (`WorkerWriteRefused`), and the worker's DHT tier would stay gated forever.
             private Promise<Unit> verifyDhtMarkers() {
                 return StorageFactory.admitKvMarkers(configuredWorker(config)
                                                      ? EncryptionMarkerKv.workerMarkerKv(kvStore,

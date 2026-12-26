@@ -39,6 +39,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -294,12 +295,12 @@ class AetherNodeReactExecutorWiringBootTest {
     /// interface does not offer; the same reflection the other wiring tests use).
     private static RabiaNode<?> engineOf(AetherNode node) throws IllegalAccessException {
         for (var field : node.getClass().getDeclaredFields()) {
-            if (RabiaNode.class.isAssignableFrom(field.getType())) {
+            if (MemberNode.class.isAssignableFrom(field.getType())) {
                 field.setAccessible(true);
                 return (RabiaNode<?>) field.get(node);
             }
         }
-        throw new AssertionError("no captured RabiaNode field on " + node.getClass());
+        throw new AssertionError("no captured MemberNode field on " + node.getClass());
     }
 
     private static void drainQuietly(ReactExecutor executor) {

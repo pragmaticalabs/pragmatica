@@ -18,7 +18,7 @@ import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.metrics.NodeReportedStateHolder;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
@@ -60,7 +60,7 @@ class ReplicaReadinessWiringTripwireTest {
         node = AetherNode.aetherNode(workerConfig(new NodeId("worker-readiness-" + UUID.randomUUID())), () -> {}).unwrap();
         var client = ((Option<org.pragmatica.cluster.replica.ReplicaFeedClient<?, ?>>) component(node, "replicaClient")).unwrap();
         var readiness = (org.pragmatica.cluster.replica.ReplicaReadiness) field(client, "readiness");
-        var cluster = (RabiaNode<KVCommand<AetherKey>>) component(node, "clusterNode");
+        var cluster = (MemberNode<KVCommand<AetherKey>>) component(node, "clusterNode");
         var holder = registeredHolder(node);
 
         assertThat(readiness.ready()).as("precondition: a worker that received nothing has no ready replica").isFalse();

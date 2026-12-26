@@ -108,7 +108,7 @@ class AetherNodeDeclaredRouteWiringBootTest {
     /// The worker half of the wiring ruling (#3389, ruling (5)): `collectRouteEntries` is one builder for every role, and a worker's replica carries the
     /// key, so a worker's committed declared-route rows reach its server too. The node is booted as a worker (`role=worker` on its own roster entry, the
     /// same test `AetherNode.configuredWorker` applies), and the control asserts it is one. A lone worker never completes `start()`: its SWIM announce is
-    /// held until a core commits its activation directive ("worker-assignment-overdue" in the boot log), and there is no core here. The wiring under
+    /// held until a core commits its activation directive ("worker-assignment-overdue" in the boot log), and the core its roster names does not run. The wiring under
     /// test is assembled by the factory and `start()` is issued, so the test does not await a start that no single node can finish.
     @Test
     @Timeout(value = 120, unit = SECONDS)
@@ -165,7 +165,7 @@ class AetherNodeDeclaredRouteWiringBootTest {
 
         return AetherNodeConfig.builder()
                                 .self(self)
-                                .coreNodes(List.of(selfInfo))
+                                .coreNodes(roster(selfInfo))
                                 .managementPort(AetherNodeConfig.MANAGEMENT_DISABLED)
                                 .sliceConfig(SliceConfig.sliceConfig())
                                 .artifactRepo(DHTConfig.FULL)
@@ -179,5 +179,15 @@ class AetherNodeDeclaredRouteWiringBootTest {
                                 .managementHttpProtocol(HttpProtocol.H1)
                                 .storageConfig(HermeticStorage.nodeStorageIn(storageRoot, false))
                                 .build();
+    }
+
+    /// A worker whose roster names no core is refused at boot (#4810), so the worker's roster carries one that nobody runs.
+    private static List<NodeInfo> roster(NodeInfo selfInfo) {
+        return selfInfo.labels().containsKey(NodeInfo.LABEL_ROLE)
+               ? List.of(selfInfo,
+                         NodeInfo.nodeInfo(NodeId.nodeId("absent-core").unwrap(),
+                                           nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap(),
+                                           Map.of(NodeInfo.LABEL_ROLE, "core")))
+               : List.of(selfInfo);
     }
 }

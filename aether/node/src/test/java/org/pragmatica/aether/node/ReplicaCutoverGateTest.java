@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.AppHttpConfig;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.replica.ReplicaFeedClient;
 import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaEntries;
@@ -89,7 +90,7 @@ class ReplicaCutoverGateTest {
         node = boot(MessageRouter.DelegateRouter.delegate());
 
         var channel = (org.pragmatica.aether.worker.metadata.WorkerMetadataChannel) component(node, "workerMetadataChannel");
-        var cluster = (RabiaNode<KVCommand<AetherKey>>) component(node, "clusterNode");
+        var cluster = (MemberNode<KVCommand<AetherKey>>) component(node, "clusterNode");
         var callback = (Runnable) field(channel.client(), "projectionReady");
 
         callback.run();
@@ -97,15 +98,14 @@ class ReplicaCutoverGateTest {
         assertThat(cluster.isPassiveClientReady()).isFalse();
     }
 
-    /// The engine seams, through the real forwarding `RabiaNode` of an assembled worker: `setPassiveClientReady` sets and clears the flag and
-    /// `completePassiveRestore` fires the post-restore listeners. Mutation: drop either forward in `RabiaNode` (return `Unit.unit()` without
-    /// delegating to the engine).
+    /// The replica seams, through the real `WorkerMemberNode` of an assembled worker: `setPassiveClientReady` sets and clears the flag and
+    /// `completePassiveRestore` fires the post-restore listeners. Mutation: drop either one in `WorkerMemberNode` (return `Unit.unit()` and do nothing).
     @Test
     @SuppressWarnings("unchecked")
-    void rabiaNode_forwardsTheTwoEngineSeams() throws ReflectiveOperationException {
+    void workerNode_answersTheTwoReplicaSeams() throws ReflectiveOperationException {
         node = boot(MessageRouter.DelegateRouter.delegate());
 
-        var cluster = (RabiaNode<KVCommand<AetherKey>>) component(node, "clusterNode");
+        var cluster = (MemberNode<KVCommand<AetherKey>>) component(node, "clusterNode");
         var fired = new java.util.concurrent.atomic.AtomicInteger();
 
         cluster.onStateRestored(fired::incrementAndGet);

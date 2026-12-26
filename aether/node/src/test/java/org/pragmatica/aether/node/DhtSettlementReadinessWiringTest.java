@@ -17,7 +17,7 @@ import org.pragmatica.aether.node.assembly.DhtAssembly;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigService;
@@ -54,7 +54,7 @@ class DhtSettlementReadinessWiringTest {
     @SuppressWarnings("unchecked")
     void settlementReadiness_followsTheEnginesPassiveClientFlag() throws ReflectiveOperationException {
         node = AetherNode.aetherNode(workerConfig(new NodeId("worker-settlement-" + UUID.randomUUID())), () -> {}).unwrap();
-        var cluster = (RabiaNode<KVCommand<AetherKey>>) component(node, "clusterNode");
+        var cluster = (MemberNode<KVCommand<AetherKey>>) component(node, "clusterNode");
         var settlement = DhtAssembly.dhtSettlement(new DhtAssembly.DhtSettlementInputs((AetherNodeConfig) component(node, "config"),
                                                                                        (MessageRouter.DelegateRouter) component(node, "router"),
                                                                                        (KVStore<AetherKey, AetherValue>) component(node, "kvStore"),

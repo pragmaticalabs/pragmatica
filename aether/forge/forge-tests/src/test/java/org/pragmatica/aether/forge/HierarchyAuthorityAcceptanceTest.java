@@ -18,7 +18,7 @@ import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.MemberNode;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.consensus.NodeId;
@@ -356,14 +356,14 @@ class HierarchyAuthorityAcceptanceTest {
                                AetherValue.ActivationDirectiveValue.class);
     }
 
-    static RabiaNode<?> runtime(AetherNode node) {
+    static MemberNode<?> runtime(AetherNode node) {
         return Result.lift(() -> {
             var accessor = node.getClass()
                                .getDeclaredMethod("clusterNode");
 
             accessor.setAccessible(true);
 
-            return (RabiaNode<?>) accessor.invoke(node);
+            return (MemberNode<?>) accessor.invoke(node);
         }).unwrap();
     }
 }
