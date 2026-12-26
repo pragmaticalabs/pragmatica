@@ -157,8 +157,7 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
   stop bound has passed since the departure record was committed; a commit that is delayed delays them too (#4678). A new
   leader waits the full bound again. The slots of a worker found stale are filled again in the same way. The
-  process that left stops within 17 s of its last contact with a core, at the defaults. A process newly started under the
-  same node id is not taken in again while the leader holds that id Dead: start it under a new id. Other instances
+  process that left stops within 17 s of its last contact with a core, at the defaults. Start a new process under a new node id, never the old one: a core that saw the old process and has not restarted since refuses the new one, which then logs `FATAL: this node's identity <id> was refused by the cluster` and exits with code 78, and a leader that holds the id Dead does not admit it either. Other instances
   of the slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
   - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
     stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
