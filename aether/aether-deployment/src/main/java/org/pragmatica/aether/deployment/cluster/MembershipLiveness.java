@@ -34,13 +34,15 @@ import org.pragmatica.lang.Option;
 ///   as the FSM holds it after its blank-downgrade merge — the same value the projector classified the
 ///   node's join by. `none()` when the FSM does not track the id at all. Never the `TopologyObserver`'s
 ///   first sighting, which is frozen (`putIfAbsent`) and label-less when the node was learned by gossip.
+/// - `countedMembers` (#2360) — `MembershipFsm.countedMembers()`: role-blind MEMBER + SUSPECT, the nodes that have joined.
 public record MembershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
                                  Supplier<Set<NodeId>> trackedMembers,
                                  Predicate<NodeId> swimAlive,
                                  Predicate<NodeId> transportConnected,
                                  Supplier<Set<NodeId>> inFlightProvisioning,
                                  IntSupplier configuredCoreCount,
-                                 Function<NodeId, Option<String>> advertisedRole) {
+                                 Function<NodeId, Option<String>> advertisedRole,
+                                 Supplier<Set<NodeId>> countedMembers) {
     /// No evidence at all — for hosts and tests without membership wiring. Every reap gate that needs quorum
     /// safety refuses (configured size unknown), nothing is reported live, and no node has an advertised role
     /// to compare (#689: no comparison, never a fabricated blank).
@@ -50,7 +52,8 @@ public record MembershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
                                                                             _ -> false,
                                                                             Set::of,
                                                                             () -> 0,
-                                                                            _ -> Option.none());
+                                                                            _ -> Option.none(),
+                                                                            Set::of);
 
     public static MembershipLiveness membershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
                                                         Supplier<Set<NodeId>> trackedMembers,
@@ -59,13 +62,34 @@ public record MembershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
                                                         Supplier<Set<NodeId>> inFlightProvisioning,
                                                         IntSupplier configuredCoreCount,
                                                         Function<NodeId, Option<String>> advertisedRole) {
+        return membershipLiveness(coreCountedMembers,
+                                  trackedMembers,
+                                  swimAlive,
+                                  transportConnected,
+                                  inFlightProvisioning,
+                                  configuredCoreCount,
+                                  advertisedRole,
+                                  trackedMembers);
+    }
+
+    /// The form a host that reconciles workers uses (#2360): `countedMembers` tells a joined node from one only observed. The form without it
+    /// takes every tracked member as joined, so a missing projection never makes a live worker look like one that never joined.
+    public static MembershipLiveness membershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
+                                                        Supplier<Set<NodeId>> trackedMembers,
+                                                        Predicate<NodeId> swimAlive,
+                                                        Predicate<NodeId> transportConnected,
+                                                        Supplier<Set<NodeId>> inFlightProvisioning,
+                                                        IntSupplier configuredCoreCount,
+                                                        Function<NodeId, Option<String>> advertisedRole,
+                                                        Supplier<Set<NodeId>> countedMembers) {
         return new MembershipLiveness(coreCountedMembers,
                                       trackedMembers,
                                       swimAlive,
                                       transportConnected,
                                       inFlightProvisioning,
                                       configuredCoreCount,
-                                      advertisedRole);
+                                      advertisedRole,
+                                      countedMembers);
     }
 
     /// R1′(a), refined after verify-1058: LIVE by liveness EVIDENCE, never by membership projection. A node is live

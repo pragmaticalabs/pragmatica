@@ -108,6 +108,15 @@ public sealed interface QuicTransportError extends Cause {
                                                                                  UnresolvedAddress::new);
     }
 
+    /// #4716: the acceptor decided not to keep the link and closed it with [QuicPeerConnection#REFUSED_CLOSE_CODE] before it
+    /// answered the Hello. Nothing was written on the link, so the dialer still holds every frame. Kept apart from
+    /// [ConnectFailed] because the acceptor is alive: the dialer redials without growing its backoff. Every other close
+    /// before the Hello (a certificate refusal, an unavailable identity ledger) stays [ConnectFailed].
+    record RefusedByAcceptor(String peer, String message) implements QuicTransportError {
+        static final Fn1<RefusedByAcceptor, String> FACTORY = Causes.forOneValue("QUIC peer %s refused the link before answering the Hello",
+                                                                                 RefusedByAcceptor::new);
+    }
+
     /// #1578: a still-pending dial abandoned because the peer went CONNECTED over another link before this
     /// attempt's QUIC handshake completed. Not a failure of the peer — the dialer drops it quietly, never
     /// down the connect-failure path (which would evict and report a peer that is connected).

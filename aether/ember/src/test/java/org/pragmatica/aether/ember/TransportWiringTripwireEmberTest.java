@@ -119,8 +119,7 @@ class TransportWiringTripwireEmberTest {
             .isZero();
     }
 
-    @Disabled("D-06: enable when the node registers the QUIC transport's event-loop group(s) with the event-loop metrics "
-              + "collector. Today red: zero groups are registered on every node.")
+    @Disabled("#1613: enable when the node registers the QUIC event-loop group with the event-loop metrics")
     @Test
     @Order(2)
     @Timeout(300)

@@ -3,12 +3,17 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice;
 
+import java.util.List;
+import java.util.Properties;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import java.io.IOException;
 import java.net.URL;
 import java.util.Set;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
 
+import org.pragmatica.serialization.MessageFormat;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -73,6 +78,38 @@ public interface SliceManifest {
     }
 
     record SliceManifestInfo(Artifact artifact, String sliceClassName, Option<String> envelopeVersion) {}
+
+    /// The written format of the message type of a topic (or, with `stream`, of a stream), as the slice build recorded it.
+    record DeclaredFormat(boolean stream, String config, String messageType, MessageFormat format) {}
+
+    /// The formats a slice's `META-INF/slice/<name>.manifest` declares. A binding without one was built by a version that
+    /// did not record it, and is left out.
+    static List<DeclaredFormat> declaredFormats(Properties sliceManifest) {
+        return Stream.of(indexedPrefixes(sliceManifest, "publish.topics.count", "publish.topic."),
+                         indexedPrefixes(sliceManifest, "stream.publishers.count", "stream.publisher."),
+                         indexedPrefixes(sliceManifest, "stream.access.count", "stream.access."),
+                         indexedPrefixes(sliceManifest, "reactive.count", "reactive."))
+                     .flatMap(prefixes -> prefixes)
+                     .flatMap(prefix -> declaredFormat(sliceManifest, prefix).stream())
+                     .toList();
+    }
+
+    private static Stream<String> indexedPrefixes(Properties props, String countKey, String prefix) {
+        var count = Result.lift1(Integer::parseInt, props.getProperty(countKey, "0")).or(0);
+
+        return IntStream.range(0, count).mapToObj(index -> prefix + index + ".");
+    }
+
+    private static Option<DeclaredFormat> declaredFormat(Properties props, String prefix) {
+        var eventType = props.getProperty(prefix + "eventType", "");
+
+        return MessageFormat.storedFormat(props.getProperty(prefix + "format.fingerprint"),
+                                          props.getProperty(prefix + "format.lines"))
+                            .map(format -> new DeclaredFormat(!eventType.isEmpty(),
+                                                              props.getProperty(prefix + "config", ""),
+                                                              eventType + props.getProperty(prefix + "messageType", ""),
+                                                              format));
+    }
 
     static Result<Unit> checkEnvelopeCompatibility(Option<String> envelopeVersion) {
         return envelopeVersion.map(SliceManifest::validateEnvelopeVersion)

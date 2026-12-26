@@ -35,6 +35,7 @@ import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.cluster.metrics.ConnectivityState;
 import org.pragmatica.cluster.metrics.PeerConnectivityObservation;
 import org.pragmatica.cluster.metrics.PeerObservationBuffer;
+import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
@@ -261,6 +262,17 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDrainCommandHandler(Runnable handler) {}
 
+    /// #4715 — run each time this node has answered a ping of the leader with `SETTLED` and the transport took the frame. The drain waits
+    /// for it before it halts, so that the leader can have the report.
+    @Contract
+    default void setSettledAnsweredListener(Runnable listener) {}
+
+    /// #4715 — whether `nodeId` has said `SETTLED`. The answer outlives the eviction of the node from [#reportedStates], which
+    /// follows its halt at once; a later report of another state from the same id withdraws it.
+    default boolean reportedSettled(NodeId nodeId) {
+        return reportedStates().get(nodeId) == NodeReportedState.SETTLED;
+    }
+
     /// Observer for the leader's broadcast drain set (#2014). Invoked on every authoritative ping,
     /// an empty set included (absence is how a cancelled drain is noticed), on EVERY receiver and not only on the targets, so a follower
     /// learns of a planned departure while the leader is the only node that saw `DrainRequested`.
@@ -336,7 +348,9 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {}
 
-    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers].
+    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers]. A worker whose last report is `DRAINING`
+    /// is not one yet, whatever its record says: it ends by its own drain timer, and the leader learns the end of the drain only from its
+    /// answer to a ping (#4715). Its `SETTLED`, or any other report, ends the exception.
     default boolean isDepartedWorker(NodeId peer) {
         return false;
     }
@@ -437,6 +451,13 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<java.util.function.Consumer<Set<NodeId>>> drainSetObserver = new AtomicReference<>(_ -> {});
 
     private final AtomicReference<Runnable> drainCommandHandler = new AtomicReference<>(() -> {});
+
+    private final AtomicReference<Runnable> settledAnsweredListener = new AtomicReference<>(() -> {});
+
+    private final Set<NodeId> settledSenders = ConcurrentHashMap.newKeySet();
+
+    /// The nodes whose last report is `DRAINING`: they have acknowledged their drain and have not ended it.
+    private final Set<NodeId> drainingSenders = ConcurrentHashMap.newKeySet();
 
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
     private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
@@ -733,7 +754,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
             acceptAuthoritativeView(ping);
         }
 
-        answerUnlessDeparted(ping);
+        answerUnlessDeparted(ping, authorized);
         if (authorized) {
             handleDrainCommand(ping);
         }
@@ -741,9 +762,39 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     /// #4678: a departed worker gets no pong. Its fence counts a core's pong as contact, so an answer would keep its instances running beside
     /// their replacements.
-    private void answerUnlessDeparted(ClusterSyncPing ping) {
+    @Contract
+    private void answerUnlessDeparted(ClusterSyncPing ping, boolean fromLeader) {
         if (!isDepartedWorker(ping.sender())) {
-            network.send(ping.sender(), buildPong(ping.observedDirectoryGeneration()));
+            answerPing(ping, fromLeader);
+        }
+    }
+
+    @Contract
+    private void answerPing(ClusterSyncPing ping, boolean fromLeader) {
+        var pong = buildPong(ping.observedDirectoryGeneration());
+        var sent = network.send(ping.sender(), pong);
+        // #4715: only the leader decides about this machine; a report another node took releases nothing.
+        if (fromLeader && NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+            sent.onSuccess(this::settledAnswered);
+        }
+    }
+
+    private void settledAnswered(WriteOutcome outcome) {
+        if (outcome.isSent()) {
+            settledAnsweredListener.get().run();
+        }
+    }
+
+    private void recordDrainReport(ClusterSyncPong pong) {
+        recordReport(settledSenders, NodeReportedState.SETTLED, pong);
+        recordReport(drainingSenders, NodeReportedState.DRAINING, pong);
+    }
+
+    private static void recordReport(Set<NodeId> senders, NodeReportedState state, ClusterSyncPong pong) {
+        if (state.name().equals(pong.lifecycleState())) {
+            senders.add(pong.sender());
+        } else {
+            senders.remove(pong.sender());
         }
     }
 
@@ -956,6 +1007,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
                   pong.observedEpochTerm(),
                   pong.observedEpochCounter());
         acceptObservation(pong.sender(), pong.observation());
+        recordDrainReport(pong);
         if (coreSender.get().test(pong.sender())) {
             corePingObserver.get().run();
         }
@@ -980,6 +1032,17 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         communityReadiness.set(supplier);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    @Contract
+    public void setSettledAnsweredListener(Runnable listener) {
+        settledAnsweredListener.set(listener);
+    }
+
+    @Override
+    public boolean reportedSettled(NodeId nodeId) {
+        return settledSenders.contains(nodeId) || reportedStates().get(nodeId) == NodeReportedState.SETTLED;
     }
 
     @Override
@@ -1190,8 +1253,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     @Override
     public boolean isDepartedWorker(NodeId peer) {
-        return departedWorkers.get()
-                              .test(peer);
+        return !drainingSenders.contains(peer) && departedWorkers.get()
+                                                                 .test(peer);
     }
 
     @Override
