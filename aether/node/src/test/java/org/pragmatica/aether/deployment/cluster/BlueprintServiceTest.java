@@ -1133,7 +1133,7 @@ class BlueprintServiceTest {
         }
 
         private Route<?> liveStatusRoute(DeploymentMap deploymentMap) {
-            var routes = SliceRoutes.sliceRoutes(() -> new LiveManageableNode(liveService, deploymentMap))
+            var routes = SliceRoutes.sliceRoutes(() -> new LiveManageableNode(liveService, deploymentMap, liveStore))
                                     .routes()
                                     .filter(candidate -> candidate.name().equals(ManagementRoute.BLUEPRINT_STATUS.name()))
                                     .toList();
@@ -1171,18 +1171,18 @@ class BlueprintServiceTest {
             return target;
         }
 
-        /// The status route touches exactly two `ManageableNode` accessors: `blueprintService()` and
-        /// `deploymentMap()`. Every other abstract method is routed through `unsupported`, per the #759
+        /// The status route touches exactly three `ManageableNode` accessors: `blueprintService()`,
+        /// `deploymentMap()` and `kvStore()` (the open attempt is read from committed state). Every other abstract method is routed through `unsupported`, per the #759
         /// follow-up rule requiring new tests to be Proxy-free — same pattern as
         /// `BlueprintStatusAggregationTest`'s `StatusManageableNode`, duplicated here because this test
         /// lives in a different module/package and no shared test utility exists for this interface.
-        private record LiveManageableNode(BlueprintService blueprintService, DeploymentMap deploymentMap) implements ManageableNode {
+        private record LiveManageableNode(BlueprintService blueprintService,
+                                          DeploymentMap deploymentMap,
+                                          KVStore<AetherKey, AetherValue> kvStore) implements ManageableNode {
             @Override
             public NodeId self() { return unsupported("self"); }
             @Override
             public SliceRowSource sliceRows() { return SliceRowSource.legacy(); }
-            @Override
-            public KVStore<AetherKey, AetherValue> kvStore() { return unsupported("kvStore"); }
             @Override
             public SliceStore sliceStore() { return unsupported("sliceStore"); }
             @Override
@@ -1408,7 +1408,8 @@ class BlueprintServiceTest {
 
         private Route<?> publishRoute() {
             var routes = SliceRoutes.sliceRoutes(() -> new RedeployAfterPriorFailureTests.LiveManageableNode(service,
-                                                                                                             DeploymentMap.deploymentMap()))
+                                                                                                             DeploymentMap.deploymentMap(),
+                                                                                                             store))
                                     .routes()
                                     .filter(candidate -> candidate.name().equals(ManagementRoute.BLUEPRINT_PUBLISH_BODY.name()))
                                     .toList();
