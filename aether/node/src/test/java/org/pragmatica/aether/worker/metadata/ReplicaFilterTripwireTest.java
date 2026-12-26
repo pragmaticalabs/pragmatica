@@ -4,39 +4,61 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.worker.metadata;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.node.NodeCodecs;
+import org.pragmatica.aether.node.ReplicaIncarnationSource;
+import org.pragmatica.aether.node.assembly.ReplicaFeedAssembly;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.cluster.replica.ReplicaApplier;
+import org.pragmatica.cluster.replica.ReplicaClientLimits;
+import org.pragmatica.cluster.replica.ReplicaFeedClient;
+import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaEntries;
+import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaHeartbeat;
+import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaRefused;
+import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaSnapshotChunk;
+import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaSnapshotRequest;
+import org.pragmatica.cluster.replica.ReplicaFeedMessage.ReplicaSubscribe;
+import org.pragmatica.cluster.replica.ReplicaFeedServer;
+import org.pragmatica.cluster.replica.ReplicaReadiness;
+import org.pragmatica.cluster.state.kvstore.CommitRing;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Option;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.FrameworkCodecs;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
-/// Worker-replica tripwires TW-O1, TW-O2 and TW-O15 of the worker-replica-feed design (W-OBS). Each is an ENABLED
-/// test of today's behaviour of the worker metadata projection (`WorkerMetadataIndex`, the only per-worker view of
-/// the KV at this commit), with the real assertion of the target design `@Disabled` beside it.
+/// TW-O1, TW-O2 and TW-O15 of the worker-replica-feed design (W-OBS). A worker holds a full KV replica minus an exclusion set:
+/// `ReplicaFilter` classifies every `AetherKey` class INCLUDE or EXCLUDE, and TW-O15 pins that classification.
 ///
-/// The target is a worker holding a full KV replica minus an exclusion set: `ReplicaFilter` classifies every
-/// `AetherKey` class INCLUDE or EXCLUDE, and the initial EXCLUDE set is the stream cursor checkpoints and the
-/// cluster configuration. The filter exists (W1) and TW-O15 pins it; the worker replica does not exist yet, so the
-/// real assertions of TW-O1/O2 are written against the projection, the only per-worker view: "the worker's view holds
-/// the key" stands in for "the replica holds the key". The PR that lands the worker replica (W3/W4) enables them and
-/// re-points them at the replica; the enabled halves are deleted then, because they pin behaviour that is meant to change.
+/// The `replicaHolds...` tests read the replica itself: a worker's store filled by a core's feed ([WorkerReplica]), once from the snapshot
+/// and once from the live entries, because the store applies the filter to each separately. The other tests of a worker's view pin the
+/// worker metadata projection (`WorkerMetadataIndex`), which has scopes of its own and does not ask the filter.
 class ReplicaFilterTripwireTest {
     private static final NodeId WORKER = new NodeId("worker");
     private static final NodeId CORE = new NodeId("core");
@@ -46,9 +68,9 @@ class ReplicaFilterTripwireTest {
     private static final String OPAQUE = "opaque value: the unscoped arms of the projection never read it";
 
     /// The 22 `AetherKey` classes the projection gives NO scope (`WorkerMetadataIndex.scopesFor`, the arm that
-    /// returns `Set.of()`), keyed by class name. `ClusterConfigKey` is the one the design keeps EXCLUDED.
-    private static Map<String, StructuredKey> unscopedKeys() {
-        var keys = new LinkedHashMap<String, StructuredKey>();
+    /// returns `Set.of()`), keyed by class name. The filter EXCLUDES two of them: `ClusterConfigKey` and `DirectiveReceiptKey`.
+    private static Map<String, AetherKey> unscopedKeys() {
+        var keys = new LinkedHashMap<String, AetherKey>();
 
         keys.put("DeploymentOutcomeKey", new AetherKey.DeploymentOutcomeKey(BLUEPRINT));
         keys.put("ArtifactVersionsKey", new AetherKey.ArtifactVersionsKey(ARTIFACT_BASE));
@@ -105,7 +127,7 @@ class ReplicaFilterTripwireTest {
 
         assertThat(keys).as("the 22 key classes the projection leaves unscoped (TW-O1)").hasSize(22);
         assertThat(index.revision()).as("TW-O1: an unscoped key moves no scope revision, so none of the 22 is in any scope").isEqualTo(before);
-        assertThat(workerView(index)).as("TW-O1: none of the 22 reaches a worker today; W1 replaces this with the ReplicaFilter assertion (enable replicaHoldsEveryKeyOutsideTheFilter)")
+        assertThat(workerView(index)).as("TW-O1: none of the 22 reaches a worker through the projection")
                                      .doesNotContainAnyElementsOf(keys.values());
     }
 
@@ -190,33 +212,34 @@ class ReplicaFilterTripwireTest {
         assertThat(ReplicaFilter.replicaFilter().excludes(heartbeat)).as("the heartbeat row is core-only").isTrue();
     }
 
-    @Disabled("enable at W3/W4 (worker replica): when the worker holds a full replica minus the exclusion set, re-point workerView at the filtered replica")
+    /// TW-O1 on the replica. The two excluded classes are written out, not asked of the filter. Mutation: move `DirectiveReceiptKey` or
+    /// `ClusterConfigKey` to the INCLUDE arm of `ReplicaFilter`, or any of the other 20 to the EXCLUDE arm.
     @Test
     void replicaHoldsEveryKeyOutsideTheFilter_andNoneInsideIt() {
-        var index = WorkerMetadataIndex.workerMetadataIndex();
         var keys = unscopedKeys();
+        var excluded = List.of(keys.get("ClusterConfigKey"), keys.get("DirectiveReceiptKey"));
+        var included = keys.values().stream().filter(key -> !excluded.contains(key)).toList();
 
-        keys.forEach((name, key) -> index.put(key, OPAQUE));
+        assertThat(included).as("control: 20 of the 22 classes are expected in the replica").hasSize(20);
+        assertThat(replicaFromSnapshot(keys.values())).as("the replica installed from the feed's snapshot")
+                                                      .containsAll(included)
+                                                      .doesNotContainAnyElementsOf(excluded);
+        assertThat(replicaFromEntries(keys.values())).as("the replica applied from the feed's live entries")
+                                                     .containsAll(included)
+                                                     .doesNotContainAnyElementsOf(excluded);
+    }
 
-        var view = workerView(index);
-        var excluded = Map.of("ClusterConfigKey", keys.get("ClusterConfigKey"));
-        var included = keys.entrySet()
-                           .stream()
-                           .filter(entry -> !excluded.containsKey(entry.getKey()))
-                           .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    /// The rows of one consumed stream: the artifact on the worker, the registration of its consumer, and that consumer's cursor checkpoint.
+    private static List<AetherKey> streamKeys() {
+        var method = MethodName.methodName("onOrder").unwrap();
 
-        assertThat(view).as("every key class outside ReplicaFilter's EXCLUDE set is in the replica: %s", included.keySet())
-                        .containsAll(included.values());
-        assertThat(view).as("ClusterConfigKey (may carry credentials in its TOML) is excluded by key")
-                        .doesNotContainAnyElementsOf(excluded.values());
+        return List.of(new AetherKey.NodeArtifactKey(WORKER, ARTIFACT),
+                       new AetherKey.StreamRegistrationKey("orders", "orders-config", ARTIFACT, method),
+                       new AetherKey.StreamCursorCheckpointKey("orders", 0, "billing"));
     }
 
     private static List<StructuredKey> streamScopedWorkerView(WorkerMetadataIndex index) {
-        var method = MethodName.methodName("onOrder").unwrap();
-
-        index.put(new AetherKey.NodeArtifactKey(WORKER, ARTIFACT), OPAQUE);
-        index.put(new AetherKey.StreamRegistrationKey("orders", "orders-config", ARTIFACT, method), OPAQUE);
-        index.put(new AetherKey.StreamCursorCheckpointKey("orders", 0, "billing"), OPAQUE);
+        streamKeys().forEach(key -> index.put(key, OPAQUE));
 
         return workerView(index);
     }
@@ -228,20 +251,147 @@ class ReplicaFilterTripwireTest {
 
         assertThat(view).as("control: the stream registration reaches the worker through its artifact")
                         .anyMatch(key -> key instanceof AetherKey.StreamRegistrationKey);
-        assertThat(view).as("TW-O2: the cursor checkpoint reaches a worker through stream:orders, so an exclusion has to be introduced, it is not the default")
+        assertThat(view).as("TW-O2: the projection carries the cursor checkpoint through stream:orders; the replica does not (replicaHoldsNoStreamCursorCheckpoint)")
                         .anyMatch(key -> key instanceof AetherKey.StreamCursorCheckpointKey);
     }
 
-    @Disabled("enable at W3/W4 (worker replica): when the worker's view is the filtered replica, which leaves out StreamCursorCheckpointKey")
+    /// TW-O2 on the replica. Mutation: move `StreamCursorCheckpointKey` to the INCLUDE arm of `ReplicaFilter`.
     @Test
     void replicaHoldsNoStreamCursorCheckpoint() {
-        var index = WorkerMetadataIndex.workerMetadataIndex();
-        var view = streamScopedWorkerView(index);
+        assertNoCursorCheckpoint(replicaFromSnapshot(streamKeys()));
+        assertNoCursorCheckpoint(replicaFromEntries(streamKeys()));
+    }
 
-        assertThat(view).as("cursor checkpoints are excluded from the worker replica (owner ruling): declarative consumers are core-only, programmatic ones read through forwarded batches")
-                        .noneMatch(key -> key instanceof AetherKey.StreamCursorCheckpointKey);
-        assertThat(view).as("the consumer assignment and the registration stay in the replica")
-                        .anyMatch(key -> key instanceof AetherKey.StreamRegistrationKey);
+    private static void assertNoCursorCheckpoint(Set<AetherKey> replica) {
+        assertThat(replica).as("cursor checkpoints are excluded from the worker replica (owner ruling): declarative consumers are core-only, programmatic ones read through forwarded batches")
+                           .noneMatch(key -> key instanceof AetherKey.StreamCursorCheckpointKey);
+        assertThat(replica).as("the consumer assignment and the registration stay in the replica")
+                           .anyMatch(key -> key instanceof AetherKey.NodeArtifactKey)
+                           .anyMatch(key -> key instanceof AetherKey.StreamRegistrationKey);
+    }
+
+    /// The keys a worker's replica holds when a core committed `keys` before the worker subscribed: they travel in the snapshot.
+    private static Set<AetherKey> replicaFromSnapshot(Collection<AetherKey> keys) {
+        var replica = new WorkerReplica();
+
+        replica.commit(keys);
+        replica.subscribe();
+
+        return replica.keys();
+    }
+
+    /// The keys a worker's replica holds when a core commits `keys` after the worker's snapshot is installed: they travel as live entries.
+    private static Set<AetherKey> replicaFromEntries(Collection<AetherKey> keys) {
+        var replica = new WorkerReplica();
+
+        replica.subscribe();
+        replica.commit(keys);
+
+        return replica.keys();
+    }
+
+    /// A core's store and a worker's store joined by the feed as a node wires it: the core serves through [ReplicaFeedAssembly#replicaFeed], the
+    /// worker follows it with a [ReplicaFeedClient] over its [ReplicaApplier], and the snapshot is encoded by the node's codec. Only the
+    /// transport is replaced: a message is handed to the other side directly.
+    private static final class WorkerReplica {
+        private static final AetherKey LAST = new AetherKey.LogLevelKey("committed.last");
+        private static final AetherValue ANY_VALUE = AetherValue.LogLevelValue.logLevelValue("org.example", "DEBUG");
+        private static final AetherValue GENESIS = AetherValue.ClusterIncarnationValue.genesis("lineage", "id-A");
+
+        private final KVStore<AetherKey, AetherValue> core = store();
+        private final KVStore<AetherKey, AetherValue> worker = store();
+        private final ReplicaFeedServer<AetherKey, AetherValue> server = ReplicaFeedAssembly.replicaFeed(CORE,
+                                                                                                       core,
+                                                                                                       this::toWorker,
+                                                                                                       () -> true,
+                                                                                                       _ -> true,
+                                                                                                       _ -> true,
+                                                                                                       new ArrayList<>(),
+                                                                                                       _ -> {});
+        private final ReplicaFeedClient<AetherKey, AetherValue> client = client();
+        private long revision;
+
+        private WorkerReplica() {
+            commit(List.of(new AetherKey.ClusterIncarnationKey()));
+        }
+
+        private static KVStore<AetherKey, AetherValue> store() {
+            var codec = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
+
+            return new KVStore<>(MessageRouter.mutable(),
+                                 codec,
+                                 codec,
+                                 ReplicaFilter.replicaFilter(),
+                                 ReplicaIncarnationSource.replicaIncarnationSource(),
+                                 CommitRing.DEFAULT_BUDGET_BYTES);
+        }
+
+        private ReplicaFeedClient<AetherKey, AetherValue> client() {
+            var limits = ReplicaClientLimits.DEFAULT;
+            var applier = ReplicaApplier.replicaApplier(worker, limits.bufferBytes());
+            var readiness = ReplicaReadiness.replicaReadiness(System::nanoTime, applier::position, () -> true, () -> true, _ -> {}, limits);
+            var serial = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("replica-filter-test").factory());
+
+            return ReplicaFeedClient.replicaFeedClient(WORKER,
+                                                       applier,
+                                                       readiness,
+                                                       this::toCore,
+                                                       () -> List.of(CORE),
+                                                       serial,
+                                                       System::nanoTime,
+                                                       limits,
+                                                       () -> {},
+                                                       new ReplicaFeedClient.GovernorArm(() -> false, Option::none));
+        }
+
+        void commit(Collection<AetherKey> keys) {
+            var puts = keys.stream().map(key -> new KVCommand.Put<AetherKey, AetherValue>(key, valueOf(key))).toList();
+
+            revision++;
+            core.processCommitted(core.createBatch(puts), revision);
+            core.onPhaseCompleted(revision);
+        }
+
+        private static AetherValue valueOf(AetherKey key) {
+            return key instanceof AetherKey.ClusterIncarnationKey ? GENESIS : ANY_VALUE;
+        }
+
+        void subscribe() {
+            client.tick();
+            await().atMost(Duration.ofSeconds(10))
+                   .untilAsserted(() -> assertThat(client.counters()).as("the snapshot is installed").containsEntry("replica_snapshots_installed_total", 1L));
+        }
+
+        /// Commits one more key and waits for it: the feed applies commits in order, so everything committed before it was fed or left out by then.
+        Set<AetherKey> keys() {
+            commit(List.of(LAST));
+            await().atMost(Duration.ofSeconds(10)).until(() -> {
+                server.tick();
+
+                return worker.snapshot().containsKey(LAST);
+            });
+            assertThat(client.counters()).as("no second snapshot: what was committed after the first came as entries").containsEntry("replica_snapshots_installed_total", 1L);
+
+            return worker.snapshot().keySet();
+        }
+
+        private void toWorker(NodeId peer, ProtocolMessage message) {
+            switch (message) {
+                case ReplicaEntries entries -> client.onEntries(entries);
+                case ReplicaHeartbeat heartbeat -> client.onHeartbeat(heartbeat);
+                case ReplicaRefused refused -> client.onRefused(refused);
+                case ReplicaSnapshotChunk chunk -> client.onSnapshotChunk(chunk);
+                default -> throw new AssertionError("not a message a worker receives: " + message);
+            }
+        }
+
+        private void toCore(NodeId peer, ProtocolMessage message) {
+            switch (message) {
+                case ReplicaSubscribe subscribe -> server.onSubscribe(subscribe);
+                case ReplicaSnapshotRequest request -> server.onSnapshotRequest(request);
+                default -> throw new AssertionError("not a message a core receives: " + message);
+            }
+        }
     }
 
     /// TW-O15, flipped by W1. The filter is an exhaustive `switch` over the sealed `AetherKey` with no default, so a new key class does not
