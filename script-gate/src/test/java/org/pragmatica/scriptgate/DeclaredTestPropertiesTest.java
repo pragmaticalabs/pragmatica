@@ -370,7 +370,6 @@ class DeclaredTestPropertiesTest {
         exempt.put("unsetknobs.scratch.unset", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.given", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.empty", "scratch name UnsetKnobsTest writes and removes itself");
-
         exempt.put("jbct.probe.count",
                    "by-hand measurement: DiscardedFailureCountTest runs only when a developer passes it with -D; unset means skipped");
 
