@@ -8,9 +8,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.environment.BackupPathRule;
 import org.pragmatica.aether.environment.SourceName;
@@ -18,12 +20,16 @@ import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlError;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.parse.Number;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
@@ -33,6 +39,11 @@ import static org.pragmatica.lang.parse.TimeSpan.timeSpan;
 
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02"})
 public final class ClusterBootstrapConfigParser {
+    private static final Logger log = LoggerFactory.getLogger(ClusterBootstrapConfigParser.class);
+    /// The left-out runtime sections already reported: the server reads its stored text on every reconcile pass, so each is
+    /// reported once per process. New ones cannot be submitted, so the set stays as small as the texts stored before.
+    private static final Set<String> REPORTED_RUNTIMES = ConcurrentHashMap.newKeySet();
+
     private ClusterBootstrapConfigParser() {}
 
     private static final Pattern TIMEOUT_PATTERN = Pattern.compile("[0-9]+[smh]");
@@ -62,20 +73,42 @@ public final class ClusterBootstrapConfigParser {
     /// W6 `config_version` gate ([#validateConfigVersion]) runs FIRST, before template inheritance
     /// resolution, so an old/newer-format config surfaces the Q1 named error rather than a
     /// template-resolution error. (A former `parseFile` overload existed but had zero callers, #479 —
-    /// deleted.)
+    /// deleted.) A runtime section it cannot read is left out: [#parseSubmitted] refuses it, [#parseStored] reports it.
     public static Result<ClusterBootstrapConfig> parse(String content) {
+        return resolvedDocument(content).flatMap(ClusterBootstrapConfigParser::fromDocument);
+    }
+
+    private static Result<TomlDocument> resolvedDocument(String content) {
         return TomlParser.parse(content)
                          .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::validateConfigVersion)
-                         .flatMap(resolved -> TemplateInheritanceResolver.resolve(resolved).mapError(ClusterBootstrapConfigParser::wrapError))
-                         .flatMap(ClusterBootstrapConfigParser::fromDocument);
+                         .flatMap(resolved -> TemplateInheritanceResolver.resolve(resolved).mapError(ClusterBootstrapConfigParser::wrapError));
     }
 
     /// The parse of a text the server holds (the committed configuration): the same verdict as [#parse], with a refusal that names
     /// `section.key` and the expectation in BOTH texts and never the value, because the server's callers put `message()` into logs,
-    /// operator warnings and records.
+    /// operator warnings and records. A runtime section that [#parseSubmitted] refuses today may be committed already, and a refusal
+    /// here would leave the cluster without its configuration, so it is left out with a warning.
     public static Result<ClusterBootstrapConfig> parseStored(String content) {
-        return parse(content).mapError(ClusterConfigError.ParseFailed::withoutQuote);
+        return resolvedDocument(content).flatMap(ClusterBootstrapConfigParser::fromStoredDocument)
+                               .mapError(ClusterConfigError.ParseFailed::withoutQuote);
+    }
+
+    private static Result<ClusterBootstrapConfig> fromStoredDocument(TomlDocument resolved) {
+        return fromDocument(resolved).onSuccess(_ -> reportUnreadRuntimes(resolved));
+    }
+
+    @Contract
+    private static void reportUnreadRuntimes(TomlDocument resolved) {
+        runtimeSections(resolved).flatMap(section -> runtimeRefusal(resolved, section))
+                       .map(cause -> ClusterConfigError.ParseFailed.withoutQuote(cause).clientDetail())
+                       .filter(REPORTED_RUNTIMES::add)
+                       .forEach(detail -> log.warn("Stored cluster configuration: a runtime section is left out, none of its settings apply: {}",
+                                                   detail));
+    }
+
+    private static Stream<Cause> runtimeRefusal(TomlDocument doc, String section) {
+        return parseOneRuntime(doc, section).fold(Stream::of, _ -> Stream.empty());
     }
 
     /// The parse for a document an operator SUBMITS now: the bootstrap file and `POST /api/v1/cluster/config`. It refuses removed
@@ -84,18 +117,28 @@ public final class ClusterBootstrapConfigParser {
         return TomlParser.parse(content)
                          .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::refuseRemovedCoreKeys)
-                         .flatMap(submitted -> parseRefusingUnreadFirewalls(submitted, content));
+                         .flatMap(submitted -> parseRefusingUnreadSections(submitted, content));
     }
 
     /// The parse verdict comes first. A document that passes it can still carry a `firewall` setting [#parseFirewallRules] does
-    /// not read, which [#parse] ignores: clusters may store such a document, so only a SUBMITTED one is refused.
-    private static Result<ClusterBootstrapConfig> parseRefusingUnreadFirewalls(TomlDocument submitted, String content) {
-        return parse(content).flatMap(config -> refuseUnreadFirewalls(submitted, config));
+    /// not read or a runtime section without a valid type, which [#parse] ignores: clusters may store such a document, so only a
+    /// SUBMITTED one is refused.
+    private static Result<ClusterBootstrapConfig> parseRefusingUnreadSections(TomlDocument submitted, String content) {
+        return parse(content).flatMap(config -> refuseUnreadSections(submitted, config));
     }
 
-    private static Result<ClusterBootstrapConfig> refuseUnreadFirewalls(TomlDocument submitted,
+    private static Result<ClusterBootstrapConfig> refuseUnreadSections(TomlDocument submitted,
+                                                                       ClusterBootstrapConfig config) {
+        return TemplateInheritanceResolver.resolve(submitted).flatMap(resolved -> unreadSectionsVerdict(resolved, config));
+    }
+
+    private static Result<ClusterBootstrapConfig> unreadSectionsVerdict(TomlDocument resolved,
                                                                         ClusterBootstrapConfig config) {
-        return TemplateInheritanceResolver.resolve(submitted).flatMap(resolved -> firewallVerdict(resolved, config));
+        return firewallVerdict(resolved, config).flatMap(_ -> runtimeVerdict(resolved, config));
+    }
+
+    private static Result<ClusterBootstrapConfig> runtimeVerdict(TomlDocument resolved, ClusterBootstrapConfig config) {
+        return Result.allOf(runtimeSections(resolved).map(section -> parseOneRuntime(resolved, section)).toList()).map(_ -> config);
     }
 
     private static Result<ClusterBootstrapConfig> firewallVerdict(TomlDocument resolved,
@@ -217,19 +260,18 @@ public final class ClusterBootstrapConfigParser {
         var operations = parseOperations(doc);
 
         return Result.all(sources,
-                          runtimes,
                           operations,
                           CommunityPolicyParser.parse(doc),
                           parseFleetMaxNodes(doc))
-                     .flatMap((s, runtimeProfiles, ops, policy, maxNodes) -> CommunityPlacementParser.parse(doc, s).map(communities -> ClusterBootstrapConfig.clusterBootstrapConfig(cluster,
-                                                                                                                                                                                     coreTopology,
-                                                                                                                                                                                     s,
-                                                                                                                                                                                     runtimeProfiles,
-                                                                                                                                                                                     infrastructure,
-                                                                                                                                                                                     ops,
-                                                                                                                                                                                     communities,
-                                                                                                                                                                                     policy,
-                                                                                                                                                                                     maxNodes)));
+                     .flatMap((s, ops, policy, maxNodes) -> CommunityPlacementParser.parse(doc, s).map(communities -> ClusterBootstrapConfig.clusterBootstrapConfig(cluster,
+                                                                                                                                                                    coreTopology,
+                                                                                                                                                                    s,
+                                                                                                                                                                    runtimes,
+                                                                                                                                                                    infrastructure,
+                                                                                                                                                                    ops,
+                                                                                                                                                                    communities,
+                                                                                                                                                                    policy,
+                                                                                                                                                                    maxNodes)));
     }
 
     /// `[cluster] max_nodes` — the fleet-wide node cap, a first-class cluster field (rc6 spec §8.1).
@@ -844,24 +886,20 @@ public final class ClusterBootstrapConfigParser {
         };
     }
 
-    private static Result<Map<String, RuntimeProfile>> parseRuntimes(TomlDocument doc) {
-        return Result.allOf(doc.sectionNames()
-                               .stream()
-                               .filter(ClusterBootstrapConfigParser::isRuntimeSection)
-                               .map(section -> parseNamedRuntime(doc, section))
-                               .toList()).map(ClusterBootstrapConfigParser::runtimesByName);
-    }
-
-    private static Result<Map.Entry<String, RuntimeProfile>> parseNamedRuntime(TomlDocument doc, String section) {
-        return parseOneRuntime(doc, section).map(profile -> Map.entry(runtimeName(section), profile));
-    }
-
-    private static Map<String, RuntimeProfile> runtimesByName(List<Map.Entry<String, RuntimeProfile>> profiles) {
+    /// A section without a valid type is left out here; who reads the text decides whether that is refused or reported.
+    private static Map<String, RuntimeProfile> parseRuntimes(TomlDocument doc) {
         var runtimes = new LinkedHashMap<String, RuntimeProfile>();
 
-        profiles.forEach(entry -> runtimes.put(entry.getKey(), entry.getValue()));
+        runtimeSections(doc).forEach(section -> parseOneRuntime(doc, section).onSuccess(profile -> runtimes.put(runtimeName(section),
+                                                                                                                profile)));
 
         return runtimes;
+    }
+
+    private static Stream<String> runtimeSections(TomlDocument doc) {
+        return doc.sectionNames()
+                  .stream()
+                  .filter(ClusterBootstrapConfigParser::isRuntimeSection);
     }
 
     private static boolean isRuntimeSection(String section) {

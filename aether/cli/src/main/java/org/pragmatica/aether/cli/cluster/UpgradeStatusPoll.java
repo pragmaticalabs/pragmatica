@@ -84,7 +84,7 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
     @Contract
     private void refreshMembers() {
         topology.get()
-                .map(json -> liveMemberEndpoints(current, json))
+                .flatMap(json -> liveMemberEndpoints(current, json))
                 .onSuccess(members -> known = members)
                 .onFailure(this::noteUnreadMembers);
     }
@@ -97,8 +97,13 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
 
         unreadMembersNoted = true;
         note.accept("  The cluster's member list could not be read: " + cause.message()
-                   + ". If this endpoint goes away, the wait can move to the " + known.size()
-                   + " members read before.");
+                   + ". If this endpoint goes away, " + fallbackMembers());
+    }
+
+    private String fallbackMembers() {
+        return known.isEmpty()
+               ? "the wait has no other member to move to."
+               : "the wait can move to the " + known.size() + " members read before.";
     }
 
     private Result<String> failOver(Result<String> failure) {
@@ -128,11 +133,10 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
 
     /// The endpoints of the members with a live link, under `endpoint`'s scheme and port; the endpoint itself is left out. Package-private
     /// so a test drives the parse on a real topology body.
-    static List<String> liveMemberEndpoints(String endpoint, String topologyJson) {
+    static Result<List<String>> liveMemberEndpoints(String endpoint, String topologyJson) {
         return CliJson.mapper()
                       .readTree(topologyJson)
-                      .map(root -> membersOf(endpoint, root))
-                      .or(List.of());
+                      .map(root -> membersOf(endpoint, root));
     }
 
     private static List<String> membersOf(String endpoint, JsonNode root) {

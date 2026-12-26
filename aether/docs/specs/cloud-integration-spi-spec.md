@@ -514,12 +514,15 @@ public interface SecretsProvider {
     }
 
     /// REQ-S-03: Resolve multiple secrets in a single call (batch).
-    /// Implementations may optimize with batch APIs. Default resolves sequentially.
+    /// Implementations may optimize with batch APIs. The default starts all of them and fails, naming every secret it could
+    /// not resolve.
     default Promise<Map<String, String>> resolveSecrets(List<String> secretPaths) {
         var futures = secretPaths.stream()
-                                 .map(path -> resolveSecret(path).map(value -> Map.entry(path, value)))
+                                 .map(path -> resolveSecret(path).map(value -> Map.entry(path, value))
+                                                           .mapError(cause -> namingTheSecret(path, cause)))
                                  .toList();
         return Promise.allOf(futures)
+                      .flatMap(results -> Result.allOf(results).async())
                       .map(SecretsProvider::collectEntries);
     }
 
@@ -530,12 +533,10 @@ public interface SecretsProvider {
         return Promise.success(() -> Promise.success(Unit.unit()));
     }
 
-    private static Map<String, String> collectEntries(List<Result<Map.Entry<String, String>>> results) {
-        // Implementation collects successful entries into a map
+    private static Map<String, String> collectEntries(List<Map.Entry<String, String>> entries) {
+        // Implementation collects the entries into a map
         var map = new java.util.HashMap<String, String>();
-        for (var result : results) {
-            result.onSuccess(entry -> map.put(entry.getKey(), entry.getValue()));
-        }
+        entries.forEach(entry -> map.put(entry.getKey(), entry.getValue()));
         return Map.copyOf(map);
     }
 }

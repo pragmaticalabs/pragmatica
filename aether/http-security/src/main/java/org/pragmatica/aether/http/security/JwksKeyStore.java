@@ -138,7 +138,7 @@ class JwksKeyStore implements AutoCloseable {
 
     private void reportUnusableKey(String kid, Cause cause) {
         if (reportedKeys.add(kid)) {
-            log.warn("The published verification key '{}' cannot be used, tokens signed with it are refused: {}",
+            log.warn("A published verification key with id '{}' cannot be used and is left out: {}",
                      kid,
                      cause.message());
         }

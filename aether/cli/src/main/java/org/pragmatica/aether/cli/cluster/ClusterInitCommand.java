@@ -549,7 +549,7 @@ class ClusterInitCommand implements Callable<Integer> {
     /// `bootstrap` were each self-consistent and disagreed only at the seam between them, which no
     /// per-component test reaches; this check sits on that seam.
     private static Result<String> selfValidated(String generated) {
-        return ClusterBootstrapConfigParser.parse(generated)
+        return ClusterBootstrapConfigParser.parseSubmitted(generated)
                                            .flatMap(ClusterBootstrapConfigValidator::validate)
                                            .map(_ -> generated)
                                            .mapError(cause -> new ClusterInitError.GeneratedConfigInvalid(cause.message()));

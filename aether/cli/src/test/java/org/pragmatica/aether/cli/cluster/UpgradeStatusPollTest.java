@@ -109,13 +109,13 @@ class UpgradeStatusPollTest {
 
     @Test
     void liveMemberEndpoints_keepsOnlyLinkedMembers_underTheEndpointsSchemeAndPort() {
-        assertThat(UpgradeStatusPoll.liveMemberEndpoints("https://10.0.0.1:5160", TOPOLOGY)).containsExactly("https://10.0.0.2:5160",
+        assertThat(UpgradeStatusPoll.liveMemberEndpoints("https://10.0.0.1:5160", TOPOLOGY).unwrap()).containsExactly("https://10.0.0.2:5160",
                                                                                                              "https://10.0.0.3:5160");
     }
 
     @Test
-    void liveMemberEndpoints_unreadableTopology_isEmpty() {
-        assertThat(UpgradeStatusPoll.liveMemberEndpoints(A, "not json")).isEmpty();
+    void liveMemberEndpoints_unreadableTopology_isAFailure() {
+        assertThat(UpgradeStatusPoll.liveMemberEndpoints(A, "not json").isFailure()).isTrue();
     }
 
     @Test
@@ -180,7 +180,7 @@ class UpgradeStatusPollTest {
     /// #4548: an answer that is not a member list emptied the members read before, with nothing said.
     @Test
     void poll_memberListNotJson_isNotedAndKeepsTheMembersReadBefore() {
-        var body = new java.util.concurrent.atomic.AtomicReference<>(TOPOLOGY);
+        var body = new AtomicReference<>(TOPOLOGY);
         var poll = UpgradeStatusPoll.upgradeStatusPoll(A,
                                                        this::status,
                                                        () -> Result.success(body.get()),

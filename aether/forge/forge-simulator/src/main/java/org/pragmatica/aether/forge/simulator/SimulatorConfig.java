@@ -420,7 +420,7 @@ public record SimulatorConfig(Map<String, EntryPointConfig> entryPoints,
         var name = match.group(1);
 
         return Number.parseInt(match.group(2))
-                     .mapError(cause -> Causes.cause("callsPerSecond of '" + name + "': " + cause.message()))
+                     .mapError(_ -> Causes.cause("callsPerSecond of '" + name + "' must be at most " + Integer.MAX_VALUE))
                      .onSuccess(rate -> rateUpdate(name, rate, entryPoints))
                      .mapToUnit();
     }
