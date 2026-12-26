@@ -185,10 +185,32 @@ class MessageFormatManifestTest {
         var compilation = compile(order, chain, LEAF);
 
         CompilationSubject.assertThat(compilation).succeeded();
-        assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: its variants expand without end.");
+        assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: its variants expand without end or it nests too deeply.");
         assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Chain<java.lang.String> sample.Chain.Link<?>",
                                                                                        "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<?>>>)",
                                                                                        "SHAPE sample.Leaf (amount:int)");
+    }
+
+    /// The argument grows only in its enclosing type here: `Outer<Outer<K>.Inner>.Inner` has no type argument of its own.
+    @Test
+    void build_warnsAboutSealedTypeThatExpandsInAnEnclosingType() {
+        var order = "public record Order(Chain<String> chain) {}";
+        var chain = "public sealed interface Chain<K> { record Link<K>(Chain<Outer<K>.Inner> next) implements Chain<K> {} record End<K>() implements Chain<K> {} }";
+        var outer = "public final class Outer<T> { public class Inner {} }";
+        var compilation = compile(order, chain, outer);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertWarnedOnTopicAndStream(compilation, "its variants expand without end or it nests too deeply.");
+    }
+
+    /// Past the limit the rest of the type is not followed, so the build has to say that it was not.
+    @Test
+    void build_warnsAboutTypeThatNestsTooDeeply() {
+        var order = "public record Order(" + "java.util.List<".repeat(26) + "Leaf" + ">".repeat(26) + " deep) {}";
+        var compilation = compile(order, LEAF);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertWarnedOnTopicAndStream(compilation, "the type expands without end or nests too deeply.");
     }
 
     /// A long chain of types is not an endless one: every variant here leads back to `Node`.
@@ -293,6 +315,15 @@ class MessageFormatManifestTest {
         assertThat(warnings(compilation)).containsExactlyInAnyOrder("Slice Orders: topic 'orders': a change in the message type is not detected: a value of any class can be there.",
                                                                     "Slice Orders: stream 'feed': a change in the message type is not detected: a value of any class can be there.");
         assertThat(format(manifest(compilation), "publish.topic.0.").lines()).containsExactly("ROOT ?");
+    }
+
+    private static void assertWarnedOnTopicAndStream(Compilation compilation, String reason) {
+        assertThat(warnings(compilation)).anyMatch(warning -> isWarning(warning, "topic 'orders'", reason))
+                                         .anyMatch(warning -> isWarning(warning, "stream 'feed'", reason));
+    }
+
+    private static boolean isWarning(String warning, String binding, String reason) {
+        return warning.startsWith("Slice Orders: " + binding + ": a change in ") && warning.endsWith(reason);
     }
 
     private static MessageFormat format(Properties manifest, String prefix) {

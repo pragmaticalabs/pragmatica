@@ -76,8 +76,8 @@ final class CodecOverrideGenerator {
     private static final String ANY_CLASS = "a value of any class can be there";
     private static final String NO_GENERATED_CODEC = "no codec is generated for it";
     private static final String RAW_TYPE = "it is used without type arguments";
-    private static final String EXPANDING_VARIANTS = "its variants expand without end";
-    private static final String EXPANDING_TYPE = "the type expands without end";
+    private static final String EXPANDING_VARIANTS = "its variants expand without end or it nests too deeply";
+    private static final String EXPANDING_TYPE = "the type expands without end or nests too deeply";
     private static final String CAUSE_OF_FAILURE = "the cause of a failure is written by its own class";
 
     /// The registered types that write a `Cause`, which their type argument does not name.
@@ -680,12 +680,14 @@ final class CodecOverrideGenerator {
         }
     }
 
-    /// How deep the type arguments of a type nest. A walk that does not end reaches types of any depth, because a slice
-    /// has finitely many types to nest; a long walk over many types does not.
+    /// How deep the type arguments of a type nest, those of its enclosing type included (`Outer<List<K>>.Inner`). A walk
+    /// that does not end reaches types of any depth, because a slice has finitely many types to nest; a long walk over
+    /// many types does not.
     private static int nesting(TypeMirror type) {
         return switch (type) {
             case ArrayType array -> 1 + nesting(array.getComponentType());
-            case DeclaredType declared -> declared.getTypeArguments().stream().mapToInt(argument -> 1 + nesting(argument)).max().orElse(0);
+            case DeclaredType declared -> Math.max(nesting(declared.getEnclosingType()),
+                                                   declared.getTypeArguments().stream().mapToInt(argument -> 1 + nesting(argument)).max().orElse(0));
             case WildcardType wildcard -> Math.max(Option.option(wildcard.getExtendsBound()).map(CodecOverrideGenerator::nesting).or(0),
                                                    Option.option(wildcard.getSuperBound()).map(CodecOverrideGenerator::nesting).or(0));
             default -> 0;
@@ -901,8 +903,8 @@ final class CodecOverrideGenerator {
     /// only takes it over HTTP or calls locally still loads.
     private void followOtherType(Reach reach, DeclaredType type, TypeElement te, TypeRef name, Walk walk) {
         var fqn = te.getQualifiedName().toString();
-        // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. It is not warned
-        // about.
+        // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. The walk of a message
+        // type warns about it; the walk that generates codecs says nothing.
         if (PATCH.equals(fqn)) {
             walk.format().leaveUnchecked(reach, NO_GENERATED_CODEC);
 
