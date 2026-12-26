@@ -5,5 +5,6 @@
   `[mechanism: every RowDecodeError returns the fixed client text and names a cause by type only]`
 - A rejection by a row mapper or a record factory, run by a connector, is now a `RowDecodeError.RowRejected`, so it answers with the same
   fixed text. A column read which fails in the JDBC, PostgreSQL async or jOOQ async PostgreSQL adapter, and a row conversion which
-  fails in jOOQ, report the read and the error's class, not the error's text. A driver error raised while jOOQ reads
-  through JDBC is reported as before. `[mechanism: the JDBC and PostgreSQL async connectors type a mapper rejection; read failures keep no error text]`
+  fails in jOOQ, report the read and the error's class only; the error itself is not kept. The same holds for a converter
+  or field read which fails inside a jOOQ fetch, over JDBC and over R2DBC; over JDBC this covers any error raised after the
+  statement has run, and the SQLSTATE still classifies it. A statement the database refuses is reported as before. `[mechanism: the JDBC and PostgreSQL async connectors type a mapper rejection; read failures keep no error text]`
