@@ -11,7 +11,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.ArtifactIntent;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
@@ -22,14 +21,12 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
-import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 
@@ -357,7 +354,7 @@ public sealed interface Outcomes {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
         // The targets go first: the notifications follow the order of the mutations, and the removal of the rolled-back version reads the owner a
         // target names.
-        mutations.addAll(restoredTargets(m, ctx, blueprint, previous));
+        mutations.addAll(restoredTargets(m, ctx, apply, previous));
         mutations.addAll(restoration(m, id, blueprint, previous, attempt));
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
@@ -366,9 +363,9 @@ public sealed interface Outcomes {
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
         Outbox.direct(m,
-                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(overtakerWitnesses(m,
-                                                                                                                           blueprint,
-                                                                                                                           previous)));
+                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(restoredWitnesses(m,
+                                                                                                                          apply,
+                                                                                                                          previous)));
 
         return m;
     }
@@ -402,20 +399,21 @@ public sealed interface Outcomes {
                                                    value.publishedAt());
     }
 
+    /// Without a previous version the removal of the rolled-back one takes its targets along.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,
                                                                                     Ctx ctx,
-                                                                                    Option<AppBlueprintValue> rolledBack,
+                                                                                    Option<DeploymentApplyValue> apply,
                                                                                     Option<AppBlueprintValue> previous) {
-        return Option.all(rolledBack, previous)
-                     .map((rolled, restored) -> Blueprints.rollbackTargets(m, ctx, rolled, restored))
+        return Option.all(apply, previous)
+                     .map((open, restored) -> Blueprints.rollbackTargets(m, ctx, open, restored))
                      .or(List.of());
     }
 
-    private static List<KVCommand.ReadWitness<AetherKey>> overtakerWitnesses(ClusterModel m,
-                                                                             Option<AppBlueprintValue> rolledBack,
-                                                                             Option<AppBlueprintValue> previous) {
-        return Option.all(rolledBack, previous)
-                     .map((rolled, restored) -> Blueprints.rollbackWitnesses(m, rolled, restored))
+    private static List<KVCommand.ReadWitness<AetherKey>> restoredWitnesses(ClusterModel m,
+                                                                            Option<DeploymentApplyValue> apply,
+                                                                            Option<AppBlueprintValue> previous) {
+        return Option.all(apply, previous)
+                     .map((open, restored) -> Blueprints.rollbackWitnesses(m, open, restored))
                      .or(List.of());
     }
 
@@ -433,7 +431,7 @@ public sealed interface Outcomes {
     /// R-4.1.2: `previous` is the same-id value the attempt overwrote, or the blueprint of the prior committed version
     /// (a different id), or none, which means delete. A same-id restore carries the rolled-back attempt's id so the
     /// ROLLED_BACK terminal attributes to the committed blueprint and closes it (#972); a different-id restore keeps its own
-    /// committed attempt id and the rolled-back blueprint is removed. Targets of slices the attempt added go with it.
+    /// committed attempt id and the rolled-back blueprint is removed.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoration(ClusterModel m,
                                                                                 BlueprintId id,
                                                                                 Option<AppBlueprintValue> rolledBack,
@@ -471,51 +469,7 @@ public sealed interface Outcomes {
                                                    Option.none()));
         }
 
-        rolledBack.onPresent(rolled -> mutations.addAll(removedTargets(m, rolled, restored)));
-
         return true;
-    }
-
-    /// The slices the rolled-back attempt added (the restored blueprint does not run their base): their targets go, where they name the
-    /// rolled-back blueprint and no later publish overtook the base and no other application holds it (#4049). A target that names another
-    /// blueprint was never this attempt's to remove.
-    private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
-                                                                                   AppBlueprintValue rolledBack,
-                                                                                   AppBlueprintValue restored) {
-        var kept = keptSlices(restored);
-
-        return rolledBack.blueprint()
-                         .loadOrder()
-                         .stream()
-                         .map(slice -> slice.artifact()
-                                            .base())
-                         .filter(base -> !kept.contains(base) && Blueprints.overtaker(m, rolledBack, base).isEmpty())
-                         .filter(base -> !Blueprints.heldAgainst(m, rolledBack, base))
-                         .distinct()
-                         .flatMap(base -> m.targets.get(base)
-                                                   .filter(target -> SliceOwnership.mayRemove(target,
-                                                                                              rolledBack.blueprint()
-                                                                                                        .id()))
-                                                   .stream()
-                                                   .map(target -> removal(base, target)))
-                         .toList();
-    }
-
-    /// A version that is only registered runs nothing, so it keeps no target.
-    private static List<ArtifactBase> keptSlices(AppBlueprintValue restored) {
-        return restored.registerOnly()
-               ? List.of()
-               : restored.blueprint()
-                         .loadOrder()
-                         .stream()
-                         .map(slice -> slice.artifact()
-                                            .base())
-                         .toList();
-    }
-
-    private static KVCommand.Mutation<AetherKey, AetherValue> removal(ArtifactBase base,
-                                                                      AetherValue.SliceTargetValue target) {
-        return new KVCommand.Mutation<>(new SliceTargetKey(base), Option.some((AetherValue) target), Option.none());
     }
 
     /// #2864: a rollback of a blueprint that declares `artifact` is queued or in flight.
@@ -524,19 +478,6 @@ public sealed interface Outcomes {
                   .toList()
                   .stream()
                   .anyMatch(id -> rollbackInFlight(m, id));
-    }
-
-    /// A rollback of `id`, queued or in flight, puts `restored` back.
-    static boolean rollsBackTo(ClusterModel m, BlueprintId id, AppBlueprintValue restored) {
-        return Stream.concat(m.submitted.values().stream().flatMap(submitted -> submitted.drafts()
-                                                                                         .stream()),
-                             m.outbox.stream())
-                     .filter(draft -> draft.kind() == SubmitKind.ROLLBACK && draft.key()
-                                                                                  .equals(new AppBlueprintKey(id)))
-                     .flatMap(draft -> draft.mutations()
-                                            .stream())
-                     .anyMatch(mutation -> mutation.replacement()
-                                                   .equals(Option.some((AetherValue) restored)));
     }
 
     private static boolean rollbackInFlight(ClusterModel m, BlueprintId id) {
