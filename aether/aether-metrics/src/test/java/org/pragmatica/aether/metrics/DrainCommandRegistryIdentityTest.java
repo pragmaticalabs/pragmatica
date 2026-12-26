@@ -19,6 +19,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// registry boundary through [DrainCommandRegistry#projectExactly], the one writer of pins (#3980 D1).
 class DrainCommandRegistryIdentityTest {
     private static final NodeId NODE = NodeId.nodeId("drained").unwrap();
+    private static final NodeId OTHER = NodeId.nodeId("other").unwrap();
 
     private static final TimeSpan BOUND = timeSpan(40).seconds();
 
@@ -111,7 +112,18 @@ class DrainCommandRegistryIdentityTest {
         project(NODE);
         nanos.addAndGet(BOUND.nanos());
         registry.projectExactly(Option.none(), 2L);
+        registry.bindTerm(() -> 2L);
         registry.commandedUnseen(NODE);
+
+        assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
+    }
+
+    /// The first projection of a tenure starts its times, so a later first sight of another node does not start them again and take this command's time away.
+    @Test
+    void aFirstSightOfAnotherNode_keepsTheTimeOfADrainCommandedInTheSameTenure() {
+        registry.bindTerm(() -> 2L);
+        projectIn(2L);
+        registry.commandedUnseen(OTHER);
 
         assertThat(registry.commandedWithin(NODE, BOUND)).isTrue();
     }
