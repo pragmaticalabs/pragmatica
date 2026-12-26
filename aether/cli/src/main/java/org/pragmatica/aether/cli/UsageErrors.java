@@ -146,14 +146,19 @@ sealed interface UsageErrors {
     }
 
     /// Of two equal words `==` tells the refused one: picocli hands over the object it was given. An element beginning with
-    /// `-` comes back as a copy and is placed at the first equal argument. An element of an argument file is placed at the
-    /// file. A piece picocli cut out of an argument has no place of its own.
+    /// `-` comes back as a copy and is placed at the first equal argument. A word of an argument file is no object of the
+    /// line and is placed at the file, ahead of an equal word typed before it. A piece picocli cut out of an argument has no place of its own.
     @SuppressWarnings("StringEquality")
     private static String place(String refused, String[] typed) {
-        return position(typed, i -> typed[i] == refused).orElse(() -> position(typed,
-                                                                               i -> holds(typed[i], refused)))
+        return position(typed, i -> typed[i] == refused).orElse(() -> filePosition(refused, typed))
+                       .orElse(() -> position(typed,
+                                              i -> holds(typed[i], refused)))
                        .map(found -> "argument " + found)
                        .or("part of an argument");
+    }
+
+    private static Option<Integer> filePosition(String refused, String[] typed) {
+        return position(typed, i -> !refused.startsWith("-") && isFile(typed[i]) && holds(typed[i], refused));
     }
 
     private static Option<Integer> position(String[] typed, IntPredicate matches) {
