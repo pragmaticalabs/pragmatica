@@ -7,6 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTError;
 import org.pragmatica.dht.OwnerEpochSource;
 import org.pragmatica.dht.storage.StorageEngine;
@@ -146,7 +149,7 @@ final class FencedDurableEntity<K, S, C extends Mutator<S>> implements DurableEn
 
         return storage.putVersioned(dhtKey(key),
                                     serializer.encode(next),
-                                    versionSequencer.incrementAndGet(),
+                                    writeVersionAt(versionSequencer.incrementAndGet()),
                                     epoch.incarnation(),
                                     epoch.rabiaTerm(),
                                     epoch.localCounter())
@@ -195,5 +198,11 @@ final class FencedDurableEntity<K, S, C extends Mutator<S>> implements DurableEn
     /// fires. A running node never reaches this: its backing schedules timers as fenced log writes (#345 I4).
     private static <T> Promise<T> timersUnsupported(Object key) {
         return new EntityError.StorageFailed(String.valueOf(key), Causes.cause("timers are not supported by this in-memory test backing")).promise();
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }
