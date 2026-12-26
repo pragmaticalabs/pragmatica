@@ -590,7 +590,7 @@ public interface HttpForwarder {
                 // not the leader that produced it (the "hall of mirrors" that nearly defeated
                 // tonight's zero-leader diagnosis).
                 return forwardToSpecificNode(requestContext, leader, requestId, deadline).map(response -> withServedBy(response,
-                                                                                                                          leader));
+                                                                                                                       leader));
             }
 
             /// Returns a copy of `response` with the `X-Aether-Served-By` header set to the node
@@ -940,7 +940,7 @@ public interface HttpForwarder {
                 // registry, and without the header a caller cannot tell that view from the receiving
                 // node's own — the distinction #1039 exists to restore.
                 return forwardToSpecificNode(requestContext, owner, requestId, deadline).map(response -> withServedBy(response,
-                                                                                                                         owner));
+                                                                                                                      owner));
             }
 
             private static Result<MatchedRoute> rematchManagementRoute(HttpRequestContext requestContext) {
@@ -1250,8 +1250,8 @@ public interface HttpForwarder {
             /// it a second time. This one decision serves both loops: it answers with the terminal
             /// [ForwardError.NotRetried], which the task-group loop does not re-send either.
             private static boolean mustNotResend(String method, Pipeline pipeline, Cause failure) {
-                return failure instanceof CoreError.Timeout
-                       || mayHaveBeenDelivered(failure) && !isRepeatable(method, pipeline);
+                return failure instanceof CoreError.Timeout || mayHaveBeenDelivered(failure) && !isRepeatable(method,
+                                                                                                              pipeline);
             }
 
             private static boolean isRepeatable(String method, Pipeline pipeline) {
