@@ -7,6 +7,7 @@ package org.pragmatica.aether.controller.fsm;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.controller.ControllerConfig;
@@ -23,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// FSM2 (deployment state machine spec 1.6.1, NT-95): the control loop tracks the per-node slice states of the rows the state feed shows.
 /// Red if the loop reads only `NodeArtifactKey` rows.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopObservedRowsTest {
     private static final NodeId SELF = NodeId.nodeId("ctl-observed").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:observed:1.0.0").unwrap();

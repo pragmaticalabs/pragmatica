@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
@@ -50,6 +51,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// event, with no command, event or log saying so. The consumer half (the legacy cluster-deployment
 /// leader allocation path) was removed with the legacy deployment engine (#2768); this class pins the
 /// producer.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopPlacementPreservationTest {
     private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
@@ -140,7 +142,7 @@ class ControlLoopPlacementPreservationTest {
                                        new ControlLoopContextAttributionTest.StubMetricsCollector(),
                                        Option.none(),
                                        cluster,
-                                       FencedTargetWrites.fencedStore(SELF),
+                                       FencedTargetWrites.fencedStore(SELF, TARGET_OWNER),
                                        TimeSpan.timeSpan(5_000).millis(),
                                        ControllerConfig.DEFAULT.withScalingConfig(smallWindowConfig()),
                                        sink);

@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
@@ -50,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// put lands either way: after a blueprint delete it re-creates the target of the deleted blueprint (an orphan), and after a republish
 /// it reverts the target to the version the decision was made from (the stale value wins). The fenced write is refused in both
 /// orders, and its rebuild reads what committed.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopTargetOrderingTest {
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final Artifact V1 = Artifact.artifact("org.example:ordered-slice:1.0.0").unwrap();
@@ -166,22 +168,28 @@ class ControlLoopTargetOrderingTest {
     }
 
     /// The owner's blueprint is deleted while its target is still committed (the removal has not committed yet): the write is refused,
-    /// and the rebuild refuses to write a target whose blueprint is gone.
+    /// and the rebuild refuses to write a target whose blueprint is gone. The refusal is expected because the test deletes that blueprint.
     @Test
     void applyScaling_blueprintDeletedTargetStillCommitted_doesNotWriteTheOrphan() {
+        FencedTargetWrites.RefusedWrites.expectRefused(OWNER);
+
         ctx.runEvaluationCycle();
         cluster.awaitHeld(1);
 
         commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
         cluster.commitAllAsTheyArrive();
+        awaitRegistration(Option.some(2));
 
         assertThat(committedTarget().map(SliceTargetValue::targetInstances)).as("the orphan is not scaled").isEqualTo(Option.some(2));
         assertThat(cluster.submitted()).as("one refused submission, no rebuild written").isEqualTo(1);
     }
 
-    /// A write that did not commit re-reads the registration from the committed target, so the next decision is made from committed state.
+    /// A write that did not commit re-reads the registration from the committed target, so the next decision is made from committed state. The
+    /// refusal is expected because the test deletes the blueprint of the target's owner.
     @Test
     void applyScaling_notWritten_registrationIsTheCommittedTarget() {
+        FencedTargetWrites.RefusedWrites.expectRefused(OWNER);
+
         ctx.runEvaluationCycle();
         cluster.awaitHeld(1);
 

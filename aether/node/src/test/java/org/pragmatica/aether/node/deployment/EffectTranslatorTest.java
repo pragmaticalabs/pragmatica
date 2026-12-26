@@ -422,6 +422,14 @@ class EffectTranslatorTest {
         assertThat(on(CLUSTER_LOG)).extracting(LogCapture.Entry::message).containsExactly("reconcile took 3 ms");
     }
 
+    @Test
+    void aClusterLogWarning_reachesTheClusterLoggerAtWarn() {
+        cluster(new ClusterEffect.LogWarning("publish it again"));
+
+        assertThat(on(CLUSTER_LOG)).extracting(LogCapture.Entry::level, LogCapture.Entry::message)
+                                   .containsExactly(org.assertj.core.groups.Tuple.tuple(Level.WARN, "publish it again"));
+    }
+
     // -- migrations and misrouted effects -------------------------------------------------------------------------------------
     @Test
     void aMigrationDispatch_reachesTheSchemaOrchestrator() {

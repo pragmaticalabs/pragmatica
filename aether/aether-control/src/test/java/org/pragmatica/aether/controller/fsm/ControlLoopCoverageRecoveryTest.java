@@ -21,6 +21,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.worker.metrics.CommunityMetricsSnapshot;
 import org.pragmatica.aether.worker.metrics.PerSliceMetrics;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.lang.Option;
@@ -29,10 +30,12 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.statemachine.Fsm;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Missing producers must not enter the scaling baseline as zero load.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopCoverageRecoveryTest {
     private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
@@ -127,12 +130,51 @@ class ControlLoopCoverageRecoveryTest {
         assertThat(decision.loadFactor()).isEqualTo(1.0);
         assertThat(cluster.putBases()).describedAs("unchanged load after a coverage gap must not scale up; decision=%s", decision)
                                      .doesNotContain(HOT.base());
+
+        assertRaisedLoadIsWritten(ctx, cluster, seq + 1);
+    }
+
+    /// Red when: a target whose owner has no committed blueprint is written, or the refusal is not reported to the test.
+    @Test
+    void raisedLoadOfASliceWhoseOwnerHasNoBlueprint_writesNothing() {
+        FencedTargetWrites.RefusedWrites.expectRefused(TARGET_OWNER);
+
+        var cluster = new ControlLoopContextAttributionTest.CapturingClusterNode();
+        var clock = new java.util.concurrent.atomic.AtomicLong(1_000_000);
+        var controller = DecisionTreeController.decisionTreeController(ControllerConfig.DEFAULT.withScalingConfig(smallWindowConfig()));
+        var ctx = buildContext(cluster, clock, controller, FencedTargetWrites.fencedStore(SELF));
+
+        ctx.putBlueprint(HOT, AetherValue.SliceTargetValue.sliceTargetValue(HOT.version(), 3, 1, TARGET_OWNER));
+        ctx.setTopology(List.of(SELF, WORKER, OTHER, NodeId.nodeId("n4").unwrap(), NodeId.nodeId("n5").unwrap()));
+        List.of(WORKER, OTHER, THIRD).forEach(node -> ctx.recordSliceState(new AetherKey.SliceNodeKey(HOT, node), SliceState.ACTIVE));
+        evaluateUnderLoad(ctx, 100, 1);
+        clock.addAndGet(11_500);
+        evaluateUnderLoad(ctx, 1_000, 1 + WINDOW);
+
+        assertThat(cluster.putBases()).isEmpty();
+    }
+
+    /// Control for the assertions that nothing is written: the same context does write a target once the load rises.
+    private static void assertRaisedLoadIsWritten(ControlLoopContext ctx,
+                                                  ControlLoopContextAttributionTest.CapturingClusterNode cluster,
+                                                  long firstSequence) {
+        evaluateUnderLoad(ctx, 1_000, firstSequence);
+        assertThat(cluster.putBases()).describedAs("control: a raised load is written").contains(HOT.base());
     }
 
     private static CommunityMetricsSnapshot snapshot(NodeId producer, long active, long timestampMs, long sequence) {
         var slices = List.of(PerSliceMetrics.perSliceMetrics(HOT, active, 0.0, 0.0, active));
 
         return new CommunityMetricsSnapshot("community", producer, 1, slices, timestampMs, 1, sequence);
+    }
+
+    private static void evaluateUnderLoad(ControlLoopContext ctx, int load, long firstSequence) {
+        for (long seq = firstSequence; seq < firstSequence + WINDOW; seq++) {
+            for (var producer : List.of(WORKER, OTHER, THIRD)) {
+                ctx.storeCommunitySnapshot(snapshot(producer, load, ctx.nowMs(), seq));
+            }
+            ctx.runEvaluationCycle();
+        }
     }
 
     private static ControlLoopContext buildContext(ControlLoopContextAttributionTest.CapturingClusterNode cluster, java.util.concurrent.atomic.AtomicLong clock) {
@@ -145,6 +187,13 @@ class ControlLoopCoverageRecoveryTest {
     private static ControlLoopContext buildContext(ControlLoopContextAttributionTest.CapturingClusterNode cluster,
                                                   java.util.concurrent.atomic.AtomicLong clock,
                                                   ClusterController controller) {
+        return buildContext(cluster, clock, controller, FencedTargetWrites.fencedStore(SELF, TARGET_OWNER));
+    }
+
+    private static ControlLoopContext buildContext(ControlLoopContextAttributionTest.CapturingClusterNode cluster,
+                                                  java.util.concurrent.atomic.AtomicLong clock,
+                                                  ClusterController controller,
+                                                  KVStore<AetherKey, AetherValue> store) {
         var config = ControllerConfig.DEFAULT.withScalingConfig(smallWindowConfig());
         var holder = new AtomicReference<ControlLoopContext>();
         Function<Fsm<ControlLoopState, ClusterFsmEvent>, ControlLoopState> factory = fsm -> {
@@ -154,7 +203,7 @@ class ControlLoopCoverageRecoveryTest {
                                                  new ControlLoopContextAttributionTest.StubMetricsCollector(),
                                                  Option.none(),
                                                  cluster,
-                                                 FencedTargetWrites.fencedStore(SELF),
+                                                 store,
                                                  TimeSpan.timeSpan(5_000).millis(),
                                                  config,
                                                  _ -> {},

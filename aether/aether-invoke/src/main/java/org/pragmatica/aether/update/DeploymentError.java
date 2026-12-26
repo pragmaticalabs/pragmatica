@@ -190,7 +190,7 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
             return "Blueprint '" + rejected.asString()
                  + "' rejected: it declares slices other blueprints own: " + owned()
                  + ". Deploy these slices from one blueprint, or take them from their owner: publish another version without the slice,"
-                 + " then delete the version named by its target, if it names one.";
+                 + " then delete the version named by its target.";
         }
 
         @Override
@@ -284,6 +284,25 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
                  + ", opened at " + Instant.ofEpochMilli(openedAt)
                  + "). Publish again once it has ended, or end it with: aether blueprints abort " + open.asString()
                  + " --attempt " + attemptId;
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — a register-only publish, with other content, of a version that owns a slice target: a registration runs nothing, and this version
+    /// runs. Nothing was stored.
+    record BlueprintRegistrationWhileRunning(BlueprintId blueprint) implements DeploymentError {
+        public static BlueprintRegistrationWhileRunning blueprintRegistrationWhileRunning(BlueprintId blueprint) {
+            return new BlueprintRegistrationWhileRunning(blueprint);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not registered: this version is deployed, and a registration cannot change its content. Publish it to deploy the new content.";
         }
 
         @Override

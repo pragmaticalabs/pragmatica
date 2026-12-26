@@ -6,6 +6,7 @@
 package org.pragmatica.aether.controller.fsm;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.AllInstancesFailedDetector;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -25,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// F5b (pragmatica #2765; phase-3 design 8.2 D-10): the all-instances-failed detector's FSM2 source. Under FSM2 no
 /// `NodeArtifactKey` is written, so the legacy source returns nothing and #1573 auto-rollback never fires; this source reads
 /// the current `SliceObservedKey` rows (R-1.6.2) instead.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ObservedActiveInstancesTest {
     private static final NodeId SELF = NodeId.nodeId("observed-active-self").unwrap();
     private static final NodeId A = NodeId.nodeId("observed-active-a").unwrap();

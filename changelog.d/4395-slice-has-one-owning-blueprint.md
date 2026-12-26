@@ -12,7 +12,7 @@
 - A publish of another blueprint that arrives before the first one's slice targets are committed can also pass the check and be stored; the
   cluster then deploys only the first, raises `blueprint-rejected` for the other and rolls it back.
   [verified: CrossBlueprintDependencyTest, SecondPublishTest]
-- A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is none, the blueprint
+- A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is no target, the blueprint
   whose deployment opened first is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
   blueprint deploys nothing and declares no route, and removing it changes nothing of the owner's. Before, two blueprints that declared the same slice
   both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
@@ -20,5 +20,26 @@
   is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest, SecondPublishTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.
   [verified: CrossBlueprintDependencyTest]
+- A publish that is under way when a rollout of another version starts does not send its slice target again, so that the re-sent target cannot
+  replace the version being rolled out. [verified: CrossBlueprintDependencyTest]
+- A version that is only registered keeps no slice target when a deployment is rolled back to it. [verified: CrossBlueprintDependencyTest]
+- New operator warning `rollout-dropped-target` (INFO): the start of a rolling update drops the version of an earlier publish that has not taken the
+  slice yet, because the rolling update decides which version the slice runs. It names the dropped version, its instance count and the application
+  that published it, and says to publish it again after the rolling update if it is still wanted; the leader also logs it at WARN. It is not raised
+  when the earlier publish was of the version being rolled out. [verified: CrossBlueprintDependencyTest, EffectTranslatorTest]
+- In the rollback of a failed publish only a version published after the failed one keeps a slice from the restored version,
+  because an earlier publish has been superseded by the failed one. [verified: RegisteredVersionRolloutTest]
+- The start of a rolling update is refused with 409 while an apply of a version of the blueprint is open, because that apply still decides which
+  versions run; start it again once the apply has ended. [verified: CrossBlueprintDependencyTest]
+- Nothing is rolled back automatically while any slice the blueprint declares is in a rolling update, because the rolling update decides which
+  versions run; the apply stays open and is decided again once the rolling update ends. [verified: SlBlueprintTest, for a failure of the slice
+  being updated; mechanism: the check covers every declared slice]
+- A publish that would store something is refused while a rolling update of the blueprint is active (409) or no core leader is committed (503),
+  and stores nothing. [verified: CrossBlueprintDependencyTest, for the rolling update; mechanism: a publish is one leader transaction, which needs
+  a committed leader]
+- A register-only publish of a running version with other content is refused with 409, because the running slices belong to the content being
+  replaced; publish it to deploy the new content. [verified: RegisteredVersionRolloutTest]
+- A version that was only registered applies its security settings once a rollout writes its slice targets, because the settings follow what is
+  deployed. [verified: RegisteredVersionRolloutTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
   targets may name none.

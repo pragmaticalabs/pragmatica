@@ -21,8 +21,7 @@ import org.pragmatica.lang.utils.Causes;
 ///
 /// This is classified FATAL rather than intermittent, and that rests on an ordering fact rather than
 /// on optimism: both `BlueprintService` publish paths, the artifact and the TOML body (since #1066),
-/// put `BlueprintStreamBindingsKey` in the SAME
-/// transaction as the blueprint itself, and the `SliceTargetKey` that triggers deployment is
+/// put `BlueprintStreamBindingsKey` in the SAME transaction as the blueprint itself, and the `SliceTargetKey` that triggers deployment is
 /// written strictly later. A node applying the log in order therefore cannot see the slice-target
 /// without already having the bindings — so "bindings missing" is a misconfiguration, never a
 /// replication race, and retrying it would only delay the diagnosis.

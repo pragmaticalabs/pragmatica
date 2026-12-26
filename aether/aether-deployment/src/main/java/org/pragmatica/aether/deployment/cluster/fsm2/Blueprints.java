@@ -54,6 +54,7 @@ public sealed interface Blueprints {
     String PLACEMENT_DEFAULT = "CORE_ONLY";
     String AWAITING_TARGET = "slice-start-awaiting-target";
     String TAKEN_ROLLBACK = "rollback-slice-taken";
+    String DROPPED_TARGET = "rollout-dropped-target";
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
     /// The warning code of a refused blueprint and the cause its deployment is closed with.
     String REJECTED = "blueprint-rejected";
@@ -92,6 +93,11 @@ public sealed interface Blueprints {
     static ClusterModel onBlueprintPut(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         var expanded = value.blueprint();
         var put = Routes.classify(m, id, value);
+
+        if (put == Routes.Put.ACTIVATED) {
+            return Routes.reconcile(Indexer.indexBlueprint(m, id, value), ctx, id, put);
+        }
+
         var restored = restored(m, id, value, put);
         // A restored version lost no more than the slices another blueprint took meanwhile: `restoredSlices` leaves those out.
         if (!restored && conflictingOwner(m, value).isPresent()) {
@@ -185,7 +191,7 @@ public sealed interface Blueprints {
                ? List.of()
                : declared(restored.blueprint()).stream()
                          .filter(slice -> !reportedTaken(m, ctx, restored, slice))
-                         .filter(slice -> rollbackOvertaker(m, rolledBack, restored, slice).isEmpty())
+                         .filter(slice -> rollbackOvertaker(m, rolledBack, slice).isEmpty())
                          .map(slice -> rollbackTarget(m, ctx, restored, slice))
                          .toList();
     }
@@ -224,8 +230,8 @@ public sealed interface Blueprints {
         return heldByAnother(m,
                              restored,
                              slice.artifact().base()).map(held -> holderWitness(m, held))
-                            .orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice).map(overtaker -> ownerWitness(m,
-                                                                                                                          overtaker)));
+                            .orElse(() -> rollbackOvertaker(m, rolledBack, slice).map(overtaker -> ownerWitness(m,
+                                                                                                                overtaker)));
     }
 
     /// What `heldByAnother` answered from: the target that names the holder, or, without a target, the holder's blueprint.
@@ -237,14 +243,14 @@ public sealed interface Blueprints {
                                                held.owner()));
     }
 
+    /// The version published after the rolled-back one that keeps the slice from the restored version. One published before the rolled-back one
+    /// holds nothing: that publish took the slice from whatever version had it.
     private static Option<BlueprintId> rollbackOvertaker(ClusterModel m,
                                                          AppBlueprintValue rolledBack,
-                                                         AppBlueprintValue restored,
                                                          ResolvedSlice slice) {
         return overtaker(m,
-                         restored,
-                         slice.artifact().base(),
-                         id -> !id.equals(rolledBack.blueprint().id()));
+                         rolledBack,
+                         slice.artifact().base());
     }
 
     private static KVCommand.Mutation<AetherKey, AetherValue> rollbackTarget(ClusterModel m,
@@ -818,10 +824,55 @@ public sealed interface Blueprints {
     }
 
     // -- C7: VersionRouting ----------------------------------------------------------------------------------------
+    /// #4395: a rollout decides the target of its slice, and its start commits the routing and the target together. A put still pending then was
+    /// built over the target the start replaced: sent again, it would take the slice from the rolled-out version, also after the rollout ends.
+    /// The routing tells this, not the publish stamps: they follow node clocks, so they can order a valid publish before the one it replaces.
     static ClusterModel onRoutingPut(ClusterModel m, Ctx ctx, VersionRoutingKey key, VersionRoutingValue value) {
+        var base = key.artifactBase();
+
         Indexer.indexRouting(m, key, value);
+        m.pendingTargetPuts.get(base).onPresent(pending -> dropPending(m, ctx, base, pending, value));
 
         return Reconcile.request(m, ctx);
+    }
+
+    /// The operator is told, by the event and by a line in the leader's log, because the dropped version was published and does not run. Once: the
+    /// put is gone, and no re-drive repeats it while the slice has a routing. A put of the version being rolled out is forgotten without a word:
+    /// that version is deployed.
+    private static ClusterModel dropPending(ClusterModel m,
+                                            Ctx ctx,
+                                            ArtifactBase base,
+                                            SliceTargetValue pending,
+                                            VersionRoutingValue rollout) {
+        var dropped = base.withVersion(pending.currentVersion());
+
+        if (!pending.currentVersion().equals(rollout.newVersion())) {
+            var message = droppedMessage(base, dropped, pending, rollout);
+
+            ctx.warn(DROPPED_TARGET, base.asString(), message).emit(new ClusterEffect.LogWarning(message));
+        }
+
+        return forgetPending(m, ctx, dropped, "a rollout took the slice over");
+    }
+
+    private static String droppedMessage(ArtifactBase base,
+                                         Artifact dropped,
+                                         SliceTargetValue pending,
+                                         VersionRoutingValue rollout) {
+        var application = pending.owningBlueprint().base().asString();
+        var version = pending.owningBlueprint().artifact().version().withQualifier();
+
+        return "The rolling update from " + base.withVersion(rollout.oldVersion())
+                                                .asString()
+             + " to " + base.withVersion(rollout.newVersion())
+                            .asString()
+             + " drops " + dropped.asString()
+             + " with " + pending.targetInstances()
+             + " instances, which " + application
+             + " published in version " + version
+             + ": that publish had not taken the slice when the rolling update started. If version " + version
+             + " of " + application
+             + " is still wanted, publish it again after the rolling update.";
     }
 
     /// The rolling update is complete: every version of the base that is not the target's is deallocated (NT-12).
@@ -879,6 +930,7 @@ public sealed interface Blueprints {
     /// once, and the put is re-submitted at most once per bound while the blueprint is still desired (6.2: 1 per 2 min).
     /// A put whose target committed, or whose blueprint is gone, is forgotten and the wait ends. So is a put over a target that committed
     /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it.
+    /// A put a rollout overtook is not here any more: [#onRoutingPut] forgot it.
     static ClusterModel sweepAwaited(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget();
 

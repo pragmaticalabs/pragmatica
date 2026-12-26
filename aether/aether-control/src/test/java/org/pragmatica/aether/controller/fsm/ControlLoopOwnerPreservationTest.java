@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
@@ -52,6 +53,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// production code. Nothing here is hand-constructed except the initial `SliceTargetValue` that a
 /// deploy would have written. The consumer half (the legacy cluster-deployment restore path) was
 /// removed with the legacy deployment engine (#2768).
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopOwnerPreservationTest {
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();

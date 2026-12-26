@@ -472,6 +472,9 @@ public sealed interface AetherValue {
     /// `ClusterDeploymentState.handleAppBlueprintChange`, which suppresses the
     /// `SliceTargetValue` Put when `registerOnly && existing SliceTargetValue present`.
     ///
+    /// A value that owns a slice target is never `registerOnly`, because a version that is only registered runs nothing: the
+    /// transaction that hands it a target puts it [#activated] ([SliceTargetFence#transaction]).
+    ///
     /// `attemptId` (#972) names the publish that wrote this value. Every publish stamps a fresh one, and
     /// every terminal [DeploymentOutcomeValue] carries the attempt it closes, so a terminal can be
     /// attributed to the apply it describes. A terminal whose `attemptId` differs from the committed
@@ -521,6 +524,11 @@ public sealed interface AetherValue {
                                                           Map<Artifact, List<DeclaredRoute>> declaredRoutes,
                                                           long publishedAt) {
             return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes, publishedAt);
+        }
+
+        /// This value, no longer only registered: the same publish, so it keeps its attempt and its place in the publish order.
+        public AppBlueprintValue activated() {
+            return new AppBlueprintValue(blueprint, false, attemptId, declaredRoutes, publishedAt);
         }
 
         private static Map<Artifact, List<DeclaredRoute>> copyOfRoutes(Map<Artifact, List<DeclaredRoute>> routes) {

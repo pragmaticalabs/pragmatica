@@ -199,6 +199,8 @@ aether deploy rollback <id>
 
 Starts the new version with routing value `0:1`. The first `promote` records `1:0` in one step: there are no intermediate ratios and no gradual shift of traffic.
 
+**Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
 ### Workflow
 
 ```bash

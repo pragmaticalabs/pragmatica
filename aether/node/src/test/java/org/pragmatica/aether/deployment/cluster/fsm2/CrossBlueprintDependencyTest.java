@@ -61,6 +61,7 @@ import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.DeploymentError.ApplicationDeploymentOpen;
 import org.pragmatica.aether.update.DeploymentError.BlueprintInRollout;
+import org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationWhileRunning;
 import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentState;
@@ -78,6 +79,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -119,10 +121,17 @@ class CrossBlueprintDependencyTest {
     private BlueprintService service;
     /// What another node commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
+    /// The slices the nodes load when they follow their goals.
+    private List<Artifact> loaded = SLICES;
     /// What reads the committed state after every batch, before any node is notified of it.
     private Runnable afterEveryWrite = () -> {};
     /// Resolved with the commit of the next batch, which stays in flight until that runs; none commits every batch at once.
     private Option<Promise<Runnable>> nextWriteInFlight = Option.none();
+
+    @AfterEach
+    void noTargetOwnerIsOnlyRegistered() {
+        h.assertNoTargetOwnerIsOnlyRegistered();
+    }
 
     @BeforeEach
     void setUp() throws IOException {
@@ -504,27 +513,27 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probe1_control_sameLeader_deleteOldVersion() throws IOException {
+    void deletingTheOlderVersion_underTheSameLeader_keepsTheNewerRunning() throws IOException {
         twoVersionsRun("org.example:shop:1.9.0", "org.example:shop:1.10.0");
         deleteOlder("org.example:shop:1.9.0", "org.example:shop:1.10.0");
     }
 
     @Test
-    void probe2_control_newLeader_deleteOldVersion_idsInVersionOrder() throws IOException {
+    void deletingTheOlderVersion_afterALeaderChange_keepsTheNewerRunning() throws IOException {
         twoVersionsRun("org.example:shop:1.0.0", "org.example:shop:2.0.0");
         changeLeader(() -> {});
         deleteOlder("org.example:shop:1.0.0", "org.example:shop:2.0.0");
     }
 
     @Test
-    void probe3_newLeader_deleteOldVersion_1_9_after_1_10() throws IOException {
+    void deletingVersion1_9_afterALeaderChange_keepsVersion1_10Running() throws IOException {
         twoVersionsRun("org.example:shop:1.9.0", "org.example:shop:1.10.0");
         changeLeader(() -> {});
         deleteOlder("org.example:shop:1.9.0", "org.example:shop:1.10.0");
     }
 
     @Test
-    void probe4_sameLeader_deleteOnlyRegisteredNextVersion() {
+    void deletingARegisteredNextVersion_keepsTheRunningVersion() {
         nodesFollowTheirGoals();
         assertThat(running(ORDERS)).as("control: the shop runs").isNotEmpty();
         LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
@@ -553,21 +562,21 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probe5_control_ownerIsNotRefused() throws IOException {
+    void newLeader_overStoredRecords_refusesTheFailedBlueprintOnly() throws IOException {
         legacyRecords();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
     }
 
     @Test
-    void probe7_removalOfTheFailedBlueprintKeepsTheSlice() throws IOException {
+    void removalOfTheFailedBlueprint_keepsTheOwnersSlice() throws IOException {
         legacyRecords();
         h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
         h.advanceBySeconds(30);
         assertThat(targetOf(ORDERS)).as("the shop's slice target").isEqualTo(Option.some(ORDERS.version()));
     }
 
-    // ver4437b: the outcome write of a refusal
+    // The outcome write of a refusal.
     private static AppBlueprintValue paymentsBefore() {
         return blueprint(PAYMENTS_BEFORE, false, "attempt-b", slice(BILLING, 3, 2, Set.of()));
     }
@@ -638,7 +647,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeA1_lostRollback_isRepeatedAndCounted() throws IOException {
+    void lostRollback_ofARefusal_isRepeatedAndCounted() throws IOException {
         emptyCluster();
         h.clearLog();
         leaderWithout(Set.of(ClusterModel.SubmitKind.ROLLBACK), Set.of(), () -> refusedOpenApply(true, true), 120);
@@ -652,12 +661,12 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeA2_failedRollback_isRepeated() throws IOException {
+    void failedRollback_ofARefusal_isRepeated() throws IOException {
         settledOnce(submit -> new Settlement.Failed("injected"));
     }
 
     @Test
-    void probeA3_refusedRollback_isRepeated() throws IOException {
+    void refusedRollback_ofARefusal_isRepeated() throws IOException {
         settledOnce(submit -> h.refused(submit));
     }
 
@@ -674,7 +683,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeB_lostRollback_thenLeaderChange_isRefusedAgain() throws IOException {
+    void lostRollback_thenLeaderChange_isRefusedAgain() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(ClusterModel.SubmitKind.ROLLBACK), Set.of(), () -> refusedOpenApply(true, true), 60);
         assertStillOpen();
@@ -685,7 +694,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeC_noApplyNoOutcome_ownersTargetPresent_isRefused() throws IOException {
+    void noApplyNoOutcome_ownersTargetCommitted_refusesTheOtherBlueprint() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, false), 120);
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
@@ -695,7 +704,7 @@ class CrossBlueprintDependencyTest {
 
     /// The owner's apply is open and its target is not committed yet; payments has neither an apply nor an outcome.
     @Test
-    void probeD_noApplyNoOutcome_noTarget_ownerKeepsTheSlice() throws IOException {
+    void noCommittedTarget_ownersOpenApply_keepsTheSlice() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(),
                       Set.of(),
@@ -757,7 +766,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeE0_control_rollbackLands_pastTheApplyDeadline_ownersTargetStays() throws IOException {
+    void rollbackLands_pastTheApplyDeadline_keepsTheOwnersTarget() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, true), 1_000);
         assertThat(targetOf(ORDERS)).as("the shop's target").isEqualTo(Option.some(ORDERS.version()));
@@ -766,7 +775,7 @@ class CrossBlueprintDependencyTest {
 
     /// Every rollback is lost until the apply deadline (15 min) passes, then one lands.
     @Test
-    void probeE1_rollbackLostUntilTheApplyDeadline_ownersTargetStays() throws IOException {
+    void rollbackLostUntilTheApplyDeadline_keepsTheOwnersTarget() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(ClusterModel.SubmitKind.ROLLBACK), Set.of(), () -> refusedOpenApply(true, true), 1_000);
         assertStillOpen();
@@ -1250,24 +1259,54 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// A publish moves the slice on while the rollout is active: its target put was lost, its best-effort apply ended at the deadline, a rollout
-    /// started, and only then the put is sent again and lands. The target is read before the engine sees the rollback. Red when: the rollback
-    /// writes the version from before the rollout into the target the newer blueprint owns.
+    /// The target put of 3.0.0 was lost and its best-effort apply ended, so the put is still pending when the rollout of 2.0.0 starts. Red when:
+    /// the start forgets the put without telling the operator what was dropped, who published it and what to do, or tells it twice.
+    @Test
+    void rolloutStarted_overAPendingTargetPut_warnsOnceThatTheVersionIsDropped() throws IOException {
+        var started = startOfTheNextShopOverTheLostPutOfV3();
+
+        assertThat(h.warns("rollout-dropped-target")).as("at the start").hasSize(1);
+
+        var warning = h.warns("rollout-dropped-target").getFirst();
+
+        assertThat(warning.subject()).isEqualTo(ORDERS.base().asString());
+        assertThat(warning.message()).contains("from " + ORDERS.asString() + " to " + ORDERS_V2.asString(),
+                                               "drops " + ORDERS_V3.asString() + " with 3 instances",
+                                               "org.example:shop published in version 3.0.0")
+                                     .endsWith("If version 3.0.0 of org.example:shop is still wanted, publish it again after the rolling update.");
+        assertThat(h.effects(ClusterEffect.LogWarning.class)).as("the line in the leader's log")
+                                                             .containsExactly(new ClusterEffect.LogWarning(warning.message()));
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(180);
+        assertThat(targetOf(ORDERS)).as("the dropped put is not sent again").isEqualTo(Option.some(ORDERS_V2.version()));
+        finish(started);
+        assertThat(rolloutActive(started)).as("control: the rollout is complete").isFalse();
+        assertThat(h.warns("rollout-dropped-target")).as("after the completion").hasSize(1);
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// The lost put is of the version the rollout then deploys. Red when: the operator is told that the start dropped the version it deploys.
+    @Test
+    void rolloutStarted_overThePendingPutOfItsOwnVersion_reportsNoDrop() throws IOException {
+        loseTheTargetPutOf(SHOP_V2, ORDERS_V2);
+        start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message()));
+        assertThat(targetOf(ORDERS)).as("control: the rollout deploys the version").isEqualTo(Option.some(ORDERS_V2.version()));
+
+        assertThat(h.warns("rollout-dropped-target")).isEmpty();
+        assertThat(h.effects(ClusterEffect.LogWarning.class)).isEmpty();
+    }
+
+    /// The committed target names the version of a newer blueprint while the rollout is active. The target is read before the engine sees the
+    /// rollback. Red when: the rollback writes the version from before the rollout into the target the newer blueprint owns.
     @Test
     void rolloutRolledBack_afterAPublishMovedTheSliceOn_theSliceStaysWithTheNewerVersion() throws IOException {
-        emptyCluster(LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1, CORE_2, CORE_3).activate());
-        publish(SHOP, ORDERS);
-        nodesFollowTheirGoals();
-        h.loseKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
-        publish(SHOP_V3, ORDERS_V3);
-        h.advanceBySeconds(16 * 60);
-        assertThat(applyOf(SHOP_V3)).as("control: the apply of the publish ended").isEqualTo(Option.none());
-        var started = startOfTheNextShop();
+        var started = startOfTheNextShopOverTheLostPutOfV3();
 
         nodesFollowTheirGoals();
         assertThat(targetOf(ORDERS)).as("control: the rollout moved the slice").isEqualTo(Option.some(ORDERS_V2.version()));
         h.loseKinds = Set.of();
-        h.advanceBySeconds(180);
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS_V3.version(), 3, blueprintId(SHOP_V3)));
+        h.drain();
         assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
         assertThat(targetOf(ORDERS)).as("control: the publish moved the slice").isEqualTo(Option.some(ORDERS_V3.version()));
         manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
@@ -1278,6 +1317,25 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V3.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V3)));
         assertThat(running(ORDERS)).as("instances of the version from before the rollout").isEmpty();
+    }
+
+    /// 3.0.0 is published, its target put is lost and its apply ends at the deadline; then the rollout from 1.0.0 to 2.0.0 starts.
+    private Deployment startOfTheNextShopOverTheLostPutOfV3() throws IOException {
+        loseTheTargetPutOf(SHOP_V3, ORDERS_V3);
+
+        return startOfTheNextShop();
+    }
+
+    /// The shop runs 1.0.0, and the put for the target of the next publish stays pending although the apply of that publish has ended.
+    private void loseTheTargetPutOf(String lost, Artifact slice) throws IOException {
+        emptyCluster(LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1, CORE_2, CORE_3).activate());
+        publish(SHOP, ORDERS);
+        nodesFollowTheirGoals();
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        publish(lost, slice);
+        h.advanceBySeconds(16 * 60);
+        assertThat(applyOf(lost)).as("control: the apply of the publish ended").isEqualTo(Option.none());
+        assertThat(targetOf(ORDERS)).as("control: the put was lost").isEqualTo(Option.some(ORDERS.version()));
     }
 
     /// Red when: deleting the version a rollback took back removes the version it went back to.
@@ -1506,16 +1564,27 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).as("the rollout's target").isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// Red when: the replaced version, or the version being rolled out, is registered again during the rollout. The registration opens no apply,
-    /// but it replaces the record that the rollout, or its rollback, runs from.
-    @ParameterizedTest
-    @ValueSource(strings = {SHOP, SHOP_V2})
-    void rolloutActive_theRegisterOnlyPublishOfEitherVersion_isRefused(String id) {
+    /// The replaced version still owns the target, so registering the same content again is answered without a write. Red when: it replaces the
+    /// record that the rollback runs from.
+    @Test
+    void rolloutActive_theRegisterOnlyPublishOfTheReplacedVersion_writesNothing() {
         var rollout = startOfTheNextShop();
-        var before = recordsOf(id);
-        var published = publishArtifact(id, true);
+        var before = Map.copyOf(h.store.snapshot());
 
-        assertRefusedAndUnchanged(published, id, before);
+        publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
+        assertThat(h.store.snapshot()).isEqualTo(before);
+        assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
+    }
+
+    /// Red when: the version being rolled out is registered again during the rollout. The registration opens no apply, but it replaces the
+    /// record that the rollout runs from.
+    @Test
+    void rolloutActive_theRegisterOnlyPublishOfTheNewVersion_isRefused() {
+        var rollout = startOfTheNextShop();
+        var before = recordsOf(SHOP_V2);
+        var published = publishArtifact(SHOP_V2, true);
+
+        assertRefusedAndUnchanged(published, SHOP_V2, before);
         published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintInRollout.class,
                                                                               refusal -> assertThat(refusal.deploymentId()).isEqualTo(rollout.deploymentId())));
         assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
@@ -1553,13 +1622,16 @@ class CrossBlueprintDependencyTest {
         assertThat(outcomeOf(SHOP_V2)).isEqualTo(Option.none());
     }
 
-    /// The version was deployed and its apply ended. Red when: the outcome of that deployment is shown for the registration, or is replaced by one
+    /// The version was deployed, its apply ended, and the next version took its slice. Red when: the outcome of that deployment is shown for the registration, or is replaced by one
     /// that nothing ends.
     @Test
     void registerOnlyPublish_overAnEndedDeployment_removesItsOutcome() {
         nodesFollowTheirGoals();
 
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply ended").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+        publish(SHOP_V2, ORDERS_V2);
+        assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(outcomeOf(SHOP).isPresent()).as("control: its outcome is stored").isTrue();
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 
         assertThat(outcomeOf(SHOP)).isEqualTo(Option.none());
@@ -1596,13 +1668,18 @@ class CrossBlueprintDependencyTest {
         assertAPermanentFailureAfterTheRolloutRestoresNothing();
     }
 
-    /// Red when: the apply record of a registered version, which nothing closes, blocks every later rollout.
+    /// The apply record is older than the apply limit when the rollout starts, and the rollout makes its version a deployed one. Red when: the
+    /// record blocks every later rollout, or its deadline takes the slice from the version that was rolled out.
     @Test
     void rolloutOfARegisteredVersionWithAnApplyRecord_thenTheNextRollout_isAllowed() {
         nodesFollowTheirGoals();
         registerWithAnApplyRecord();
+        h.advanceBySeconds(16 * 60);
+        assertThat(applyOf(SHOP_V2).isPresent()).as("control: the record is there when the rollout starts").isTrue();
         finish(startAccepted(SHOP_V2));
-        assertThat(applyOf(SHOP_V2).isPresent()).as("control: the record is still there").isTrue();
+        h.advanceBySeconds(16 * 60);
+        assertThat(targetOf(ORDERS)).as("the rolled-out version").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         register(SHOP_V3);
 
         assertThat(rolloutActive(startAccepted(SHOP_V3))).isTrue();
@@ -1625,9 +1702,15 @@ class CrossBlueprintDependencyTest {
 
     /// The write of 3.0.0 is in flight while 1.0.0 deploys, and commits between the read and the write of the start of 2.1.0, which adds STOCK.
     /// Red when: the start is accepted beside the open deployment of 3.0.0, whose deadline would remove the target of a slice in a rollout.
-    @Test
-    void publishInFlight_committedDuringTheStartOfARolloutOfAnotherVersion_theStartIsRefused() throws IOException {
+    /// `publishStampedLast`: 2.1.0 is registered before 3.0.0 is published, so 3.0.0 carries the later publish stamp.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publishInFlight_committedDuringTheStartOfARolloutOfAnotherVersion_theStartIsRefused(boolean publishStampedLast) throws IOException {
         emptyCluster();
+        if (publishStampedLast) {
+            register(SHOP_WITH_STOCK);
+        }
+
         var write = Promise.<Runnable>promise();
 
         nextWriteInFlight = Option.some(write);
@@ -1636,7 +1719,10 @@ class CrossBlueprintDependencyTest {
 
         publish(SHOP, ORDERS);
         nodesFollowTheirGoals();
-        register(SHOP_WITH_STOCK);
+        if (!publishStampedLast) {
+            register(SHOP_WITH_STOCK);
+        }
+
         var manager = manager();
 
         beforeTheNextWrite = commit;
@@ -1713,17 +1799,36 @@ class CrossBlueprintDependencyTest {
     @Test
     void applyOpened_betweenTheReadAndTheWriteOfARegisterOnlyPublish_thePublishIsRefused() {
         nodesFollowTheirGoals();
-        assertThat(applyOf(SHOP)).as("control: no apply is open before").isEqualTo(Option.none());
+        assertThat(applyOf(SHOP_V2)).as("control: no apply is open before").isEqualTo(Option.none());
         var opened = new ArrayList<Option<AetherValue>>();
 
         beforeTheNextWrite = () -> {
-            publishWithoutDraining(SHOP, ORDERS);
-            opened.addAll(recordsOf(SHOP));
+            publishWithoutDraining(SHOP_V2, ORDERS_V2);
+            opened.addAll(recordsOf(SHOP_V2));
         };
-        var published = publishArtifact(SHOP, true);
+        var published = publishArtifact(SHOP_V2, true);
 
         assertThat(opened).as("control: the apply opened").hasSize(3).doesNotContain(Option.none());
-        assertRefusedAndUnchanged(published, SHOP, opened);
+        assertRefusedAndUnchanged(published, SHOP_V2, opened);
+    }
+
+    /// A rolling update to the version starts and completes after its registration read that it owns no target and before it writes. Red when: the
+    /// registration is stored over the version that runs.
+    @Test
+    void rolloutCompleted_betweenTheReadAndTheWriteOfARegisterOnlyPublish_thePublishIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        assertThat(ownerOf(ORDERS)).as("control: the version owns no target before").isEqualTo(Option.some(blueprintId(SHOP)));
+        var stored = new ArrayList<Option<AetherValue>>();
+
+        beforeTheNextWrite = () -> {
+            finish(start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message())).unwrap());
+            stored.addAll(recordsOf(SHOP_V2));
+        };
+        var published = publishArtifact(SHOP_V2, true);
+
+        assertThat(ownerOf(ORDERS)).as("control: the version owns the target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        published.onFailure(cause -> assertThat(cause).isInstanceOf(BlueprintRegistrationWhileRunning.class));
+        assertRefusedAndUnchanged(published, SHOP_V2, stored);
     }
 
     /// Another blueprint takes a slice the publish declares and writes no target for, after the publish read it. Red when: the publish is
@@ -1749,6 +1854,8 @@ class CrossBlueprintDependencyTest {
         var ended = outcomeOf(SHOP).unwrap();
 
         assertThat(ended.status()).as("control: the apply ended").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        publish(SHOP_V2, ORDERS_V2);
+        assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
         h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), ended.attemptId(), Option.none(), h.wallMs));
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 
@@ -2269,11 +2376,11 @@ class CrossBlueprintDependencyTest {
     private void followGoals(NodeId core) {
         var node = LcSupport.node(h, core, 11);
 
-        SLICES.forEach(node::follows);
+        loaded.forEach(node::follows);
     }
 
     private void dropUnloaded(NodeId core) {
-        SLICES.stream()
+        loaded.stream()
               .filter(artifact -> observed(core, artifact).equals(Option.some(SliceObservedState.UNLOADED)))
               .forEach(artifact -> h.seedRemove(new SliceObservedKey(core, artifact)));
     }

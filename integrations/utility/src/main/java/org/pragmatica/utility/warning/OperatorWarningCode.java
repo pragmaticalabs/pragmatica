@@ -1368,10 +1368,6 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
-    /// A committed slice target names no owning blueprint. Raised once per target when a leader takes over. The first application, in publish
-    /// order, whose published blueprint declares the slice holds it, and one of another application that declares it is refused. INFO without a
-    /// recovery: the next publish of the holder names it in the target, and nothing is raised then. The subject is the slice.
-    SLICE_TARGET_OWNERLESS("slice-target-ownerless", "deployment", WarningLevel.INFO),
     /// A committed stream configuration gets no stream catalog entry (#4470): its name is no stream address, it carries no incarnation, its shape is
     /// not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader,
     /// once per leadership and reason. Subject is the stored configuration name. Closed by [#STREAM_CATALOG_ENTRY_ACCEPTED].
@@ -1404,12 +1400,14 @@ public enum OperatorWarningCode {
                                  "stream-catalog",
                                  WarningLevel.INFO,
                                  STREAM_CATALOG_WRITE_STALLED),
-    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
-    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
-    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// The start of a rolling update dropped the version of an earlier publish that had not taken the slice yet (#4395), because the rolling
+    /// update decides which version the slice runs. A past event with no recovery, raised once by the leader, which also logs the message at WARN.
+    /// Not raised when that publish was of the version being rolled out. Subject is the slice; the message names the dropped version, its
+    /// instances, the application and version that published it, both versions of the rolling update, and what to do.
+    ROLLOUT_DROPPED_TARGET("rollout-dropped-target", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",
