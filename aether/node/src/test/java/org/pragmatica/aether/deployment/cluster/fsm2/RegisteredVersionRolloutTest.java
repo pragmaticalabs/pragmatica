@@ -68,6 +68,7 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// A blueprint row that owns a slice target is never only registered, because a version that is only registered runs nothing.
 class RegisteredVersionRolloutTest {
     private static final String SHOP = "org.example:shop:1.0.0";
@@ -104,7 +105,6 @@ class RegisteredVersionRolloutTest {
     void registeredThenRolledOut_nextPublishMeetsItsDeadline_theRunningVersionKeepsItsTarget() {
         registerAndRollOut(SHOP_V2);
         publishV3AndLetItFail(this::deadlineOfV3);
-
         assertV2Runs();
     }
 
@@ -112,7 +112,6 @@ class RegisteredVersionRolloutTest {
     void registeredThenRolledOut_nextPublishFails_theRunningVersionKeepsItsTarget() {
         registerAndRollOut(SHOP_V2);
         publishV3AndLetItFail(this::ordersOfV3Fail);
-
         assertV2Runs();
     }
 
@@ -122,8 +121,34 @@ class RegisteredVersionRolloutTest {
         publishV3AndLetItFail(this::deadlineOfV3);
         assertThat(isRegisterOnly(SHOP_V2)).isFalse();
         publishV3AndLetItFail(this::deadlineOfV3);
-
         assertV2Runs();
+    }
+
+    /// 2.0.0 was rolled out and rolled back, so 1.0.0 runs although 2.0.0 was registered later. Red when: the rollback of the next publish leaves
+    /// the slice to 2.0.0, which does not run.
+    @Test
+    void rolloutThatAddsASliceRolledBack_nextPublishFails_theRunningVersionKeepsItsTarget() throws IOException {
+        blueprintJar(SHOP_V2, ORDERS_V2, STOCK_V2);
+        register(SHOP_V2);
+        var started = startAccepted(SHOP_V2);
+
+        nodesFollowTheirGoals();
+        manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        nodesFollowTheirGoals();
+        assertV1Runs("control: after the rollback of the rolling update");
+        publishV3AndLetItFail(this::deadlineOfV3);
+        assertV1Runs("after the failure of 3.0.0");
+    }
+
+    /// Red when: the rollback of the next publish leaves the slice to 2.0.0, which was rolled out before 1.0.0 was rolled out again.
+    @Test
+    void rolledOutBackToTheOlderVersion_nextPublishFails_theOlderVersionKeepsItsTarget() {
+        registerAndRollOut(SHOP_V2);
+        finish(startAccepted(SHOP));
+        assertV1Runs("control: 1.0.0 is rolled out again");
+        publishV3AndLetItFail(this::deadlineOfV3);
+        assertV1Runs("after the failure of 3.0.0");
     }
 
     @Test
@@ -131,7 +156,6 @@ class RegisteredVersionRolloutTest {
         register(SHOP);
         nodesFollowTheirGoals();
         publishV3AndLetItFail(this::deadlineOfV3);
-
         assertThat(targetOf(ORDERS)).as(state()).isEqualTo(Option.some(ORDERS.version()));
         assertThat(running(ORDERS)).as(state()).isNotEmpty();
     }
@@ -141,7 +165,6 @@ class RegisteredVersionRolloutTest {
         var before = Map.copyOf(h.store.snapshot());
 
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
-
         assertThat(h.store.snapshot()).isEqualTo(before);
         assertThat(isRegisterOnly(SHOP)).isFalse();
     }
@@ -149,15 +172,16 @@ class RegisteredVersionRolloutTest {
     @Test
     void runningVersionRegisteredAgain_otherContent_isRefusedAndWritesNothing() {
         publishText(dsl(SHOP, ORDERS) + security("strengthen_only", "role:admin"));
-
         var before = Map.copyOf(h.store.snapshot());
         var registered = publishArtifact(SHOP, true);
 
         assertThat(registered.isFailure()).as("refused").isTrue();
-        registered.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationWhileRunning.class, refusal -> {
-            assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
-            assertThat(refusal.message()).contains(SHOP).contains("Publish it");
-        }));
+        registered.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationWhileRunning.class,
+                                                                               refusal -> {
+                                                                                   assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+                                                                                   assertThat(refusal.message()).contains(SHOP)
+                                                                                             .contains("Publish it");
+                                                                               }));
         assertThat(h.store.snapshot()).isEqualTo(before);
     }
 
@@ -167,9 +191,13 @@ class RegisteredVersionRolloutTest {
         var key = new AppBlueprintKey(blueprintId(SHOP));
         var row = h.store.getTyped(key, AppBlueprintValue.class).unwrap();
 
-        h.seedQuietly(key, new AppBlueprintValue(row.blueprint(), true, row.attemptId(), row.declaredRoutes(), row.publishedAt()));
+        h.seedQuietly(key,
+                      new AppBlueprintValue(row.blueprint(),
+                                            true,
+                                            row.attemptId(),
+                                            row.declaredRoutes(),
+                                            row.publishedAt()));
         publishText(dsl(SHOP, ORDERS) + security("strengthen_only", "role:admin"));
-
         assertThat(isRegisterOnly(SHOP)).isFalse();
         assertThat(securityOfTheRoute()).isEqualTo(Option.some("role:admin"));
     }
@@ -178,7 +206,6 @@ class RegisteredVersionRolloutTest {
     void registeredOnly_runsNothingAndOwnsNoTarget() {
         register(SHOP_V2);
         nodesFollowTheirGoals();
-
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
         assertThat(running(ORDERS_V2)).isEmpty();
         assertThat(isRegisterOnly(SHOP_V2)).isTrue();
@@ -188,7 +215,6 @@ class RegisteredVersionRolloutTest {
     void registeredThenPublished_isNotOnlyRegistered() {
         register(SHOP_V2);
         publish(SHOP_V2, ORDERS_V2);
-
         assertThat(target(ORDERS).map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(isRegisterOnly(SHOP_V2)).isFalse();
     }
@@ -200,7 +226,6 @@ class RegisteredVersionRolloutTest {
         blueprintJar(SHOP_V2, ORDERS_V2, STOCK_V2);
         register(SHOP_V2);
         startAccepted(SHOP_V2);
-
         assertThat(target(STOCK).map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(isRegisterOnly(SHOP_V2)).isFalse();
         assertThat(target(ORDERS).map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(SHOP)));
@@ -214,7 +239,6 @@ class RegisteredVersionRolloutTest {
         startAccepted(SHOP_V2);
         publishArtifact(SHOP_V2, true);
         h.drain();
-
         assertThat(isRegisterOnly(SHOP_V2)).isFalse();
         assertThat(target(ORDERS).map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
@@ -223,14 +247,12 @@ class RegisteredVersionRolloutTest {
     @Test
     void registeredThenRolledOut_aStricterSecuritySettingOfTheVersionApplies() throws IOException {
         rollOutV2With(security("strengthen_only", "role:admin"));
-
         assertThat(securityOfTheRoute()).as(state()).isEqualTo(Option.some("role:admin"));
     }
 
     @Test
     void registeredThenRolledOut_aLooserSecuritySettingOfTheVersionApplies() throws IOException {
         rollOutV2With(security("full", "public"));
-
         assertThat(securityOfTheRoute()).as(state()).isEqualTo(Option.some("public"));
     }
 
@@ -240,12 +262,13 @@ class RegisteredVersionRolloutTest {
         service.delete(blueprintId(SHOP)).await().onFailure(cause -> Assertions.fail(cause.message()));
         h.drain();
         nodesFollowTheirGoals();
-
         assertThat(running(ORDERS_V2)).as("control: 2.0.0 runs").isNotEmpty();
     }
 
     private static String security(String policy, String level) {
-        return "\n[security]\noverride_policy = \"" + policy + "\"\n\n[security.overrides]\n\"GET /orders\" = \"" + level + "\"\n";
+        return "\n[security]\noverride_policy = \"" + policy
+             + "\"\n\n[security.overrides]\n\"GET /orders\" = \"" + level
+             + "\"\n";
     }
 
     private Option<String> securityOfTheRoute() {
@@ -255,7 +278,8 @@ class RegisteredVersionRolloutTest {
     private void registerAndRollOut(String id) {
         register(id);
         finish(startAccepted(id));
-        assertThat(targetOf(ORDERS)).as("control: the rolled-out version is the target").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(targetOf(ORDERS)).as("control: the rolled-out version is the target")
+                  .isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
     private void publishV3AndLetItFail(Runnable endOfTheApply) {
@@ -263,7 +287,7 @@ class RegisteredVersionRolloutTest {
         assertThat(targetOf(ORDERS)).as("control: 3.0.0 took the slice").isEqualTo(Option.some(ORDERS_V3.version()));
         endOfTheApply.run();
         assertThat(outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).as("control: " + state())
-                                                                         .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+                  .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
         nodesFollowTheirGoals();
     }
 
@@ -277,33 +301,57 @@ class RegisteredVersionRolloutTest {
         h.advanceBySeconds(60);
     }
 
+    private void assertV1Runs(String when) {
+        assertThat(targetOf(ORDERS)).as(when + " " + state()).isEqualTo(Option.some(ORDERS.version()));
+        assertThat(running(ORDERS)).as(when + " " + state()).isNotEmpty();
+    }
+
     private void assertV2Runs() {
         assertThat(targetOf(ORDERS)).as(state()).isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(running(ORDERS_V2)).as(state()).isNotEmpty();
     }
 
     private boolean isRegisterOnly(String id) {
-        return h.store.getTyped(new AppBlueprintKey(blueprintId(id)), AppBlueprintValue.class).map(AppBlueprintValue::registerOnly).or(false);
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(id)),
+                                AppBlueprintValue.class)
+                      .map(AppBlueprintValue::registerOnly)
+                      .or(false);
     }
 
     private String state() {
-        return "target=" + targetOf(ORDERS) + " owner=" + target(ORDERS).map(SliceTargetValue::owningBlueprint)
-               + " running1=" + running(ORDERS) + " running2=" + running(ORDERS_V2) + " running3=" + running(ORDERS_V3)
-               + " stored1=" + storedSlices(SHOP) + " stored2=" + storedSlices(SHOP_V2) + " stored3=" + storedSlices(SHOP_V3);
+        return "target=" + targetOf(ORDERS)
+             + " owner=" + target(ORDERS).map(SliceTargetValue::owningBlueprint)
+             + " running1=" + running(ORDERS)
+             + " running2=" + running(ORDERS_V2)
+             + " running3=" + running(ORDERS_V3)
+             + " stored1=" + storedSlices(SHOP)
+             + " stored2=" + storedSlices(SHOP_V2)
+             + " stored3=" + storedSlices(SHOP_V3);
     }
 
     private void emptyCluster(FsmHarness harness) throws IOException {
-        var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
-                                                      ORDERS_V2, jar(ORDERS_V2, ""),
-                                                      ORDERS_V3, jar(ORDERS_V3, ""),
-                                                      STOCK, jar(STOCK, ""),
-                                                      STOCK_V2, jar(STOCK_V2, "[slices]\n" + ORDERS_V2.asString() + "\n"),
-                                                      BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
-                                                      artifact(SHOP), blueprintJar(SHOP, ORDERS),
-                                                      artifact(SHOP_V2), blueprintJar(SHOP_V2, ORDERS_V2),
-                                                      artifact(SHOP_V3), blueprintJar(SHOP_V3, ORDERS_V3)));
-
-        Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
+        var jars = new HashMap<Artifact, Path>(Map.of(ORDERS,
+                                                      jar(ORDERS, ""),
+                                                      ORDERS_V2,
+                                                      jar(ORDERS_V2, ""),
+                                                      ORDERS_V3,
+                                                      jar(ORDERS_V3, ""),
+                                                      STOCK,
+                                                      jar(STOCK, ""),
+                                                      STOCK_V2,
+                                                      jar(STOCK_V2, "[slices]\n" + ORDERS_V2.asString() + "\n"),
+                                                      BILLING,
+                                                      jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
+                                                      artifact(SHOP),
+                                                      blueprintJar(SHOP, ORDERS),
+                                                      artifact(SHOP_V2),
+                                                      blueprintJar(SHOP_V2, ORDERS_V2),
+                                                      artifact(SHOP_V3),
+                                                      blueprintJar(SHOP_V3, ORDERS_V3)));
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable,
+                                                        () -> jars.get(artifact)
+                                                                  .toUri()
+                                                                  .toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
 
@@ -318,15 +366,21 @@ class RegisteredVersionRolloutTest {
     }
 
     private Deployment startAccepted(String id) {
-        return start(id).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
+        return start(id).onFailure(cause -> Assertions.fail(cause.message()))
+                    .unwrap();
     }
 
     private Result<?> publishArtifact(String id, boolean registerOnly) {
-        return service.publishFromArtifact(id, registerOnly).await();
+        return service.publishFromArtifact(id, registerOnly)
+                      .await();
     }
 
     private NodeId goalHolderOf(Artifact artifact) {
-        return CORES.stream().filter(core -> h.store.get(new SliceDesiredKey(core, artifact)).isPresent()).findFirst().orElseThrow();
+        return CORES.stream()
+                    .filter(core -> h.store.get(new SliceDesiredKey(core, artifact))
+                                           .isPresent())
+                    .findFirst()
+                    .orElseThrow();
     }
 
     private Option<DeploymentOutcomeValue> outcomeOf(String blueprint) {
@@ -343,9 +397,10 @@ class RegisteredVersionRolloutTest {
     }
 
     private static String dsl(String id, Artifact... slices) {
-        return "id = \"" + id + "\"\n" + Stream.of(slices)
-                                               .map(slice -> "\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
-                                               .collect(Collectors.joining());
+        return "id = \"" + id
+             + "\"\n" + Stream.of(slices)
+                              .map(slice -> "\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
+                              .collect(Collectors.joining());
     }
 
     private DeploymentManager manager() {
@@ -416,16 +471,25 @@ class RegisteredVersionRolloutTest {
     }
 
     private List<NodeId> running(Artifact artifact) {
-        return CORES.stream().filter(core -> observed(core, artifact).equals(Option.some(SliceObservedState.ACTIVE))).toList();
+        return CORES.stream()
+                    .filter(core -> observed(core, artifact).equals(Option.some(SliceObservedState.ACTIVE)))
+                    .toList();
     }
 
     private Option<SliceObservedState> observed(NodeId core, Artifact artifact) {
-        return h.store.getTyped(new SliceObservedKey(core, artifact), SliceObservedValue.class).map(SliceObservedValue::state);
+        return h.store.getTyped(new SliceObservedKey(core, artifact),
+                                SliceObservedValue.class)
+                      .map(SliceObservedValue::state);
     }
 
     private List<Artifact> storedSlices(String blueprint) {
-        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)), AppBlueprintValue.class)
-                      .map(value -> value.blueprint().loadOrder().stream().map(ResolvedSlice::artifact).toList())
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)),
+                                AppBlueprintValue.class)
+                      .map(value -> value.blueprint()
+                                         .loadOrder()
+                                         .stream()
+                                         .map(ResolvedSlice::artifact)
+                                         .toList())
                       .or(List.of());
     }
 
@@ -447,7 +511,6 @@ class RegisteredVersionRolloutTest {
         attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, artifact.asString());
         attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, sliceClass);
         attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
-
         var target = tempDir.resolve(name + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
@@ -464,7 +527,9 @@ class RegisteredVersionRolloutTest {
     }
 
     private Path blueprintJar(String id, String text) throws IOException {
-        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + "-" + artifact(id).version() + ".jar");
+        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id()
+                                    + "-" + artifact(id).version()
+                                    + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target))) {
             out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
@@ -477,16 +542,29 @@ class RegisteredVersionRolloutTest {
 
     private final class StoreNode implements ClusterNode<KVCommand<AetherKey>> {
         @Override
-        public NodeId self() { return FsmHarness.SELF; }
+        public NodeId self() {
+            return FsmHarness.SELF;
+        }
+
         @Override
-        public TopologyManager topologyManager() { return null; }
+        public TopologyManager topologyManager() {
+            return null;
+        }
+
         @Override
-        public Promise<Unit> start() { return Promise.unitPromise(); }
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
         @Override
-        public Promise<Unit> stop() { return Promise.unitPromise(); }
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
         @Override
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             List<R> results = h.store.process(h.store.createBatch(batch));
+
             return Promise.success(results);
         }
     }
