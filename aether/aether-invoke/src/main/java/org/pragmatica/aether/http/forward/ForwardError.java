@@ -33,11 +33,14 @@ public sealed interface ForwardError extends HttpError {
         return message();
     }
 
-    /// A request whose forwarded attempt may already have reached the target and whose method forbids re-sending it:
-    /// it timed out, the target answered with a failure, or the target departed mid-wait. Re-sending it to another
-    /// node could execute it twice. On application forwarding this covers non-idempotent methods (RFC 9110 §9.2.2);
-    /// on management forwarding it covers every method other than GET, HEAD, OPTIONS and TRACE, so PUT and DELETE
-    /// too.
+    /// A request whose forwarded attempt may already have reached the target and which is not re-sent for that reason:
+    ///
+    ///   - an application attempt timed out: no method is re-sent then, because the target is alive and may still run
+    ///     it (#4766);
+    ///   - the attempt may have been delivered (the target answered with a failure or departed mid-wait, an application
+    ///     link ended, or a management attempt timed out) and the method forbids a re-send, which could execute it twice. On
+    ///     application forwarding this covers non-idempotent methods (RFC 9110 §9.2.2); on management forwarding it
+    ///     covers every method other than GET, HEAD, OPTIONS and TRACE, so PUT and DELETE too.
     @SuppressWarnings("JBCT-CAUSE-04")
     record NotRetried(String method, Cause origin, String message) implements ForwardError, Cause.Wrapped, Cause.Terminal {
         static final Fn2<NotRetried, String, Cause> FACTORY = Causes.forTwoValues("%s request was NOT retried on another node: " + OUTCOME_UNKNOWN_TEXT,

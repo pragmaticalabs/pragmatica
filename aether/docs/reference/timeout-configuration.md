@@ -46,9 +46,9 @@ All configurable timeouts in a single table, grouped by TOML section.
 |----------|---------|-------------|
 | `retry_delay` | `200ms` | Delay between HTTP forwarding retries |
 | `max_retries` | `3` | Maximum number of forwarding retry attempts |
-| `app_timeout` | `5s` | Per-attempt timeout for application HTTP request forwarding to the target node |
+| `app_timeout` | `60s` | Longest wait for the answer to a forwarded application request, capped by what remains of `request_budget`. The same as the HTTP server's response timeout for an HTTP/1.1 client, so a request may take as long forwarded as when it is served where it arrived. Another node is tried only when the first refused the request, its link was reported dead, it left the cluster, or the request was still unsent after 5 s; a GET, HEAD, PUT, DELETE, OPTIONS or TRACE also when the first answered with a failure. It is never tried because the first is slow. A request waits at most 5 s unsent for the node's link; it then counts as not delivered, goes to another node whatever its method, and is never sent to the first one afterwards. A frame the transport drops later without writing it counts as sent, so that request waits out its budget |
 | `management_timeout` | `5s` | Per-attempt timeout for management API request forwarding (task-group / any-core targets) |
-| `request_budget` | `10s` | Per-request deadline budget minted when a client request enters the app HTTP server. Every waiting layer under the request (forward hops, entity owner-forwards, remote stream reads) caps its own timeout by what remains of this budget, and the remaining budget travels with forwarded requests so a receiver drops work whose sender has already given up. Bounds the total server-side wait for one request; sized under the typical client timeout (e.g. a 30s curl). |
+| `request_budget` | `60s` | Per-request deadline budget minted when a client request enters the app HTTP server. Every waiting layer under the request (forward hops, entity owner-forwards, remote stream reads) caps its own timeout by what remains of this budget, and the remaining budget travels with forwarded requests so a receiver drops work whose sender has already given up. Bounds the total server-side wait for one request. At the default it equals the HTTP server's response timeout, which starts slightly earlier: a request from an HTTP/1.1 client that is never answered normally gets a plain 504 and its connection closes. Set the budget below 60 s to get the 503 that says whether the request may have been applied. Work a slice does on other nodes for a forwarded request (entity owner-forwards, remote stream reads and publishes) is capped by it too. |
 | `management_request_budget` | `10s` | Same budget, minted when a management request is forwarded off-node (leader / task-group / per-node targets). Caps the whole forward chain including ownership-retry loops. |
 
 ### `[timeouts.deployment]`
@@ -186,7 +186,7 @@ When a client request arrives at an Aether node, it passes through a chain of ti
 Client Request
   |
   v
-[timeouts.forwarding] app_timeout = 5s   <-- HTTP forwarding to target node (per-attempt)
+[timeouts.forwarding] app_timeout = 60s  <-- Forwarded request: hop and execution on the target node
   |
   v
 [timeouts.invocation] timeout = 15s      <-- Slice method execution
@@ -195,9 +195,9 @@ Client Request
 [timeouts.invocation] invoker_timeout = 20s  <-- Outer wrapper (includes retry overhead)
 ```
 
-**Constraint:** `invoker_timeout` (20s) > `timeout` (15s) > `forwarding.app_timeout` (5s)
+**Constraint:** `invoker_timeout` (20s) > `timeout` (15s)
 
-The 5-second gap between `invoker_timeout` and `timeout` accommodates retry delays and routing overhead. The forwarding timeout is shorter because it covers only the network hop, not the execution.
+The 5-second gap between `invoker_timeout` and `timeout` accommodates retry delays and routing overhead. The forwarding timeout is longer because it covers everything the target node does until it answers, not only the network hop.
 
 **Retry behavior (slice-to-slice invocation, #2807).** The runtime never re-sends a slice-to-slice call that may
 have reached its target. The guarantee, per outcome of a typed request/response call:
@@ -232,11 +232,13 @@ A typed or completion-awaited call to such a node fails with `Slice not found`.
 **The request budget caps the forward chain.** The per-layer timeouts above are ceilings for a single
 attempt; without a shared budget they *stack* — hops × retries × downstream forwards can add up to
 minutes of server-side work for a client that gave up after 30 seconds. `request_budget` (default
-10s) is minted once when the request enters the app HTTP server, and the layers that consume it take
+60s) is minted once when the request enters the app HTTP server, and the layers that consume it take
 `min(own timeout, remaining budget)`:
 
-- each forward hop gets `min(app_timeout, remaining / attempts-left)` — counting an outer retry
-  loop's attempts too — and the hunt stops with a typed failure when less than 200ms remains;
+- each application forward hop gets `min(app_timeout, remaining)`, not divided by the number of candidate
+  nodes; an application hop that times out is not followed by another one, and the hunt stops with a typed
+  failure when less than 200ms remains. Management hops keep a share of the remaining budget per
+  possible attempt;
 - the remaining budget rides on the forwarded message, so a receiving node refuses (rather than
   dispatches) a request whose sender has already timed out — under 50ms remaining, the answer
   cannot arrive before the sender's hop timer fires — and re-binds the budget for its local
@@ -453,7 +455,7 @@ Certain timeouts have ordering constraints. Violating these constraints may caus
 | Constraint | Reason |
 |------------|--------|
 | `invoker_timeout` > `invocation.timeout` | Invoker wraps invocation; must allow time for retries |
-| `invocation.timeout` > `forwarding.app_timeout` | Forwarding is one step within invocation |
+| `forwarding.request_budget` >= `forwarding.app_timeout` | The budget caps the wait of a forwarded request, so a longer `app_timeout` has no effect |
 | `swim.suspect_timeout` > 2 x `swim.period` | Node needs at least two probe rounds before being declared dead |
 | `swim.period` > `swim.probe_timeout` | Probe must complete within a single round |
 | `deployment.activation_chain` >= `deployment.activating` | Chain covers one or more activations |

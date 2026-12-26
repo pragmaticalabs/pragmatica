@@ -1292,6 +1292,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     @Override
+    public <M extends ProtocolMessage> boolean withdraw(NodeId peerId, M message) {
+        return Option.option(peers.get(peerId))
+                     .filter(state -> state.withdraw(message))
+                     .isPresent();
+    }
+
+    @Override
     public Unit setOfflineBufferCap(TimeSpan cap) {
         offlineBufferCap = cap;
 
@@ -2290,18 +2297,27 @@ public class QuicClusterNetwork implements ClusterNetwork {
         }
 
         for (var entry : drained.live()) {
-            countLostAfterSent(entry.message().streamType(),
-                               DropSite.DRAIN,
-                               writeToStream(state.peerId(),
-                                             entry.message(),
-                                             connection,
-                                             entry.expiry(),
-                                             Option.some(DropSite.DRAIN)));
+            // A frame withdrawn since the drain is not written: its forward has ended (#4766).
+            if (state.claimFlushed(entry)) {
+                writeFlushed(state, entry, connection);
+            }
         }
 
-        log.debug("Drained {} offline messages to newly-connected peer {}",
+        log.debug("Drained {} offline messages to newly-connected peer {}, any withdrawn meanwhile included",
                   drained.live().size(),
                   state.peerId());
+    }
+
+    @Contract
+    private void writeFlushed(PeerState state, PeerState.Buffered entry, QuicPeerConnection connection) {
+        countLostAfterSent(entry.message().streamType(),
+                           DropSite.DRAIN,
+                           writeToStream(state.peerId(),
+                                         entry.message(),
+                                         connection,
+                                         entry.expiry(),
+                                         Option.some(DropSite.DRAIN)));
+        state.settleFlushed(entry);
     }
 
     /// Request frames that were still buffered when their caller gave up are DROPPED at the flush, never delivered
@@ -2518,7 +2534,12 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                        Message.Wired message,
                                                        PeerState.Expiry expiry,
                                                        Option<DropSite> afterSent) {
-        return switch (state.offerOutbound(message, expiry)) {
+        // `afterSent` is present only for a flushed frame, which may have been withdrawn since (#4766).
+        var offered = afterSent.isPresent()
+                      ? state.reofferFlushed(message, expiry)
+                      : state.offerOutbound(message, expiry);
+
+        return switch (offered) {
             case PeerState.OfferOutcome.SendNow(QuicPeerConnection live) -> writeToStream(state.peerId(),
                                                                                           message,
                                                                                           live,
@@ -2536,7 +2557,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     /// A frame the dead-connection path did not put back into the offline buffer is gone: if its caller was told `Sent`
-    /// (`afterSent` present) it is counted at that site.
+    /// (`afterSent` present) it is counted at that site. That includes a frame withdrawn while it was being written.
     private WriteOutcome unbufferedConnectionDead(NodeId peerId, Message.Wired message, Option<DropSite> afterSent) {
         afterSent.onPresent(site -> quicMetrics.onDroppedAfterSent(message.streamType(), site, 1));
 
@@ -4482,6 +4503,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
     @Contract
     void drainOfflineBufferForTests(PeerState state, QuicPeerConnection connection) {
         drainOfflineBufferInto(state, connection);
+    }
+
+    /// Package-private test seam: what a flush to this peer still keeps, zero once it is over (#4766).
+    int unsettledFlushSizeForTests(NodeId peerId) {
+        return Option.option(peers.get(peerId))
+                     .map(PeerState::unsettledFlushSize)
+                     .or(0);
     }
 
     /// Package-private test seam — the offline-buffer occupancy of a peer's PeerState (0 when the peer has

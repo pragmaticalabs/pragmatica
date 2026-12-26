@@ -17,8 +17,12 @@ package org.pragmatica.consensus.net.quic;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
@@ -119,6 +123,13 @@ public final class PeerState {
 
     /// One buffered frame and the instant its caller stops waiting for it.
     public record Buffered(Message.Wired message, Expiry expiry) {}
+
+    /// Where a flush is with one frame: `WAITING` for its turn, still unsent; `WRITING`, which proves nothing. A
+    /// frame withdrawn while being written is in [#withdrawnInWrite].
+    private enum FlushStage {
+        WAITING,
+        WRITING
+    }
 
     /// What [#drainOfflineBuffer] found at flush time: frames still worth delivering, and frames whose caller had
     /// already given up, which the caller of the drain must report rather than deliver (#1996).
@@ -224,6 +235,12 @@ public final class PeerState {
     /// told about it via ADD/RECONNECT); reset by [#readmit] (upstream saw the REMOVE). Guarded by `this`.
     private boolean announcedUpstream;
     private final Deque<Buffered> offlineBuffer = new ArrayDeque<>();
+    /// Frames a flush took out of [#offlineBuffer] and has not finished writing (#4766). Keyed by the entry, not by the
+    /// message: one message instance may be buffered twice. Guarded by `this`.
+    private final Map<Buffered, FlushStage> flushing = new IdentityHashMap<>();
+    /// The entries of [#flushing] withdrawn while they were being written. A flush writes one frame at a time, so this
+    /// holds at most one entry per running flush and [#reofferFlushed] need not search the whole flush. Guarded by `this`.
+    private final Set<Buffered> withdrawnInWrite = Collections.newSetFromMap(new IdentityHashMap<>());
     /// Wall-clock-free (`System.nanoTime`) instant of the most recent inbound frame observed on
     /// this peer's link, across ALL lanes (transport keepalives, ClusterSync pongs, consensus).
     /// RECEIPT EVIDENCE ONLY (Wave 5): refreshed EXCLUSIVELY by [#markInbound] — the single
@@ -687,6 +704,51 @@ public final class PeerState {
         };
     }
 
+    /// Take back a frame still held unsent, matched by instance: from the buffer, or from a flush that has not reached
+    /// it. `true` means it is never written, for a message sent once. A frame whose write has begun answers `false`, and is not buffered again
+    /// should that write find its link dead ([#reofferFlushed]).
+    public synchronized boolean withdraw(Message.Wired message) {
+        var buffered = offlineBuffer.removeIf(entry -> entry.message() == message);
+
+        return withdrawFlushing(message) || buffered;
+    }
+
+    /// The emptiness check matters: the table of an [IdentityHashMap] never shrinks, and a search walks all of it.
+    private boolean withdrawFlushing(Message.Wired message) {
+        if (flushing.isEmpty()) {
+            return false;
+        }
+
+        var waiting = flushing.entrySet()
+                              .removeIf(entry -> entry.getKey()
+                                                      .message() == message && entry.getValue() == FlushStage.WAITING);
+
+        flushing.keySet().stream().filter(entry -> entry.message() == message).forEach(withdrawnInWrite::add);
+
+        return waiting;
+    }
+
+    /// The flush is about to write `entry`: `false` when it was withdrawn meanwhile and must not be written.
+    public synchronized boolean claimFlushed(Buffered entry) {
+        return flushing.replace(entry, FlushStage.WAITING, FlushStage.WRITING);
+    }
+
+    /// The flush is done with `entry`, whatever became of it.
+    @Contract
+    public synchronized void settleFlushed(Buffered entry) {
+        flushing.remove(entry);
+        withdrawnInWrite.remove(entry);
+    }
+
+    /// As [#offerOutbound(Message.Wired, Expiry)], for a frame whose flush found its link dead: one withdrawn since the
+    /// flush claimed it is dropped.
+    public synchronized OfferOutcome reofferFlushed(Message.Wired message, Expiry expiry) {
+        return withdrawnInWrite.stream()
+                               .anyMatch(entry -> entry.message() == message)
+               ? new OfferOutcome.Dropped()
+               : offerOutbound(message, expiry);
+    }
+
     /// Called only from [#offerOutbound], under the per-peer monitor.
     private OfferOutcome buffered(Message.Wired message, Expiry expiry) {
         var evictedLane = evictOldestIfFull();
@@ -706,7 +768,8 @@ public final class PeerState {
     /// Drain the offline buffer. Intended to be called right after `attach` returns ACCEPTED.
     /// `live` is a snapshot of the frames to re-send (each on its own lane at drain time); `expired` holds the frames
     /// whose caller had given up by `nowNanos` — never delivered, so the caller of the drain can report them (#1996).
-    /// The internal deque is left empty.
+    /// The internal deque is left empty. A live frame is written only after [#claimFlushed] and ends with
+    /// [#settleFlushed], so that [#withdraw] still reaches it.
     public synchronized Drained drainOfflineBuffer(long nowNanos) {
         if (offlineBuffer.isEmpty()) {
             return Drained.EMPTY;
@@ -724,6 +787,7 @@ public final class PeerState {
         }
 
         offlineBuffer.clear();
+        live.forEach(entry -> flushing.put(entry, FlushStage.WAITING));
 
         return new Drained(live, expired);
     }
@@ -731,6 +795,11 @@ public final class PeerState {
     /// Size of the offline buffer. Used for diagnostics and metrics.
     public synchronized int offlineBufferSize() {
         return offlineBuffer.size();
+    }
+
+    /// Test seam: what a flush still keeps, zero once it is over (#4766).
+    synchronized int unsettledFlushSize() {
+        return flushing.size() + withdrawnInWrite.size();
     }
 
     /// Returns true when the periodic missing-peer reconciler is allowed to dispatch a

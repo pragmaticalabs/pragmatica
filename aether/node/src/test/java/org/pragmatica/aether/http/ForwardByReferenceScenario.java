@@ -369,12 +369,12 @@ final class ForwardByReferenceScenario {
                                    .await(WAIT));
     }
 
-    private static AppHttpServer server(NodeId self,
-                                        HttpRouteRegistry registry,
-                                        ClusterNetwork network,
-                                        SliceCodec codec,
-                                        UploadConfig upload,
-                                        IngestGateRoutes routes) {
+    static AppHttpServer server(NodeId self,
+                                HttpRouteRegistry registry,
+                                ClusterNetwork network,
+                                SliceCodec codec,
+                                UploadConfig upload,
+                                IngestGateRoutes routes) {
         return AppHttpServer.appHttpServer(AppHttpConfig.insecureAppHttpConfig(0).withUpload(upload),
                                            ForwardingTimeouts.forwardingTimeouts(),
                                            self,
@@ -521,7 +521,7 @@ final class ForwardByReferenceScenario {
 
     /// One direction of the cluster network: delivers forward requests and responses to `peer`, as the transport would,
     /// on another thread; records the size of every forwarded request.
-    private static final class Link implements ClusterNetwork {
+    static final class Link implements ClusterNetwork {
         private final NodeId target;
         final AtomicReference<AppHttpServer> peer = new AtomicReference<>();
         final AtomicLong maxRequestBytes = new AtomicLong();

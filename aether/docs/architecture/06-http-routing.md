@@ -125,11 +125,11 @@ sequenceDiagram
     Note over AHS: Route nodes: [B, C, D]<br/>Retries = connectedNodes - 1
 
     AHS->>B: HttpForwardRequest
-    Note over B: Timeout!
+    Note over B: Left the cluster
     B--xAHS: No response
 
     AHS->>C: HttpForwardRequest (retry 1)
-    Note over C: Timeout!
+    Note over C: Left the cluster
     C--xAHS: No response
 
     AHS->>D: HttpForwardRequest (retry 2)
@@ -144,7 +144,8 @@ sequenceDiagram
 |------|-------------|
 | Retry count | `connectedNodes.size() - 1` (try every node exactly once) |
 | Node selection | Round-robin, excluding already-tried nodes |
-| Timeout per attempt | `[timeouts.forwarding] app_timeout` (default: 5s) |
+| Timeout per attempt | `[timeouts.forwarding] app_timeout` (default: 60s), capped by the remaining `request_budget`. An application attempt that times out is not followed by another, whatever the method. At the defaults, for an HTTP/1.1 client, the HTTP server's own 60 s response timeout ends first: normally 504, connection closed |
+| Unsent application attempt | A frame still unsent for its node's link after 5 s is taken back and counts as not delivered: any method goes to another node, and the old frame is never sent |
 | Re-send of POST/PATCH/CONNECT | Only when provably not applied (refused before write, target not connected, or `HttpForwardNotApplied`) |
 | Re-send of a management PUT/DELETE | The same rule as POST (#4353): the management forwarder re-sends only GET, HEAD, OPTIONS and TRACE after a possible delivery. Application PUT/DELETE are re-sent as idempotent methods |
 | All retries exhausted | 503: "outcome unknown, may have been applied; retry only an idempotent operation", or "nothing was applied; safe to retry" (know 14a3606152) |

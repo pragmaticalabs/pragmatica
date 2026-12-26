@@ -94,9 +94,9 @@ class AppHttpServerLocalDeadlineTest {
                 .as("the request budget minted at dispatch must still be bound at the route handler")
                 .isTrue();
             assertThat(observed.get().remaining().millis())
-                .as("and it must be THIS request's ~10s budget, not some stale binding")
-                .isGreaterThan(1_000)
-                .isLessThanOrEqualTo(10_000);
+                .as("and it must be THIS request's ~60s budget, not some stale binding or a 30s default")
+                .isGreaterThan(30_000)
+                .isLessThanOrEqualTo(60_000);
         } finally {
             server.stop().await();
         }
