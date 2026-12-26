@@ -23,6 +23,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,7 +74,7 @@ class OwnerActivationHoldYieldTest {
     @SuppressWarnings("unchecked")
     private static long holdFor(OwnerActivation gate) throws Exception {
         var field = OwnerActivation.class.getDeclaredField("refusedUntilNanos");
-        var now = System.nanoTime();
+        var now = Time.nanos();
 
         field.setAccessible(true);
         ((Map<PartitionKey, Long>) field.get(gate)).put(PartitionKey.partitionKey(STREAM, 0), now + HOLD_MS * 1_000_000L);
@@ -111,7 +112,7 @@ class OwnerActivationHoldYieldTest {
     }
 
     private <T> Promise<T> refusedProbe() {
-        probesAtNanos.add(System.nanoTime());
+        probesAtNanos.add(Time.nanos());
 
         return StreamForwardError.ForwardNotSent.FACTORY.apply(new WriteOutcome.BackpressureRefused(PEER)).promise();
     }
