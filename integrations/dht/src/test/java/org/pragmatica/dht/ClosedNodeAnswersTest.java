@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -8,6 +9,7 @@ import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -93,7 +95,7 @@ class ClosedNodeAnswersTest {
     void putRequest_closedNode_isRefusedAsFenceUnknown() {
         depart(SELF);
         var response = new AtomicReference<DHTMessage.PutResponse>();
-        members.get(SELF).node().handlePutRequest(new DHTMessage.PutRequest("put", PEER, KEY, VALUE, 1L, 0L, 0L, 0L, Long.MAX_VALUE), response::set);
+        members.get(SELF).node().handlePutRequest(new DHTMessage.PutRequest("put", PEER, KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L, Long.MAX_VALUE), response::set);
 
         assertThat(response.get().success()).isFalse();
         assertThat(response.get().fenceUnknown()).isTrue();
@@ -104,10 +106,10 @@ class ClosedNodeAnswersTest {
     /// `found = false` alone would count as a remove that is done and met no value.
     @Test
     void removeRequest_closedNode_isRefusedAsFenceUnknownAndKeepsTheValue() {
-        members.get(SELF).node().putLocalVersioned(KEY, VALUE, 1L, 0L, 0L, 0L).await();
+        members.get(SELF).node().putLocalVersioned(KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L).await();
         depart(SELF);
         var response = new AtomicReference<DHTMessage.RemoveResponse>();
-        members.get(SELF).node().handleRemoveRequest(new DHTMessage.RemoveRequest("remove", PEER, KEY, 2L, 0L, 0L, 0L, Long.MAX_VALUE), response::set);
+        members.get(SELF).node().handleRemoveRequest(new DHTMessage.RemoveRequest("remove", PEER, KEY, writeVersionAt(2L), 0L, 0L, 0L, Long.MAX_VALUE), response::set);
 
         assertThat(response.get().found()).isFalse();
         assertThat(response.get().fenceUnknown()).isTrue();
@@ -168,7 +170,7 @@ class ClosedNodeAnswersTest {
     @Timeout(20)
     void clientWrites_twoNodesOneClosed_failWithTheRetriableRefusal() {
         form(2, CONFIG);
-        members.values().forEach(member -> member.node().putLocalVersioned(KEY, VALUE, 1L, 0L, 0L, 0L).await());
+        members.values().forEach(member -> member.node().putLocalVersioned(KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L).await());
         depart(SELF);
 
         for (var writer : members.keySet()) {
@@ -189,7 +191,7 @@ class ClosedNodeAnswersTest {
     /// The production start of a drain: the departure push closes the storage before anything else.
     private void depart(NodeId id) {
         members.get(id).rebalancer()
-               .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + timeSpan(1).seconds().nanos()),
+               .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + timeSpan(1).seconds().nanos()),
                                 DeparturePushes.tuningFor(timeSpan(500).millis()),
                                 () -> Set.of(id),
                                 (_, _) -> {});
@@ -213,7 +215,7 @@ class ClosedNodeAnswersTest {
     }
 
     private static DHTMessage.KeyValue entry() {
-        return new DHTMessage.KeyValue(KEY, VALUE, 1L, 0L, 0L, 0L);
+        return new DHTMessage.KeyValue(KEY, VALUE, writeVersionAt(1L), 0L, 0L, 0L);
     }
 
     private long stored(NodeId id) {

@@ -13,6 +13,7 @@ import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -58,8 +59,20 @@ public sealed interface ClusterInput {
     /// CI-8: a core left (`NodeRemoved`).
     record NodeRemoved(NodeId node) implements ClusterInput {}
 
-    /// CI-9: a worker left (`WorkerLeaveDecision`).
-    record WorkerLeave(NodeId node) implements ClusterInput {}
+    /// CI-9: a worker left (`WorkerLeaveDecision`), `commanded` when it died in a commanded drain it had acknowledged (#3374).
+    record WorkerLeave(NodeId node, boolean commanded) implements ClusterInput {
+        /// A worker declared Dead.
+        public WorkerLeave(NodeId node) {
+            this(node, false);
+        }
+
+        /// The cause the departure is recorded with: the committed record is what tells a later leader the two apart.
+        DepartureCause cause() {
+            return commanded
+                   ? DepartureCause.SELF_SHUTDOWN
+                   : DepartureCause.WORKER_LEAVE;
+        }
+    }
 
     /// CI-15b: the seam reports a token for `node` that it reported as unknown before.
     record ProcessKnown(NodeId node, long token) implements ClusterInput {}

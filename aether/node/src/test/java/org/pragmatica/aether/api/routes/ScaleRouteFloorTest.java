@@ -17,6 +17,7 @@ import org.pragmatica.http.QueryParams;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.server.ResponseWriter;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
@@ -55,7 +56,7 @@ class ScaleRouteFloorTest {
         var holder = new AtomicReference<Cause>();
 
         scaleRoute().handler()
-                    .handle(new ScaleRequestContext(new SliceRoutes.ScaleRequest(ARTIFACT, instances, null)))
+                    .handle(new ScaleRequestContext(new SliceRoutes.ScaleRequest(ARTIFACT, instances, Option.none())))
                     .await()
                     .onSuccess(value -> fail("Scale below the floor must be refused, got: " + value))
                     .onFailure(holder::set);

@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -9,6 +10,7 @@ import org.pragmatica.dht.storage.OwnerEpochGate;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -205,7 +207,7 @@ class DHTDepartureSequentialAbsenceTest {
 
             listener = dhtTopologyListener(drainer.node(), drainer.rebalancer(), drainer.antiEntropy());
             key = soleKeyOn(drainer, primaryInPair);
-            drainer.node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await();
+            drainer.node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await();
         }
 
         private byte[] soleKeyOn(Member drainer, boolean primary) {
@@ -224,7 +226,7 @@ class DHTDepartureSequentialAbsenceTest {
 
         Promise<DeparturePushReport> push() {
             return members.get(DRAINER).rebalancer()
-                          .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + 5_200_000_000L),
+                          .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + 5_200_000_000L),
                                            TUNING,
                                            Set::of,
                                            DeparturePushObserver.noop());
@@ -266,10 +268,10 @@ class DHTDepartureSequentialAbsenceTest {
         }
 
         void await(BooleanSupplier condition, String what) {
-            var deadline = System.nanoTime() + 10_000_000_000L;
+            var deadline = Time.nanos() + 10_000_000_000L;
 
             while (!condition.getAsBoolean()) {
-                if (System.nanoTime() > deadline) {
+                if (Time.nanos() > deadline) {
                     throw new AssertionError("instrument: never saw " + what);
                 }
                 Thread.onSpinWait();

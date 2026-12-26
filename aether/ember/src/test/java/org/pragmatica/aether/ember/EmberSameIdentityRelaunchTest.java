@@ -70,8 +70,10 @@ class EmberSameIdentityRelaunchTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan WRITE_BOUND = TimeSpan.timeSpan(20).seconds();
-    /// Longer than the ~65 s the verifier measured between the SWIM refusal and the QUIC re-admission.
-    private static final long READMIT_WINDOW_MS = 90_000L;
+    /// Watched after the refused process has exited, so what is left to catch is the survivor turning its own record of the identity
+    /// back to MEMBER. The window was 90 s while the refused process stayed up: it had to outlast the ~65 s measured between the SWIM
+    /// refusal and that process's QUIC re-admission, before the QUIC handshake had the boot-token gate (#1528).
+    private static final long READMIT_WINDOW_MS = 40_000L;
     private static final long HEAL_BOUND_MS = 180_000L;
     private static final long DEMOTION_BOUND_MS = 30_000L;
     private static final long REFUSAL_BOUND_MS = 20_000L;

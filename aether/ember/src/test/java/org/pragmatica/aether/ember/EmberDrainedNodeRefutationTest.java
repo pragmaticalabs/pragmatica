@@ -46,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// A core that is draining still runs, so it answers a suspicion with a higher incarnation, and a node that learns the newer incarnation by
 /// gossip passes it on (#4643). These tests bring that incarnation to the leader while the leader already holds the core as leaving, and as
-/// gone, and check that the drain still ends: the core exits by itself, and the leader stops counting it.
+/// gone, and check that it changes nothing (#4648): the leader does not count the core again, and the core exits by itself.
 ///
 /// **How the refutation is produced.** One request is held in flight, so the drain lasts its whole grace period. A leaving core is cut from
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
@@ -78,6 +78,8 @@ class EmberDrainedNodeRefutationTest {
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(90);
     /// SWIM detection (about 16 s) and the eviction backstop (15 s) with margin for a loaded host.
     private static final Duration GONE_DEADLINE = Duration.ofSeconds(150);
+
+    private static final String HELD = "held as ordered";
 
     private Option<EmberCluster> cluster = none();
 
@@ -122,11 +124,17 @@ class EmberDrainedNodeRefutationTest {
         assertThat(drainStatus(scene.drained().self(),
                                running.getLeaderManagementPort().or(-1))).as("the drain route admits the drain")
                   .isEqualTo(200);
+        // Without an acknowledgement the leader may withdraw the drain; from the report on, the drain only goes forward.
+        awaitTrue(scene,
+                  "the leader has the core's report that it drains",
+                  EXIT_DEADLINE,
+                  () -> option(scene.reported()).filter(NodeReportedState::isDraining).isPresent());
         awaitTrue(scene,
                   "the core drains and the leader holds it " + leaderRecord,
                   EXIT_DEADLINE,
                   () -> scene.drain()
                              .state() == DrainState.DRAINING && leaderRecord.equals(scene.leaderRecord()));
+        scene.note(HELD);
 
         return scene;
     }
@@ -148,6 +156,8 @@ class EmberDrainedNodeRefutationTest {
         assertThat(learnedWhileDraining).as("the newer incarnation reached the leader while the core was draining:%n%s",
                                             scene.text())
                   .isTrue();
+        assertThat(scene.wasCountedSinceHeld()).as("the leader counted the draining core again:%n%s", scene.text())
+                  .isFalse();
     }
 
     /// The three cores of one run, and what was seen of the drained one, one line per change.
@@ -267,6 +277,13 @@ class EmberDrainedNodeRefutationTest {
             }
         }
 
+        /// Whether a line recorded since the leader held the core as leaving or gone has it counted.
+        boolean wasCountedSinceHeld() {
+            return lines.stream()
+                        .dropWhile(line -> !line.endsWith(HELD))
+                        .anyMatch(line -> line.contains(" counted true "));
+        }
+
         void note(String text) {
             var line = "+" + Duration.ofNanos(System.nanoTime() - startNanos).toMillis() + " ms " + text;
 
@@ -349,8 +366,7 @@ class EmberDrainedNodeRefutationTest {
                    .map(NodeId::id)
                    .equals(running.currentLeader())
                && held.size() == CORES
-               && node.connectedPeerIds()
-                      .size() == CORES - 1
+               && node.connectedNodeCount() == CORES - 1
                && held.values()
                       .stream()
                       .allMatch(value -> value.phase() == NodePhase.ACTIVE);

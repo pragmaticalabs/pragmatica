@@ -1,10 +1,12 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.HoldingEpochGate;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -39,7 +41,7 @@ class DepartureHeldWriteTest {
         var key = keyOf(LEAVING);
         var node = dhtNode(LEAVING, memoryStorageEngine(gate), ring, CONFIG);
         var rebalancer = dhtRebalancer(node, accepting((target, message) -> notePage(key, target, message)), CONFIG);
-        var writer = Thread.ofPlatform().start(() -> node.putLocalVersioned(key, key, 1L).await());
+        var writer = Thread.ofPlatform().start(() -> node.putLocalVersioned(key, key, writeVersionAt(1L)).await());
         gate.awaitWriteInside();
         var drain = Thread.ofPlatform().start(() -> depart(rebalancer));
 
@@ -52,7 +54,7 @@ class DepartureHeldWriteTest {
     }
 
     private static void depart(DHTRebalancer rebalancer) {
-        rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + timeSpan(8).seconds().nanos()),
+        rebalancer.pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + timeSpan(8).seconds().nanos()),
                                    DeparturePushes.tuningFor(timeSpan(500).millis()),
                                    () -> Set.of(LEAVING),
                                    (_, _) -> {});

@@ -63,6 +63,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -758,6 +759,10 @@ class CapacityLifecycleGoldenTest {
                     r.start(start);
                     r.step("committedSourceOf(node)", () -> r.lc.committedSourceOf(X));
                 });
+                run("recordedInstance/" + start, lead, r -> {
+                    r.start(start);
+                    r.step("recordedInstance(node)", () -> r.lc.recordedInstance(X));
+                });
             }
         }
         for (var start : starts) {
@@ -1039,10 +1044,41 @@ class CapacityLifecycleGoldenTest {
                                                ProvisionContext.forBootstrap(ClusterName.clusterName("test").unwrap(), role, east(), node.id())).unwrap();
         }
 
+        /// The batch with the document of every cluster configuration in full: a printed configuration gives only the length of its document,
+        /// and the pinned digests cover the text.
+        private static String rendered(List<KVCommand<AetherKey>> commands) {
+            var text = configurations(commands).distinct()
+                                               .reduce(commandText(commands),
+                                                       (batch, value) -> batch.replace(value.toString(), withDocument(value)),
+                                                       (_, last) -> last);
+
+            assertThat(text).as("a document printed as its length is not covered by the digest").doesNotContainPattern("tomlContent=\\w+\\(\\d+ characters\\)");
+            return text;
+        }
+
+        private static Stream<AetherValue.ClusterConfigValue> configurations(List<KVCommand<AetherKey>> commands) {
+            return commands.stream()
+                           .flatMap(command -> command instanceof KVCommand.LeaderTransaction<?, ?> transaction ? values(transaction) : Stream.<Object> empty())
+                           .filter(AetherValue.ClusterConfigValue.class::isInstance)
+                           .map(AetherValue.ClusterConfigValue.class::cast);
+        }
+
+        private static Stream<Object> values(KVCommand.LeaderTransaction<?, ?> transaction) {
+            return Stream.concat(transaction.guards().stream().flatMap(guard -> guard.expected().stream()),
+                                 transaction.mutations().stream().flatMap(mutation -> Stream.concat(mutation.expected().stream(),
+                                                                                                    mutation.replacement().stream())));
+        }
+
+        private static String withDocument(AetherValue.ClusterConfigValue value) {
+            var printed = value.tomlContent().map(document -> document.length() + " characters");
+
+            return value.toString().replace("tomlContent=" + printed, "tomlContent=" + value.tomlContent());
+        }
+
         Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
             var number = commits.incrementAndGet();
 
-            trace.add(TRANSACTION_ID.matcher(commandText(commands)).replaceAll("transactionId=UUID"));
+            trace.add(TRANSACTION_ID.matcher(rendered(commands)).replaceAll("transactionId=UUID"));
 
             if (number == hookAt) {
                 beforeCommit.run();

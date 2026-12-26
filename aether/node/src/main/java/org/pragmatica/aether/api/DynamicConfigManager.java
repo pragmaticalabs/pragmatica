@@ -6,10 +6,10 @@ package org.pragmatica.aether.api;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.pragmatica.config.DynamicConfigurationProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -31,6 +31,9 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import static org.pragmatica.config.RuntimeSecretKeys.listedValue;
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 @SuppressWarnings("JBCT-RET-01")
@@ -89,9 +92,7 @@ public class DynamicConfigManager {
     private void loadConfig(ConfigKey key, ConfigValue value) {
         if (shouldApply(key)) {
             putLayered(key, value.value());
-            log.debug("Loaded config from KV-Store: {}={}",
-                      key.key(),
-                      redactIfSensitive(key.key(), value.value()));
+            log.debug("Loaded config from KV-Store: {}", printedKey(key.key()));
         }
     }
 
@@ -103,9 +104,7 @@ public class DynamicConfigManager {
 
         if (shouldApply(configKey)) {
             putLayered(configKey, configValue.value());
-            log.debug("Config updated from cluster: {}={}",
-                      configKey.key(),
-                      redactIfSensitive(configKey.key(), configValue.value()));
+            log.debug("Config updated from cluster: {}", printedKey(configKey.key()));
             notifyApplied(configKey.key());
         }
     }
@@ -117,7 +116,7 @@ public class DynamicConfigManager {
 
         if (shouldApply(configKey)) {
             removeLayered(configKey);
-            log.debug("Config removed from cluster: {}", configKey.key());
+            log.debug("Config removed from cluster: {}", printedKey(configKey.key()));
             notifyApplied(configKey.key());
         }
     }
@@ -152,7 +151,7 @@ public class DynamicConfigManager {
                         () -> applied.listener()
                                      .accept(key))
                   .onFailure(cause -> log.error("Config applied-listener failed for {}: {}",
-                                                key,
+                                                printedKey(key),
                                                 cause.message()));
         }
     }
@@ -164,9 +163,9 @@ public class DynamicConfigManager {
         var command = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(configKey, configValue);
 
         return clusterNode.<Unit> apply(List.of(command))
-                          .map(_ -> reportConfigSet(key, value))
+                          .map(_ -> reportConfigSet(key))
                           .onFailure(cause -> log.error("Failed to persist config {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         cause.message()));
     }
 
@@ -177,9 +176,9 @@ public class DynamicConfigManager {
         var command = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(configKey, configValue);
 
         return clusterNode.<Unit> apply(List.of(command))
-                          .map(_ -> reportNodeConfigSet(key, value, nodeId))
+                          .map(_ -> reportNodeConfigSet(key, nodeId))
                           .onFailure(cause -> log.error("Failed to persist node config {} for {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         nodeId.id(),
                                                         cause.message()));
     }
@@ -192,7 +191,7 @@ public class DynamicConfigManager {
         return clusterNode.<Unit> apply(List.of(command))
                           .map(_ -> reportConfigRemoved(key))
                           .onFailure(cause -> log.error("Failed to persist config removal {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         cause.message()));
     }
 
@@ -204,7 +203,7 @@ public class DynamicConfigManager {
         return clusterNode.<Unit> apply(List.of(command))
                           .map(_ -> reportNodeConfigRemoved(key, nodeId))
                           .onFailure(cause -> log.error("Failed to persist node config removal {} for {}: {}",
-                                                        key,
+                                                        printedKey(key),
                                                         nodeId.id(),
                                                         cause.message()));
     }
@@ -224,26 +223,26 @@ public class DynamicConfigManager {
     // The overlay is written only by the commit's own onConfigPut/onConfigRemove (inside KVStore.mutate, before the
     // apply promise resolves). These continuations used to write it a second time, after the fact, which could
     // resurrect a value a later commit had already replaced - silently, without notifying any listener.
-    private Unit reportConfigSet(String key, String value) {
-        log.info("Config set and persisted: {}={}", key, redactIfSensitive(key, value));
+    private Unit reportConfigSet(String key) {
+        log.info("Config set and persisted: {}", printedKey(key));
 
         return Unit.unit();
     }
 
-    private Unit reportNodeConfigSet(String key, String value, NodeId nodeId) {
-        log.info("Node config set and persisted: {}={} for node {}", key, redactIfSensitive(key, value), nodeId.id());
+    private Unit reportNodeConfigSet(String key, NodeId nodeId) {
+        log.info("Node config set and persisted: {} for node {}", printedKey(key), nodeId.id());
 
         return Unit.unit();
     }
 
     private Unit reportConfigRemoved(String key) {
-        log.info("Config removed and persisted: {}", key);
+        log.info("Config removed and persisted: {}", printedKey(key));
 
         return Unit.unit();
     }
 
     private Unit reportNodeConfigRemoved(String key, NodeId nodeId) {
-        log.info("Node config removed and persisted: {} for node {}", key, nodeId.id());
+        log.info("Node config removed and persisted: {} for node {}", printedKey(key), nodeId.id());
 
         return Unit.unit();
     }
@@ -288,20 +287,26 @@ public class DynamicConfigManager {
                         .isPresent();
     }
 
+    /// Keys are listed in their printed form and in the order of the keys themselves. Every key keeps its own entry: the
+    /// second key that prints the same is listed with the suffix ` (2)`, the third with ` (3)`.
     private String mapToJson(Map<String, String> map) {
         var sb = new StringBuilder();
 
         sb.append("{");
+        var listed = new HashMap<String, Integer>();
         boolean first = true;
 
-        for (var entry : map.entrySet()) {
+        for (var entry : new TreeMap<>(map).entrySet()) {
             if (!first) sb.append(",");
 
+            var name = printedKey(entry.getKey());
+
             sb.append("\"")
-              .append(JsonText.escape(entry.getKey()))
+              .append(JsonText.escape(numbered(name,
+                                               listed.merge(name, 1, Integer::sum))))
               .append("\":\"")
-              .append(JsonText.escape(redactIfSensitive(entry.getKey(),
-                                                        entry.getValue())))
+              .append(JsonText.escape(listedValue(entry.getKey(),
+                                                  entry.getValue())))
               .append("\"");
             first = false;
         }
@@ -311,13 +316,9 @@ public class DynamicConfigManager {
         return sb.toString();
     }
 
-    private static String redactIfSensitive(String key, String value) {
-        var lower = key.toLowerCase(Locale.ROOT);
-
-        if (lower.contains("password") || lower.contains("secret") || lower.contains("key") || lower.contains("token")) {
-            return "***REDACTED***";
-        }
-
-        return value;
+    private static String numbered(String name, int occurrence) {
+        return occurrence == 1
+               ? name
+               : name + " (" + occurrence + ")";
     }
 }

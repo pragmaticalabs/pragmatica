@@ -36,6 +36,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
 
@@ -127,16 +128,17 @@ public final class ApiKeyRoutes implements RouteSource {
 
     @SuppressWarnings("unchecked")
     private Promise<Object> createKey(CreateKeyRequest request, RequestOrigin origin) {
-        var role = request.authorizationRole() == null || request.authorizationRole().isBlank()
-                   ? ApiKeyValue.DEFAULT_ROLE
-                   : request.authorizationRole().toUpperCase(Locale.ROOT);
+        var role = request.authorizationRole()
+                          .filter(Verify.Is::present)
+                          .map(value -> value.toUpperCase(Locale.ROOT))
+                          .or(ApiKeyValue.DEFAULT_ROLE);
         var keyValue = ApiKeyValue.apiKeyValue(request.keyId(), request.keyHash(), request.gracePeriodMs(), role);
         var write = keyWrite(ApiKeyKey.apiKeyKey(request.keyId()),
                              keyValue,
                              request.keyId() + "-" + System.currentTimeMillis(),
                              ApiKeyAuditValue.apiKeyAuditValue(request.keyId(),
-                                                               request.auditAction(),
-                                                               request.operatorHint()));
+                                                               request.auditAction().or(ApiKeyAuditValue.ACTION_CREATED),
+                                                               request.operatorHint().or("")));
 
         log.info("Creating API key entry: keyId={}, status=ACTIVE", request.keyId());
         var node = nodeSupplier.get();
@@ -289,7 +291,7 @@ public final class ApiKeyRoutes implements RouteSource {
                              keyId + "-" + System.currentTimeMillis(),
                              ApiKeyAuditValue.apiKeyAuditValue(keyId,
                                                                ApiKeyAuditValue.ACTION_REVOKED,
-                                                               request.operatorHint()));
+                                                               request.operatorHint().or("")));
 
         log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}", keyId, request.immediate(), gracePeriod);
 
@@ -400,13 +402,13 @@ public final class ApiKeyRoutes implements RouteSource {
     record CreateKeyRequest(String keyId,
                             String keyHash,
                             long gracePeriodMs,
-                            String auditAction,
-                            String operatorHint,
-                            String authorizationRole) {}
+                            Option<String> auditAction,
+                            Option<String> operatorHint,
+                            Option<String> authorizationRole) {}
 
     record CreateKeyResponse(String keyId, String status) {}
 
-    record RevokeKeyRequest(boolean immediate, long gracePeriodMs, String operatorHint) {}
+    record RevokeKeyRequest(boolean immediate, long gracePeriodMs, Option<String> operatorHint) {}
 
     record RevokeKeyResponse(String keyId, String status, long gracePeriodMs) {}
 

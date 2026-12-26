@@ -1,7 +1,9 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.MemoryStorageEngine;
@@ -22,6 +24,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -41,11 +44,15 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
 /// and the push would go on to the next node (#3256). Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureConcurrentJoinTest {
+    /// The departure window runs on this clock: a push that waits it out costs no real time.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
 
-    /// Runs in about 50 s (480 topologies). A run past the deadline means a departure push never resolved
+    /// 480 topologies. A run past the deadline means a departure push never resolved
     /// (a page or probe is awaited for ever), not a slow machine.
     @Test
     @Timeout(300)
@@ -91,7 +98,7 @@ class DHTDepartureConcurrentJoinTest {
             var responsible = new ArrayList<>(preJoin.nodesFor(key, rf));
             keys.add(key);
             responsible.remove(i % responsible.size());
-            responsible.forEach(holder -> cluster.members.get(holder).node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await());
+            responsible.forEach(holder -> cluster.members.get(holder).node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await());
         }
         cluster.departing.addAll(drainers);
         var pushes = drainers.stream()

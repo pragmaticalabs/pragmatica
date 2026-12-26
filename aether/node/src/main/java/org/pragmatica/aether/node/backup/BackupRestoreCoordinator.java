@@ -68,6 +68,7 @@ import org.pragmatica.utility.ULID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Result.success;
 
 
@@ -1042,7 +1043,7 @@ public final class BackupRestoreCoordinator {
 
     private static String keyName(Object key) {
         return key instanceof AetherKey aetherKey
-               ? aetherKey.asString()
+               ? printedKey(aetherKey.asString())
                : String.valueOf(key);
     }
 
@@ -1357,11 +1358,16 @@ public final class BackupRestoreCoordinator {
              + ")";
     }
 
+    /// The remote without the user part of its URL.
+    static String printedRemote(String remote) {
+        return "remote " + remote.replaceFirst("://[^/]*@", "://");
+    }
+
     private String sourceDescription() {
         return source.map(present -> present.service()
                                             .repository())
                      .map(repository -> repository.remote()
-                                                  .map(remote -> "remote " + remote)
+                                                  .map(BackupRestoreCoordinator::printedRemote)
                                                   .or(() -> "local repository " + repository.dir()))
                      .or("no backup configured");
     }

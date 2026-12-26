@@ -13,6 +13,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -111,7 +113,7 @@ class AetherNodeDepartingSendersWiringBootTest {
     private static DHTMessage.MigrationDataResponse push(String requestId, byte[] key) {
         return new DHTMessage.MigrationDataResponse(requestId,
                                                     PUSHER,
-                                                    List.of(new DHTMessage.KeyValue(key, key, 1L, 0L, 0L, 0L)),
+                                                    List.of(new DHTMessage.KeyValue(key, key, writeVersionAt(1L), 0L, 0L, 0L)),
                                                     true, List.of());
     }
 
@@ -158,5 +160,11 @@ class AetherNodeDepartingSendersWiringBootTest {
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(storageRoot, false))
                                .build();
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }

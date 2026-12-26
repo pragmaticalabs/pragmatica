@@ -521,8 +521,10 @@ public final class MetricsRoutes implements RouteSource {
     // RET-06: `valueFn` is a nullable request field; the null/blank coalesce to a default generator
     // is parse-don't-validate of wire input.
     @SuppressWarnings("JBCT-RET-06")
-    private static ValueGenerator parseValueFn(String valueFn) {
-        if (valueFn == null || valueFn.isBlank()) {
+    private static ValueGenerator parseValueFn(Option<String> requested) {
+        var valueFn = requested.or("");
+
+        if (valueFn.isBlank()) {
             return ValueGenerator.constant(0.0);
         }
 

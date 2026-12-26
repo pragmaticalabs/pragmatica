@@ -5,7 +5,6 @@
 
 package org.pragmatica.aether.stream;
 
-import java.time.Duration;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,6 +12,9 @@ import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.stream.OffHeapRingBuffer.RawEvent;
 import org.pragmatica.aether.stream.segment.SealedSegment;
+import org.pragmatica.aether.stream.segment.SealerThresholds;
+import org.pragmatica.aether.stream.segment.SegmentSealer;
+import org.pragmatica.aether.stream.segment.SegmentSink;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.lang.Option;
@@ -25,7 +27,6 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MetadataStore;
 import org.pragmatica.storage.SnapshotConfig;
 import org.pragmatica.storage.SnapshotManager;
-import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 
 import java.nio.file.Path;
@@ -44,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.stream.HotWindowFixture.declaredHot;
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
 import static org.pragmatica.aether.stream.segment.SegmentSealer.segmentSealer;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #1345: a restart after the WAL was compacted but before the metadata snapshot that holds the new segment
 /// refs. Refs reach disk only through the storage metadata snapshot, while `truncateWalsToSealed` ran off
@@ -75,7 +77,12 @@ class StreamPartitionManagerRestartAfterCompactionTest {
     private static final int SEALED_AT_LEAST = EVENTS - RING_EVENTS - 1;
     private static final long AWAIT_MS = 10_000;
     private static final long POLL_NANOS = 10_000_000;
-    private static final long SEAL_DRAIN_NANOS = 500_000_000;
+    /// The default thresholds but for the run age: the last, partial run seals by age, and no test here is about how long
+    /// that takes.
+    private static final SealerThresholds SHORT_RUN_AGE = SealerThresholds.sealerThresholds(SealerThresholds.DEFAULT_RUN_BYTES,
+                                                                                            SealerThresholds.DEFAULT_RUN_EVENTS,
+                                                                                            timeSpan(50).millis(),
+                                                                                            SealerThresholds.DEFAULT_MERGE_BYTES);
 
     @TempDir
     Path walDir;
@@ -173,14 +180,16 @@ class StreamPartitionManagerRestartAfterCompactionTest {
         wal.close();
 
         var sealed = new CopyOnWriteArrayList<SealedSegment>();
+        var sealer = shortRunAgeSealer((segment, _) -> recordSeal(sealed, segment));
         var recovered = streamPartitionManager(Long.MAX_VALUE,
-                                               segmentSealer((segment, _) -> recordSeal(sealed, segment)),
+                                               sealer,
                                                Option.some(walDir),
                                                new SegmentIndex()::lastSealedOffset);
         var create = createStream(recovered);
 
-        // The sealer drains asynchronously; give an (incorrect) append-first ordering time to reach the sink.
-        Pause.pause(Duration.ofNanos(SEAL_DRAIN_NANOS));
+        // The sealer drains asynchronously: whatever an (incorrect) append-first ordering evicted has reached the sink once
+        // the flush completes.
+        sealer.flushAll().await(timeSpan(AWAIT_MS).millis()).onFailure(cause -> fail(cause.message()));
         recovered.close();
 
         assertThat(create.isFailure()).as("a mid-log hole was renumbered silently").isTrue();
@@ -258,7 +267,7 @@ class StreamPartitionManagerRestartAfterCompactionTest {
         var index = new SegmentIndex();
         var stuck = new AtomicBoolean(true);
         var manager = streamPartitionManager(Long.MAX_VALUE,
-                                             segmentSealer((segment, _) -> indexed(index, segment)),
+                                             shortRunAgeSealer((segment, _) -> indexed(index, segment)),
                                              Option.some(walDir),
                                              index::lastSealedOffset,
                                              () -> stuck.get() ? LastSealedOffsetSource.none() : index::lastSealedOffset);
@@ -378,7 +387,7 @@ class StreamPartitionManagerRestartAfterCompactionTest {
     private long publishSealAndTruncate(SegmentIndex index, DurableSealedOffsetSource durable) {
         var storage = DurableTestStorage.durableStorage("restart-after-compaction", storageDir);
         var manager = streamPartitionManager(Long.MAX_VALUE,
-                                             segmentSealer((segment, log) -> sealedAndIndexed(storage, index, segment, log)),
+                                             shortRunAgeSealer((segment, log) -> sealedAndIndexed(storage, index, segment, log)),
                                              Option.some(walDir),
                                              index::lastSealedOffset,
                                              durable);
@@ -393,6 +402,10 @@ class StreamPartitionManagerRestartAfterCompactionTest {
         manager.close();
 
         return sealedThrough;
+    }
+
+    private static SegmentSealer shortRunAgeSealer(SegmentSink sink) {
+        return segmentSealer(sink, SegmentSealer.DEFAULT_PENDING_CAP_BYTES, SHORT_RUN_AGE);
     }
 
     private static void awaitSealed(SegmentIndex index) {

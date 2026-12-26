@@ -157,6 +157,22 @@ class SliceRouterGeneratedCodecTest {
     }
 
     @Test
+    void body_returns400_namingTheField_whenARequiredMemberIsNullOrMissing() {
+        var invoked = new AtomicBoolean(false);
+        var router = router(invoked);
+
+        assertRefused(send(router, "{\"name\":null}".getBytes(StandardCharsets.UTF_8)), "Field name must not be null");
+        assertRefused(send(router, "{}".getBytes(StandardCharsets.UTF_8)), "Missing required field: name");
+        assertThat(invoked).isFalse();
+        assertThat(fallbackCalls).isEmpty();
+    }
+
+    private static void assertRefused(HttpResponseData response, String finding) {
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).contains("Invalid JSON body for CreateItem: " + finding);
+    }
+
+    @Test
     void listBody_isDecodedByGeneratedCodec_andNeverTouchesFallback() {
         var response = send(collectionRouter(), "/batch", "[{\"name\":\"a\"},{\"name\":\"b\"}]".getBytes(StandardCharsets.UTF_8));
 

@@ -1,5 +1,7 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
@@ -54,7 +56,7 @@ class DHTDurableDeleteTest {
             var stray = strayOf(cluster, key);
             var reader = cluster.replicasOf(key).getFirst();
 
-            cluster.member(stray).storage().putReplica(key, VALUE, olderStamp(), 0L, 0L, 0L).await();
+            cluster.member(stray).storage().putReplica(key, VALUE, writeVersionAt(olderStamp()), 0L, 0L, 0L).await();
             cluster.member(reader).client().put(key, VALUE).await().unwrap();
             cluster.member(reader).client().remove(key).await().unwrap();
 
@@ -72,12 +74,12 @@ class DHTDurableDeleteTest {
             var reader = cluster.replicasOf(key).getFirst();
             var original = olderStamp();
 
-            cluster.member(stray).storage().putReplica(key, VALUE, original, 0L, 0L, 0L).await();
+            cluster.member(stray).storage().putReplica(key, VALUE, writeVersionAt(original), 0L, 0L, 0L).await();
 
             assertThat(cluster.member(reader).client().get(key).await().unwrap().isPresent()).as("control: found via fallback")
                                                                                         .isTrue();
             assertThat(cluster.replicasOf(key)).allMatch(id -> cluster.entryAt(id, key)
-                                                                      .filter(entry -> entry.version() == original)
+                                                                      .filter(entry -> readingOf(entry.version()) == original)
                                                                       .isPresent());
 
             cluster.member(reader).client().remove(key).await().unwrap();
@@ -116,7 +118,7 @@ class DHTDurableDeleteTest {
             var key = bytes("deposed-remove");
 
             cluster.members()
-                   .forEach(member -> member.storage().putReplica(key, VALUE, olderStamp(), OLD[0], OLD[1], OLD[2]).await());
+                   .forEach(member -> member.storage().putReplica(key, VALUE, writeVersionAt(olderStamp()), OLD[0], OLD[1], OLD[2]).await());
 
             var remove = cluster.member(deposed).client().remove(key).await();
 
@@ -244,8 +246,8 @@ class DHTDurableDeleteTest {
                    .stream()
                    .filter(member -> !member.id().equals(booter))
                    .forEach(member -> {
-                       member.storage().putReplica(new DHTMessage.KeyValue(key, new byte[0], olderStamp(), 0L, 0L, 0L, true), true).await();
-                       member.storage().putReplica(samePartition(cluster, booter, key, live), VALUE, olderStamp(), 0L, 0L, 0L).await();
+                       member.storage().putReplica(new DHTMessage.KeyValue(key, new byte[0], writeVersionAt(olderStamp()), 0L, 0L, 0L, true), true).await();
+                       member.storage().putReplica(samePartition(cluster, booter, key, live), VALUE, writeVersionAt(olderStamp()), 0L, 0L, 0L).await();
                    });
             cluster.advanceClockBy(TWO_HOURS);
             cluster.member(booter).node().beginCatchUp();

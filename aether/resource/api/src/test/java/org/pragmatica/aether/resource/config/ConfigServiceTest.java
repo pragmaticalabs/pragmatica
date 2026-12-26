@@ -248,18 +248,18 @@ class ConfigServiceTest {
 
     /// #1455: a present-but-wrong-typed key used to read as an absent one.
     @Test
-    void typedReads_wrongTypedValue_failsNamingKeyValueAndExpectedType() {
-        configService.loadToml(ConfigScope.GLOBAL, "[db]\nport = \"80x\"\nssl = \"yes\"\nratio = \"half\"\ntags = \"a\"\n")
+    void typedReads_wrongTypedValue_failsNamingKeyAndExpectedType() {
+        configService.loadToml(ConfigScope.GLOBAL, "[db]\nport = \"80x\"\nssl = \"yes\"\nratio = \"half\"\ntags = \"one-tag\"\n")
                      .onFailureRun(Assertions::fail);
 
         assertFails(configService.getInt("db", "port").await(), "db.port", "80x", "integer");
         assertFails(configService.getBoolean("db", "ssl").await(), "db.ssl", "yes", "boolean");
         assertFails(configService.getDouble("db", "ratio").await(), "db.ratio", "half", "float");
-        assertFails(configService.getStringList("db", "tags").await(), "db.tags", "a", "array of strings");
+        assertFails(configService.getStringList("db", "tags").await(), "db.tags", "one-tag", "array of strings");
         assertFails(configService.getInt(ConfigScope.GLOBAL, "db", "port").await(), "db.port", "80x", "integer");
         assertFails(configService.getBoolean(ConfigScope.GLOBAL, "db", "ssl").await(), "db.ssl", "yes", "boolean");
         assertFails(configService.getDouble(ConfigScope.GLOBAL, "db", "ratio").await(), "db.ratio", "half", "float");
-        assertFails(configService.getStringList(ConfigScope.GLOBAL, "db", "tags").await(), "db.tags", "a", "array of strings");
+        assertFails(configService.getStringList(ConfigScope.GLOBAL, "db", "tags").await(), "db.tags", "one-tag", "array of strings");
         assertThat(configService.getDocument(ConfigScope.GLOBAL).typeMismatches()).describedAs("stored document's ledger").isEmpty();
     }
 
@@ -296,7 +296,7 @@ class ConfigServiceTest {
     private static void assertFails(org.pragmatica.lang.Result<?> result, String key, String raw, String expected) {
         result.onSuccess(value -> Assertions.fail(key + " must fail, read " + value))
               .onFailure(cause -> assertThat(cause.message()).contains(key)
-                                                             .contains(raw)
+                                                             .doesNotContain(raw)
                                                              .contains(expected));
     }
 }

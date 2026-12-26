@@ -15,6 +15,8 @@
  */
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
@@ -94,7 +96,7 @@ class DHTRepairPlaneFaultTest {
         var stored = a.engine().getEntry(key).await().unwrap().unwrap();
 
         for (var id : List.of("a", "b")) {
-            cluster.member(id).engine().removeVersioned(key, stored.version() + 1, stored.epochIncarnation(),
+            cluster.member(id).engine().removeVersioned(key, writeVersionAt(readingOf(stored.version()) + 1), stored.epochIncarnation(),
                                                         stored.epochTerm(), stored.epochCounter()).await();
         }
 
@@ -126,7 +128,7 @@ class DHTRepairPlaneFaultTest {
             var stored = cluster.member(holders.getFirst()).engine().getEntry(key).await().unwrap().unwrap();
 
             for (var id : holders) {
-                cluster.member(id).engine().removeVersioned(key, stored.version() + 1, stored.epochIncarnation(),
+                cluster.member(id).engine().removeVersioned(key, writeVersionAt(readingOf(stored.version()) + 1), stored.epochIncarnation(),
                                                             stored.epochTerm(), stored.epochCounter()).await();
             }
 
@@ -286,7 +288,7 @@ class DHTRepairPlaneFaultTest {
             var old = cluster.member("old");
 
             keysInOnePartition(old.node().ring(), 5, "neg").forEach(key -> old.engine()
-                                                                              .putReplica(new DHTMessage.KeyValue(key, value(256, 1), 3L, 0L, 0L, 0L), true)
+                                                                              .putReplica(new DHTMessage.KeyValue(key, value(256, 1), writeVersionAt(3L), 0L, 0L, 0L), true)
                                                                               .await());
             cluster.legacyNodes.add(old.id());
             old.node().repair().noteLegacyPeer(fresh.id());
@@ -405,10 +407,10 @@ class DHTRepairPlaneFaultTest {
             var node = DHTNode.dhtNode(new NodeId("n"), memoryStorageEngine(), ring, DHTConfig.SINGLE_NODE);
             var now = System.currentTimeMillis();
             var expired = KeyStamp.keyStamp(new DHTMessage.KeyValue(bytes("gone"), new byte[0],
-                                                                    HlcTimestamp.pack(now - 2 * 3_600_000L, 0), 0L, 0L, 0L, true));
+                                                                    writeVersionAt(HlcTimestamp.pack(now - 2 * 3_600_000L, 0)), 0L, 0L, 0L, true));
             var fresh = KeyStamp.keyStamp(new DHTMessage.KeyValue(bytes("gone"), new byte[0],
-                                                                  HlcTimestamp.pack(now, 0), 0L, 0L, 0L, true));
-            var live = KeyStamp.keyStamp(new DHTMessage.KeyValue(bytes("kept"), bytes("v"), HlcTimestamp.pack(now, 0), 0L, 0L, 0L));
+                                                                  writeVersionAt(HlcTimestamp.pack(now, 0)), 0L, 0L, 0L, true));
+            var live = KeyStamp.keyStamp(new DHTMessage.KeyValue(bytes("kept"), bytes("v"), writeVersionAt(HlcTimestamp.pack(now, 0)), 0L, 0L, 0L));
 
             assertThat(node.stampDigestOf(List.of(live, expired))).as("collected or not, the digests agree")
                                                                   .isEqualTo(node.stampDigestOf(List.of(live)));
@@ -629,7 +631,7 @@ class DHTRepairPlaneFaultTest {
 
             for (var holder : holders) {
                 fillers.forEach(filler -> cluster.member(holder).engine()
-                                                 .putReplica(new DHTMessage.KeyValue(filler, value(100 * 1024, 5), 10L, 0L, 0L, 0L), true)
+                                                 .putReplica(new DHTMessage.KeyValue(filler, value(100 * 1024, 5), writeVersionAt(10L), 0L, 0L, 0L), true)
                                                  .await());
             }
 
@@ -646,7 +648,7 @@ class DHTRepairPlaneFaultTest {
                 .as("control: the pull was interrupted").isTrue();
 
             for (var holder : holders) {
-                cluster.member(holder).engine().removeVersioned(key, stored.version() + 1, stored.epochIncarnation(),
+                cluster.member(holder).engine().removeVersioned(key, writeVersionAt(readingOf(stored.version()) + 1), stored.epochIncarnation(),
                                                                 stored.epochTerm(), stored.epochCounter()).await();
             }
 
@@ -749,7 +751,7 @@ class DHTRepairPlaneFaultTest {
 
             cluster.members.values().forEach(member -> member.node().repair().usePageBudget(budget));
             keys.forEach(key -> isolated.b().engine()
-                                        .putReplica(new DHTMessage.KeyValue(key, value(100 * 1024, 9), 3L, 0L, 0L, 0L), true)
+                                        .putReplica(new DHTMessage.KeyValue(key, value(100 * 1024, 9), writeVersionAt(3L), 0L, 0L, 0L), true)
                                         .await());
             isolated.b().node().beginCatchUp();
             cluster.pageRequestsDelivered.set(1);
@@ -801,7 +803,7 @@ class DHTRepairPlaneFaultTest {
         }
 
         private static byte[] divergeOnB(Isolated isolated) {
-            isolated.b().engine().putReplica(new DHTMessage.KeyValue(isolated.key(), value(256, 9), 3L, 0L, 0L, 0L), true).await();
+            isolated.b().engine().putReplica(new DHTMessage.KeyValue(isolated.key(), value(256, 9), writeVersionAt(3L), 0L, 0L, 0L), true).await();
 
             return isolated.key();
         }

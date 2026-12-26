@@ -21,9 +21,10 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 /// (a lost wake-up). A destroy returns the control bytes (one bump) and then the ring's data bytes (a second bump); a reader
 /// that sees the generation between the two bumps must already see the pool without the first release's bytes. Racy by
 /// nature: on the reversed order this reddens thousands of times per run (v-2547: 27,050 of 831,930 intermediate reads at
-/// 250,000 cycles); on the correct order no interleaving can redden it.
+/// 250,000 cycles), and in every one of 20 planted runs, half of them on loaded processors, it was red within the first 500 cycles;
+/// on the correct order no interleaving can redden it.
 class StreamBudgetReleaseOrderTest {
-    private static final int CYCLES = 100_000;
+    private static final int CYCLES = 20_000;
 
     private static StreamConfig stream(String name) {
         return StreamConfig.streamConfig(name, 1, RetentionPolicy.retentionPolicy(100, 64 * 1024L, 3_600_000L), "latest");

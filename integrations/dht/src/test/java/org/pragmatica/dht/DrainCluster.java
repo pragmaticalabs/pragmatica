@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.OwnerEpochGate;
@@ -7,6 +8,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -88,7 +90,7 @@ final class DrainCluster {
 
     void put(byte[] key, String... holders) {
         for (var holder : holders) {
-            members.get(id(holder)).node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await();
+            members.get(id(holder)).node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await();
         }
     }
 
@@ -126,7 +128,7 @@ final class DrainCluster {
             }
         };
         drainers.forEach(d -> pushes.add(members.get(d).rebalancer()
-                                                .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + BUDGET.nanos()),
+                                                .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + BUDGET.nanos()),
                                                                  DeparturePushes.tuningFor(BUDGET),
                                                                  () -> drainSet,
                                                                  observer)));

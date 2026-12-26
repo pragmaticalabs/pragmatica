@@ -36,11 +36,11 @@ class RouteConfigLoaderMalformedValueTest {
     }
 
     @Test
-    void load_malformedErrorsDefault_refusesNamingKeyAndValue() throws IOException {
+    void load_malformedErrorsDefault_refusesNamingTheKeyOnly() throws IOException {
         RouteConfigLoader.load(routes("\"500x\""))
                          .onSuccess(config -> fail("errors.default = \"500x\" must refuse the load, loaded " + config))
                          .onFailure(cause -> assertThat(cause.message()).contains("errors.default")
-                                                                        .contains("500x"));
+                                                                        .doesNotContain("500x"));
     }
 
     @Test
