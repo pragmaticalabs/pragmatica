@@ -9,13 +9,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 
 import io.netty.buffer.ByteBuf;
@@ -30,13 +29,19 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -49,10 +54,12 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
 /// W-28a (phase-3 design 9.2, 8.3 B17; spec Q8, R-4.1.1..R-4.1.3, NT-86, NT-118): the publish batch carries the apply record **under FSM2 only**,
-/// with `previous` captured as R-4.1.2 says, and the publish confirms the record landed instead of reporting a publish that can never complete
-/// (without an open apply no SUCCEEDED is ever written). MT-14p. Against the real fenced `KVStore`, as `BlueprintOutcomeStartFenceTest` does.
+/// with `previous` captured as R-4.1.2 says. The record commits in the one transaction that stores the blueprint and its outcome, so a publish
+/// that answers success has it (without an open apply no SUCCEEDED is ever written). MT-14p. Against the real fenced `KVStore`, as
+/// `BlueprintOutcomeStartFenceTest` does.
 class BlueprintApplyRecordTest {
     private static final BlueprintId ID = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
     private static final BlueprintId PRIOR_ID = BlueprintId.blueprintId("org.example:app:0.9.0").unwrap();
@@ -61,8 +68,7 @@ class BlueprintApplyRecordTest {
     private static final Artifact SLICE = Artifact.artifact("org.example:app-slice:1.0.0").unwrap();
     private static final AetherKey APPLY = AetherKey.DeploymentApplyKey.deploymentApplyKey(ID);
     private static final AetherKey BLUEPRINT = AetherKey.AppBlueprintKey.appBlueprintKey(ID);
-    /// Mirrors `BlueprintServiceInstance.MAX_OUTCOME_START_ATTEMPTS` (an instance field there, so not referenceable): a drift turns the budget test red.
-    private static final int APPLY_RECORD_BUDGET = 5;
+    private static final AetherKey OUTCOME = AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(ID);
     private static final String DSL = """
             id = "org.example:app:1.0.0"
 
@@ -88,15 +94,16 @@ class BlueprintApplyRecordTest {
                 return null;
             }
         });
+        commitLeader();
         var jar = writeJar();
 
         repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
     }
 
-    /// A cluster that applies into the REAL store; `drop` removes the commands it matches before they are applied (a write that does not land).
+    /// A cluster that applies into the REAL store and answers what the store answered, with a hook around each write (index = 0-based write).
     private final class Node implements ClusterNode<KVCommand<AetherKey>> {
         final List<List<KVCommand<AetherKey>>> batches = new ArrayList<>();
-        Predicate<KVCommand<AetherKey>> drop = _ -> false;
+        Consumer<Integer> before = _ -> {};
         Consumer<Integer> after = _ -> {};
 
         @Override
@@ -124,11 +131,35 @@ class BlueprintApplyRecordTest {
             var index = batches.size();
 
             batches.add(List.copyOf(batch));
-            store.process(store.createBatch(batch.stream().filter(drop.negate()).toList()));
+            before.accept(index);
+
+            Promise<List<R>> committed = Promise.success(store.process(store.createBatch(batch)));
+
             after.accept(index);
 
-            return Promise.success(Collections.emptyList());
+            return committed;
         }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void commitLeader() {
+        var untyped = (KVStore<StructuredKey, Object>) (KVStore) store;
+
+        untyped.process(untyped.createBatch(List.of(new KVCommand.Put<StructuredKey, Object>(LeaderKey.INSTANCE,
+                                                                                             LeaderValue.leaderValue(NodeId.nodeId("n").unwrap(), 1L)))));
+    }
+
+    private void put(AetherKey key, AetherValue value) {
+        store.process(store.createBatch(List.of(new KVCommand.Put<>(key, value))));
+    }
+
+    /// A terminal of an earlier attempt commits: the publish read the outcome before it, so its transaction is refused.
+    private void commitEarlierTerminal() {
+        put(OUTCOME, DeploymentOutcomeValue.failed(List.of("x"), "late", 2L, outcomeVersion(), "an-earlier-attempt"));
+    }
+
+    private Option<DeploymentOutcomeValue> outcome() {
+        return store.get(OUTCOME).map(v -> (DeploymentOutcomeValue) v);
     }
 
     private Option<DeploymentApplyValue> apply() {
@@ -140,7 +171,19 @@ class BlueprintApplyRecordTest {
     }
 
     private boolean batchWritesApplyRecord(Node node) {
-        return node.batches.stream().flatMap(List::stream).anyMatch(command -> command.key() instanceof AetherKey.DeploymentApplyKey);
+        return node.batches.stream().flatMap(List::stream).flatMap(BlueprintApplyRecordTest::writtenKeys).anyMatch(APPLY::equals);
+    }
+
+    private static Stream<Object> writtenKeys(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? transaction.mutations().stream().map(mutation -> mutation.key())
+               : Stream.of(command.key());
+    }
+
+    /// Every submission of the publish wrote the three records together, in one command.
+    private static void assertThreeRecordsInEveryWrite(Node node) {
+        assertThat(node.batches).allSatisfy(batch -> assertThat(batch).singleElement()
+                                                                      .satisfies(command -> assertThat(writtenKeys(command).toList()).contains(BLUEPRINT, OUTCOME, APPLY)));
     }
 
     // -- W-28a: gated by the engine ----------------------------------------------------------------------------------------
@@ -165,32 +208,28 @@ class BlueprintApplyRecordTest {
         assertThat(apply().map(DeploymentApplyValue::previous)).as("a first publish restores nothing: previous = none, which means delete").isEqualTo(Option.some(Option.none()));
     }
 
-    /// The record rides the SAME batch as the blueprint and the IN_PROGRESS outcome, so a reader never sees a blueprint with no open apply.
+    /// The record commits in the SAME transaction as the blueprint and the IN_PROGRESS outcome, so a reader never sees a blueprint with no open
+    /// apply, and nothing is written after it.
     @Test
-    void theApplyRecord_ridesTheSameBatchAsTheBlueprintAndItsOutcome() {
+    void theApplyRecord_ridesTheSameTransactionAsTheBlueprintAndItsOutcome() {
         var node = new Node();
 
         BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
 
-        var first = node.batches.getFirst();
-
-        assertThat(first).anyMatch(command -> command.key() instanceof AetherKey.AppBlueprintKey);
-        assertThat(first).anyMatch(command -> command.key() instanceof AetherKey.DeploymentOutcomeKey);
-        assertThat(first).anyMatch(command -> command.key() instanceof AetherKey.DeploymentApplyKey);
+        assertThat(node.batches).hasSize(1);
+        assertThreeRecordsInEveryWrite(node);
     }
 
-    /// The ARTIFACT publish path builds its batch in `buildAllCommands`, a different builder from the DSL path's: the apply record must ride that
-    /// batch too (F1 survivor adep-BlueprintService-12: dropping `record.onPresent(commands::add)` there left every DSL-path test green).
+    /// The ARTIFACT publish path: its apply record commits in the blueprint's transaction too (F1 survivor adep-BlueprintService-12: dropping the
+    /// record there left every DSL-path test green).
     @Test
-    void publishFromArtifact_underFsm2_theApplyRecordRidesTheSameBatchAsTheBlueprint() throws IOException {
+    void publishFromArtifact_underFsm2_theApplyRecordRidesTheSameTransactionAsTheBlueprint() throws IOException {
         var node = new Node();
 
         publishFromArtifact(node);
 
-        var first = node.batches.getFirst();
-
-        assertThat(first).anyMatch(command -> command.key() instanceof AetherKey.AppBlueprintKey);
-        assertThat(first).as("the artifact path's batch carries the apply record").anyMatch(command -> command.key() instanceof AetherKey.DeploymentApplyKey);
+        assertThat(node.batches).hasSize(1);
+        assertThreeRecordsInEveryWrite(node);
         assertThat(apply().map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(committedAttempt()));
     }
 
@@ -277,47 +316,28 @@ class BlueprintApplyRecordTest {
 
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior))));
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()),
-                                                                    SliceTargetValue.sliceTargetValue(Artifact.artifact("org.example:app-slice:0.9.0").unwrap().version(), 2, 1)))));
+                                                                    SliceTargetValue.sliceTargetValue(Artifact.artifact("org.example:app-slice:0.9.0").unwrap().version(), 2, PRIOR_ID)))));
 
-        BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await();
+        BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await().onFailure(cause -> assertThat(cause.message()).isNull());
 
         assertThat(apply().map(DeploymentApplyValue::previous)).isEqualTo(Option.some(Option.some(prior)));
     }
 
-    // -- NT-118: the record is confirmed ---------------------------------------------------------------------------------------
-    /// A publish whose apply record did not land is not reported confirmed: with no open apply the FSM never writes SUCCEEDED.
+    // -- NT-118: a publish that answers success has its record ----------------------------------------------------------------
+    /// Red when: a publish answers success although its transaction was never accepted, or leaves a part of it behind. Without an open apply the
+    /// FSM never writes SUCCEEDED, so such a deployment would never end.
     @Test
-    void aPublishWhoseApplyRecordNeverLands_isNotReportedConfirmed() {
+    void aPublishWhoseTransactionIsNeverAccepted_fails_andStoresNothing() {
         var node = new Node();
 
-        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey;
+        node.before = _ -> commitEarlierTerminal();
 
-        var result = BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
-
-        assertThat(result.isFailure()).as("NT-118").isTrue();
-        result.onSuccess(published -> assertThat(published).isNull()).onFailure(cause -> assertThat(cause.message()).contains("apply record did not land"));
-        assertThat(node.batches.size()).as("the confirmation retried within its budget").isGreaterThan(2);
+        assertRefusedEveryTime(node, BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await());
     }
 
-    /// The confirmation's retry budget is exact: the publish batch plus `MAX_OUTCOME_START_ATTEMPTS` re-applications of the record, then the
-    /// failure (F1 survivor adep-BlueprintService-05: `>` instead of `>=` allowed one re-application more).
+    /// The same for the ARTIFACT publish path.
     @Test
-    void aPublishWhoseApplyRecordNeverLands_retriesExactlyTheBudget_thenFails() {
-        var node = new Node();
-
-        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey;
-
-        var result = BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
-
-        assertThat(result.isFailure()).isTrue();
-        assertThat(node.batches.size()).as("the publish batch plus the budgeted re-applications").isEqualTo(1 + APPLY_RECORD_BUDGET);
-    }
-
-    /// The ARTIFACT publish path confirms its apply record through its own call site (`applyAllCommands`), separate from the DSL path's: its retry
-    /// budget is the same exact one (F1 survivor adep-BlueprintService-13: the artifact path's initial attempt `0` -> `1` cost one re-application and
-    /// every DSL-path budget test stayed green).
-    @Test
-    void publishFromArtifact_whoseApplyRecordNeverLands_retriesExactlyTheBudget_thenFails() throws IOException {
+    void publishFromArtifact_whoseTransactionIsNeverAccepted_fails_andStoresNothing() throws IOException {
         var blueprintArtifact = Artifact.artifact("org.example:app-blueprint:1.0.0").unwrap();
         var blueprintJar = tempDir.resolve("app-blueprint-1.0.0.jar");
 
@@ -332,93 +352,103 @@ class BlueprintApplyRecordTest {
                                                      : repository.locate(requested);
         var node = new Node();
 
-        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey;
+        node.before = _ -> commitEarlierTerminal();
 
-        var result = BlueprintService.blueprintService(node, store, artifactRepository, true).publishFromArtifact(blueprintArtifact.asString()).await();
-
-        assertThat(result.isFailure()).isTrue();
-        assertThat(node.batches.size()).as("the artifact publish batch plus the budgeted re-applications").isEqualTo(1 + APPLY_RECORD_BUDGET);
+        assertRefusedEveryTime(node,
+                               BlueprintService.blueprintService(node, store, artifactRepository, true).publishFromArtifact(blueprintArtifact.asString()).await());
     }
 
-    /// The positive control, and the case where the apply already closed: the cluster FSM finished before the confirmation read, so the record is
-    /// gone and this attempt's terminal outcome is committed. That is a landed record, not a missing one.
+    /// The submissions are exactly the first one and the allowed rebuilds, each with all three records; none of them landed.
+    private void assertRefusedEveryTime(Node node, Result<?> result) {
+        result.onSuccess(published -> fail("published: " + published))
+              .onFailure(cause -> assertThat(cause).isInstanceOf(SliceTargetFenceError.Contended.class));
+        assertThat(node.batches).hasSize(1 + SliceTargetFence.MAX_REBUILDS);
+        assertThreeRecordsInEveryWrite(node);
+        assertThat(store.get(BLUEPRINT)).isEqualTo(Option.none());
+        assertThat(store.get(APPLY)).isEqualTo(Option.none());
+        assertThat(outcome().map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some("an-earlier-attempt"));
+    }
+
+    /// The apply ends before the publish answers: its record is gone and the outcome of this attempt is terminal. Red when: the publish writes
+    /// again and opens the ended apply a second time, or replaces its outcome.
     @Test
-    void aPublishWhoseApplyAlreadyClosed_isConfirmed() {
+    void aPublishWhoseApplyAlreadyClosed_succeeds_andWritesNothingMore() {
         var node = new Node();
 
-        node.after = index -> {
-            if (index == 0) {
-                var attempt = committedAttempt();
-
-                store.process(store.createBatch(List.of(new KVCommand.Remove<AetherKey>(APPLY))));
-                store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(ID),
-                                                                            DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), attempt)))));
-            }
+        node.after = _ -> {
+            store.process(store.createBatch(List.of(new KVCommand.Remove<AetherKey>(APPLY))));
+            put(OUTCOME, DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), committedAttempt()));
         };
 
-        var result = BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
+        BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await().onFailure(cause -> fail(cause.message()));
 
-        assertThat(result.isSuccess()).isTrue();
-        assertThat(node.batches).as("no retry of a record that already did its job").hasSize(1);
+        assertThat(node.batches).hasSize(1);
+        assertThat(apply()).isEqualTo(Option.none());
+        assertThat(outcome().map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
     }
 
-    /// A terminal outcome that describes ANOTHER attempt is not this attempt's closure: only the outcome of this attempt means the apply did its job.
-    /// It lands after the outcome start was confirmed (the first retry of the record), so the failure is the record's, not the outcome's.
+    /// A terminal of ANOTHER attempt commits between the read and the write. Red when: the publish takes it for the end of its own apply and
+    /// answers without its records, or commits a part of them beside it.
     @Test
     void aTerminalOutcomeOfAnotherAttempt_isNotThisAttemptsClosure() {
         var node = new Node();
 
-        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey;
-        node.after = index -> {
-            if (index == 1) {
-                store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(ID),
-                                                                            DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), "an-earlier-attempt")))));
-            }
-        };
-
-        var result = BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
-
-        assertThat(result.isFailure()).as("the other attempt's SUCCEEDED does not confirm this publish").isTrue();
-        result.onFailure(cause -> assertThat(cause.message()).contains("apply record did not land"));
-    }
-
-    /// A newer publish owns the id: the blueprint now carries its attempt, so this attempt's record is superseded, not missing, and is not retried.
-    @Test
-    void aNewerPublishOfTheId_supersedesThisAttempt_andIsNotRetried() {
-        var node = new Node();
-
-        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey;
-        node.after = index -> {
+        node.before = index -> {
             if (index == 0) {
-                var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
-
-                store.process(store.createBatch(List.of(new KVCommand.Put<>(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt", 1L)))));
+                commitEarlierTerminal();
             }
         };
 
-        var result = BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
+        BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await().onFailure(cause -> fail(cause.message()));
 
-        assertThat(result.isSuccess()).isTrue();
-        assertThat(node.batches).as("superseded: no retry").hasSize(1);
+        assertThat(node.batches).as("one refused submission, then the rebuilt one").hasSize(2);
+        assertThat(apply().map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(committedAttempt()));
+        assertThat(outcome().map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
+        assertThat(outcome().map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some(committedAttempt()));
     }
 
-    /// R-4.1.2 on the confirmation retry: a same-id republish whose apply record misses its first batch is retried; the retried record's `previous` must still be the
-    /// blueprint the republish overwrote (R-4.1.2), not the republish itself.
+    /// A newer publish commits before this one answers. Red when: this one writes again and replaces a record of the newer attempt.
     @Test
-    void aRetriedRecord_keepsThePreviousThePublishOverwrote() {
+    void aNewerPublishOfTheId_keepsItsRecords() {
+        var node = new Node();
+        var newer = new DeploymentApplyValue("a-newer-attempt", Option.none(), 3L);
+
+        node.after = _ -> {
+            var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
+
+            put(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt", 1L));
+            put(OUTCOME, DeploymentOutcomeValue.inProgress(3L, outcomeVersion(), "a-newer-attempt"));
+            put(APPLY, newer);
+        };
+
+        BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await().onFailure(cause -> fail(cause.message()));
+
+        assertThat(node.batches).hasSize(1);
+        assertThat(committedAttempt()).isEqualTo("a-newer-attempt");
+        assertThat(apply()).isEqualTo(Option.some(newer));
+        assertThat(outcome().map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some("a-newer-attempt"));
+    }
+
+    /// R-4.1.2 on a rebuild: another publish of the id commits between the read and the write of this one. Red when: the rebuilt record still
+    /// names the blueprint of the first read, which a rollback would then restore over the one this publish replaced.
+    @Test
+    void aRebuiltPublish_recordsThePreviousItReallyOverwrote() {
         var node = new Node();
         var service = BlueprintService.blueprintService(node, store, repository, true);
 
-        service.publish(DSL).await();
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
         var first = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
-        var firstBatches = node.batches.size();
+        var between = AppBlueprintValue.appBlueprintValue(first.blueprint(), false, "attempt-between", 1L);
 
-        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey && node.batches.size() == firstBatches + 1;
-        service.publish(DSL).await();
-        var second = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
+        node.before = index -> {
+            if (index == 1) {
+                put(BLUEPRINT, between);
+            }
+        };
+        service.publish(DSL).await().onFailure(cause -> fail(cause.message()));
 
-        assertThat(node.batches.size()).as("the record was retried").isGreaterThan(firstBatches + 1);
-        assertThat(apply().map(DeploymentApplyValue::previous)).as("R-4.1.2 on the retry").isEqualTo(Option.some(Option.some(first)));
+        assertThat(node.batches).as("the first publish, one refused submission, the rebuilt one").hasSize(3);
+        assertThat(apply().map(DeploymentApplyValue::previous)).isEqualTo(Option.some(Option.some(between)));
     }
 
     private long outcomeVersion() {

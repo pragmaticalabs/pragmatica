@@ -66,7 +66,7 @@ class ScanAndMetricsTest {
         h.activate();
         h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
         h.deliver(new ClusterInput.KvPut(new SliceTargetKey(ORDERS.base()),
-                                         SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1)));
+                                         SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER)));
         h.advance(31_000L);
         h.deliver(new ClusterInput.WitnessStale());
         assertThat(h.steps).isNotEmpty();
@@ -108,7 +108,7 @@ class ScanAndMetricsTest {
                                                                                                                                       SliceTargetValue.sliceTargetValue(pair.artifact()
                                                                                                                                                                             .version(),
                                                                                                                                                                         1,
-                                                                                                                                                                        1)), new ClusterInput.KvPut(new ArtifactJudgmentKey(pair.artifact()),
+                                                                                                                                                                        1, TARGET_OWNER)), new ClusterInput.KvPut(new ArtifactJudgmentKey(pair.artifact()),
                                                                                                                                                                                                     new ArtifactJudgmentValue(false,
                                                                                                                                                                                                                               Map.of(pair.node(),
                                                                                                                                                                                                                                      1),
@@ -144,7 +144,7 @@ class ScanAndMetricsTest {
         var orphan = pair(CORE_1, ORDERS_V2);
 
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 0, 0));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 0, 0, TARGET_OWNER));
         h.drain();
         h.seed(new SliceDesiredKey(CORE_1, ORDERS_V2), desired(SliceGoal.ACTIVE, gen(1)));
         h.seed(new SliceObservedKey(CORE_1, ORDERS_V2), row(SliceObservedState.ACTIVE, 1L, gen(1), process(11)));

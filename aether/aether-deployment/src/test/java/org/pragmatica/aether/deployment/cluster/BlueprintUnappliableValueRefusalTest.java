@@ -162,6 +162,7 @@ class BlueprintUnappliableValueRefusalTest {
 
     private static BlueprintService service(String blueprintToml) {
         var store = new TestKVStore();
+        store.commitLeader();
 
         return BlueprintService.blueprintService(new TestClusterNode(store),
                                                  store,

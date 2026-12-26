@@ -119,6 +119,12 @@ public interface StreamPartitionOwnershipWriter {
                          .toList();
     }
 
+    /// [#writeOwnershipChanges] with what each command was computed from, for the line logged once it commits
+    /// ([OwnershipChangeLog]).
+    default List<OwnershipChangeLog.Proposal> proposeOwnershipChanges(List<PartitionKey> partitions) {
+        return OwnershipChangeLog.ownerComputed(writeOwnershipChanges(partitions));
+    }
+
     /// #2654: whether this node may mint ownership epochs now. Refused with
     /// `EpochMintError.General.INCARNATION_NOT_COMMITTED` while this node leads and the life's cluster incarnation is
     /// not committed (genesis not yet committed, or a whole-cluster restore not yet committed), so the batch driver can
@@ -335,22 +341,51 @@ record IsrOwnershipWriter(BooleanSupplier isLeaderSupplier,
                                                Option<StreamPartitionOwnershipValue> committed,
                                                NodeId owner,
                                                Epoch committedEpoch) {
+        return propose(stream, partition, committed, owner, committedEpoch).map(OwnershipChangeLog.Proposal::command);
+    }
+
+    private Option<OwnershipChangeLog.Proposal> propose(String stream,
+                                                        int partition,
+                                                        Option<StreamPartitionOwnershipValue> committed,
+                                                        NodeId owner,
+                                                        Epoch committedEpoch) {
         return committedLeader.get()
-                              .flatMap(leader -> next(stream,
-                                                      partition,
-                                                      committed,
-                                                      owner,
-                                                      committedEpoch,
-                                                      isrInputs.liveMembers(stream, partition),
-                                                      isrInputs.hostingMembers(stream, partition)).map(value -> guarded(leader,
-                                                                                                                        stream,
-                                                                                                                        partition,
-                                                                                                                        committed,
-                                                                                                                        value)));
+                              .flatMap(leader -> proposedBy(leader, stream, partition, committed, owner, committedEpoch));
+    }
+
+    private Option<OwnershipChangeLog.Proposal> proposedBy(LeaderValue leader,
+                                                           String stream,
+                                                           int partition,
+                                                           Option<StreamPartitionOwnershipValue> committed,
+                                                           NodeId owner,
+                                                           Epoch committedEpoch) {
+        var live = isrInputs.liveMembers(stream, partition);
+        var hosting = isrInputs.hostingMembers(stream, partition);
+
+        return next(stream, partition, committed, owner, committedEpoch, live, hosting).map(value -> OwnershipChangeLog.Proposal.leaderComputed(guarded(leader,
+                                                                                                                                                        stream,
+                                                                                                                                                        partition,
+                                                                                                                                                        committed,
+                                                                                                                                                        value),
+                                                                                                                                                OwnershipChangeLog.LeaderView.leaderView(live,
+                                                                                                                                                                                         hosting)));
     }
 
     @Override
     public Option<KVCommand<AetherKey>> writeOwnershipChange(String stream, int partition) {
+        return proposeOwnershipChange(stream, partition).map(OwnershipChangeLog.Proposal::command);
+    }
+
+    @Override
+    public List<OwnershipChangeLog.Proposal> proposeOwnershipChanges(List<PartitionKey> partitions) {
+        return partitions.stream()
+                         .map(partition -> proposeOwnershipChange(partition.streamName(),
+                                                                  partition.partition()))
+                         .flatMap(Option::stream)
+                         .toList();
+    }
+
+    private Option<OwnershipChangeLog.Proposal> proposeOwnershipChange(String stream, int partition) {
         if (!isLeaderSupplier.getAsBoolean()) {
             return Option.none();
         }
@@ -358,15 +393,15 @@ record IsrOwnershipWriter(BooleanSupplier isLeaderSupplier,
         return generationEpochSupplier.get()
                                       .mintable()
                                       .option()
-                                      .flatMap(epoch -> decideAt(stream, partition, epoch));
+                                      .flatMap(epoch -> proposeAt(stream, partition, epoch));
     }
 
-    private Option<KVCommand<AetherKey>> decideAt(String stream, int partition, Epoch epoch) {
+    private Option<OwnershipChangeLog.Proposal> proposeAt(String stream, int partition, Epoch epoch) {
         var committed = committedOwnership.ownershipOf(stream, partition);
 
         return hrwOwner.ownerOf(stream, partition)
                        .orElse(() -> committed.map(StreamPartitionOwnershipValue::owner))
-                       .flatMap(owner -> decide(stream, partition, committed, owner, epoch));
+                       .flatMap(owner -> propose(stream, partition, committed, owner, epoch));
     }
 
     @Override

@@ -441,6 +441,11 @@ public final class EncryptingStorageTier implements StorageTier {
     }
 
     @Override
+    public Promise<Unit> released() {
+        return delegate.released();
+    }
+
+    @Override
     public Unit reportTo(DegradeReporter reporter) {
         return delegate.reportTo(reporter);
     }

@@ -811,11 +811,28 @@ public final class MembershipFsm {
     /// Transport reported a peer connection established for `id`.
     @Contract
     public void onPeerConnected(NodeId id) {
-        withMember(id,
-                   tracking -> tracking.inTransition(() -> {
-                       tracking.dispatch(new PeerConnected());
-                       tracking.clearTransportDeath();
-                   }));
+        withMember(id, tracking -> tracking.inTransition(() -> peerConnected(tracking)));
+    }
+
+    /// Call after `id` entered the tracked scope: applies the connection the transport's view `connected` shows, read inside the
+    /// member's transition section so that a later disconnect is applied after it.
+    public org.pragmatica.lang.Unit onPeerInScope(NodeId id, Predicate<NodeId> connected) {
+        withMember(id, tracking -> tracking.inTransition(() -> takeConnection(tracking, connected)));
+
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Contract
+    private static void takeConnection(MemberTracking tracking, Predicate<NodeId> connected) {
+        if (connected.test(tracking.id)) {
+            peerConnected(tracking);
+        }
+    }
+
+    @Contract
+    private static void peerConnected(MemberTracking tracking) {
+        tracking.dispatch(new PeerConnected());
+        tracking.clearTransportDeath();
     }
 
     /// Transport reported a peer connection dropped for `id`. Drives MEMBER→SUSPECT, so it is also a

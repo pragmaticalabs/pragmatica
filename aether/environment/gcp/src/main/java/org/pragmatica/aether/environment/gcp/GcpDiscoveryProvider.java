@@ -14,6 +14,7 @@ import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.DiscoveryProvider;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.PeerInfo;
+import org.pragmatica.aether.environment.PeerPortTag;
 import org.pragmatica.cloud.gcp.GcpClient;
 import org.pragmatica.cloud.gcp.api.Instance;
 import org.pragmatica.cloud.gcp.api.SetLabelsRequest;
@@ -32,7 +33,6 @@ import static org.pragmatica.lang.Unit.unit;
 
 public final class GcpDiscoveryProvider implements DiscoveryProvider {
     private static final Logger log = LoggerFactory.getLogger(GcpDiscoveryProvider.class);
-    private static final int DEFAULT_PORT = 9100;
     private static final String LABEL_CLUSTER = "aether-cluster";
     private static final String LABEL_PORT = "aether-port";
     private static final String LABEL_ROLE = "aether-role";
@@ -44,29 +44,40 @@ public final class GcpDiscoveryProvider implements DiscoveryProvider {
     private final String clusterName;
     private final Option<String> selfInstanceName;
     private final long pollIntervalMs;
+    private final PeerPortTag portTag;
     private final StoppableThread watchThread = StoppableThread.stoppableThread();
 
     private GcpDiscoveryProvider(GcpClient client,
                                  String clusterName,
                                  Option<String> selfInstanceName,
-                                 long pollIntervalMs) {
+                                 long pollIntervalMs,
+                                 PeerPortTag portTag) {
         this.client = client;
         this.clusterName = clusterName;
         this.selfInstanceName = selfInstanceName;
         this.pollIntervalMs = pollIntervalMs;
+        this.portTag = portTag;
     }
 
     public static GcpDiscoveryProvider gcpDiscoveryProvider(GcpClient client, GcpEnvironmentConfig config) {
+        return gcpDiscoveryProvider(client, config, log::warn);
+    }
+
+    /// With the sink for unreadable port tags supplied, so a test can count the reports.
+    static GcpDiscoveryProvider gcpDiscoveryProvider(GcpClient client,
+                                                     GcpEnvironmentConfig config,
+                                                     Consumer<String> warn) {
         return new GcpDiscoveryProvider(client,
                                         config.clusterName().map(ClusterName::value).or("default"),
                                         config.selfInstanceName(),
-                                        config.discoveryPollIntervalMs());
+                                        config.discoveryPollIntervalMs(),
+                                        PeerPortTag.peerPortTag(LABEL_PORT, warn));
     }
 
     @Override
     public Promise<List<PeerInfo>> discoverPeers() {
         return client.listInstances(clusterLabelFilter())
-                     .map(GcpDiscoveryProvider::toPeerInfoList)
+                     .map(this::toPeerInfoList)
                      .mapError(GcpDiscoveryProvider::toDiscoveryError);
     }
 
@@ -131,13 +142,13 @@ public final class GcpDiscoveryProvider implements DiscoveryProvider {
                       self.metadata().getOrDefault("role", DEFAULT_ROLE));
     }
 
-    private static List<PeerInfo> toPeerInfoList(List<Instance> instances) {
+    private List<PeerInfo> toPeerInfoList(List<Instance> instances) {
         return instances.stream()
-                        .map(GcpDiscoveryProvider::instanceToPeerInfo)
+                        .map(this::instanceToPeerInfo)
                         .toList();
     }
 
-    private static PeerInfo instanceToPeerInfo(Instance instance) {
+    private PeerInfo instanceToPeerInfo(Instance instance) {
         return new PeerInfo(extractHost(instance), extractPort(instance), extractMetadata(instance));
     }
 
@@ -153,15 +164,9 @@ public final class GcpDiscoveryProvider implements DiscoveryProvider {
         return Option.from(interfaces.stream().findFirst()).map(Instance.NetworkInterface::networkIP);
     }
 
-    private static int extractPort(Instance instance) {
-        return option(instance.labels()).flatMap(labels -> option(labels.get(LABEL_PORT)))
-                     .map(GcpDiscoveryProvider::parsePortOrDefault)
-                     .or(DEFAULT_PORT);
-    }
-
-    private static int parsePortOrDefault(String portStr) {
-        return org.pragmatica.lang.parse.Number.parseInt(portStr)
-                                               .or(DEFAULT_PORT);
+    private int extractPort(Instance instance) {
+        return portTag.portOf(instance.name(),
+                              option(instance.labels()).flatMap(labels -> option(labels.get(LABEL_PORT))));
     }
 
     private static Map<String, String> extractMetadata(Instance instance) {

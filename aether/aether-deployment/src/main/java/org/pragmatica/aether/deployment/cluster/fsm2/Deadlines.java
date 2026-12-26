@@ -87,9 +87,6 @@ public sealed interface Deadlines {
                         .filter(entry -> Blueprints.isOpen(m,
                                                            entry.getKey(),
                                                            entry.getValue()))
-                        .filter(entry -> Outcomes.attemptOf(m,
-                                                            entry.getKey())
-                                                 .equals(entry.getValue().attemptId()))
                         .sorted(Comparator.comparing(entry -> entry.getKey()
                                                                    .asString()))
                         .toList();

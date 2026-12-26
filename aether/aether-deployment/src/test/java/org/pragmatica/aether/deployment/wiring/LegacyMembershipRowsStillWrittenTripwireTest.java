@@ -32,7 +32,7 @@ class LegacyMembershipRowsStillWrittenTripwireTest {
     }
 
     /// The real assertion, for L12a: a departure is recorded by the committed node record alone.
-    @Disabled("L12a: enable when the legacy NodeDepartureKey rows are retired; the tripwire above flips in the same change")
+    @Disabled("#4783: enable when the old node-departure keys are retired; the tripwire above flips in the same change")
     @Test
     void productionAssembly_legacyDeparture_writesNoNodeDepartureRow() {
         try (var rig = departedCore2()) {

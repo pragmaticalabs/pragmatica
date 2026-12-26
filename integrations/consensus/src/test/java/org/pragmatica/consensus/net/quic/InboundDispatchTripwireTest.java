@@ -135,8 +135,7 @@ class InboundDispatchTripwireTest {
             .isTrue();
     }
 
-    @Disabled("C-01/C-02: enable when router consumers no longer run on the I/O loop (per-(sender, lane) hand-off). "
-              + "Today red: C's frame waits behind A's blocked consumer.")
+    @Disabled("#4780: enable when message consumers no longer run on the I/O loop")
     @Test
     void blockingConsumer_doesNotStallOtherPeersFrames() {
         assertThat(otherPeersFrameIsStalledBehindTheBlockedConsumer()).as("C's frame stalled behind A's blocked consumer").isFalse();
@@ -182,8 +181,7 @@ class InboundDispatchTripwireTest {
             .isFalse();
     }
 
-    @Disabled("C-02: enable when a blocked consumer cannot starve the liveness clock (hand-off off the I/O loop). "
-              + "Today red: the sweep evicts both live peers once the loop has been held past 8 x ping.")
+    @Disabled("#4780: enable when a blocked consumer no longer makes the sweep evict live peers")
     @Test
     void blockedLoop_doesNotMakeTheSweepEvictLivePeers() {
         assertThat(livePeersSurviveABlockPastTheTtl()).as("live peers still CONNECTED after the sweep").isTrue();
@@ -207,7 +205,7 @@ class InboundDispatchTripwireTest {
             .contains("EventLoop");
     }
 
-    @Disabled("U-009/C-02: enable when router consumers no longer run on the I/O loop. Today red: the consumer thread is a Netty event loop.")
+    @Disabled("#4780: enable when message consumers no longer run on the I/O loop")
     @Test
     void routerConsumer_doesNotRunOnANettyEventLoopThread() {
         assertThat(consumerThreadForAnOrdinaryFrame()).as("thread running the router consumer").doesNotContain("EventLoop");

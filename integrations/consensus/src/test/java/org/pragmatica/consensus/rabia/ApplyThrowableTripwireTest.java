@@ -67,7 +67,7 @@ class ApplyThrowableTripwireTest {
             .isTrue();
     }
 
-    @Disabled("RJ4: rabia.md T-22 (ApplyThrowable -> STOPPED; the slot is not marked decided)")
+    @Disabled("#4775: enable when a command that throws while it is applied stops the engine")
     @Test
     void throwFromApplyOfADecidedBatch_stopsTheEngine() {
         startEngine();

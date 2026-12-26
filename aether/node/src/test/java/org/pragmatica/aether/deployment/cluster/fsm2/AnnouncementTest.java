@@ -137,7 +137,7 @@ class AnnouncementTest {
         h.activate();
         h.deliver(new ClusterInput.WitnessStale());
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1, TARGET_OWNER));
         h.drain();
         assertThat(adjustments(h)).isZero();
         assertThat(h.submits(SubmitKind.GOALS)).isEmpty();

@@ -102,7 +102,7 @@ class MainCloudIntegrationBootTest {
         assertThat(result.isFailure()).isTrue();
     }
 
-    /// A factory that THROWS (the real hetzner one does on a non-numeric id list) is lifted into the same refusal, not an uncaught exception.
+    /// A factory that THROWS is lifted into the same refusal, not an uncaught exception.
     @Test
     void aFactoryThatThrows_isARefusal_notAnException() {
         var thrown = Main.resolveCloudIntegration(Option.some(cloud("hetzner", Map.of("api_token", "t"))),
@@ -154,13 +154,14 @@ class MainCloudIntegrationBootTest {
         assertThat(run.err()).contains("api_token").contains("HCLOUD_TOKEN");
     }
 
-    /// The real hetzner factory throws NumberFormatException on a non-numeric id list; before the lift this was an uncaught exception (exit 1, no FATAL).
+    /// #4548: the start ends with the factory's own message: the key and the expected form, never the value.
     @Test
     void aMalformedProviderSetting_isTheSameRefusal_notAnUncaughtException(@TempDir Path dir) throws Exception {
-        var run = boot(dir, EXPLICIT_DOCKER + "[cloud]\nprovider = \"hetzner\"\n[cloud.credentials]\napi_token = \"t\"\n[cloud.compute]\nssh_key_ids = \"abc\"\n");
+        var run = boot(dir, EXPLICIT_DOCKER + "[cloud]\nprovider = \"hetzner\"\n[cloud.credentials]\napi_token = \"t\"\n[cloud.compute]\nssh_key_ids = \"pasted-secret\"\n");
 
         assertRefused(run, "hetzner");
-        assertThat(run.err()).doesNotContain("Exception in thread");
+        assertThat(run.err()).doesNotContain("Exception in thread").contains("[cloud.compute] ssh_key_ids cannot be read", "whole numbers separated by commas");
+        assertThat(run.out() + run.err()).doesNotContain("pasted-secret");
     }
 
     /// A docker section can be refused too: the provider rejects a `[backup] path` outside /data (named volume, #1968). The baked-image

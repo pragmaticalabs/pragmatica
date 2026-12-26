@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// Still `@Disabled`: `DatabaseConnectorConfig` is bound, but its class literal is passed to
 /// `RemovedDatasourceKeys.loadFromConfigService`, and the call of `ConfigService.config` is inside that method. The scanner
 /// pairs a literal with a binder call only within one method, so it does not find this type.
-@Disabled("ReflectiveConfigExemptions does not find DatabaseConnectorConfig: its class literal and the ConfigService.config call are in different methods (RemovedDatasourceKeys.loadFromConfigService); enable when the scanner follows that call")
+@Disabled("#4792: enable when the scanner finds a config type whose class literal and ConfigService.config call are in different methods")
 class DeadSurfaceCommissioningTest {
     private static final List<java.nio.file.Path> PRODUCTION_ROOTS = ReactorRoots.productionRoots();
 
@@ -42,8 +42,7 @@ class DeadSurfaceCommissioningTest {
 
         for (Class<?> reflectivelyBoundConfig : List.of(TopicConfig.class, ScheduleConfig.class, DatabaseConnectorConfig.class)) {
             assertTrue(reflectivelyBound.contains(Type.getInternalName(reflectivelyBoundConfig)),
-                      reflectivelyBoundConfig.getSimpleName() + " is bound via ConfigService.config(section, " +
-                      reflectivelyBoundConfig.getSimpleName() + ".class) at a real call site and must be in " +
+                      reflectivelyBoundConfig.getSimpleName() + " is bound through ConfigService.config and must be in " +
                       "the reflective-exemption set, or the permanent gate would false-DEAD every one of its " +
                       "accessors the moment it stopped being invoked directly");
         }

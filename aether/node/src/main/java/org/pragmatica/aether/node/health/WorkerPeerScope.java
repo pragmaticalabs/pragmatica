@@ -21,20 +21,24 @@ import static org.pragmatica.lang.Unit.unit;
 
 /// Worker-local observation scope. Verified metadata supplies addresses, never liveness.
 /// Transport authorization and application RPC routing remain independent of this scope.
+/// `connectedPeers` is the transport's live view, read for a peer that comes into scope.
 public record WorkerPeerScope(NodeId self,
                               Supplier<Set<NodeId>> coreIds,
                               MembershipFsm membership,
                               CoreSwimHealthDetector swim,
+                              Supplier<Set<NodeId>> connectedPeers,
                               AtomicReference<Set<NodeId>> directoryIds,
                               AtomicReference<Option<Set<NodeId>>> projectedCoreIds) {
     public static WorkerPeerScope workerPeerScope(NodeId self,
                                                   Supplier<Set<NodeId>> coreIds,
                                                   MembershipFsm membership,
-                                                  CoreSwimHealthDetector swim) {
+                                                  CoreSwimHealthDetector swim,
+                                                  Supplier<Set<NodeId>> connectedPeers) {
         var scope = new WorkerPeerScope(self,
                                         coreIds,
                                         membership,
                                         swim,
+                                        connectedPeers,
                                         new AtomicReference<>(Set.of()),
                                         new AtomicReference<>(Option.none()));
 
@@ -54,7 +58,11 @@ public record WorkerPeerScope(NodeId self,
                                .or(coreIds);
     }
 
+    /// Replaces the scope with the directory, then reads the connection of each entering peer from the transport, because a connect
+    /// event from before it entered was dropped.
     public synchronized Unit installDirectory(List<NodeInfo> directory) {
+        var entering = directory.stream().map(NodeInfo::id).filter(peer -> !contains(peer)).toList();
+
         projectedCoreIds.set(Option.some(directory.stream()
                                                   .filter(info -> "core".equalsIgnoreCase(info.labels()
                                                                                               .getOrDefault(NodeInfo.LABEL_ROLE,
@@ -64,9 +72,15 @@ public record WorkerPeerScope(NodeId self,
         directoryIds.set(directory.stream().map(NodeInfo::id).collect(Collectors.toUnmodifiableSet()));
         setTrackingScope();
         directory.forEach(membership::onMemberDescriptor);
+        entering.forEach(peer -> membership.onPeerInScope(peer, this::isConnected));
         swim.observePeerDirectory(directory);
 
         return unit();
+    }
+
+    private boolean isConnected(NodeId peer) {
+        return connectedPeers.get()
+                             .contains(peer);
     }
 
     private void setTrackingScope() {

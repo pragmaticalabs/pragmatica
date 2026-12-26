@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -45,6 +46,7 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// The assertions are on the code AND the exact subject, so no other producer satisfies them: the entry is looked up by both.
 @PortBudget
 class EmberWarningsRouteFsm2Test {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final int CORES = 3;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_HTTP_OFFSET = 80;
@@ -89,7 +91,7 @@ class EmberWarningsRouteFsm2Test {
                               .filter(node -> !node.id().equals(leaderId))
                               .findFirst()
                               .orElseThrow();
-        var invalid = SliceTargetValue.sliceTargetValue(SLICE.version(), 1).withPlacement("NOT_A_PLACEMENT");
+        var invalid = SliceTargetValue.sliceTargetValue(SLICE.version(), 1, TARGET_OWNER).withPlacement("NOT_A_PLACEMENT");
 
         awaitCondition(() -> "the follower serves /api/v1/warnings (200); last: " + warnings(follower.mgmtPort()),
                        OPEN_BOUND_MS,
