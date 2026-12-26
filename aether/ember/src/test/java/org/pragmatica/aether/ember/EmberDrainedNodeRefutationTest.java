@@ -47,7 +47,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// A core that is draining still runs, so it answers a suspicion with a higher incarnation, and a node that learns the newer incarnation by
 /// gossip passes it on (#4643). These tests bring that incarnation to the leader while the leader already holds the core as leaving, and as
-/// gone, and check that it changes nothing (#4648): the leader does not count the core again, and the core exits by itself.
+/// gone, and check that it changes nothing (#4648): the leader does not count the core again, and the core exits.
+///
+/// **Who ends the drain.** `refutationWhileLeaving` only sees that the core is gone from the cluster, not who ended its drain: in some rounds
+/// the leader stops the core while it still drains (#4761). Only `refutationWhileGone` checks that the core's own drain ended it.
 ///
 /// **How the refutation is produced.** One request is held in flight, so the drain lasts its whole grace period. A leaving core is cut from
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
@@ -114,7 +117,7 @@ class EmberDrainedNodeRefutationTest {
     }
 
     @Test
-    @Disabled("#4761: the scene does not always arise, because the cut core is not always told that it is suspected")
+    @Disabled("#4797: a suspected core is not always told that it is suspected, so the newer incarnation this scene needs does not always arise (seen in #4761)")
     @Timeout(480)
     void refutationWhileGone_drainStillEnds() {
         var running = formedCluster("drgone");
@@ -175,7 +178,7 @@ class EmberDrainedNodeRefutationTest {
         var learnedWhileDraining = scene.leaderHoldsAliveAbove(suspected) && scene.drain().state() == DrainState.DRAINING;
 
         scene.note("incarnation above " + suspected + " at the leader while draining: " + learnedWhileDraining);
-        awaitTrue(scene, "the core exited by itself", EXIT_DEADLINE, scene::hasExited);
+        awaitTrue(scene, "the core exited", EXIT_DEADLINE, scene::hasExited);
         scene.note("exited");
 
         return learnedWhileDraining;
