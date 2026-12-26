@@ -1420,7 +1420,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// credentials are read from the stored text itself. FER: the reconciler removes its placeholder and asks again on its next pass. It is no
     /// provider failure, so no breaker counts it; the operator was told by [StoredConfigReader].
     private Promise<ProvisionDisposition> deferUnreadableConfig(Cause cause) {
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(new ReplacementConfigUnparseable(cause.message()).clientMessage(),
+                                                             nowMs()));
 
         return Promise.success(ProvisionDisposition.deferred(ProvisionDisposition.DeferralReason.STORED_CONFIG_UNREADABLE));
     }
