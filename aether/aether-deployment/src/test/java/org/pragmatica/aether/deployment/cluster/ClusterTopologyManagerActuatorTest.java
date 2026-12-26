@@ -1161,6 +1161,9 @@ class ClusterTopologyManagerActuatorTest {
             public void forget(NodeId node) {
                 forgotten.add(node);
             }
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
         };
     }
 

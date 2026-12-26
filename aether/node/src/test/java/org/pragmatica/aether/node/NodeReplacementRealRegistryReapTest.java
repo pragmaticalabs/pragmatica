@@ -187,11 +187,11 @@ class NodeReplacementRealRegistryReapTest {
         var ctm = ctmOver(lifecycle);
 
         ctmUnderTest = ctm;
-        wiring = replacements(ctm, _ -> false, _ -> true, () -> 1_000L);
+        wiring = replacements(ctm, ClusterTopologyManager.OrderedDrains.NONE, () -> 1_000L);
     }
 
     /// The replacement wiring over `ctm`: what it reads of the drains, and its clock in milliseconds.
-    private NodeReplacementWiring.Wiring replacements(ClusterTopologyManager ctm, Predicate<NodeId> commanded, Predicate<NodeId> settled, LongSupplier clock) {
+    private NodeReplacementWiring.Wiring replacements(ClusterTopologyManager ctm, ClusterTopologyManager.OrderedDrains orderedDrains, LongSupplier clock) {
         var fsm = mock(MembershipFsm.class);
 
         when(fsm.memberStates()).thenAnswer(call -> Map.copyOf(states));
@@ -210,8 +210,7 @@ class NodeReplacementRealRegistryReapTest {
                                                                            ctm,
                                                                            node -> Promise.success(NodeReplacementWiring.DrainOutcome.admitted()),
                                                                            node -> false,
-                                                                           commanded,
-                                                                           settled,
+                                                                           orderedDrains,
                                                                            Option::none,
                                                                            node -> false,
                                                                            java.util.Set::of,
@@ -673,6 +672,25 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(terminates.get()).as("the bound from the command is over").isEqualTo(1);
     }
 
+    /// An old node that is up in RETIRING_OLD with no drain under way (it came back) is drained by the retirement itself, never deleted undrained.
+    @Test
+    void anUndrainedOldNodeThatIsStillUp_isDrainedByItsRetirement_beforeItIsDeleted() {
+        var now = new AtomicLong(1_000L);
+        var settled = new AtomicBoolean();
+        var replacements = gatedReplacements(ctmUnderTest, registryAt(now), _ -> settled.get(), () -> Set.copyOf(requestedDrains), now);
+
+        hosted(OLD);
+        states.put(OLD, "Member");
+        record(new NodeReplacementValue(FRESH, "core", NodeReplacementPhase.RETIRING_OLD, 999_999L, "west", "", NodeReplacementValue.MODE_CTM, 0, "", 1L));
+        passes(replacements);
+        assertThat(requestedDrains).containsExactly(OLD);
+        assertThat(terminates.get()).as("ordered to drain, not deleted").isZero();
+
+        settled.set(true);
+        passes(replacements);
+        assertThat(terminates.get()).as("the drain ended").isEqualTo(1);
+    }
+
     /// A replacement that hosts work is drained before the rollback deletes it. Its wait in the queue is longer than the 60 s the rollback has
     /// for a deletion that fails: a hold is "not yet" and spends none of them.
     @Test
@@ -732,12 +750,11 @@ class NodeReplacementRealRegistryReapTest {
                                                            Predicate<NodeId> settled,
                                                            Supplier<Set<NodeId>> queued,
                                                            AtomicLong nowMs) {
-        ctm.setOrderedDrains(TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry,
-                                                                                         settled,
-                                                                                         queued,
-                                                                                         node -> !"Dead".equals(states.get(node))));
+        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, settled, queued, node -> !"Dead".equals(states.get(node)));
 
-        return replacements(ctm, registry::isDrainRequested, settled, nowMs::get);
+        ctm.setOrderedDrains(gate);
+
+        return replacements(ctm, gate, nowMs::get);
     }
 
     /// The node's machine runs at the provider and holds a counted slot.
@@ -766,6 +783,9 @@ class NodeReplacementRealRegistryReapTest {
             public void forget(NodeId node) {
                 forget.accept(node);
             }
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
         };
     }
 

@@ -60,7 +60,7 @@ class NodeReplacementReconcilerTest {
         boolean decommissioned;
         boolean handoffSettled = true;
         boolean oldInstanceGone;
-        boolean drainEnded = true;
+        boolean drainMayStillRun = false;
         String reapFailure = "";
         EffectResult retireResult = new EffectResult.Done();
         EffectResult terminateResult = new EffectResult.Done();
@@ -137,7 +137,7 @@ class NodeReplacementReconcilerTest {
                                    oldInstanceGone,
                                    reapFailure,
                                    "",
-                                   drainEnded);
+                                   drainMayStillRun);
         }
 
         @Override
@@ -490,44 +490,27 @@ class NodeReplacementReconcilerTest {
         assertThat(model.announcements).anyMatch(text -> text.equals("DRAINING_OLD"));
     }
 
-    /// #4715: an accepted drain makes the old node read not alive while it still runs; the machine stays until the drain ended.
+    /// #4715: the record tells the next leader whether the old node left with its drain unfinished. The planner holds nothing itself: the retirement asks
+    /// the drain gate.
     @Test
-    void oldMachineIsNotRetired_whileItsDrainHasNotEnded() {
+    void theRetirementRecord_saysWhetherTheDrainWasUnfinished() {
+        assertThat(retirementAnnouncements(true)).contains("RETIRING_OLD(" + NodeReplacementPlanner.DRAIN_UNFINISHED + ")");
+        assertThat(retirementAnnouncements(false)).contains("RETIRING_OLD");
+    }
+
+    private static List<String> retirementAnnouncements(boolean drainMayStillRun) {
         var model = new Model();
 
-        model.begin(NodeReplacementPhase.RETIRING_OLD);
+        model.begin(NodeReplacementPhase.DRAINING_OLD);
         model.newKnown = true;
         model.newAlive = true;
         model.newVoter = true;
         model.oldVoter = false;
         model.oldAlive = false;
-        model.drain = DrainState.IN_PROGRESS;
-        model.drainEnded = false;
-        driver(model).reconcile().await();
+        model.drainMayStillRun = drainMayStillRun;
         driver(model).reconcile().await();
 
-        assertThat(model.effects).doesNotContain("RETIRE_OLD");
-
-        model.drainEnded = true;
-        runToTerminal(model, driver(model));
-
-        assertThat(model.effects).contains("RETIRE_OLD");
-    }
-
-    /// #4715: a leader that sees the old node up with no drain under way asks for the drain again instead of retiring it.
-    @Test
-    void anUndrainedOldNodeThatIsStillUp_isAskedToDrain_notRetired() {
-        var model = new Model();
-
-        model.begin(NodeReplacementPhase.RETIRING_OLD);
-        model.newKnown = true;
-        model.newAlive = true;
-        model.newVoter = true;
-        model.oldVoter = false;
-        model.drainEnded = false;
-        driver(model).reconcile().await();
-
-        assertThat(model.effects).contains("DRAIN_OLD").doesNotContain("RETIRE_OLD");
+        return model.announcements;
     }
 
     /// Addition 1: a dead old node is never drained. At EVERY phase the old node may be dead; whatever the phase, the

@@ -287,6 +287,9 @@ public interface ClusterTopologyManager extends TopologyManager {
         boolean mayStillRun(NodeId node);
         /// The machine is gone or the node joined again: a later holder of the id starts without this order.
         void forget(NodeId node);
+        /// The committed record says that the node left with its drain unfinished: without a time of its own for the command, the time limit
+        /// starts now, once.
+        void leftUnfinished(NodeId node);
 
         OrderedDrains NONE = new OrderedDrains() {
             @Override
@@ -296,6 +299,9 @@ public interface ClusterTopologyManager extends TopologyManager {
 
             @Override
             public void forget(NodeId node) {}
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
         };
     }
 

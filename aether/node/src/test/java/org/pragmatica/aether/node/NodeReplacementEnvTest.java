@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
@@ -124,8 +126,7 @@ class NodeReplacementEnvTest {
                                                 ctm,
                                                 node -> Promise.success(drainAnswer),
                                                 node -> oldDraining.get(),
-                                                node -> oldDrainCommanded.get(),
-                                                node -> oldDrainSettled.get(),
+                                                orderedDrains(),
                                                 Option::none,
                                                 node -> false,
                                                 Set::of,
@@ -133,6 +134,34 @@ class NodeReplacementEnvTest {
                                                 OperatorWarningSink.logOnly(),
                                                 () -> now,
                                                 timings);
+    }
+
+    /// The production gate over a registry of this leader's own, which mirrors the commanded set at each question.
+    private ClusterTopologyManager.OrderedDrains orderedDrains() {
+        var registry = DrainCommandRegistry.drainCommandRegistry(() -> now * 1_000_000L);
+        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, _ -> oldDrainSettled.get(), Set::of, _ -> false);
+
+        return new ClusterTopologyManager.OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                registry.projectExactly(oldDrainCommanded.get()
+                                        ? Option.some(DrainCommandRegistry.Head.head(OLD, DrainCommandRegistry.Requester.OPERATOR, 0L, 0L))
+                                        : Option.none(),
+                                        1L);
+
+                return gate.mayStillRun(node);
+            }
+
+            @Override
+            public void forget(NodeId node) {
+                gate.forget(node);
+            }
+
+            @Override
+            public void leftUnfinished(NodeId node) {
+                gate.leftUnfinished(node);
+            }
+        };
     }
 
     @SuppressWarnings("unchecked")

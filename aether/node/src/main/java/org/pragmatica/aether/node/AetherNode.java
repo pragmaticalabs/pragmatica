@@ -3885,7 +3885,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 nodeReplacements,
                                                                                                                 upgradeRuns,
                                                                                                                 metricsCollector,
-                                                                                                                drainCommandRegistry,
+                                                                                                                topologyManagerOut.orderedDrains(),
                                                                                                                 isLeaderSupplier,
                                                                                                                 metricsScheduler,
                                                                                                                 leaderReconcilerRef,

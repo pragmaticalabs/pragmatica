@@ -54,7 +54,6 @@ import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
-import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
 import org.pragmatica.aether.node.AetherNodeConfig;
@@ -225,7 +224,8 @@ public sealed interface TopologyAssembly {
                                   ClusterTopologyManager clusterTopologyManager,
                                   CoreAdmission coreAdmission,
                                   StuckSyncingVoters stuckSyncingVoters,
-                                  CoreMembershipSource coreMembership) {}
+                                  CoreMembershipSource coreMembership,
+                                  ClusterTopologyManager.OrderedDrains orderedDrains) {}
 
     /// The cluster phase view, the topology manager with its setters, core admission, the core voter reconciler and the phase watcher, all deferred until start.
     static TopologyManagerOutputs topologyManager(TopologyManagerInputs in) {
@@ -322,10 +322,12 @@ public sealed interface TopologyAssembly {
                                                                               readyCoreCandidates(stableCdmReadyNodesSupplier.get(),
                                                                                                   membershipFsmRef::get),
                                                                               node));
-        clusterTopologyManager.setOrderedDrains(RegistryOrderedDrains.registryOrderedDrains(in.drainCommandRegistry(),
-                                                                                            in.metricsCollector()::reportedSettled,
-                                                                                            drainLedgerWriter::queuedTargets,
-                                                                                            ctmLiveness::demonstrablyLive));
+        var orderedDrains = RegistryOrderedDrains.registryOrderedDrains(in.drainCommandRegistry(),
+                                                                        in.metricsCollector()::reportedSettled,
+                                                                        drainLedgerWriter::queuedTargets,
+                                                                        ctmLiveness::demonstrablyLive);
+
+        clusterTopologyManager.setOrderedDrains(orderedDrains);
         wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
         // #1526: configured cores are bootstrap identities and keep core admission intent after a fresh
         // genesis that did not include them (a cold restart forms genesis from the cores present), so a
@@ -409,7 +411,8 @@ public sealed interface TopologyAssembly {
                                           clusterTopologyManager,
                                           coreAdmission,
                                           stuckSyncingVoters,
-                                          coreMembership);
+                                          coreMembership,
+                                          orderedDrains);
     }
 
     /// E4 and E5 (#3413 P14c): the manager reads the ledger the node's writer reads, submits through that writer, and asks the membership liveness bound
@@ -589,7 +592,7 @@ public sealed interface TopologyAssembly {
                                   NodeReplacementIndex nodeReplacements,
                                   UpgradeRunIndex upgradeRuns,
                                   ClusterSyncCollector metricsCollector,
-                                  DrainCommandRegistry drainCommandRegistry,
+                                  ClusterTopologyManager.OrderedDrains orderedDrains,
                                   BooleanSupplier isLeaderSupplier,
                                   ClusterSyncScheduler metricsScheduler,
                                   AtomicReference<LeaderReconciler> leaderReconcilerRef,
@@ -610,14 +613,6 @@ public sealed interface TopologyAssembly {
     record LeaderReconcilerOutputs(LeaderReconciler leaderReconciler,
                                    NodeReplacementWiring.Wiring replacementWiring,
                                    UpgradeRunWiring.Wiring upgradeWiring) {}
-
-    /// The drain of this node has been commanded, or the node says it is draining (#4715). A queued drain is neither.
-    private static boolean drainCommanded(LeaderReconcilerInputs in, NodeId id) {
-        return in.drainCommandRegistry()
-                 .isDrainRequested(id) || Option.option(in.metricsCollector().reportedStates().get(id))
-                                                .filter(NodeReportedState::isDraining)
-                                                .isPresent();
-    }
 
     /// #4761: the order alone, not the node's state at the leader: a node that lost the leader's view still finishes its
     /// drain. A crash after the order waits the bound out as well.
@@ -653,6 +648,12 @@ public sealed interface TopologyAssembly {
         @Contract
         public void forget(NodeId node) {
             registry.forgetOrder(node);
+        }
+
+        @Override
+        @Contract
+        public void leftUnfinished(NodeId node) {
+            registry.commandedUnseen(node);
         }
     }
 
@@ -751,9 +752,7 @@ public sealed interface TopologyAssembly {
                                                                                             id -> managementServerRef.get()
                                                                                                                      .map(server -> server.replacementDrainUnderWay(id))
                                                                                                                      .or(false),
-                                                                                            id -> drainCommanded(in, id),
-                                                                                            id -> in.metricsCollector()
-                                                                                                    .reportedSettled(id),
+                                                                                            in.orderedDrains(),
                                                                                             in.clusterNameSupplier(),
                                                                                             id -> dhtNode.ring()
                                                                                                          .nodes()

@@ -539,6 +539,9 @@ class CapacityFenceTest {
         return new ClusterTopologyManager.OrderedDrains() {
             @Override public boolean mayStillRun(NodeId node) { return node.equals(NODE) && mayStillRun.get(); }
             @Override public void forget(NodeId node) {}
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
         };
     }
 

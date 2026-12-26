@@ -194,6 +194,12 @@ public final class DrainCommandRegistry {
                      .isPresent();
     }
 
+    /// Takes now as the time of a command this process did not see. A time already held stands, so a repeated call moves nothing.
+    @Contract
+    public synchronized void commandedUnseen(NodeId node) {
+        commandedAt.putIfAbsent(node, nanoClock.getAsLong());
+    }
+
     /// Drops the remembered time. An order still pinned stands, so its time stays.
     @Contract
     public synchronized void forgetOrder(NodeId node) {

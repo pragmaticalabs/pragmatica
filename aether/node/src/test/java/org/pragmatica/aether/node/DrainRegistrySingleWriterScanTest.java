@@ -38,9 +38,9 @@ class DrainRegistrySingleWriterScanTest {
     private static final Pattern MUTATES_REGISTRY = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
                                                                    + "(?:requestDrain|clearDrain|release|clearEndedLife|clearPriorLives|project|projectExactly)\\b");
 
-    /// #4761: the time of a command has one reader and one remover, the rule that holds a deletion.
+    /// #4761: the time of a command is read, assumed and removed in one place, the rule that holds a deletion.
     private static final Pattern USES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
-                                                                        + "(?:commandedWithin|forgetOrder)\\b");
+                                                                        + "(?:commandedWithin|commandedUnseen|forgetOrder)\\b");
 
     private static final String REGISTRY_FILE = "DrainCommandRegistry.java";
     private static final String WRITER_FILE = "DrainLedgerWriter.java";
@@ -95,7 +95,7 @@ class DrainRegistrySingleWriterScanTest {
     }
 
     @Test
-    void onlyTheDeletionRule_readsOrForgetsTheCommandTime() throws IOException {
+    void onlyTheDeletionRule_readsAssumesOrForgetsTheCommandTime() throws IOException {
         assertThat(callersInTheRepository(USES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that use the command time")
                   .containsExactly(DELETION_RULE_FILE);
     }
@@ -121,6 +121,7 @@ class DrainRegistrySingleWriterScanTest {
                                                     "drainTargets",
                                                     // #4761: the time of the command, no pin
                                                     "commandedWithin",
+                                                    "commandedUnseen",
                                                     "forgetOrder");
     }
 
@@ -148,7 +149,8 @@ class DrainRegistrySingleWriterScanTest {
         Files.writeString(main.resolve("PlantedForget.java"), "class PlantedForget { void f() { registry.forgetOrder(n); } }");
         Files.writeString(main.resolve("PlantedTimeReader.java"),
                           "class PlantedTimeReader { boolean f() { return drainCommandRegistry.commandedWithin(n, b); } }");
-        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java");
+        Files.writeString(main.resolve("PlantedUnseen.java"), "class PlantedUnseen { void f() { registry.commandedUnseen(n); } }");
+        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java", "PlantedUnseen.java");
         assertThat(callers(scratch, MUTATES_REGISTRY)).containsExactly("PlantedClear.java",
                                                      "PlantedEnded.java",
                                                      "PlantedPrior.java",
