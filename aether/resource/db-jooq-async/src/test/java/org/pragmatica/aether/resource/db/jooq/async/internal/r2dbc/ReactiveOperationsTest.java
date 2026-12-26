@@ -110,7 +110,7 @@ class ReactiveOperationsTest {
         ReactiveOperations.fromPublisher(publisher)
             .await()
             .onSuccess(_ -> fail("Expected failure"))
-            .onFailure(cause -> assertThat(cause.message()).contains("Test error"));
+            .onFailure(cause -> assertThat(cause.message()).contains("RuntimeException").doesNotContain("Test error"));
     }
 
     private <T> Publisher<T> singleValuePublisher(T value) {

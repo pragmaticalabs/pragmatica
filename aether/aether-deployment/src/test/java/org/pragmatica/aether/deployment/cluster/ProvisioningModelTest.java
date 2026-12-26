@@ -353,7 +353,7 @@ class ProvisioningModelTest {
         }
 
         @Test
-        @Disabled("enable under owner choice O2: every create is preceded by a committed NodeIdentityKey whose capacity facet is DISPATCHED")
+        @Disabled("enable when the O3-4 flip writes the first lifecycle record (the tripwire above goes red then): every create is preceded by a committed NodeIdentityKey whose capacity facet is DISPATCHED")
         void i1_everyCreateFollowsACommittedNodeIdentityIntent() {
             var world = killedAt(KillPoint.NONE);
             Map<?, ?> committed = world.store.snapshot();

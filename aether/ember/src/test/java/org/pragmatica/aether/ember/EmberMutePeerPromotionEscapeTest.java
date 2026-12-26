@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
@@ -36,7 +37,7 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// stream is then created, and its owner has to activate against five live members, one of which never answers.
 ///
 /// On rc4 the owner's gate waits for the mute member for as long as it stays in the live set, so the stream never becomes writable. At
-/// the fix the owner (named in the committed in-sync set, `isrVersion > 0`) proceeds after `promotion_escape_after` (120 s) and reports one `stream-promotion-past-unreachable-peers` event; the mute member
+/// the fix the owner (named in the committed in-sync set, `isrVersion > 0`) proceeds after `promotion_escape_after` (30 s here) and reports one `stream-promotion-past-unreachable-peers` event; the mute member
 /// still replicates, so acknowledged publishes then succeed. The test asserts, with a poll line each [#POLL_EVERY_MS]:
 ///   - the mute member really dropped probes (the count is printed and asserted > 0), so the pass cannot come from a probe that was never
 ///     sent;
@@ -62,9 +63,12 @@ class EmberMutePeerPromotionEscapeTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final long LEADER_BUDGET_MS = 90_000L;
-    /// The stated bound: the escape bound (`[streaming] promotion_escape_after`, 120 s at the default) plus the re-drive backoff (at most
-    /// 2 s), the no-op consensus round, the epoch-start commit and a publish round, with slack.
-    static final long WRITABLE_BOUND_MS = 150_000L;
+    /// `[streaming] promotion_escape_after` of this cluster: 30 s instead of the 120 s default, above the 20 s floor `ConfigValidator`
+    /// holds it to (two SWIM suspect windows, and the replica contest's source-wait bound).
+    private static final TimeSpan ESCAPE_AFTER = TimeSpan.timeSpan(30).seconds();
+    /// The stated bound: [#ESCAPE_AFTER] plus the re-drive backoff (at most 2 s), the no-op consensus round, the epoch-start commit and a
+    /// publish round, with slack.
+    static final long WRITABLE_BOUND_MS = 60_000L;
     private static final long POLL_EVERY_MS = 3_000L;
     /// How long after the stream turned writable the escape event may take to reach the events stream (#2774).
     private static final long EVENT_VISIBLE_BOUND_MS = 60_000L;
@@ -84,11 +88,7 @@ class EmberMutePeerPromotionEscapeTest {
     @Timeout(600)
     void mutePeer_neverAnswersTheProbe_streamBecomesWritableWithinTheBound_andTheEscapeIsReported() {
         cluster = EmberTestPorts.startedCluster(PORTS,
-                                                basePort -> emberCluster(CLUSTER_SIZE,
-                                                                         basePort,
-                                                                         basePort + MGMT_OFFSET,
-                                                                         basePort + APP_HTTP_OFFSET,
-                                                                         "mute"),
+                                                EmberMutePeerPromotionEscapeTest::shortEscapeCluster,
                                                 START_BOUND);
         var deadline = System.currentTimeMillis() + LEADER_BUDGET_MS;
 
@@ -167,6 +167,14 @@ class EmberMutePeerPromotionEscapeTest {
         assertThat(owner.eventAggregator().events().await().or(List.of()))
             .as("the owner reported the escape as an operator event")
             .anySatisfy(event -> assertThat(String.valueOf(event)).contains("stream-promotion-past-unreachable-peers").contains(victimId.id()));
+    }
+
+    private static EmberCluster shortEscapeCluster(int basePort) {
+        var built = emberCluster(CLUSTER_SIZE, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "mute");
+
+        built.withStreamingConfig(StreamingConfig.streamingConfig().withPromotionEscapeAfter(ESCAPE_AFTER));
+
+        return built;
     }
 
     /// The escape event is raised by the activation continuation and then travels through the cluster-events stream (publish, replication,

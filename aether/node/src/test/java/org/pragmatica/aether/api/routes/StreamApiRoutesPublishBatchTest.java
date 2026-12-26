@@ -64,8 +64,8 @@ class StreamApiRoutesPublishBatchTest {
                                                            STREAM,
                                                            VERSION,
                                                            "publish-batch",
-                                                           requests(new PublishRequest("ok", 0),
-                                                                    new PublishRequest("bad", PARTITIONS)))
+                                                           requests(new PublishRequest("ok", Option.some(0)),
+                                                                    new PublishRequest("bad", Option.some(PARTITIONS))))
                                     .await()
                                     .unwrap();
 
@@ -96,13 +96,13 @@ class StreamApiRoutesPublishBatchTest {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
             createStream(manager, ConsistencyMode.EVENTUAL);
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("seed", 2))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("seed", Option.some(2)))
                               .await()
                               .onFailure(cause -> fail("seed publish must succeed: " + cause));
 
             var response = routesFor(manager).publishBatch(NAMESPACE, STREAM, VERSION, "publish-batch",
-                                                           requests(new PublishRequest("a", 2),
-                                                                    new PublishRequest("b", 0)))
+                                                           requests(new PublishRequest("a", Option.some(2)),
+                                                                    new PublishRequest("b", Option.some(0))))
                                              .await()
                                              .unwrap();
 
@@ -127,7 +127,7 @@ class StreamApiRoutesPublishBatchTest {
                                                            STREAM,
                                                            VERSION,
                                                            "publish-batch",
-                                                           requests(new PublishRequest("a", 0)))
+                                                           requests(new PublishRequest("a", Option.some(0))))
                                     .await()
                                     .unwrap();
 
@@ -210,6 +210,15 @@ class StreamApiRoutesPublishBatchTest {
 
         assertThat(wire.status()).isEqualTo(HttpStatus.OK);
         assertThat(wire.body()).contains("\"offset\":0");
+    }
+
+    /// #4613: empty text is not a partition number; the request is refused, naming the member.
+    @Test
+    void singlePublish_emptyTextPartition_answers400_namingTheMember() throws InterruptedException {
+        var wire = dispatch(ManagementRoute.STREAMS_PUBLISH, ConsistencyMode.EVENTUAL, "{\"data\":\"a\",\"partition\":\"\"}");
+
+        assertThat(wire.status()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(wire.body()).contains("partition");
     }
 
     private record Wire(HttpStatus status, String body) {}

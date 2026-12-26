@@ -222,7 +222,7 @@ class AppHttpServerProblemJsonTest {
         assertThat(answer.http().body()).startsWith("{\"error\":");
     }
 
-    @Disabled("#2791 part 1 leaves the gate: enable with the http-server change that makes RequestGate answer problem+json")
+    @Disabled("#4770: RequestGate answers 413 as application/json; enable when it answers problem+json")
     @Test
     void bodyTooLarge_isProblemJson() throws Exception {
         assertProblem(oversizedBody(), 413, "/local/thing");

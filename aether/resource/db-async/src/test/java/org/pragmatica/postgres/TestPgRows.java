@@ -38,6 +38,17 @@ public final class TestPgRows {
                          new DataConverter(List.of(), StandardCharsets.UTF_8));
     }
 
+    /// A row with one column `name` of type `type`, holding the given wire text.
+    public static PgRow single(String name, Oid type, String text) {
+        var data = wire(option(text));
+        var columns = new PgColumn[]{new PgColumn(0, name, type, (short) 0)};
+
+        return new PgRow(new DataRow(data, new int[]{0}, new int[]{data.length}),
+                         Map.of(name, columns[0]),
+                         columns,
+                         new DataConverter(List.of(), StandardCharsets.UTF_8));
+    }
+
     private static byte[] wire(Option<String> value) {
         return value.map(text -> text.getBytes(StandardCharsets.UTF_8))
                     .or(new byte[0]);

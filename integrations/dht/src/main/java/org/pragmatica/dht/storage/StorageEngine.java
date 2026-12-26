@@ -20,6 +20,7 @@ import java.util.List;
 import org.pragmatica.dht.ConsistentHashRing;
 import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.dht.Partition;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -37,9 +38,14 @@ public interface StorageEngine {
 
     /// The stored entry for `key` with its stamp — a live value or a tombstone (#1777 track 3) — so a reader can
     /// order this replica's answer against the others'. An engine without versions answers live entries at
-    /// version 0, which lose to any stamped entry.
+    /// [WriteVersion#UNSTAMPED], which loses to any stamped entry.
     default Promise<Option<DHTMessage.KeyValue>> getEntry(byte[] key) {
-        return get(key).map(value -> value.map(present -> new DHTMessage.KeyValue(key, present, 0L, 0L, 0L, 0L)));
+        return get(key).map(value -> value.map(present -> new DHTMessage.KeyValue(key,
+                                                                                  present,
+                                                                                  WriteVersion.UNSTAMPED,
+                                                                                  0L,
+                                                                                  0L,
+                                                                                  0L)));
     }
 
     /// Remove `key` by storing a TOMBSTONE stamped with the remover's version and owner epoch (#1777 track 3),
@@ -49,7 +55,7 @@ public interface StorageEngine {
     ///
     /// @return `true` if a live value was superseded, `false` if there was none or a newer entry kept its place.
     default Promise<Boolean> removeVersioned(byte[] key,
-                                             long version,
+                                             WriteVersion version,
                                              long epochIncarnation,
                                              long epochTerm,
                                              long epochCounter) {
@@ -80,7 +86,7 @@ public interface StorageEngine {
     ///
     /// Convenience overload at the unfenced epoch floor (`Epoch.ZERO` → `0:0`): used by migration,
     /// anti-entropy and non-cluster paths where there is no owner-epoch fence to apply.
-    default Promise<Boolean> putVersioned(byte[] key, byte[] value, long version) {
+    default Promise<Boolean> putVersioned(byte[] key, byte[] value, WriteVersion version) {
         return putVersioned(key, value, version, 0L, 0L, 0L);
     }
 
@@ -102,7 +108,7 @@ public interface StorageEngine {
     ///         rejected by the epoch fence.
     default Promise<Boolean> putVersioned(byte[] key,
                                           byte[] value,
-                                          long version,
+                                          WriteVersion version,
                                           long epochIncarnation,
                                           long epochTerm,
                                           long epochCounter) {
@@ -123,7 +129,7 @@ public interface StorageEngine {
     ///         engine could not store it.
     default Promise<Boolean> putReplica(byte[] key,
                                         byte[] value,
-                                        long version,
+                                        WriteVersion version,
                                         long epochIncarnation,
                                         long epochTerm,
                                         long epochCounter) {
@@ -182,7 +188,7 @@ public interface StorageEngine {
     ///
     /// @return `true` if the exact entry was removed.
     default Promise<Boolean> removeIfExactly(byte[] key,
-                                             long version,
+                                             WriteVersion version,
                                              long epochIncarnation,
                                              long epochTerm,
                                              long epochCounter) {
@@ -198,7 +204,7 @@ public interface StorageEngine {
     /// no concurrent write can land between a read and the write. An engine without the capability reports no prior entry.
     default Promise<Displaced> putVersionedDisplacing(byte[] key,
                                                       byte[] value,
-                                                      long version,
+                                                      WriteVersion version,
                                                       long epochIncarnation,
                                                       long epochTerm,
                                                       long epochCounter) {
@@ -211,7 +217,7 @@ public interface StorageEngine {
     /// exactly when it was written and the displaced entry was a live value. An engine without the capability reports no
     /// prior entry.
     default Promise<Displaced> removeVersionedDisplacing(byte[] key,
-                                                         long version,
+                                                         WriteVersion version,
                                                          long epochIncarnation,
                                                          long epochTerm,
                                                          long epochCounter) {
@@ -227,7 +233,7 @@ public interface StorageEngine {
     ///
     /// @return `true` if the exact entry was replaced or removed.
     default Promise<Boolean> restoreIfExactly(byte[] key,
-                                              long version,
+                                              WriteVersion version,
                                               long epochIncarnation,
                                               long epochTerm,
                                               long epochCounter,
@@ -243,7 +249,7 @@ public interface StorageEngine {
     /// without a cap ignores the mark.
     default Promise<Boolean> putVersioned(byte[] key,
                                           byte[] value,
-                                          long version,
+                                          WriteVersion version,
                                           long epochIncarnation,
                                           long epochTerm,
                                           long epochCounter,
@@ -254,7 +260,7 @@ public interface StorageEngine {
     /// [#putVersionedDisplacing(byte[], byte[], long, long, long, long)] with the writer's `repair` mark, as above.
     default Promise<Displaced> putVersionedDisplacing(byte[] key,
                                                       byte[] value,
-                                                      long version,
+                                                      WriteVersion version,
                                                       long epochIncarnation,
                                                       long epochTerm,
                                                       long epochCounter,
