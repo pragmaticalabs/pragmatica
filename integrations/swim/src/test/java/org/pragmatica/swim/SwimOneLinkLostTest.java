@@ -183,7 +183,7 @@ class SwimOneLinkLostTest {
         assertThat(rounds).allMatch(Round::dropped);
     }
 
-    /// One link of node 0 is gone, the others work: it sets one peer aside and keeps its majority.
+    /// One link of node 0 is gone, the others work: it keeps its majority.
     @ParameterizedTest
     @ValueSource(ints = {3, 4, 5, 7})
     void oneOwnLinkLost_neverLosesTheMajority(int size) {
