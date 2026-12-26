@@ -123,12 +123,12 @@ public class ClusterTargetMixin {
 
     private static Result<Unit> useExplicitKey(Cause brokenKeyFile) {
         return ClusterHttpClient.explicitApiKey()
-                                .toResult(brokenKeyFile)
+                                .or(brokenKeyFile::result)
                                 .onSuccess(ClusterHttpClient::setApiKeyOverride)
                                 .map(_ -> Unit.unit());
     }
 
-    private static Result<Unit> useEntryKey(Option<String> key) {
+    private static Result<Unit> useEntryKey(Option<ApiKey> key) {
         key.onPresent(ClusterHttpClient::setApiKeyOverride);
 
         return Result.unitResult();
@@ -150,23 +150,32 @@ public class ClusterTargetMixin {
     /// The name is parsed as a [ClusterName] before it becomes a path segment, so a hand-edited registry
     /// section name cannot point the read outside `~/.aether/clusters/`. Whether this key may travel at
     /// all is the caller's decision: it belongs only to this entry's own endpoint (#584).
-    public static Result<Option<String>> apiKeyOf(ClusterRegistry.ClusterEntry entry) {
-        return ClusterName.clusterName(entry.name()).fold(_ -> success(recordedApiKey(entry)),
+    public static Result<Option<ApiKey>> apiKeyOf(ClusterRegistry.ClusterEntry entry) {
+        return ClusterName.clusterName(entry.name()).fold(_ -> recordedApiKey(entry),
                                                           name -> savedOrRecordedApiKey(name, entry));
     }
 
-    private static Result<Option<String>> savedOrRecordedApiKey(ClusterName name, ClusterRegistry.ClusterEntry entry) {
-        return readApiKeyFile(name.value()).map(saved -> saved.orElse(() -> recordedApiKey(entry)));
+    private static Result<Option<ApiKey>> savedOrRecordedApiKey(ClusterName name, ClusterRegistry.ClusterEntry entry) {
+        return readApiKeyFile(name.value()).flatMap(saved -> saved.fold(() -> recordedApiKey(entry),
+                                                                        key -> success(some(key))));
     }
 
-    private static Option<String> recordedApiKey(ClusterRegistry.ClusterEntry entry) {
+    private static Result<Option<ApiKey>> recordedApiKey(ClusterRegistry.ClusterEntry entry) {
         return entry.apiKeyEnv()
-                    .flatMap(envName -> CliEnvironment.variable(envName));
+                    .flatMap(ClusterTargetMixin::apiKeyFromVariable)
+                    .fold(() -> success(none()),
+                          key -> key.map(Option::some));
+    }
+
+    private static Option<Result<ApiKey>> apiKeyFromVariable(String name) {
+        return CliEnvironment.variable(name)
+                             .filter(value -> !value.isBlank())
+                             .map(value -> ApiKey.apiKey(name, value));
     }
 
     /// `notExists` is true only when the file system can tell there is nothing at the path: a file it may not
     /// look at, or a link to nowhere, goes on to the read and fails there.
-    static Result<Option<String>> readApiKeyFile(String name) {
+    static Result<Option<ApiKey>> readApiKeyFile(String name) {
         var path = apiKeyPathResolver.apply(name);
 
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -189,23 +198,14 @@ public class ClusterTargetMixin {
         };
     }
 
-    /// The JDK refuses a header value holding a control character or a character above U+00FF, and quotes the
-    /// whole value in the refusal, so such content is stopped here, unechoed.
-    private static Result<Option<String>> ensureUsableKey(Path path, String content) {
+    private static Result<Option<ApiKey>> ensureUsableKey(Path path, String content) {
         if (content.isBlank()) {
             return new ClusterTargetError.ApiKeyEmpty(path.toString()).result();
         }
 
-        return content.chars()
-                      .allMatch(ClusterTargetMixin::isHeaderChar)
-               ? success(some(content))
-               : new ClusterTargetError.ApiKeyMalformed(path.toString()).result();
-    }
-
-    private static boolean isHeaderChar(int c) {
-        return c == '\t' || (c >= ' '
-                             && c != 0x7F
-                             && c <= 0xFF);
+        return ApiKey.apiKey(content,
+                             new ClusterTargetError.ApiKeyMalformed(path.toString()))
+                     .map(Option::some);
     }
 
     private static Path defaultApiKeyPath(String name) {

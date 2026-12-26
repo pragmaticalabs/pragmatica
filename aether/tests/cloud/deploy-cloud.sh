@@ -355,11 +355,11 @@ log_step "Phase 9: Push test artifacts"
 
 AETHER_CONN="${CORE_MGMT}"
 
-aether -c "${AETHER_CONN}" --api-key "${API_KEY}" artifact push \
+AETHER_API_KEY="${API_KEY}" aether -c "${AETHER_CONN}" artifact push \
     org.pragmatica.aether.example:url-shortener:1.0.0 2>/dev/null && \
     log_pass "Pushed url-shortener:1.0.0" || log_info "url-shortener:1.0.0 push failed (may already exist)"
 
-aether -c "${AETHER_CONN}" --api-key "${API_KEY}" artifact push \
+AETHER_API_KEY="${API_KEY}" aether -c "${AETHER_CONN}" artifact push \
     org.pragmatica.aether.example:url-shortener:1.0.1 2>/dev/null && \
     log_pass "Pushed url-shortener:1.0.1" || log_info "url-shortener:1.0.1 push failed (may already exist)"
 
