@@ -997,8 +997,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// previous value until then.
     @Override
     public Result<Boolean> nodeIsCloudBacked(NodeRole role, String sourceName) {
-        return configInForce().map(stored -> stored.filter(config -> sourceIsCloud(config, role, sourceName))
-                                                   .isPresent());
+        return exactConfig(clusterConfigReader.get()).map(stored -> stored.filter(config -> sourceIsCloud(config,
+                                                                                                          role,
+                                                                                                          sourceName))
+                                                                          .isPresent());
     }
 
     private static boolean sourceIsCloud(ClusterBootstrapConfig config, NodeRole role, String sourceName) {
@@ -1018,9 +1020,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                             source.value()))
                         .isPresent()
                ? Result.success(true)
-               : configInForce(committed).map(stored -> stored.filter(config -> config.sources()
-                                                                                      .containsKey(source.value()))
-                                                              .isPresent());
+               : exactConfig(committed).map(stored -> stored.filter(config -> config.sources()
+                                                                                    .containsKey(source.value()))
+                                                            .isPresent());
     }
 
     private static boolean inDesiredTopology(ClusterConfigValue config, String source) {
@@ -1809,8 +1811,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// The configuration a machine may be provisioned from: only the stored text itself, never the last readable one.
     private Result<Option<ClusterBootstrapConfig>> configToProvisionFrom() {
-        var committed = clusterConfigReader.get();
+        return exactConfig(clusterConfigReader.get());
+    }
 
+    /// The stored text itself, never the last readable one: the parse error when it cannot be read. Read through [#configInForce] first, so
+    /// the leader remembers it and warns.
+    private Result<Option<ClusterBootstrapConfig>> exactConfig(Option<ClusterConfigValue> committed) {
         return configInForce(committed).flatMap(_ -> StoredClusterConfig.storedClusterConfig(committed.flatMap(ClusterConfigValue::tomlContent)).readable());
     }
 
@@ -6195,6 +6201,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // read of the earlier tenure still in flight completes against a map that no longer holds its issue, which makes it a no-op (M5).
         e4Sightings.clear();
         e4Issues.clear();
+        // #4398: a placement pass that was running when the earlier tenure ended can read the text after `deactivate` cleared the memory.
+        storedConfig.clear();
         // The tenure is published by ONE write (begin), under this monitor: every deferred reap and replay read started under this
         // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
         var e = tenure.begin();

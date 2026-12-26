@@ -135,7 +135,7 @@ public interface ClusterTopologyManager extends TopologyManager {
 
     /// Whether the committed cluster configuration declares `source` (a `[source.*]` table, or a source of its desired topology), as this
     /// node has applied it. The reset route refuses an undeclared source rather than silently resetting nothing.
-    /// Fails with the parse error when the stored configuration cannot be read and this leadership has seen no readable one (#4398).
+    /// Fails with the parse error when the stored configuration cannot be read and its desired topology does not name the source (#4398).
     Result<Boolean> declaresSource(SourceName source);
     /// #685 — the operator's auto-heal disable/enable is a durable cluster fact stored in consensus
     /// KV (`AetherKey.AutoHealStateKey`), never a leader's in-memory mood: a read reflects the log
@@ -176,7 +176,7 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// Whether a node of `role` from the source named `sourceName` is CLOUD-backed in the committed configuration. Cloud node ids carry no
     /// cluster (the server name `<cluster>-<nodeId>` does), Docker ids do: the id shape of a replacement follows the source of the node
     /// being replaced, never the cluster as a whole. A blank or unknown source name falls back to the first cloud source declaring `role`.
-    /// False when no configuration is stored; the parse error when the stored one cannot be read and no readable one was seen (#4398).
+    /// False when no configuration is stored; the parse error when the stored one cannot be read (#4398).
     default Result<Boolean> nodeIsCloudBacked(NodeRole role, String sourceName) {
         return Result.success(false);
     }
