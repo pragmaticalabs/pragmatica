@@ -42,6 +42,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -5992,7 +5993,7 @@ class LeaderReconcilerTest {
         @Override public org.pragmatica.lang.Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
             return org.pragmatica.lang.Result.success(SourceName.DEFAULT);
         }
-        @Override public boolean usesExplicitCommunities() { return false; }
+        @Override public Result<Boolean> usesExplicitCommunities() { return Result.success(false); }
         @Override public void installCommunityPlacement(org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler reconciler) {}
         @Override public org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> provisionPlacementNode(org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperationValue operation) {
             return org.pragmatica.lang.Promise.unitPromise();
@@ -6212,11 +6213,11 @@ class LeaderReconcilerTest {
         }
 
         @Override
-        public TimeSpan replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
+        public Option<TimeSpan> replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
             Option.option(onNextReplacementCeilingRead.getAndSet(null)).onPresent(Runnable::run);
             replacementCeilingDeparted.add(departed);
 
-            return replacementCeiling.get();
+            return Option.some(replacementCeiling.get());
         }
 
         @Override
@@ -6291,8 +6292,8 @@ class LeaderReconcilerTest {
         }
 
         @Override
-        public boolean declaresSource(SourceName source) {
-            return false;
+        public Result<Boolean> declaresSource(SourceName source) {
+            return Result.success(false);
         }
 
         // #603 — real mutable state (default enabled, matching production's construction-time

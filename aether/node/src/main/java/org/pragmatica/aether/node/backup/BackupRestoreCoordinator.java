@@ -139,8 +139,9 @@ public final class BackupRestoreCoordinator {
     private final AtomicReference<ScheduledFuture<?>> pendingRetry = new AtomicReference<>();
 
     private static final String BACKUP_IN_USE = "this node leads without a [backup] section, but the cluster's committed state says the backup is in use,"
-                                               + " so nothing is backed up while it leads; the committed setting is unchanged. Restart this node"
-                                               + " with the cluster's [backup] (or the AETHER_BACKUP_* environment), or move leadership to a node that has it";
+                                              + " so nothing is backed up while it leads; the committed setting is unchanged. Restart this node"
+                                              + " with the cluster's [backup] (or the AETHER_BACKUP_* environment), or move leadership to a node that has it";
+
     private static final String INCOMPATIBLE_RELEASE_NOTE = "The backup holds a record this release cannot decode; a backup written by an incompatible release"
                                                           + " (a backup written by rc4 read by rc5 is one) is one known cause, a damaged backup is another. ";
 
@@ -474,10 +475,9 @@ public final class BackupRestoreCoordinator {
     private Option<String> missingBackupDetail() {
         return decidedBackupInUse()
                ? Option.some(BACKUP_IN_USE)
-               : StoredClusterConfig.storedClusterConfig(committedToml())
-                                    .fold(Option::none,
-                                          config -> Option.some(BACKUP_IN_USE).filter(_ -> enablesBackup(config)),
-                                          cause -> Option.some(backupSettingUnknown(cause)));
+               : StoredClusterConfig.storedClusterConfig(committedToml()).fold(Option::none,
+                                                                               config -> Option.some(BACKUP_IN_USE).filter(_ -> enablesBackup(config)),
+                                                                               cause -> Option.some(backupSettingUnknown(cause)));
     }
 
     private boolean decidedBackupInUse() {

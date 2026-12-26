@@ -522,7 +522,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         return role == NodeRole.WORKER
-               ? usesExplicitCommunities().async().flatMap(explicit -> setWorkerCount(explicit, sourceName, count))
+               ? usesExplicitCommunities().async()
+                                        .flatMap(explicit -> setWorkerCount(explicit, sourceName, count))
                : applyCount(sourceName, role, count);
     }
 
@@ -1013,7 +1014,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     public Result<Boolean> declaresSource(SourceName source) {
         var committed = clusterConfigReader.get();
 
-        return committed.filter(config -> inDesiredTopology(config, source.value()))
+        return committed.filter(config -> inDesiredTopology(config,
+                                                            source.value()))
                         .isPresent()
                ? Result.success(true)
                : configInForce(committed).map(stored -> stored.filter(config -> config.sources()
@@ -1097,14 +1099,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// A disable records, from the one configuration snapshot it is fenced on, that configuration's version and each subject's scaling
     /// value, so a value committed after it can be told from one that was already there ([#scalingHeld]); an enable records none.
-    private AutoHealStateValue autoHealRecord(boolean enabled,
-                                                     String reason,
-                                                     Option<ClusterConfigValue> config) {
+    private AutoHealStateValue autoHealRecord(boolean enabled, String reason, Option<ClusterConfigValue> config) {
         return enabled
                ? AutoHealStateValue.autoHealStateValue(true, reason)
                : AutoHealStateValue.disabledAt(reason,
                                                config.map(ClusterConfigValue::configVersion).or(0L),
-                                               scalingOf(config, communitiesIn(config).or(List.of())));
+                                               scalingOf(config,
+                                                         communitiesIn(config).or(List.of())));
     }
 
     private long committedConfigVersion() {
@@ -1117,12 +1118,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// source/role ([#workerSubject]), the `target_size` of each declared community ([CommunityPlacementReconciler#holdSubject]) and
     /// the committed core count ([ClusterTopologyManager#coreSubject], #3324). A duplicated (source, role) keeps its first entry, as
     /// [ClusterConfigValue#desiredCountFor] does.
-    static Map<String, Integer> scalingOf(Option<ClusterConfigValue> config, Collection<CommunityPlacement> communities) {
+    static Map<String, Integer> scalingOf(Option<ClusterConfigValue> config,
+                                          Collection<CommunityPlacement> communities) {
         return config.map(value -> scalingOf(value, communities))
                      .or(Map::of);
     }
 
-    private static Map<String, Integer> scalingOf(ClusterConfigValue config, Collection<CommunityPlacement> communities) {
+    private static Map<String, Integer> scalingOf(ClusterConfigValue config,
+                                                  Collection<CommunityPlacement> communities) {
         return Stream.of(workerScaling(config),
                          communityScaling(communities),
                          Stream.of(Map.entry(ClusterTopologyManager.coreSubject(),
@@ -1205,7 +1208,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                           communities -> scalingOf(config, communities));
     }
 
-    private static Map<String, Integer> withRecordedCommunities(Map<String, Integer> recorded, Map<String, Integer> committed) {
+    private static Map<String, Integer> withRecordedCommunities(Map<String, Integer> recorded,
+                                                                Map<String, Integer> committed) {
         var merged = new HashMap<>(committed);
 
         recorded.entrySet()
@@ -1439,7 +1443,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         return renderReplacementSpec(config, baseSpec, contextSeeded, intendedRole).async()
                                     .flatMap(renderedSpec -> provisionWithZoneRotation(renderedSpec,
-                                                                                       replacementZones(config, intendedRole, sourceName),
+                                                                                       replacementZones(config,
+                                                                                                        intendedRole,
+                                                                                                        sourceName),
                                                                                        sourceName))
                                     .onSuccess(instance -> recordProvisionedReplacement(instance,
                                                                                         newNodeId,
@@ -1658,7 +1664,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// bound of an entry while its create call is in flight and of an entry a new leader inherits; the ceiling an entry keeps once its
     /// provision is dispatched is the one `provisionReplacement` read for the source it dispatched to ([ProvisionDisposition.Dispatched]),
     /// never this second resolution. `replacement_ceiling` is source-level, so it is read from that source whether or not it still
-    /// declares the role ([#ceilingOf]); the ten-minute default applies when there is no committed TOML (the bootstrap seed), 
+    /// declares the role ([#ceilingOf]); the ten-minute default applies when there is no committed TOML (the bootstrap seed),
     /// that source is not in it, or that source declares none (Docker / forge). When [#healSource] refuses (several sources
     /// declare the role and the node carries none) the answer is the LONGEST ceiling over the sources declaring the role
     /// ([#longestCeilingDeclaring]): the source the replacement goes to is not known, and the longest bound never abandons a replacement
@@ -1667,7 +1673,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Override
     public Option<TimeSpan> replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
         return configInForce().option()
-                            .map(config -> healSource(departed, intendedRole).fold(_ -> longestCeilingDeclaring(config, intendedRole),
+                            .map(config -> healSource(departed, intendedRole).fold(_ -> longestCeilingDeclaring(config,
+                                                                                                                intendedRole),
                                                                                    source -> ceilingOf(config, source)));
     }
 
@@ -1675,19 +1682,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// one its in-flight replacement was dispatched to).
     private static TimeSpan ceilingOf(Option<ClusterBootstrapConfig> stored, SourceName sourceName) {
         return stored.flatMap(config -> Option.option(config.sources().get(sourceName.value())))
-                            .map(SourceProfile::effectiveReplacementCeiling)
-                            .or(SourceProfile.DEFAULT_REPLACEMENT_CEILING);
+                     .map(SourceProfile::effectiveReplacementCeiling)
+                     .or(SourceProfile.DEFAULT_REPLACEMENT_CEILING);
     }
 
     private static TimeSpan longestCeilingDeclaring(Option<ClusterBootstrapConfig> stored, NodeRole intendedRole) {
         return stored.flatMap(config -> Option.from(config.sources()
-                                                                 .values()
-                                                                 .stream()
-                                                                 .filter(source -> source.roles()
-                                                                                         .containsKey(intendedRole))
-                                                                 .map(SourceProfile::effectiveReplacementCeiling)
-                                                                 .max(Comparator.comparingLong(TimeSpan::millis))))
-                            .or(SourceProfile.DEFAULT_REPLACEMENT_CEILING);
+                                                          .values()
+                                                          .stream()
+                                                          .filter(source -> source.roles()
+                                                                                  .containsKey(intendedRole))
+                                                          .map(SourceProfile::effectiveReplacementCeiling)
+                                                          .max(Comparator.comparingLong(TimeSpan::millis))))
+                     .or(SourceProfile.DEFAULT_REPLACEMENT_CEILING);
     }
 
     /// #334 — auto-heal zone rotation. Mirrors the bootstrap rotation (`BootstrapPhaseProvision`):
@@ -1774,7 +1781,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// [StoredClusterConfig], the cloud [SourceProfile] backing the role, and its
     /// [SourceProfile#effectiveZones]. Empty (single-attempt, no zone pin) when there is no committed
     /// TOML (the bootstrap seed), no cloud source backs the role, or that source declares no zones.
-    private static List<String> replacementZones(Option<ClusterBootstrapConfig> stored, NodeRole intendedRole, SourceName sourceName) {
+    private static List<String> replacementZones(Option<ClusterBootstrapConfig> stored,
+                                                 NodeRole intendedRole,
+                                                 SourceName sourceName) {
         return stored.flatMap(config -> sourceFor(config, sourceName, intendedRole))
                      .map(SourceProfile::effectiveZones)
                      .or(List.of());
@@ -1801,8 +1810,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Result<Option<ClusterBootstrapConfig>> configToProvisionFrom() {
         var committed = clusterConfigReader.get();
 
-        return configInForce(committed).flatMap(_ -> StoredClusterConfig.storedClusterConfig(committed.flatMap(ClusterConfigValue::tomlContent))
-                                                                        .readable());
+        return configInForce(committed).flatMap(_ -> StoredClusterConfig.storedClusterConfig(committed.flatMap(ClusterConfigValue::tomlContent)).readable());
     }
 
     /// RFC-0017 stage 5 — the instance type for a provision of `intendedRole`, resolved from the
@@ -1812,11 +1820,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// would have booted on the CORE's fallback size. Falls back to `"default"` (provider-level
     /// `[cloud.compute] server_type` then applies) when no TOML is committed or the role
     /// declares no instance type.
-    private static String roleInstanceType(Option<ClusterBootstrapConfig> stored, NodeRole intendedRole, SourceName sourceName) {
+    private static String roleInstanceType(Option<ClusterBootstrapConfig> stored,
+                                           NodeRole intendedRole,
+                                           SourceName sourceName) {
         return stored.flatMap(config -> sourceFor(config, sourceName, intendedRole))
-                            .flatMap(source -> Option.option(source.roles().get(intendedRole)))
-                            .flatMap(role -> role.instanceType())
-                            .or("default");
+                     .flatMap(source -> Option.option(source.roles().get(intendedRole)))
+                     .flatMap(role -> role.instanceType())
+                     .or("default");
     }
 
     /// #2115 — the source a core auto-heal replacement is made in: the source of the node it replaces, resolved once and not by a
@@ -1892,10 +1902,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// never read as "no config", because the "default" answered here is committed into the record for good.
     @Override
     public Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
-        return StoredClusterConfig.storedClusterConfig(committedToml())
-                                  .fold(() -> Result.success(ProvisionContext.DEFAULT_SOURCE_NAME),
-                                        config -> soleSourceDeclaring(config, intendedRole).map(SourceProfile::name),
-                                        cause -> new ReplacementConfigUnparseable(cause.message()).result());
+        return StoredClusterConfig.storedClusterConfig(committedToml()).fold(() -> Result.success(ProvisionContext.DEFAULT_SOURCE_NAME),
+                                                                             config -> soleSourceDeclaring(config,
+                                                                                                           intendedRole).map(SourceProfile::name),
+                                                                             cause -> new ReplacementConfigUnparseable(cause.message()).result());
     }
 
     private static Result<SourceProfile> soleSourceDeclaring(ClusterBootstrapConfig config, NodeRole role) {
@@ -2049,7 +2059,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                           autoHealConfig.provisioningTimeout().millis() * 5)).millis();
     }
 
-    private Result<ProvisionSpec> placementSpec(Option<ClusterBootstrapConfig> config, SourceName source, ProvisionContext context) {
+    private Result<ProvisionSpec> placementSpec(Option<ClusterBootstrapConfig> config,
+                                                SourceName source,
+                                                ProvisionContext context) {
         return ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND,
                                            roleInstanceType(config, NodeRole.WORKER, source),
                                            NodeRole.WORKER.value(),
@@ -2073,17 +2085,17 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         return configToProvisionFrom().flatMap(config -> placementSpec(config, source, context))
-                            .map(rendered -> operation.targetZone()
-                                                      .map(zone -> rendered.withPlacement(PlacementHint.zoneHint(zone)))
-                                                      .or(rendered))
-                            .async()
-                            .fold(this::preparedPlacement)
-                            .flatMap(spec -> lifecycleManager.provisionNode(spec,
-                                                                            operation.sourceBinding()))
-                            .flatMap(instance -> recordPlacementProvision(instance,
-                                                                          operation.targetNode(),
-                                                                          source,
-                                                                          epoch));
+                                    .map(rendered -> operation.targetZone()
+                                                              .map(zone -> rendered.withPlacement(PlacementHint.zoneHint(zone)))
+                                                              .or(rendered))
+                                    .async()
+                                    .fold(this::preparedPlacement)
+                                    .flatMap(spec -> lifecycleManager.provisionNode(spec,
+                                                                                    operation.sourceBinding()))
+                                    .flatMap(instance -> recordPlacementProvision(instance,
+                                                                                  operation.targetNode(),
+                                                                                  source,
+                                                                                  epoch));
     }
 
     private Promise<ProvisionSpec> preparedPlacement(Result<ProvisionSpec> result) {
@@ -2169,10 +2181,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return configInForce().option()
                             .flatMap(config -> workerJoins.begins(subject,
                                                                   nowMs(),
-                                                                  ceilingOf(config, workerSourceName(entry)).millis()))
+                                                                  ceilingOf(config,
+                                                                            workerSourceName(entry)).millis()))
                             .fold(Promise::unitPromise,
-                                chain -> inspectWorkerEntry(clusterName, entry, epoch, chain).fold(_ -> Promise.success(workerJoins.ends(subject,
-                                                                                                                                         chain))));
+                                  chain -> inspectWorkerEntry(clusterName, entry, epoch, chain).fold(_ -> Promise.success(workerJoins.ends(subject,
+                                                                                                                                           chain))));
     }
 
     /// The chain of one entry (#2360). [ReconciliationBatch] stops waiting for it after its deadline, but it is the only one of its entry until its last
@@ -2371,13 +2384,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         if (!stillCommitted(entry)) {
             return Option.none();
         }
-
         // Read again for each step, as the entry is. Unknown (#4398): the chain ends, and the subject is neither acted on nor surrendered.
         return configInForce().option()
                             .flatMap(config -> nextWorkerAction(config, pass, subject, step));
     }
 
-    private Option<Promise<Unit>> nextWorkerAction(Option<ClusterBootstrapConfig> config, WorkerPass pass, String subject, int step) {
+    private Option<Promise<Unit>> nextWorkerAction(Option<ClusterBootstrapConfig> config,
+                                                   WorkerPass pass,
+                                                   String subject,
+                                                   int step) {
         var entry = pass.entry();
 
         if (entry.role().equals(NodeRole.WORKER.value()) && declaresCommunities(config)) {
@@ -2454,7 +2469,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// The capacity of one worker entry (#2360): membership and the capacity ledger decide, the listing only says which nodes exist.
-    private WorkerCapacity workerCapacity(Option<ClusterBootstrapConfig> config, AetherValue.TopologyEntry entry, List<InstanceInfo> actual) {
+    private WorkerCapacity workerCapacity(Option<ClusterBootstrapConfig> config,
+                                          AetherValue.TopologyEntry entry,
+                                          List<InstanceInfo> actual) {
         var source = workerSourceName(entry);
 
         return workerJoins.observe(workerSubject(entry.sourceName(), entry.role()),
@@ -2743,7 +2760,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                         ProvisionContext context,
                                                         NodeRole intendedRole) {
         return renderReplacementUserData(config, context, intendedRole).map(userData -> userData.map(spec::withUserData)
-                                                                                        .or(spec))
+                                                                                                .or(spec))
                                         .map(rendered -> pinnedDockerImage(config, context, intendedRole).map(rendered::withImage)
                                                                           .or(rendered));
     }
@@ -2752,13 +2769,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// `[cluster] version` (`repo:{version}`), so an upgrade replaces a container with one of the TARGET image instead of the
     /// provider's single configured image. Empty (the provider keeps its configured image) when there is no committed TOML, the
     /// source is not DOCKER or the role pins no image; the upgrade is refused at its start for a docker source that pins none.
-    private static Option<String> pinnedDockerImage(Option<ClusterBootstrapConfig> stored, ProvisionContext context, NodeRole intendedRole) {
+    private static Option<String> pinnedDockerImage(Option<ClusterBootstrapConfig> stored,
+                                                    ProvisionContext context,
+                                                    NodeRole intendedRole) {
         return stored.flatMap(config -> sourceFor(config,
-                                                         context.sourceName(),
-                                                         intendedRole).filter(source -> source.type() == SourceType.DOCKER)
-                                                        .flatMap(source -> NodeUserDataRenderer.pinnedImageFor(config,
-                                                                                                               source,
-                                                                                                               intendedRole)));
+                                                  context.sourceName(),
+                                                  intendedRole).filter(source -> source.type() == SourceType.DOCKER)
+                                                 .flatMap(source -> NodeUserDataRenderer.pinnedImageFor(config,
+                                                                                                        source,
+                                                                                                        intendedRole)));
     }
 
     /// Render the replacement node's cloud-init user-data so a CTM-provisioned (cloud) replacement
@@ -2783,7 +2802,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Result<Option<String>> renderReplacementUserData(Option<ClusterBootstrapConfig> stored,
                                                              ProvisionContext context,
                                                              NodeRole intendedRole) {
-        return stored.fold(() -> Result.success(Option.none()), config -> renderFromConfig(config, context, intendedRole));
+        return stored.fold(() -> Result.success(Option.none()),
+                           config -> renderFromConfig(config, context, intendedRole));
     }
 
     private Result<Option<String>> renderFromConfig(ClusterBootstrapConfig config,

@@ -1328,7 +1328,7 @@ class ClusterConfigRoutesApplyTest {
                                                                        onAutoHealRead.run();
                                                                        yield autoHeal;
                                                                    }
-                                                                   case "usesExplicitCommunities" -> explicitCommunities;
+                                                                   case "usesExplicitCommunities" -> Result.success(explicitCommunities);
                                                                    default -> throw new UnsupportedOperationException("Not implemented in test proxy: " + method.getName());
                                                                });
     }

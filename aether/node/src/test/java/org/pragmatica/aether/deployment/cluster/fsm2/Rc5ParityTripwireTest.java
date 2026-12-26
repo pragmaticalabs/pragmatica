@@ -11,6 +11,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.deployment.cluster.CommunityGrowthPolicy;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.MethodName;
@@ -203,7 +204,7 @@ class Rc5ParityTripwireTest {
 
     // -- #241: the committed community policy in derived-community assignment ---------------------------------------------
     // Legacy (rc5 2bb886e86, 31d5989db): `ClusterDeploymentState.assignDerivedCommunity` reads the COMMITTED `[community_policy]`
-    // (the committed-policy view, now `CommunityPolicies.committed`): `max_size` is the derived community's target size, and `growth = true`
+    // (the committed-policy view, now `StoredClusterConfig`): `max_size` is the derived community's target size, and `growth = true`
     // routes the join through `CommunityGrowthPolicy` (join, mint `<source>-w-N`, refuse) under the admission ledger. FSM2's J5
     // (`Directory.assignWorker`) commits `<source>-w-0` with the node-level `Settings.communityTargetSize()`.
     private static MbWorld workersOfEastUnder(String policy) {
@@ -221,7 +222,7 @@ class Rc5ParityTripwireTest {
 
     /// The `[community_policy]` the committed config text carries, read through the production parser.
     private static CommunityPolicy committedPolicy(String policy) {
-        return CommunityPolicies.committed(committedConfig(policy)).unwrap();
+        return StoredClusterConfig.storedClusterConfig(committedConfig(policy).tomlContent()).readable().unwrap().unwrap().communityPolicy().unwrap();
     }
 
     private static void join(MbWorld w, NodeId node, long token) {

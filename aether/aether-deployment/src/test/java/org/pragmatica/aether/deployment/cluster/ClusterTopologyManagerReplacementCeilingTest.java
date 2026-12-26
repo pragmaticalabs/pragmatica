@@ -215,21 +215,22 @@ class ClusterTopologyManagerReplacementCeilingTest {
     }
 
     @Test
-    void unparseablePersistedConfig_isTheTenMinuteDefault() {
+    void unparseablePersistedConfig_isNotKnown() {
         seedConfig("this is [not toml");
 
-        assertThat(ceilingOf(Option.some(FROM_AWS))).isEqualTo(DEFAULT_TEN_MINUTES);
+        assertThat(manager.replacementCeiling(NodeRole.CORE, Option.some(FROM_AWS))).isEqualTo(Option.none());
     }
 
     @Test
     void roleNoSourceDeclares_isTheTenMinuteDefault() {
         seedConfig(cloud("aws", "replacement_ceiling = \"7m\""));
 
-        assertThat(manager.replacementCeiling(NodeRole.WORKER, Option.none())).isEqualTo(DEFAULT_TEN_MINUTES);
+        assertThat(manager.replacementCeiling(NodeRole.WORKER, Option.none()).unwrap()).isEqualTo(DEFAULT_TEN_MINUTES);
     }
 
     private TimeSpan ceilingOf(Option<NodeId> departed) {
-        return manager.replacementCeiling(NodeRole.CORE, departed);
+        return manager.replacementCeiling(NodeRole.CORE, departed)
+                      .unwrap();
     }
 
     private static String cloud(String name, String ceiling) {

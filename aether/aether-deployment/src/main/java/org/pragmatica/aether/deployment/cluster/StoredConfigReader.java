@@ -16,6 +16,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,12 +38,10 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
                     "no community placement operation is started or advanced",
                     "no community placement operation is started or advanced",
                     "community placement follows it");
-
         private final String subject;
         private final String withLastReadable;
         private final String withoutReadable;
         private final String recovered;
-
         Wording(String subject, String withLastReadable, String withoutReadable, String recovered) {
             this.subject = subject;
             this.withLastReadable = withLastReadable;
@@ -60,11 +59,15 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
         }
 
         Memory readable(long readVersion, Option<ClusterBootstrapConfig> config) {
-            return readVersion < version ? this : memory(readVersion, config, Option.none());
+            return readVersion < version
+                   ? this
+                   : memory(readVersion, config, Option.none());
         }
 
         Memory unreadable(long readVersion, Option<String> text) {
-            return readVersion < version ? this : memory(readVersion, lastReadable, text);
+            return readVersion < version
+                   ? this
+                   : memory(readVersion, lastReadable, text);
         }
     }
 
@@ -74,7 +77,9 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
 
     /// The configuration to act on: none when no text is stored. A failure (the parse error) means the stored text cannot be read and this
     /// leadership has seen no readable one: the caller provisions, retires and resizes nothing.
-    Result<Option<ClusterBootstrapConfig>> inForce(Option<ClusterConfigValue> committed, boolean leading, OperatorWarningSink sink) {
+    Result<Option<ClusterBootstrapConfig>> inForce(Option<ClusterConfigValue> committed,
+                                                   boolean leading,
+                                                   OperatorWarningSink sink) {
         var stored = StoredClusterConfig.storedClusterConfig(committed.flatMap(ClusterConfigValue::tomlContent));
 
         if (leading) {
@@ -105,7 +110,10 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
     // FER (degrade forward): guarantee: a broken text changes nothing the last readable one allowed. Mechanism: `memory`; the failure is not
     // lost, `remember` told the operator.
     private Result<Option<ClusterBootstrapConfig>> lastReadable(Cause cause) {
-        return memory.get().lastReadable().fold(cause::result, config -> Result.success(Option.some(config)));
+        return memory.get()
+                     .lastReadable()
+                     .fold(cause::result,
+                           config -> Result.success(Option.some(config)));
     }
 
     @Contract
@@ -143,7 +151,9 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
                                    OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
                                    wording.subject,
                                    "The stored cluster configuration cannot be read: {}: {}",
-                                   before.lastReadable().fold(() -> wording.withoutReadable, _ -> wording.withLastReadable),
+                                   before.lastReadable()
+                                         .fold(() -> wording.withoutReadable,
+                                               _ -> wording.withLastReadable),
                                    cause.message());
         }
 

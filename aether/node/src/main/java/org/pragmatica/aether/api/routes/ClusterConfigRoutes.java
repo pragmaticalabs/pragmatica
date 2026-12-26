@@ -538,17 +538,16 @@ public final class ClusterConfigRoutes implements RouteSource {
             return new ClusterConfigError.UnfencedOverwrite(stored.configVersion()).promise();
         }
 
-        return StoredClusterConfig.storedClusterConfig(stored.tomlContent())
-                                  .fold(() -> planSeedReplacement(stored,
-                                                                  desired,
-                                                                  request.tomlContent()),
-                                        storedConfig -> checkVersionAsync(stored.configVersion(),
-                                                                          request.expectedVersion()).flatMap(_ -> executeDiff(stored,
-                                                                                                                              storedConfig,
-                                                                                                                              desired,
-                                                                                                                              request)),
-                                        cause -> checkVersionAsync(stored.configVersion(),
-                                                                   request.expectedVersion()).flatMap(_ -> cause.promise()));
+        return StoredClusterConfig.storedClusterConfig(stored.tomlContent()).fold(() -> planSeedReplacement(stored,
+                                                                                                            desired,
+                                                                                                            request.tomlContent()),
+                                                                                  storedConfig -> checkVersionAsync(stored.configVersion(),
+                                                                                                                    request.expectedVersion()).flatMap(_ -> executeDiff(stored,
+                                                                                                                                                                        storedConfig,
+                                                                                                                                                                        desired,
+                                                                                                                                                                        request)),
+                                                                                  cause -> checkVersionAsync(stored.configVersion(),
+                                                                                                             request.expectedVersion()).flatMap(_ -> cause.promise()));
     }
 
     /// A stored value without a document cannot be compared, so the apply replaces it without a version check.
@@ -678,14 +677,16 @@ public final class ClusterConfigRoutes implements RouteSource {
     private Result<List<KVCommand.ReadWitness<AetherKey>>> retirementGuards(Option<ClusterConfigValue> before,
                                                                             ClusterConfigValue after) {
         return Result.all(communitiesOf(before.flatMap(ClusterConfigValue::tomlContent)),
-                          communitiesOf(after.tomlContent())).flatMap(this::retirementGuards);
+                          communitiesOf(after.tomlContent()))
+                     .flatMap(this::retirementGuards);
     }
 
     /// None declared without a text; the parse error for a text that cannot be read (#4398): which communities it retires is then unknown.
     private static Result<Map<String, CommunityPlacement>> communitiesOf(Option<String> text) {
         return StoredClusterConfig.storedClusterConfig(text)
                                   .readable()
-                                  .map(stored -> stored.map(ClusterBootstrapConfig::communities).or(Map.of()));
+                                  .map(stored -> stored.map(ClusterBootstrapConfig::communities)
+                                                       .or(Map.of()));
     }
 
     private Result<List<KVCommand.ReadWitness<AetherKey>>> retirementGuards(Map<String, CommunityPlacement> previous,
@@ -849,12 +850,14 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// judgement in one place.
     /// A stored text that cannot be read refuses every scale with its parse error (#4398): whether communities own the capacity is not known.
     private Promise<ScaleClusterResponse> applyScale(ClusterConfigValue stored, ScaleRequest request) {
-        return StoredClusterConfig.storedClusterConfig(stored.tomlContent())
-                                  .fold(() -> scaleDeclared(stored, false, request),
-                                        config -> scaleDeclared(stored,
-                                                                !config.communities().isEmpty(),
-                                                                request),
-                                        Cause::promise);
+        return StoredClusterConfig.storedClusterConfig(stored.tomlContent()).fold(() -> scaleDeclared(stored,
+                                                                                                      false,
+                                                                                                      request),
+                                                                                  config -> scaleDeclared(stored,
+                                                                                                          !config.communities()
+                                                                                                                 .isEmpty(),
+                                                                                                          request),
+                                                                                  Cause::promise);
     }
 
     private Promise<ScaleClusterResponse> scaleDeclared(ClusterConfigValue stored,
@@ -1298,11 +1301,12 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Result<Option<String>> upgradeToml(String toml, String targetVersion) {
-        return StoredClusterConfig.storedClusterConfig(Option.some(toml))
-                                  .fold(() -> Result.success(Option.none()),
-                                        config -> pinnedRefusal(config, targetVersion).flatMap(_ -> ClusterUpgradeToml.withVersion(toml, targetVersion))
-                                                                                      .map(Option::some),
-                                        Cause::result);
+        return StoredClusterConfig.storedClusterConfig(Option.some(toml)).fold(() -> Result.success(Option.none()),
+                                                                               config -> pinnedRefusal(config,
+                                                                                                       targetVersion).flatMap(_ -> ClusterUpgradeToml.withVersion(toml,
+                                                                                                                                                                  targetVersion))
+                                                                                                      .map(Option::some),
+                                                                               Cause::result);
     }
 
     private static Result<Unit> pinnedRefusal(ClusterBootstrapConfig config, String targetVersion) {

@@ -163,9 +163,10 @@ public final class ClusterTopologyRoutes implements RouteSource {
 
     private static Result<Option<SourceName>> declaredSource(ClusterTopologyManager ctm, Option<SourceName> source) {
         return source.fold(() -> Result.success(source),
-                           name -> ctm.declaresSource(name).flatMap(declared -> declared
-                                                                               ? Result.success(source)
-                                                                               : undeclaredSource(name)));
+                           name -> ctm.declaresSource(name)
+                                      .flatMap(declared -> declared
+                                                           ? Result.success(source)
+                                                           : undeclaredSource(name)));
     }
 
     private static Result<Option<SourceName>> undeclaredSource(SourceName name) {

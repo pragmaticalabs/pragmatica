@@ -1233,7 +1233,8 @@ public sealed interface TopologyAssembly {
                                                  Supplier<Option<ClusterName>> clusterName) {
         // FER (degrade forward), #4398: guarantee: no machine boots under an id of a guessed shape. Mechanism: while the stored configuration
         // cannot be read the topology manager provisions nothing, so an id minted with the cluster here is dropped with its placeholder.
-        return () -> manager.coresAreCloudBacked().or(false)
+        return () -> manager.coresAreCloudBacked()
+                            .or(false)
                      ? Option.none()
                      : clusterName.get();
     }

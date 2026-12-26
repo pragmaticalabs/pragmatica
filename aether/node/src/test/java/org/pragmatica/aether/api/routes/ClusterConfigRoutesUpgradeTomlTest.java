@@ -38,6 +38,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
@@ -127,7 +128,7 @@ class ClusterConfigRoutesUpgradeTomlTest {
         return ClusterConfigApplier.clusterConfigApplier((ClusterTopologyManager) Proxy.newProxyInstance(ClusterTopologyManager.class.getClassLoader(),
                                                                                                          new Class[]{ClusterTopologyManager.class},
                                                                                                          (_, method, _) -> method.getName().equals("usesExplicitCommunities")
-                                                                                                                           ? false
+                                                                                                                           ? Result.success(false)
                                                                                                                            : null));
     }
 

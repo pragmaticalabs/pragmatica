@@ -27,6 +27,7 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -309,7 +310,7 @@ class ClusterConfigApplierTest {
         @Override public org.pragmatica.lang.Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
             return org.pragmatica.lang.Result.success(SourceName.DEFAULT);
         }
-        @Override public boolean usesExplicitCommunities() { return false; }
+        @Override public Result<Boolean> usesExplicitCommunities() { return Result.success(false); }
         @Override public void installCommunityPlacement(org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler reconciler) {}
         @Override public org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> provisionPlacementNode(org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperationValue operation) {
             return org.pragmatica.lang.Promise.unitPromise();
@@ -348,8 +349,8 @@ class ClusterConfigApplierTest {
         }
 
         @Override
-        public TimeSpan replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
-            return SourceProfile.DEFAULT_REPLACEMENT_CEILING;
+        public Option<TimeSpan> replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
+            return Option.some(SourceProfile.DEFAULT_REPLACEMENT_CEILING);
         }
 
         @Override
@@ -418,8 +419,8 @@ class ClusterConfigApplierTest {
         }
 
         @Override
-        public boolean declaresSource(SourceName source) {
-            return false;
+        public Result<Boolean> declaresSource(SourceName source) {
+            return Result.success(false);
         }
 
         @Override

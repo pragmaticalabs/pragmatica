@@ -43,10 +43,15 @@ public sealed interface CommunityPolicies {
     /// config row, so the worker community choice (`Directory.place`) reads the committed row in commit order: the policy commit precedes
     /// every placement operation the reconciler derives from it, and so every node that operation provisions. Parsed once per committed config.
     static ClusterModel index(ClusterModel m, ClusterConfigValue value) {
-        return StoredClusterConfig.storedClusterConfig(value.tomlContent())
-                                  .fold(() -> policies(m, Origin.DEFAULT, Option.none(), Map.of()),
-                                        config -> policies(m, Origin.COMMITTED, config.communityPolicy(), config.communities()),
-                                        _ -> unreadable(m));
+        return StoredClusterConfig.storedClusterConfig(value.tomlContent()).fold(() -> policies(m,
+                                                                                                Origin.DEFAULT,
+                                                                                                Option.none(),
+                                                                                                Map.of()),
+                                                                                 config -> policies(m,
+                                                                                                    Origin.COMMITTED,
+                                                                                                    config.communityPolicy(),
+                                                                                                    config.communities()),
+                                                                                 _ -> unreadable(m));
     }
 
     /// True while the policies cannot be told: a caller assigns no worker and changes no community by a guessed one.

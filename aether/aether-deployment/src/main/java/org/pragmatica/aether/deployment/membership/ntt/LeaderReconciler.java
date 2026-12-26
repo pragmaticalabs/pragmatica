@@ -2337,7 +2337,9 @@ public final class LeaderReconciler {
     }
 
     private boolean isPastCeilingLogged(long nowNanos, NodeId id, InFlightEntry entry) {
-        return entry.ceiling().orElse(() -> ctm.replacementCeiling(NodeRole.CORE, entry.departed()))
+        return entry.ceiling()
+                    .orElse(() -> ctm.replacementCeiling(NodeRole.CORE,
+                                                         entry.departed()))
                     .filter(ceiling -> entry.isOlderThan(nowNanos, ceiling))
                     .map(ceiling -> dropPastCeiling(id, entry, ceiling))
                     .or(false);

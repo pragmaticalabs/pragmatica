@@ -890,10 +890,10 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     /// provisioned). The bootstrap seed declares none: its single implicit source is the local default it
     /// provisions through, which [SourceComputeRegistry] resolves only to an explicitly local provider.
     private static org.pragmatica.lang.Result<List<InventorySource>> inventorySources(AetherValue.ClusterConfigValue config) {
-        return StoredClusterConfig.storedClusterConfig(config.tomlContent())
-                                  .fold(() -> Result.success(List.of(new InventorySource(SourceName.DEFAULT.value(), config.clusterName()))),
-                                        parsed -> Result.success(provisionedSources(parsed)),
-                                        Cause::result);
+        return StoredClusterConfig.storedClusterConfig(config.tomlContent()).fold(() -> Result.success(List.of(new InventorySource(SourceName.DEFAULT.value(),
+                                                                                                                                   config.clusterName()))),
+                                                                                  parsed -> Result.success(provisionedSources(parsed)),
+                                                                                  Cause::result);
     }
 
     private static List<InventorySource> provisionedSources(ClusterBootstrapConfig config) {
@@ -901,8 +901,10 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                      .values()
                      .stream()
                      .filter(source -> source.type() != SourceType.SSH)
-                     .sorted(java.util.Comparator.comparing(source -> source.name().value()))
-                     .map(source -> new InventorySource(source.name().value(), config.cluster().name().value()))
+                     .sorted(java.util.Comparator.comparing(source -> source.name()
+                                                                            .value()))
+                     .map(source -> new InventorySource(source.name().value(),
+                                                        config.cluster().name().value()))
                      .toList();
     }
 

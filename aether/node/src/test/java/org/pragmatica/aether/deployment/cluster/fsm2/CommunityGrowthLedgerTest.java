@@ -10,6 +10,7 @@ import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.deployment.cluster.CommunityGrowthPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
@@ -150,7 +151,7 @@ class CommunityGrowthLedgerTest {
     @Test
     void growthBlocked_isRaisedForTheSource_likeLegacy() {
         var w = eastAtTheBound();
-        var policy = CommunityPolicies.committed(config(GROWTH_ONE_COMMUNITY, 1L)).unwrap();
+        var policy = StoredClusterConfig.storedClusterConfig(config(GROWTH_ONE_COMMUNITY, 1L).tomlContent()).readable().unwrap().unwrap().communityPolicy().unwrap();
 
         assertThat(CommunityGrowthPolicy.pick("east",
                                               List.of(CommunityGrowthPolicy.Candidate.candidate("east-w-0",

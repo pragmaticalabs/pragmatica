@@ -125,19 +125,21 @@ public interface SourceComputeRegistry {
             @Override
             public synchronized Result<ComputeProvider> resolve(SourceName source) {
                 return storedConfig().fold(() -> localProvider.toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent")),
-                                               config -> resolveConfigured(config, source),
-                                          Cause::result);
+                                           config -> resolveConfigured(config, source),
+                                           Cause::result);
             }
 
             @Override
             public synchronized Result<ComputeProvider> resolve(SourceName source, String expectedBinding) {
                 return storedConfig().fold(() -> localBinding(source).flatMap(actual -> actual.equals(expectedBinding)
-                                                                                            ? localProvider.toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent"))
-                                                                                            : bindingChanged(source)),
-                                               config -> declared(config, source).flatMap(profile -> resolveBound(profile,
-                                                                                                             config.cluster().name().value(),
-                                                                                                             expectedBinding)),
-                                          Cause::result);
+                                                                                        ? localProvider.toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent"))
+                                                                                        : bindingChanged(source)),
+                                           config -> declared(config, source).flatMap(profile -> resolveBound(profile,
+                                                                                                              config.cluster()
+                                                                                                                    .name()
+                                                                                                                    .value(),
+                                                                                                              expectedBinding)),
+                                           Cause::result);
             }
 
             /// With no committed sources only the explicitly local provider is provisionable, and only as
@@ -220,8 +222,8 @@ public interface SourceComputeRegistry {
             @Override
             public Result<String> binding(SourceName source) {
                 return storedConfig().fold(() -> localBinding(source),
-                                               config -> bindingFor(config, source),
-                                          Cause::result);
+                                           config -> bindingFor(config, source),
+                                           Cause::result);
             }
 
             private Result<String> bindingFor(ClusterBootstrapConfig config, SourceName source) {
@@ -230,8 +232,7 @@ public interface SourceComputeRegistry {
             }
 
             private static Result<SourceProfile> declared(ClusterBootstrapConfig config, SourceName source) {
-                return Option.option(config.sources().get(source.value()))
-                             .toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()));
+                return Option.option(config.sources().get(source.value())).toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()));
             }
 
             private Result<String> resolvedBinding(SourceProfile profile, String clusterName) {
@@ -245,16 +246,16 @@ public interface SourceComputeRegistry {
             @Override
             public Result<String> providerKind(SourceName source) {
                 return storedConfig().fold(() -> EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent; no provider kind for source " + source.value()).result(),
-                                               config -> declared(config, source).flatMap(SourceComputeRegistry::kindOf),
-                                          Cause::result);
+                                           config -> declared(config, source).flatMap(SourceComputeRegistry::kindOf),
+                                           Cause::result);
             }
 
             @Override
             public Result<List<SourceName>> sources(Map<String, String> filter) {
                 return storedConfig().fold(() -> localProvider.map(_ -> List.of(SourceName.DEFAULT))
-                                                                  .toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent")),
-                                               config -> Result.success(matchingSources(config, filter)),
-                                          Cause::result);
+                                                              .toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent")),
+                                           config -> Result.success(matchingSources(config, filter)),
+                                           Cause::result);
             }
 
             @Override

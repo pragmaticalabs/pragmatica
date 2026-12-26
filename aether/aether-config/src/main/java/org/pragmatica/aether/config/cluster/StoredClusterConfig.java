@@ -53,6 +53,8 @@ public sealed interface StoredClusterConfig {
 
     /// The same three answers for a caller that refuses on a broken text: the parse failure, or the configuration when one is stored.
     default Result<Option<ClusterBootstrapConfig>> readable() {
-        return fold(() -> Result.success(Option.none()), config -> Result.success(Option.some(config)), Cause::result);
+        return fold(() -> Result.success(Option.none()),
+                    config -> Result.success(Option.some(config)),
+                    Cause::result);
     }
 }

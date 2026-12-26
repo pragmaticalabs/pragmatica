@@ -85,12 +85,16 @@ record ClusterConfigApplierRecord(ClusterTopologyManager topologyManager) implem
                                        ClusterBootstrapConfig desired) {
         var plan = new RoutedPlan(topologyManager.isAutoHealEnabled(), stored, desired);
 
-        return communityRefusal(actions, ClusterConfigApplierRecord::workerCapacityChange).fold(() -> routable(claimed, actions, plan),
+        return communityRefusal(actions, ClusterConfigApplierRecord::workerCapacityChange).fold(() -> routable(claimed,
+                                                                                                               actions,
+                                                                                                               plan),
                                                                                                 Cause::promise);
     }
 
     private static Promise<Unit> routable(ApplyRoute claimed, List<DiffAction> actions, RoutedPlan plan) {
-        return firstOf(actions.stream().map(plan::refusal)).orElse(() -> firstOf(actions.stream().map(action -> plan.mismatch(claimed, action))))
+        return firstOf(actions.stream().map(plan::refusal)).orElse(() -> firstOf(actions.stream()
+                                                                                        .map(action -> plan.mismatch(claimed,
+                                                                                                                     action))))
                       .fold(Promise::unitPromise,
                             cause -> cause.promise());
     }
@@ -99,8 +103,10 @@ record ClusterConfigApplierRecord(ClusterTopologyManager topologyManager) implem
     /// unsupported, so it joins the worker scale changes this guard covers.
     /// Refuses with the parse error when the stored configuration cannot be read (#4398): whether communities own the capacity is not known.
     private Option<Cause> communityRefusal(List<DiffAction> actions, Predicate<DiffAction> ownedByCommunities) {
-        return actions.stream().anyMatch(ownedByCommunities)
-               ? topologyManager.usesExplicitCommunities().fold(Option::some, ClusterConfigApplierRecord::explicitCommunityRefusal)
+        return actions.stream()
+                      .anyMatch(ownedByCommunities)
+               ? topologyManager.usesExplicitCommunities()
+                                .fold(Option::some, ClusterConfigApplierRecord::explicitCommunityRefusal)
                : Option.none();
     }
 

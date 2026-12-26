@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import org.pragmatica.aether.config.cluster.NodeRole;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.ClusterName;
@@ -463,7 +464,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var manager = (ClusterTopologyManagerRecord) ctm;
         var core = ClusterTopologyManager.coreSubject();
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
 
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("a surplus is pending").isTrue();
         assertThat(manager.scalingHeld(core, RECONCILER, false)).as("nothing pending any more").isFalse();
@@ -497,7 +498,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var manager = (ClusterTopologyManagerRecord) ctm;
         var core = ClusterTopologyManager.coreSubject();
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        var recorded = ClusterTopologyManagerRecord.scalingOf(configRef.get());
+        var recorded = committedScaling();
         autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, recorded)));
 
         assertThat(recorded).as("the disable records the committed core count").containsEntry(core, 3);
@@ -521,7 +522,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var manager = (ClusterTopologyManagerRecord) ctm;
         var core = ClusterTopologyManager.coreSubject();
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
 
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("held while disabled").isTrue();
 
@@ -603,7 +604,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
     /// The `core` subject, disabled with the committed core count recorded, so it is held while an asker has a change pending (#3358).
     private ClusterTopologyManagerRecord coreDisabled() {
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
 
         return (ClusterTopologyManagerRecord) ctm;
     }
@@ -855,7 +856,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
     private ClusterTopologyManagerRecord communityHeldWhileDisabled() {
         var manager = (ClusterTopologyManagerRecord) ctm;
         seedConfig(communityToml(1), entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
         assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).isTrue();
         awaitWarnings(1);
 
@@ -866,12 +867,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
     /// name, or no configuration at all, is not.
     @Test
     void declaresSource_committedSourcesOnly() {
-        assertThat(ctm.declaresSource(sourceName("primary"))).as("no committed configuration").isFalse();
+        assertThat(ctm.declaresSource(sourceName("primary")).unwrap()).as("no committed configuration").isFalse();
         seedTopology(entry("primary", "core", 3));
-        assertThat(ctm.declaresSource(sourceName("primary"))).as("a desired-topology source").isTrue();
-        assertThat(ctm.declaresSource(sourceName("prmary"))).as("a typo").isFalse();
+        assertThat(ctm.declaresSource(sourceName("primary")).unwrap()).as("a desired-topology source").isTrue();
+        assertThat(ctm.declaresSource(sourceName("prmary")).unwrap()).as("a typo").isFalse();
         seedConfig(communityToml(1));
-        assertThat(ctm.declaresSource(sourceName("pool"))).as("a [source.*] table").isTrue();
+        assertThat(ctm.declaresSource(sourceName("pool")).unwrap()).as("a [source.*] table").isTrue();
     }
 
     /// v2711c (c04): a committed, parseable configuration that does not declare the source does not declare it (the reset of it is
@@ -880,13 +881,25 @@ class ClusterTopologyManagerWorkerReconcileTest {
     void declaresSource_aParseableConfigThatDoesNotDeclareIt_isNotDeclared() {
         seedConfig(communityToml(1));
 
-        assertThat(ctm.declaresSource(sourceName("pool"))).as("declared by [source.pool]").isTrue();
-        assertThat(ctm.declaresSource(sourceName("prmary"))).as("a typo of a name the TOML does not declare").isFalse();
-        assertThat(ctm.declaresSource(sourceName("elsewhere"))).as("another source").isFalse();
+        assertThat(ctm.declaresSource(sourceName("pool")).unwrap()).as("declared by [source.pool]").isTrue();
+        assertThat(ctm.declaresSource(sourceName("prmary")).unwrap()).as("a typo of a name the TOML does not declare").isFalse();
+        assertThat(ctm.declaresSource(sourceName("elsewhere")).unwrap()).as("another source").isFalse();
     }
 
     private static org.pragmatica.aether.environment.SourceName sourceName(String name) {
         return org.pragmatica.aether.environment.SourceName.sourceName(name).unwrap();
+    }
+
+    private Map<String, Integer> committedScaling() {
+        var communities = StoredClusterConfig.storedClusterConfig(configRef.get()
+                                                                           .flatMap(ClusterConfigValue::tomlContent))
+                                             .readable()
+                                             .unwrap()
+                                             .map(config -> config.communities()
+                                                                  .values())
+                                             .or(List.of());
+
+        return ClusterTopologyManagerRecord.scalingOf(configRef.get(), communities);
     }
 
     private static String communityToml(int targetSize) {

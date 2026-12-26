@@ -157,7 +157,7 @@ class CircuitBreakerResetRouteTest {
         var ctm = (ClusterTopologyManager) Proxy.newProxyInstance(ClusterTopologyManager.class.getClassLoader(),
                                                                   new Class[]{ClusterTopologyManager.class},
                                                                   (_, method, args) -> switch (method.getName()) {
-                                                                      case "declaresSource" -> DECLARED.contains(((SourceName) args[0]).value());
+                                                                      case "declaresSource" -> Result.success(DECLARED.contains(((SourceName) args[0]).value()));
                                                                       case "resetCircuitBreaker" -> recordReset(args);
                                                                       case "circuitBreakerState" -> new ClusterTopologyManager.CircuitBreakerState(4, 5, 6000L, true);
                                                                       case "circuitBreakerStates" -> Map.of("eu-1",
