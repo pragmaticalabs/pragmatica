@@ -202,6 +202,13 @@ class UsageErrorsTest {
     }
 
     @Test
+    void unknownWordOfAnArgumentFile_isPlacedAtTheFile() throws IOException {
+        var file = fileOf(0, List.of("node-a"));
+
+        assertThat(run("", "--connect", "node-a", "status", file).output()).contains(at(4));
+    }
+
+    @Test
     void unreadableArgumentFile_isCountedNotNamed() throws IOException {
         var directory = "@" + Files.createDirectories(home.resolve(TYPED));
         var nested = fileOf(FILES.size(), List.of(directory));
