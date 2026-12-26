@@ -385,7 +385,9 @@ public final class PeerState {
     /// displaced OLD connection), DUPLICATE if a live, too-young link already exists, REJECTED if
     /// REMOVED. Never refreshes the receipt-evidence liveness clock (see [#markInbound]).
     public AttachOutcome attach(QuicPeerConnection newConnection, long nowNanos) {
-        return attach(newConnection, nowNanos, () -> {});
+        return attach(newConnection,
+                      nowNanos,
+                      () -> {});
     }
 
     /// As [#attach(QuicPeerConnection, long)], with `onBound` run once the connection is bound (ACCEPTED or RECONNECTED) and

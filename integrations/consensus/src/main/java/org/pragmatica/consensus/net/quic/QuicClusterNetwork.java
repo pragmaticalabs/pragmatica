@@ -1170,7 +1170,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// there is nothing to drain, and a drain would put its end marker where the dialer expects the Hello.
     private void refuseDuplicate(QuicPeerConnection loser) {
         quicMetrics.onSupersededClose(0);
-        log.info("Refused a second link from peer {}: the existing link is kept; the peer keeps its frames", loser.peerId());
+        log.info("Refused a second link from peer {}: the existing link is kept; the peer keeps its frames",
+                 loser.peerId());
         loser.closeRefused();
     }
 
@@ -1910,8 +1911,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private boolean refusedWhileConnected(NodeId peerId, Cause cause) {
-        return cause instanceof QuicTransportError.RefusedByAcceptor
-               && getOrCreatePeer(peerId).phase() == PeerState.Phase.CONNECTED;
+        return cause instanceof QuicTransportError.RefusedByAcceptor && getOrCreatePeer(peerId).phase() == PeerState.Phase.CONNECTED;
     }
 
     /// Feed the PEER transition journal with the completed outbound handshake identity
@@ -2077,8 +2077,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
             log.warn("QUIC refusing to attach retired identity {} (boot-token conflict; refusals={})",
                      peerId,
                      bootTokens.refusals());
-            reply.onPresent(QuicClusterServer.HelloReply::refuseRetired)
-                 .onEmpty(connection::close);
+            reply.onPresent(QuicClusterServer.HelloReply::refuseRetired).onEmpty(connection::close);
 
             return;
         }
@@ -2150,15 +2149,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
                          rejections,
                          swimMembershipAllows(peerId),
                          swimLivenessAllows(peerId));
-                reply.onPresent(_ -> connection.closeRefused())
-                     .onEmpty(connection::close);
+                reply.onPresent(_ -> connection.closeRefused()).onEmpty(connection::close);
 
                 return;
             }
             case PeerState.AttachResult.DUPLICATE -> {
                 log.debug("Duplicate connection from {}, closing new (existing is active)", peerId);
-                reply.onPresent(_ -> refuseDuplicate(connection))
-                     .onEmpty(() -> closeDuplicate(connection, state));
+                reply.onPresent(_ -> refuseDuplicate(connection)).onEmpty(() -> closeDuplicate(connection, state));
 
                 return;
             }
