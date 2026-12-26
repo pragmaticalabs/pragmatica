@@ -33,12 +33,13 @@ import static org.pragmatica.lang.Option.option;
 sealed interface UsageErrors {
     /// A chain of causes can be a cycle.
     int CAUSES_SHOWN = 16;
-
     String LINE_REFUSED = "The command line was refused.";
 
     String LINE_CONFIG_REFUSED = "Error: --config is read only when a session is started, so this line would ignore it. "
                                + "Nothing was changed and nothing was sent. Remove it, or leave the session and give "
                                + "--config on the command line.";
+
+    String MESSAGE_LEFT_OUT = "The error message is left out because it can contain input.";
 
     /// Runs `line` and reports a refusal by the arguments of `typed`: a session puts its own arguments before those
     /// typed on the line.
@@ -84,12 +85,12 @@ sealed interface UsageErrors {
         var spec = command.getCommandSpec();
 
         print(command,
-              "The command '" + spec.qualifiedName() + "' failed: " + Stream.<Throwable> iterate(error,
-                                                                                     Objects::nonNull,
-                                                                                     Throwable::getCause)
-                                                                            .limit(CAUSES_SHOWN)
-                                                                            .map(UsageErrors::classAndFrames)
-                                                                            .collect(Collectors.joining("\nCaused by: ")));
+              "The command '" + spec.qualifiedName()
+             + "' failed. " + MESSAGE_LEFT_OUT
+             + "\n" + Stream.<Throwable> iterate(error, Objects::nonNull, Throwable::getCause)
+                            .limit(CAUSES_SHOWN)
+                            .map(UsageErrors::classAndFrames)
+                            .collect(Collectors.joining("\nCaused by: ")));
 
         return spec.exitCodeOnExecutionException();
     }

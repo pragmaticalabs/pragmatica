@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+
 import picocli.CommandLine;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
 class SecretRefusalTest {
     private static final String MARK = "qzmark";
+    private static final String LEFT_OUT = "The error message is left out because it can contain input.";
     private static final String INNER_NEWLINE = MARK + "\n" + MARK;
     private static final String ABOVE_LATIN_1 = MARK + "\u2019" + MARK;
     private static final String CONTROL = MARK + "\u0001" + MARK;
@@ -101,7 +103,8 @@ class SecretRefusalTest {
 
     private void assertOptionKeyRefused(String key) throws IOException {
         assertCommandRefused(run(Map.of(), "", "--connect", endpoint(), "--api-key", key, "status"), "--api-key");
-        assertCommandRefused(run(Map.of(), "", "--connect", endpoint(), "--api-key", key, "cluster", "list-keys"), "--api-key");
+        assertCommandRefused(run(Map.of(), "", "--connect", endpoint(), "--api-key", key, "cluster", "list-keys"),
+                             "--api-key");
     }
 
     @Test
@@ -137,7 +140,8 @@ class SecretRefusalTest {
         Files.createDirectories(home.resolve(".aether"));
         Files.writeString(home.resolve(".aether").resolve("clusters.toml"),
                           "[current]\ncontext = \"fresh\"\n\n[clusters.fresh]\nendpoint = \"" + endpoint()
-                          + "\"\napi_key_env = \"" + CONTEXT_VARIABLE + "\"\n");
+                         + "\"\napi_key_env = \"" + CONTEXT_VARIABLE
+                         + "\"\n");
         assertCommandRefused(run(variables, "", "status"), CONTEXT_VARIABLE);
         assertCommandRefused(run(variables, "", "cluster", "list-keys"), CONTEXT_VARIABLE);
         assertCommandRefused(run(variables, "", "cluster", "list-keys", "--cluster", "fresh"), CONTEXT_VARIABLE);
@@ -188,13 +192,31 @@ class SecretRefusalTest {
 
     private void assertInitRefused(String provider, String expected, String... extra) throws IOException {
         var output = home.resolve("cluster-config.toml");
-        var line = new ArrayList<>(List.of("cluster", "init", "--non-interactive", "--target", "cloud", "--provider", provider,
-                                           "--region", "hel1", "--instance-type", "cpx32", "--ssh-public-key", "id.pub",
-                                           "--admin-cidr", "203.0.113.0/24", "--core-nodes", "5", "--name", "prod-eu",
-                                           "--output", output.toString()));
+        var line = new ArrayList<>(List.of("cluster",
+                                           "init",
+                                           "--non-interactive",
+                                           "--target",
+                                           "cloud",
+                                           "--provider",
+                                           provider,
+                                           "--region",
+                                           "hel1",
+                                           "--instance-type",
+                                           "cpx32",
+                                           "--ssh-public-key",
+                                           "id.pub",
+                                           "--admin-cidr",
+                                           "203.0.113.0/24",
+                                           "--core-nodes",
+                                           "5",
+                                           "--name",
+                                           "prod-eu",
+                                           "--output",
+                                           output.toString()));
 
         line.addAll(List.of(extra));
-        assertCommandRefused(run(Map.of(), "", line.toArray(String[]::new)), expected);
+        assertCommandRefused(run(Map.of(), "", line.toArray(String[]::new)),
+                             expected);
         assertThat(output).doesNotExist();
     }
 
@@ -219,8 +241,15 @@ class SecretRefusalTest {
 
     @Test
     void databasePasswordVariableName_isRefusedByOption() throws IOException {
-        assertHetznerInitRefused("--db-password-env", "--db-host", "db.example.com", "--db-name", "orders", "--db-user",
-                                 "orders", "--db-password-env", MARK);
+        assertHetznerInitRefused("--db-password-env",
+                                 "--db-host",
+                                 "db.example.com",
+                                 "--db-name",
+                                 "orders",
+                                 "--db-user",
+                                 "orders",
+                                 "--db-password-env",
+                                 MARK);
     }
 
     @Test
@@ -250,9 +279,10 @@ class SecretRefusalTest {
 
             assertThat(outcome.exit()).as(outcome.output()).isEqualTo(CommandLine.ExitCode.SOFTWARE);
             assertThat(outcome.output()).contains("aether " + String.join(" ", line),
+                                                  LEFT_OUT,
                                                   IllegalArgumentException.class.getName(),
                                                   "at java.base/java.net.URI.create")
-                                        .doesNotContain(MARK);
+                      .doesNotContain(MARK);
         }
     }
 
@@ -263,6 +293,7 @@ class SecretRefusalTest {
             var error = new IllegalStateException(MARK, new IOException(MARK, new ArithmeticException(MARK)));
 
             error.addSuppressed(new UnsupportedOperationException(MARK));
+
             throw error;
         }
     }
@@ -274,10 +305,11 @@ class SecretRefusalTest {
 
         assertThat(UsageErrors.execute(command, new String[0], new String[0])).isEqualTo(CommandLine.ExitCode.SOFTWARE);
         assertThat(output.toString()).contains("throwing",
+                                               LEFT_OUT,
                                                IllegalStateException.class.getName(),
                                                IOException.class.getName(),
                                                ArithmeticException.class.getName(),
                                                Throwing.class.getName() + ".call")
-                                     .doesNotContain(MARK);
+                  .doesNotContain(MARK);
     }
 }
