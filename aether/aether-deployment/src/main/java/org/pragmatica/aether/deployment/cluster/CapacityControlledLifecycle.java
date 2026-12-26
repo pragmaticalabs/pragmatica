@@ -1435,8 +1435,8 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return source(node).orElse(() -> delegate.committedSourceOf(node));
     }
 
-    /// Records that `node` is let in: its reservation goes from NOT_ADMITTED to ADMITTED. Any other reservation, or none, has nothing to commit and
-    /// succeeds, except DELETING, which is refused. Success is not a permission to place work: [CapacityView#takesWork] is.
+    /// Records that `node` is let in: its reservation goes from NOT_ADMITTED to ADMITTED. Any other reservation, one in phase RELEASED, or none, has nothing
+    /// to commit and succeeds, except DELETING, which is refused. Success is not a permission to place work: [CapacityView#takesWork] is.
     public Promise<Unit> admit(NodeId node) {
         return records().reservation(node)
                       .fold(Promise::unitPromise,
@@ -1445,7 +1445,9 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     private Promise<Unit> admit(NodeId node, CapacityReservationValue read) {
         return switch (read.admission()) {
-            case NOT_ADMITTED -> commitAdmitted(node, read);
+            case NOT_ADMITTED -> read.phase() == CapacityReservationPhase.RELEASED
+                                 ? Promise.unitPromise()
+                                 : commitAdmitted(node, read);
             case DELETING -> notAdmitted(node);
             case ADMITTED, DRAINED, KEPT, UNKNOWN -> Promise.unitPromise();
         };
