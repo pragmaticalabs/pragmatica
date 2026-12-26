@@ -190,10 +190,10 @@ class HttpForwarderRetrySafetyTest {
     /// and the old write cannot arrive after a newer one.
     @Test
     void forward_putWhoseLinkStaysAway_movesAfterTheUnsentWindow_andTheOldFrameNeverGoesOut() {
-        var network = linkEndsOnFirstSend(Set.of(A, B));
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
         var forwarder = appForwarder(network, "PUT", LONG_HOP);
 
-        network.onSend = sent -> replyToSecond(forwarder, network, sent);
+        network.onSend = sent -> holdFirstReplyToSecond(forwarder, network, sent);
         var started = System.nanoTime();
         var result = forwarder.forward(context("PUT", PATH), "PUT", PREFIX, "put-away").await(timeSpan(10).seconds());
 
