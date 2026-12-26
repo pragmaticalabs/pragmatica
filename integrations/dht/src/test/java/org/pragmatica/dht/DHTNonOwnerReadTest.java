@@ -1,23 +1,25 @@
 package org.pragmatica.dht;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
-import org.pragmatica.consensus.NodeId;
-import org.pragmatica.dht.DHTMessage.Readiness;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
-
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.DHTMessage.Readiness;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DhtClientCluster.CONFIG;
 import static org.pragmatica.dht.DhtClientCluster.bytes;
 import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// A node that does not own the key by its own ring answers a get or an exists as a replica catching up, with the entry it holds
 /// (#4457). A reader whose ring is older still asks it as a replica; writes no longer reach it, so neither its "absent" nor its
@@ -34,13 +36,12 @@ class DHTNonOwnerReadTest {
         var key = keyWhere(candidate -> !owns(ring, candidate));
 
         node.putLocalVersioned(key, bytes("stray"), writeVersionAt(7L)).await();
-
         var get = getFrom(node, key);
 
         assertThat(get.readiness()).isEqualTo(Readiness.CATCHING_UP);
-        assertThat(get.value().map(value -> new String(value, StandardCharsets.UTF_8))).as("the fallback probe needs the entry").isEqualTo(Option.some("stray"));
+        assertThat(get.value().map(value -> new String(value, StandardCharsets.UTF_8))).as("the fallback probe needs the entry")
+                  .isEqualTo(Option.some("stray"));
         assertThat(get.version()).isEqualTo(writeVersionAt(7L));
-
         var exists = existsFrom(node, key);
 
         assertThat(exists.readiness()).isEqualTo(Readiness.CATCHING_UP);
@@ -84,7 +85,6 @@ class DHTNonOwnerReadTest {
             during.add(getFrom(node, key).readiness());
             during.add(existsFrom(node, key).readiness());
         });
-
         assertThat(during).containsExactly(Readiness.CATCHING_UP, Readiness.CATCHING_UP);
         assertThat(getFrom(node, key).readiness()).as("gained, not filled yet").isEqualTo(Readiness.CATCHING_UP);
     }
@@ -97,7 +97,6 @@ class DHTNonOwnerReadTest {
         var node = dhtNode(SELF, memoryStorageEngine(), ring, CONFIG);
 
         node.changeRing(changed -> changed.removeNode(new NodeId("node-4")));
-
         assertThat(getFrom(node, key).readiness()).isEqualTo(Readiness.SERVING);
     }
 
@@ -109,14 +108,13 @@ class DHTNonOwnerReadTest {
         var key = cluster.keyGainedBy(JOINER, "displaced");
         var before = cluster.replicasOf(key);
         var after = ringOf(6).nodesFor(key, 3);
-        var displaced = before.stream().filter(id -> !after.contains(id)).findFirst().orElseThrow();
-        var holder = before.stream().filter(after::contains).findFirst().orElseThrow();
+        var displaced = Option.from(before.stream().filter(id -> !after.contains(id)).findFirst()).unwrap();
+        var holder = Option.from(before.stream().filter(after::contains).findFirst()).unwrap();
         var client = cluster.member(cluster.readerOutside(before)).client();
 
         cluster.seedOnly(holder, key);
         cluster.silence(holder);
         cluster.member(displaced).node().changeRing(ring -> ring.addNode(JOINER));
-
         var get = client.get(key).await();
         var exists = client.exists(key).await();
 
@@ -129,7 +127,8 @@ class DHTNonOwnerReadTest {
 
         node.handleGetRequest(new DHTMessage.GetRequest("get", JOINER, key), answer::succeed);
 
-        return answer.await().unwrap();
+        return answer.await()
+                     .unwrap();
     }
 
     private static DHTMessage.ExistsResponse existsFrom(DHTNode node, byte[] key) {
@@ -137,23 +136,21 @@ class DHTNonOwnerReadTest {
 
         node.handleExistsRequest(new DHTMessage.ExistsRequest("exists", JOINER, key), answer::succeed);
 
-        return answer.await().unwrap();
+        return answer.await()
+                     .unwrap();
     }
 
     private static boolean owns(ConsistentHashRing<NodeId> ring, byte[] key) {
-        return ring.nodesFor(key, 3).contains(SELF);
+        return ring.nodesFor(key, 3)
+                   .contains(SELF);
     }
 
     private static byte[] keyWhere(Predicate<byte[]> wanted) {
-        return IntStream.range(0, 20_000)
-                        .mapToObj(i -> bytes("owned-" + i))
-                        .filter(wanted)
-                        .findFirst()
-                        .orElseThrow();
+        return Option.from(IntStream.range(0, 20_000).mapToObj(i -> bytes("owned-" + i)).filter(wanted).findFirst()).unwrap();
     }
 
     private static ConsistentHashRing<NodeId> ringOf(int size) {
-        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+        var ring = ConsistentHashRing.<NodeId> consistentHashRing();
 
         IntStream.range(0, size).mapToObj(i -> new NodeId("node-" + i)).forEach(ring::addNode);
 

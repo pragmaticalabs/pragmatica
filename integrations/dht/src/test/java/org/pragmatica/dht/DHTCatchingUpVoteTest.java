@@ -1,8 +1,11 @@
 package org.pragmatica.dht;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
+
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.WriteOutcome;
@@ -11,18 +14,17 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.IntStream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DistributedDHTClient.distributedDHTClient;
 import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// An answer from a replica that is catching up never counts toward the read quorum, also when it carries an entry: that entry
 /// may be older than the last acknowledged write, and counting it breaks the overlap of the read and write quorums. The entry
@@ -49,15 +51,14 @@ class DHTCatchingUpVoteTest {
         var ring = ringOf(ids);
 
         replicas = ring.nodesFor(KEY, 3);
-        substitute = ringOf(ids.stream().filter(id -> !id.equals(replicas.getFirst())).toList()).nodesFor(KEY, 3)
-                                                                                                .stream()
-                                                                                                .filter(id -> !replicas.contains(id))
-                                                                                                .findFirst()
-                                                                                                .orElseThrow();
-        var readerId = ids.stream()
-                          .filter(id -> !replicas.contains(id) && !id.equals(substitute))
-                          .findFirst()
-                          .orElseThrow();
+        substitute = Option.from(ringOf(ids.stream().filter(id -> !id.equals(replicas.getFirst())).toList()).nodesFor(KEY,
+                                                                                                                      3)
+                                       .stream()
+                                       .filter(id -> !replicas.contains(id))
+                                       .findFirst()).unwrap();
+        var readerId = Option.from(ids.stream()
+                                      .filter(id -> !replicas.contains(id) && !id.equals(substitute))
+                                      .findFirst()).unwrap();
 
         reader = dhtNode(readerId, memoryStorageEngine(), ring, CONFIG);
         client = distributedDHTClient(reader, network, CONFIG);
@@ -70,7 +71,6 @@ class DHTCatchingUpVoteTest {
         answerGet(replicas.get(1), Readiness.CATCHING_UP, "old", OLD);
         answerGet(replicas.get(2), Readiness.SERVING, "old", OLD);
         answerGet(replicas.get(0), Readiness.SERVING, "new", NEW);
-
         assertThat(text(read.await())).isEqualTo("new");
     }
 
@@ -81,8 +81,8 @@ class DHTCatchingUpVoteTest {
         answerExists(replicas.get(1), Readiness.CATCHING_UP, false, OLD);
         answerExists(replicas.get(2), Readiness.SERVING, false, OLD);
         answerExists(replicas.get(0), Readiness.SERVING, true, NEW);
-
-        assertThat(read.await()).as("the key was removed, and two serving replicas had to answer").isEqualTo(Result.success(false));
+        assertThat(read.await()).as("the key was removed, and two serving replicas had to answer")
+                  .isEqualTo(Result.success(false));
     }
 
     @Test
@@ -92,7 +92,6 @@ class DHTCatchingUpVoteTest {
         answerGet(replicas.get(0), Readiness.CATCHING_UP, "new", NEW);
         answerGet(replicas.get(1), Readiness.SERVING, "old", OLD);
         answerGet(replicas.get(2), Readiness.SERVING, "old", OLD);
-
         assertThat(text(read.await())).isEqualTo("new");
     }
 
@@ -103,7 +102,6 @@ class DHTCatchingUpVoteTest {
         answerExists(replicas.get(0), Readiness.CATCHING_UP, true, NEW);
         answerExists(replicas.get(1), Readiness.SERVING, false, OLD);
         answerExists(replicas.get(2), Readiness.SERVING, false, OLD);
-
         assertThat(read.await()).isEqualTo(Result.success(false));
     }
 
@@ -113,7 +111,6 @@ class DHTCatchingUpVoteTest {
 
         answerGet(replicas.get(0), Readiness.CATCHING_UP, "old", OLD);
         answerGet(replicas.get(1), Readiness.CATCHING_UP, "old", OLD);
-
         assertNotCaughtUp(read.await());
     }
 
@@ -123,7 +120,6 @@ class DHTCatchingUpVoteTest {
 
         answerExists(replicas.get(0), Readiness.CATCHING_UP, false, OLD);
         answerExists(replicas.get(1), Readiness.CATCHING_UP, false, OLD);
-
         assertNotCaughtUp(read.await());
     }
 
@@ -136,7 +132,6 @@ class DHTCatchingUpVoteTest {
         reader.changeRing(ring -> ring.removeNode(replicas.getFirst()));
         answerGet(substitute, Readiness.CATCHING_UP, "old", OLD);
         answerGet(replicas.get(2), Readiness.SERVING, "new", NEW);
-
         assertThat(text(read.await())).isEqualTo("new");
     }
 
@@ -148,7 +143,6 @@ class DHTCatchingUpVoteTest {
         reader.changeRing(ring -> ring.removeNode(replicas.getFirst()));
         answerGet(substitute, Readiness.CATCHING_UP, "new", NEW);
         answerGet(replicas.get(2), Readiness.SERVING, "old", OLD);
-
         assertThat(text(read.await())).isEqualTo("new");
     }
 
@@ -160,7 +154,6 @@ class DHTCatchingUpVoteTest {
 
         replicas.forEach(this::answerAbsent);
         answerGet(substitute, Readiness.CATCHING_UP, "stranded", OLD);
-
         assertThat(text(read.await())).isEqualTo("stranded");
     }
 
@@ -177,7 +170,10 @@ class DHTCatchingUpVoteTest {
     }
 
     private void answerAbsent(NodeId from) {
-        client.onGetResponse(new DHTMessage.GetResponse(network.correlationOf(from), from, Option.none(), Readiness.SERVING));
+        client.onGetResponse(new DHTMessage.GetResponse(network.correlationOf(from),
+                                                        from,
+                                                        Option.none(),
+                                                        Readiness.SERVING));
     }
 
     private void answerExists(NodeId from, Readiness readiness, boolean tombstone, long version) {
@@ -199,11 +195,12 @@ class DHTCatchingUpVoteTest {
 
     private static String text(Result<Option<byte[]>> outcome) {
         return outcome.fold(cause -> "failed: " + cause.message(),
-                            found -> found.map(value -> new String(value, StandardCharsets.UTF_8)).or("absent"));
+                            found -> found.map(value -> new String(value, StandardCharsets.UTF_8))
+                                          .or("absent"));
     }
 
     private static ConsistentHashRing<NodeId> ringOf(List<NodeId> ids) {
-        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+        var ring = ConsistentHashRing.<NodeId> consistentHashRing();
 
         ids.forEach(ring::addNode);
 
@@ -223,14 +220,15 @@ class DHTCatchingUpVoteTest {
             switch (message) {
                 case DHTMessage.GetRequest request -> readOf(target).succeed(request.requestId());
                 case DHTMessage.ExistsRequest request -> readOf(target).succeed(request.requestId());
-                default -> { }
+                default -> {}
             }
 
             return Promise.success(new WriteOutcome.Sent(target));
         }
 
         String correlationOf(NodeId target) {
-            return readOf(target).await(timeSpan(4).seconds()).or("never asked " + target.id());
+            return readOf(target).await(timeSpan(4).seconds())
+                         .or("never asked " + target.id());
         }
 
         private Promise<String> readOf(NodeId target) {
