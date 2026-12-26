@@ -3,6 +3,7 @@ package org.pragmatica.storage;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -16,6 +17,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
 import static org.pragmatica.lang.Unit.unit;
 
@@ -38,6 +40,8 @@ final class DefaultDemotionManager implements DemotionManager {
     private final AtomicReference<DemotionStats> stats = new AtomicReference<>(DemotionStats.empty());
     private volatile boolean active = false;
     private final AtomicBoolean refusing = new AtomicBoolean(false);
+    /// Blocks whose delete at the source failed in this process and has not worked since (#4748).
+    private final Set<BlockId> deleteFailed = ConcurrentHashMap.newKeySet();
     private final DegradeReporter degrade;
 
     DefaultDemotionManager(List<StorageTier> tiers, MetadataStore metadataStore, DemotionConfig config) {
@@ -215,11 +219,18 @@ final class DefaultDemotionManager implements DemotionManager {
                                    .collect(Collectors.toSet())
                        : Set.<BlockId> of();
 
+        deleteFailed.removeIf(id -> !metadataStore.containsBlock(id));
+
         return candidates.stream()
-                         .sorted(rankingFor(heldBack,
-                                            comparatorForStrategy(access)))
+                         .sorted(lastOf(Set.copyOf(deleteFailed)).thenComparing(rankingFor(heldBack,
+                                                                                           comparatorForStrategy(access))))
                          .limit(config.batchSize())
                          .toList();
+    }
+
+    /// Files that cannot be deleted must not fill every batch: they are tried again after all other blocks.
+    private static Comparator<BlockLifecycle> lastOf(Set<BlockId> failed) {
+        return Comparator.comparing(lc -> failed.contains(lc.blockId()));
     }
 
     /// Candidates are only selected for a tier above its high watermark (see [#demoteTier]), so a block whose
@@ -269,9 +280,21 @@ final class DefaultDemotionManager implements DemotionManager {
                                byte[] content,
                                StorageTier sourceTier,
                                StorageTier targetTier) {
-        return isEvictable(candidate, sourceTier)
-               ? evictCopy(candidate.blockId(), content.length, sourceTier)
+        if (isEvictable(candidate, sourceTier)) {
+            return evictCopy(candidate.blockId(), content.length, sourceTier);
+        }
+
+        return isCopied(candidate, targetTier)
+               ? completeBlockDemotion(candidate.blockId(), content.length, sourceTier, targetTier)
                : writeThenDelete(candidate.blockId(), content, sourceTier, targetTier);
+    }
+
+    /// Whether an earlier pass copied the block and only its delete is left. The record alone is no proof (a claim names a
+    /// tier before the write lands), so the target is asked; one that cannot answer gets the copy again.
+    private boolean isCopied(BlockLifecycle candidate, StorageTier targetTier) {
+        return deleteFailed.contains(candidate.blockId()) && targetTier.exists(candidate.blockId())
+                                                                       .await()
+                                                                       .or(false);
     }
 
     /// A copy this node only cached ([BlockLifecycle#cacheOnly]) is dropped under pressure, never moved down:
@@ -291,6 +314,7 @@ final class DefaultDemotionManager implements DemotionManager {
     }
 
     private long forgetEvictedCopy(BlockId blockId, int contentLength, StorageTier sourceTier) {
+        deleteFailed.remove(blockId);
         metadataStore.computeLifecycle(blockId,
                                        lc -> lc.withTierRemoved(sourceTier.level()));
 
@@ -323,6 +347,7 @@ final class DefaultDemotionManager implements DemotionManager {
     }
 
     private long recordMove(BlockId blockId, int contentLength, StorageTier sourceTier, StorageTier targetTier) {
+        deleteFailed.remove(blockId);
         updateMetadataAfterDemotion(blockId, sourceTier.level(), targetTier.level());
 
         return contentLength;
@@ -337,11 +362,17 @@ final class DefaultDemotionManager implements DemotionManager {
     }
 
     /// FER (degrade forward): a failed delete at the source is absorbed, because the record still names the source tier and
-    /// a later pass selects the block again. A source closed to writers refuses every later delete too: that ends the pass.
+    /// a later pass tries the delete again. The first failure of a block is logged at WARN, the next ones at DEBUG. A source
+    /// closed to writers refuses every later delete too: that ends the pass, quietly.
     private long logDeleteFailure(BlockId blockId, StorageTier sourceTier, Cause cause) {
-        log.debug("Demotion could not delete {} from {}: {}", blockId, sourceTier.level(), cause.message());
+        var closed = cause instanceof WriterGate.Closed;
+        var level = !closed && deleteFailed.add(blockId)
+                    ? Level.WARN
+                    : Level.DEBUG;
 
-        return cause instanceof WriterGate.Closed
+        log.atLevel(level).log("Demotion could not delete {} from {}: {}", blockId, sourceTier.level(), cause.message());
+
+        return closed
                ? SOURCE_CLOSED
                : 0L;
     }

@@ -10,4 +10,5 @@
   `[verified: aether/node StorageDeleteStopBootTest; integrations/storage MountClaimTest]`
 - **Demotion took a block off its source tier's record even when the delete there failed or was refused.** The record now keeps
   the source tier beside the target, a cached copy that could not be deleted keeps its record, and a source that is closed
-  to writers ends the pass. `[verified: integrations/storage DemotionManagerTest]`
+  to writers ends the pass over that tier. A block whose delete failed is not copied again while the target holds it, is tried
+  after all other blocks, and is logged at WARN once. `[verified: integrations/storage DemotionManagerTest]`
