@@ -1,13 +1,17 @@
-/* Licensed under the Apache License, Version 2.0. */
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
+
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.deployment.cluster.DrainReason;
+import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.aether.deployment.membership.ntt.DepartureOutcome;
 import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
-import org.pragmatica.aether.deployment.membership.ntt.DrainReason;
-import org.pragmatica.aether.deployment.membership.ntt.InFlightRequestTracker;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Promise;
