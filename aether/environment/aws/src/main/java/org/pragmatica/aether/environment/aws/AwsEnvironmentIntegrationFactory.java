@@ -10,6 +10,7 @@ import java.util.Map;
 
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.CloudConfig;
+import org.pragmatica.aether.environment.CloudSection;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
@@ -77,36 +78,34 @@ public record AwsEnvironmentIntegrationFactory() implements EnvironmentIntegrati
                                     option(compute.get("key_name")),
                                     parseStringList(compute.getOrDefault("security_group_ids", "")),
                                     compute.getOrDefault("subnet_id", ""),
-                                    compute.getOrDefault("user_data", "")).map(envConfig -> applyLoadBalancer(envConfig,
-                                                                                                              config.loadBalancer()))
-                                   .map(envConfig -> applyDiscovery(envConfig,
-                                                                    config.discovery()))
+                                    compute.getOrDefault("user_data", "")).flatMap(envConfig -> applyLoadBalancer(envConfig,
+                                                                                                                  CloudSection.loadBalancer(config)))
+                                   .flatMap(envConfig -> applyDiscovery(envConfig,
+                                                                        CloudSection.discovery(config)))
                                    .map(envConfig -> applyCertificatePrefix(envConfig,
                                                                             config.security()));
     }
 
-    private static AwsEnvironmentConfig applyLoadBalancer(AwsEnvironmentConfig envConfig, Map<String, String> lbMap) {
-        var targetGroupArn = lbMap.getOrDefault("target_group_arn", "");
-
-        if (targetGroupArn.isEmpty()) {
-            return envConfig;
-        }
-
-        return awsLbConfig(targetGroupArn).map(lb -> withLoadBalancer(envConfig, lb))
-                          .or(envConfig);
+    private static Result<AwsEnvironmentConfig> applyLoadBalancer(AwsEnvironmentConfig envConfig,
+                                                                  CloudSection balancer) {
+        return balancer.text("target_group_arn")
+                       .fold(() -> Result.success(envConfig),
+                             arn -> awsLbConfig(arn).map(lb -> withLoadBalancer(envConfig, lb)));
     }
 
-    private static AwsEnvironmentConfig applyDiscovery(AwsEnvironmentConfig envConfig,
-                                                       Map<String, String> discoveryMap) {
-        var clusterName = ClusterName.maybeClusterName(discoveryMap.get("cluster_name"));
-        var pollInterval = discoveryMap.getOrDefault("poll_interval_ms", "");
-        var result = clusterName.map(envConfig::withDiscovery).or(envConfig);
+    private static Result<AwsEnvironmentConfig> applyDiscovery(AwsEnvironmentConfig envConfig, CloudSection discovery) {
+        return Result.all(discovery.clusterName(),
+                          discovery.longValue("poll_interval_ms"))
+                     .map((clusterName, pollInterval) -> withDiscovery(envConfig, clusterName, pollInterval));
+    }
 
-        return pollInterval.isEmpty()
-               ? result
-               : Result.lift(() -> Long.parseLong(pollInterval))
-                       .map(result::withDiscoveryPollInterval)
-                       .or(result);
+    private static AwsEnvironmentConfig withDiscovery(AwsEnvironmentConfig envConfig,
+                                                      Option<ClusterName> clusterName,
+                                                      Option<Long> pollInterval) {
+        var named = clusterName.map(envConfig::withDiscovery).or(envConfig);
+
+        return pollInterval.map(named::withDiscoveryPollInterval)
+                           .or(named);
     }
 
     private static AwsEnvironmentConfig applyCertificatePrefix(AwsEnvironmentConfig envConfig,
