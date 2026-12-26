@@ -46,6 +46,7 @@ import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
+import tools.jackson.databind.JsonNode;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Parameters;
@@ -653,6 +654,14 @@ public class AetherCli implements Runnable {
     }
 
     @SuppressWarnings("JBCT-UTIL-01")
+    /// For a route whose 2xx statuses mean different things: the status reaches the caller with the body.
+    Result<HttpResult<String>> postForStatus(ManagementRoute route, List<String> params, String body) {
+        return route.assemble(params)
+                    .flatMap(path -> buildPostRequest(resolveNodeUri(path), body))
+                    .flatMap(request -> httpOps.sendString(request)
+                                               .await());
+    }
+
     public String delete(ManagementRoute route, List<String> params) {
         return assembleOr(route, params, this::rawDelete);
     }
@@ -2153,7 +2162,7 @@ public class AetherCli implements Runnable {
         }
     }
 
-    @Command(name = "blueprints", description = "Blueprint management", subcommands = {BlueprintCommand.ApplyCommand.class, BlueprintCommand.ListCommand.class, BlueprintCommand.GetCommand.class, BlueprintCommand.DeleteCommand.class, BlueprintCommand.StatusCommand.class, BlueprintCommand.ValidateCommand.class, BlueprintCommand.DeployArtifactCommand.class, BlueprintCommand.PublishCommand.class, BlueprintCommand.UploadCommand.class})
+    @Command(name = "blueprints", description = "Blueprint management", subcommands = {BlueprintCommand.ApplyCommand.class, BlueprintCommand.ListCommand.class, BlueprintCommand.AbortCommand.class, BlueprintCommand.GetCommand.class, BlueprintCommand.DeleteCommand.class, BlueprintCommand.StatusCommand.class, BlueprintCommand.ValidateCommand.class, BlueprintCommand.DeployArtifactCommand.class, BlueprintCommand.PublishCommand.class, BlueprintCommand.UploadCommand.class})
     static class BlueprintCommand implements Runnable {
         @CommandLine.ParentCommand
         private AetherCli parent;
@@ -2350,7 +2359,93 @@ public class AetherCli implements Runnable {
                     return errorCode;
                 }
 
-                return OutputFormatter.printQuery(response, output, BLUEPRINT_STATUS_TABLE);
+                var exitCode = OutputFormatter.printQuery(response, output, BLUEPRINT_STATUS_TABLE);
+
+                printOpenAttempt(response, output);
+
+                return exitCode;
+            }
+
+            /// The table lists slices only; the other formats carry the field already.
+            private static void printOpenAttempt(String response, OutputOptions output) {
+                if (output.format() != OutputFormat.TABLE || output.isQuiet()) {
+                    return;
+                }
+
+                var attempt = CliJson.mapper()
+                                     .readTree(response)
+                                     .map(node -> node.path("openAttempt")
+                                                      .asText(""))
+                                     .or("");
+
+                if (!attempt.isEmpty()) {
+                    System.out.println("Open attempt: " + attempt);
+                }
+            }
+        }
+
+        @Command(name = "abort", description = "Abort the open apply of a blueprint")
+        static class AbortCommand implements Callable<Integer> {
+            @CommandLine.ParentCommand
+            private BlueprintCommand blueprintParent;
+
+            @Parameters(index = "0", description = "Blueprint ID (group:artifact:version)")
+            private String blueprintId;
+
+            @CommandLine.Option(names = "--attempt", required = true, description = "The open attempt to abort, as `blueprints status` shows it")
+            private String attempt;
+
+            @Override
+            public Integer call() {
+                var output = blueprintParent.parent.outputOptions();
+
+                return CliJson.mapper()
+                              .writeAsString(Map.of("attempt", attempt))
+                              .flatMap(body -> blueprintParent.parent.postForStatus(BLUEPRINT_ABORT,
+                                                                                    List.of(blueprintId),
+                                                                                    body))
+                              .fold(cause -> OutputFormatter.printError(cause, output),
+                                    response -> report(response, output));
+            }
+
+            private static int report(HttpResult<String> response, OutputOptions output) {
+                return switch (response.statusCode()) {
+                    case 200, 202 -> OutputFormatter.printAction(response.body(), output, describe(response.body()));
+                    case 404 -> OutputFormatter.printNotFound(refusal(response), output);
+                    default -> OutputFormatter.printError(refusal(response), output);
+                };
+            }
+
+            private static String refusal(HttpResult<String> response) {
+                return "Failed to abort: " + OutputFormatter.extractErrorMessage(extractResponseBody(response));
+            }
+
+            private static String describe(String json) {
+                return CliJson.mapper()
+                              .readTree(json)
+                              .map(AbortCommand::describe)
+                              .or(json);
+            }
+
+            private static String describe(JsonNode node) {
+                var subject = "attempt " + node.path("attempt")
+                                               .asText() + " of " + node.path("id")
+                                                                        .asText();
+
+                return switch (node.path("status")
+                                   .asText()) {
+                    case "abort_pending" -> "Abort of " + subject + " is pending, not complete: waiting on " + node.path("waitingOn")
+                                                                                                                .asText();
+                    case "already_aborted" -> "Already aborted: " + subject;
+                    default -> "Aborted " + subject + restoredSuffix(node.path("restored")
+                                                                        .asText(""));
+                };
+            }
+
+            private static String restoredSuffix(String restored) {
+                return restored.isEmpty()
+                       ? ""
+                       : ", restored version " + restored;
             }
         }
 
