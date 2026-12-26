@@ -62,6 +62,8 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.StateMachine.Batch;
@@ -103,6 +105,7 @@ import java.util.function.Supplier;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 
 import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintStatusResponse;
@@ -808,20 +811,12 @@ class BlueprintServiceTest {
                         + "is supposed to make unobservable")
                     .hasSize(1);
             // #963 F2 — assert the COMMAND, not merely the key. Keying alone cannot distinguish the
-            // #963 Put of IN_PROGRESS from the pre-#963 Remove, so reverting the publish paths to a
-            // Remove left this test green: `confirmOutcomeStart` then writes the record on a LATER
-            // apply, repairing the end state while silently losing #759's same-batch property. The
-            // retry makes the system robust in a way that hid the breakage from the mutation that
-            // used to catch it, and this line is what restores the discrimination.
-            assertThat(batchesContainingBoth(blueprintKey, outcomeKey).getFirst()
-                                                                      .stream()
-                                                                      .filter(command -> outcomeKey.equals(command.key()))
-                                                                      .toList())
-                    .as("the outcome write in that batch must be a Put of the apply-start record — a "
-                        + "Remove satisfies the key-level assertion above while leaving the record to "
-                        + "be written later, outside the batch #759 guarantees")
-                    .singleElement()
-                    .isInstanceOf(KVCommand.Put.class);
+            // #963 Put of IN_PROGRESS from a Remove, and only the Put says that this attempt started.
+            assertThat(outcomeWrites(batchesContainingBoth(blueprintKey, outcomeKey).getFirst(), blueprintKey, outcomeKey))
+                    .as("the outcome write in the blueprint's transaction must put the apply-start record — a "
+                        + "removal satisfies the key-level assertion above while leaving the record to "
+                        + "be written later, outside the commit #759 guarantees")
+                    .containsExactly(Option.some(AetherValue.DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
         /// The same grouping on the deletion path (`removeFromStore`). A blueprint whose
@@ -895,12 +890,11 @@ class BlueprintServiceTest {
                     .isEqualTo("IN_PROGRESS");
         }
 
-        /// #972 — every apply-start write of a publish loses to a terminal for an EARLIER attempt, the
-        /// exhaustion `confirmOutcomeStart` used to fail the publish on. The blueprint is committed and
-        /// the earlier terminal no longer attributes to it, so the publish succeeds rather than telling the
-        /// caller its live blueprint failed to publish.
+        /// #972 — a terminal for an EARLIER attempt lands after the publish committed and before it answers. The
+        /// blueprint is committed and that terminal does not attribute to it, so the publish succeeds rather than
+        /// telling the caller its live blueprint failed to publish.
         @Test
-        void publish_whoseApplyStartWritesAllLoseToAnEarlierAttemptsTerminal_stillSucceeds() {
+        void publish_followedByAnEarlierAttemptsTerminal_succeeds_andIsNotGivenItsOutcome() {
             var outcomeKey = AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(REDEPLOY_ID);
             var racingCluster = new TestClusterNode() {
                 @Override
@@ -929,7 +923,7 @@ class BlueprintServiceTest {
                         .onFailure(cause -> fail("the publish must succeed, got: " + cause.message()));
 
             assertThat(racedService.outcome(REDEPLOY_ID).map(AetherValue.DeploymentOutcomeValue::attemptId))
-                    .as("precondition: every apply-start write lost — the earlier attempt's terminal holds the record")
+                    .as("precondition: the earlier attempt's terminal holds the record")
                     .isEqualTo(Option.some("an-earlier-attempt"));
             assertThat(racedService.get(REDEPLOY_ID).isPresent()).as("the blueprint is committed").isTrue();
             assertThat(racedService.attributedOutcome(REDEPLOY_ID).isEmpty())
@@ -952,8 +946,8 @@ class BlueprintServiceTest {
                     .isEqualTo(Option.some(AetherValue.DeploymentOutcomeStatus.SUCCEEDED));
         }
 
-        /// #1974 — a newer publish of the same id committed before the confirmation read, and its apply
-        /// already holds a terminal. That record is not this publish's to replace.
+        /// #1974 — a newer publish of the same id committed right after this one, and its apply already holds a terminal. That record is not
+        /// this publish's to replace.
         @Test
         void publish_supersededByANewerPublish_doesNotOverwriteTheNewerAttemptsTerminal() {
             var racedService = publishRacingTheFsm(attempt -> AetherValue.DeploymentOutcomeValue.failed(List.of(REDEPLOY_SLICE.asString()),
@@ -968,10 +962,10 @@ class BlueprintServiceTest {
                     .isEqualTo(Option.some("a-newer-attempt"));
         }
 
-        /// #1974 — an IN_PROGRESS record is an apply-start that landed, whichever publish wrote it: a competing
-        /// publish of the id writes an identical one, so replacing it gains nothing. Unchanged by the attempt binding.
+        /// #1974 — the publish's own IN_PROGRESS is committed with its records, so one that a competing publish of the id commits afterwards is not
+        /// this publish's to replace.
         @Test
-        void publish_whoseApplyStartLostToAnotherInProgressRecord_isNotRetried() {
+        void publish_followedByAnotherInProgressRecord_leavesIt() {
             var racedService = publishRacingTheFsm(attempt -> AetherValue.DeploymentOutcomeValue.inProgress(2L, 2L, "a-competing-attempt"),
                                                    false);
 
@@ -992,7 +986,7 @@ class BlueprintServiceTest {
                 public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
                     Promise<List<R>> applied = super.apply(commands);
 
-                    if (!raced[0] && commands.stream().anyMatch(command -> blueprintKey.equals(command.key()))) {
+                    if (!raced[0] && commands.stream().anyMatch(command -> touches(command, blueprintKey))) {
                         raced[0] = true;
                         var published = (AetherValue.AppBlueprintValue) liveStore.get(blueprintKey).unwrap();
 
@@ -1083,16 +1077,42 @@ class BlueprintServiceTest {
         private List<List<KVCommand<AetherKey>>> batchesTouching(AetherKey key) {
             return liveCluster.appliedBatches()
                               .stream()
-                              .filter(batch -> batch.stream().anyMatch(command -> key.equals(command.key())))
+                              .filter(batch -> batch.stream().anyMatch(command -> touches(command, key)))
                               .toList();
         }
 
         private List<List<KVCommand<AetherKey>>> batchesContainingBoth(AetherKey first, AetherKey second) {
             return liveCluster.appliedBatches()
                               .stream()
-                              .filter(batch -> batch.stream().anyMatch(command -> first.equals(command.key()))
-                                            && batch.stream().anyMatch(command -> second.equals(command.key())))
+                              .filter(batch -> batch.stream().anyMatch(command -> touches(command, first))
+                                            && batch.stream().anyMatch(command -> touches(command, second)))
                               .toList();
+        }
+
+        private static boolean touches(KVCommand<AetherKey> command, AetherKey key) {
+            return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+                   ? transaction.mutations().stream().anyMatch(mutation -> key.equals(mutation.key()))
+                   : key.equals(command.key());
+        }
+
+        /// The status each mutation of `outcomeKey` puts, within the transactions that write `blueprintKey`;
+        /// empty for a removal.
+        private static List<Option<AetherValue.DeploymentOutcomeStatus>> outcomeWrites(List<KVCommand<AetherKey>> batch,
+                                                                                       AetherKey blueprintKey,
+                                                                                       AetherKey outcomeKey) {
+            return batch.stream()
+                        .filter(command -> touches(command, blueprintKey))
+                        .flatMap(command -> mutationsOf(command))
+                        .filter(mutation -> outcomeKey.equals(mutation.key()))
+                        .map(mutation -> mutation.replacement()
+                                                 .map(value -> ((AetherValue.DeploymentOutcomeValue) value).status()))
+                        .toList();
+        }
+
+        private static Stream<? extends KVCommand.Mutation<?, ?>> mutationsOf(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+                   ? transaction.mutations().stream()
+                   : Stream.empty();
         }
 
         private void seedFailedOutcome(TestKVStore targetStore, BlueprintId id) {
@@ -1500,6 +1520,8 @@ class BlueprintServiceTest {
 
     // Test implementation of KVStore
     private static class TestKVStore extends KVStore<AetherKey, AetherValue> {
+        private static final LeaderValue LEADER = LeaderValue.leaderValue(NodeId.nodeId("test-node").unwrap(), 1L);
+
         private final Map<AetherKey, AetherValue> storage = new HashMap<>();
 
         public TestKVStore() {
@@ -1519,7 +1541,7 @@ class BlueprintServiceTest {
         // The real store reads typed rows from its own map, which this double never fills.
         @Override
         public <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
-            return Option.option((Object) storage.get(key))
+            return Option.<Object>option(key instanceof LeaderKey ? LEADER : storage.get(key))
                          .filter(valueClass::isInstance)
                          .map(valueClass::cast);
         }
@@ -1545,8 +1567,9 @@ class BlueprintServiceTest {
 
         // Per-command application used directly by tests and by the batch override above.
         @SuppressWarnings({"unchecked", "rawtypes"})
-        public Option<AetherValue> processCommand(KVCommand command) {
+        public Object processCommand(KVCommand command) {
             return switch (command) {
+                case KVCommand.LeaderTransaction<?, ?> transaction -> processTransaction((KVCommand.LeaderTransaction<AetherKey, AetherValue>) transaction);
                 case KVCommand.Put<?, ?> put -> {
                     storage.put((AetherKey) put.key(), (AetherValue) put.value());
                     yield Option.none();
@@ -1558,6 +1581,25 @@ class BlueprintServiceTest {
                 case KVCommand.Get<?> get -> Option.option(storage.get((AetherKey) get.key()));
                 default -> Option.none();
             };
+        }
+
+        /// All or nothing, as the production applier decides it: the committed leader, every witness and every expected value must match.
+        private KVCommand.TransactionResult processTransaction(KVCommand.LeaderTransaction<AetherKey, AetherValue> transaction) {
+            var accepted = LEADER.equals(transaction.leader())
+                           && transaction.guards().stream().allMatch(guard -> get(guard.key()).map(Object.class::cast).equals(guard.expected()))
+                           && transaction.mutations().stream().allMatch(mutation -> get(mutation.key()).equals(mutation.expected()));
+
+            if (accepted) {
+                transaction.mutations().forEach(this::applyMutation);
+            }
+
+            return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+        }
+
+        private void applyMutation(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
+            mutation.replacement()
+                    .onPresent(value -> storage.put(mutation.key(), value))
+                    .onEmpty(() -> storage.remove(mutation.key()));
         }
     }
 }

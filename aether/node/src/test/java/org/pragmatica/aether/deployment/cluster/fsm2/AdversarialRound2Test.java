@@ -231,7 +231,7 @@ class AdversarialRound2Test {
         var h = LcSupport.active();
 
         h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
         h.drain();
         var retracted = h.model()
                          .desired(SlicePair.slicePair(CORE_1, ORDERS))

@@ -126,7 +126,7 @@ class TeardownChainTest {
     }
 
     private void awaitActiveWithLegs(NodeRig rig) {
-        rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
+        rig.ownerBinds("orders").permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
         rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
         rig.awaitThat(() -> keys(rig, ScheduledTaskKey.class) == 1);
     }

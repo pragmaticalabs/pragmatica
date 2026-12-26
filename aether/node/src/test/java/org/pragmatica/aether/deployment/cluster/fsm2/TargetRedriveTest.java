@@ -66,6 +66,25 @@ class TargetRedriveTest {
         assertThat(h.submits(SubmitKind.TARGETS)).hasSize(1);
     }
 
+    /// A newer publish of the blueprint is committed, its own apply record is not. Red when: the record the older attempt left behind sends the
+    /// target batch of the newer attempt.
+    @Test
+    void anApplyRecordOfAnOlderAttempt_isNotReDriven() {
+        var h = active();
+        var id = blueprintId(APP);
+
+        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2"));
+        h.seed(new AppBlueprintKey(id), blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of())));
+        h.drain();
+        h.seedRemove(new SliceTargetKey(ORDERS.base()));
+        h.clearLog();
+        h.advanceBySeconds(300);
+
+        assertThat(h.model().applies.get(id).map(DeploymentApplyValue::attemptId)).as("control: the older record").isEqualTo(Option.some(ATTEMPT));
+        assertThat(h.submits(SubmitKind.TARGETS)).isEmpty();
+    }
+
     /// Red when: an open apply is re-driven while a put of another version of the same base is in flight. The in-flight key is the base:
     /// both puts would expect the same committed target, so the second could only be refused. Two blueprint versions of one application
     /// may both be open; the later declaration holds the base's put.
@@ -165,7 +184,7 @@ class TargetRedriveTest {
         refuseTheFirstBatch(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
         h.clearLog();
         refuseTheFirstBatch(h, blueprint(next, false, "attempt-2", slice(ORDERS, 3, 1, Set.of())));
-        assertThat(h.model().pendingTargetPuts.get(ORDERS.base()).flatMap(SliceTargetValue::owningBlueprint))
+        assertThat(h.model().pendingTargetPuts.get(ORDERS.base()).map(SliceTargetValue::owningBlueprint))
                   .as("control: the pending put is the next version's")
                   .isEqualTo(Option.some(blueprintId(next)));
         publish(h, blueprint(next, false, "attempt-3", slice(BILLING, 1, 1, Set.of())));
@@ -175,7 +194,7 @@ class TargetRedriveTest {
         assertThat(h.submits(SubmitKind.TARGETS).stream()
                     .flatMap(submit -> submit.transaction().mutations().stream())
                     .filter(mutation -> mutation.key().equals(key))
-                    .map(mutation -> mutation.replacement().map(SliceTargetValue.class::cast).flatMap(SliceTargetValue::owningBlueprint)))
+                    .map(mutation -> mutation.replacement().map(SliceTargetValue.class::cast).map(SliceTargetValue::owningBlueprint)))
                   .as("the owners the puts of ORDERS name")
                   .doesNotContain(Option.some(blueprintId(next)));
     }
@@ -199,6 +218,29 @@ class TargetRedriveTest {
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused batch, the failed re-send, the re-drive").hasSize(3);
     }
 
+    /// #4395 with #2141. Red when: a refusal reindex that reads the rejected republish of a blueprint drops the slices the mirror holds for it, so
+    /// the put in flight is forgotten without a word and never sent again.
+    @Test
+    void aRejectedRepublishReadFromARefusal_keepsThePutInFlight() {
+        var h = active();
+        var holder = "org.example:holder:1.0.0";
+
+        publish(h, blueprint(holder, false, "holder", slice(BILLING, 1, 1, Set.of())));
+        h.clearLog();
+        h.policy = FsmHarness.SettlePolicy.HOLD;
+        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        var first = h.submits(SubmitKind.TARGETS).getFirst();
+
+        h.held.clear();
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        publish(h, blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
+        h.settleHeld(first, h.refused(first));
+        h.clearLog();
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+
+        assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent once the bound has passed").hasSize(1);
+    }
+
     private static void refuseTheFirstBatch(FsmHarness h, AppBlueprintValue value) {
         h.policy = FsmHarness.SettlePolicy.HOLD;
         publish(h, value);
@@ -213,7 +255,7 @@ class TargetRedriveTest {
         return new SliceTargetValue(artifact.version(),
                                     instances,
                                     1,
-                                    Option.some(blueprintId(owner)),
+                                    blueprintId(owner),
                                     "CORE_ONLY",
                                     FsmHarness.START_WALL,
                                     Option.none(),

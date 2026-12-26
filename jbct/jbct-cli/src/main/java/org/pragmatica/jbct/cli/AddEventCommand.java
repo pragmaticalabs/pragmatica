@@ -53,8 +53,10 @@ public class AddEventCommand implements Callable<Integer> {
 
         System.out.println();
         System.out.println("Config key: " + result.adder().configKey());
-        if (result.adder().hasAetherToml()) {
-            System.out.println("Updated:    aether.toml (added [" + result.adder().configKey() + "] section)");
+        if (result.adder().hasConfigFile()) {
+            System.out.println("Updated:    " + dir.relativize(result.adder().configFile())
+                              + " (added [" + result.adder().configKey()
+                              + "] section)");
         }
 
         System.out.println();

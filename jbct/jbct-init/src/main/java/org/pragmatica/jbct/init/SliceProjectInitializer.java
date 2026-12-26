@@ -126,18 +126,18 @@ public final class SliceProjectInitializer {
                                                                                              aetherVersion));
     }
 
-    private static Result<Unit> validateCoordinates(String groupId, String artifactId) {
+    static Result<Unit> validateCoordinates(String groupId, String artifactId) {
         return Verify.ensure(artifactId, Verify.Is::present, ARTIFACT_ID_MISSING)
                      .flatMap(_ -> Verify.ensure(groupId, Verify.Is::present, GROUP_ID_MISSING))
                      .mapToUnit();
     }
 
-    private static String basePackage(String groupId, String artifactId) {
+    static String basePackage(String groupId, String artifactId) {
         return groupId + "." + artifactId.replace("-", "");
     }
 
     /// The explicit slice name when one is given, otherwise derived from the artifact ID.
-    private static String effectiveSliceName(String sliceName, String artifactId) {
+    static String effectiveSliceName(String sliceName, String artifactId) {
         return Option.option(sliceName)
                      .filter(Verify.Is::notBlank)
                      .or(() -> ProjectFiles.toCamelCase(artifactId));
@@ -563,7 +563,7 @@ public final class SliceProjectInitializer {
         </project>
         """;
 
-    private static final String JBCT_TOML_TEMPLATE = """
+    static final String JBCT_TOML_TEMPLATE = """
         [project]
         basePackage = "{{basePackage}}"
 
@@ -608,17 +608,17 @@ public final class SliceProjectInitializer {
         public interface {{sliceName}} {
             record ValidGreetRequest(String name) {
                 public static Result<ValidGreetRequest> validGreetRequest(String name) {
-                    return Verify.ensure(name, Verify.Is::present, GreetError.General.INVALID_NAME).map(ValidGreetRequest::new);
+                    return Verify.ensure(name, Verify.Is::present, GreetError.InvalidName.EMPTY).map(ValidGreetRequest::new);
                 }
             }
 
             record GreetResponse(String greeting) {}
 
             sealed interface GreetError extends Cause {
-                enum General implements GreetError {
-                    INVALID_NAME("Name cannot be empty");
+                enum InvalidName implements GreetError {
+                    EMPTY("Name cannot be empty");
                     private final String message;
-                    General(String message) {
+                    InvalidName(String message) {
                         this.message = message;
                     }
                     @Override

@@ -76,7 +76,7 @@ public interface OwningBlueprintResolver {
         return kvStore.get(SliceTargetKey.sliceTargetKey(sliceArtifact.base()))
                       .filter(SliceTargetValue.class::isInstance)
                       .map(SliceTargetValue.class::cast)
-                      .flatMap(SliceTargetValue::owningBlueprint)
+                      .map(SliceTargetValue::owningBlueprint)
                       .map(BlueprintId::artifact);
     }
 }
