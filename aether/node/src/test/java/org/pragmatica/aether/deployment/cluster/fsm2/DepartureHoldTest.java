@@ -404,9 +404,32 @@ class DepartureHoldTest {
         w.announce(COMMUNITY, survivor, survivor, dead);
         assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted during the hold")
                   .isEqualTo(Option.some(DepartureState.DEPARTED));
+        // Asserted here: the record's removal at the end of the hold consumes a pending join, so the end state does not show one.
+        assertThat(w.h.model().pendingJoins.containsKey(dead)).as("no join is kept for it").isFalse();
+        assertThat(w.h.warns("worker-readmitted-on-evidence")).as("nor is a re-admission reported").isEmpty();
         pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
         assertThat(w.recordOf(dead).isPresent()).as("the record goes after it").isFalse();
         assertThat(w.present(new ActivationDirectiveKey(dead))).as("and nothing directs the worker again").isFalse();
+    }
+
+    // The control of the test above: the same listing, of a worker known to be the process that left, is evaluated at once.
+    // Red when: the hold also keeps out the listed process that left (#4678).
+    @Test
+    void listingOfTheProcessThatLeft_duringTheHold_isAdmittedAtOnce() {
+        var w = seeded(1, dead, survivor).record(dead,
+                                                 DepartureState.DEPARTED,
+                                                 1L,
+                                                 MbWorld.tokenOf(dead),
+                                                 DepartureCause.WORKER_LEAVE)
+                      .activate()
+                      .announce(COMMUNITY, survivor, survivor);
+
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("precondition: departed until it is listed")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.announce(COMMUNITY, survivor, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("admitted during the hold")
+                  .isEqualTo(Option.some(DepartureState.ADMITTED));
+        assertThat(w.h.warns("worker-readmitted-on-evidence")).as("and reported once").hasSize(1);
     }
 
     // Red when: the directive of a held worker goes and the record goes with it, because the id's receipt names a core; or the record then stays for
