@@ -20,6 +20,9 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarnings;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 
 /// #1543 part E — the leader-side driver of committed [NodeReplacementValue] records. One tick walks every live record,
 /// asks [NodeReplacementPlanner] what to do, performs the effect, and commits the next record by compare-and-set on the
@@ -30,6 +33,9 @@ import org.pragmatica.utility.warning.OperatorWarnings;
 /// an FSM listener (#1946's rule).
 public interface NodeReplacementReconciler {
     int MAX_CAUSE_CHARS = 300;
+    /// How many committed steps of one record a tick may follow before it leaves the rest to the next one (#2221).
+    int MAX_ROUNDS_PER_TICK = 8;
+    Logger LOG = LoggerFactory.getLogger(NodeReplacementReconciler.class);
     Promise<Unit> reconcile();
 
     /// The outcome of an effect.
@@ -93,6 +99,7 @@ public interface NodeReplacementReconciler {
         record reconciler(Environment environment,
                           Timings timings,
                           AtomicBoolean running,
+                          AtomicBoolean boundReported,
                           TimeSpan commitBound,
                           java.util.function.Function<Effect, TimeSpan> effectBounds) implements NodeReplacementReconciler {
             @Override
@@ -122,6 +129,10 @@ public interface NodeReplacementReconciler {
             }
 
             private Promise<Unit> advance(NodeId original, NodeReplacementValue record) {
+                return advance(original, record, 1);
+            }
+
+            private Promise<Unit> advance(NodeId original, NodeReplacementValue record, int round) {
                 if (isTerminal(record.phase())) {
                     return Promise.unitPromise();
                 }
@@ -135,7 +146,7 @@ public interface NodeReplacementReconciler {
                 if (plan.effect() == Effect.NONE) {
                     return plan.next()
                                .fold(Promise::unitPromise,
-                                     next -> commit(original, record, next));
+                                     next -> commitThenPlanAgain(original, record, next, round));
                 }
                 // The tick does not end, and the next one does not start, while an effect is pending: re-opening the tick
                 // would run the same effect again (a second provision of the same id) before the first has answered.
@@ -146,7 +157,7 @@ public interface NodeReplacementReconciler {
                                            record)
                                   .timeout(effectBounds.apply(plan.effect()))
                                   .recover(cause -> new EffectResult.Deferred("effect not finished: " + OperatorWarnings.recordedText(cause)))
-                                  .flatMap(result -> settle(original, record, plan, result));
+                                  .flatMap(result -> settle(original, record, plan, result, round));
             }
 
             /// A blank source is resolved ONCE, before any effect: the answer is committed into the record (compare-and-set on the record
@@ -183,26 +194,30 @@ public interface NodeReplacementReconciler {
                                   record,
                                   record.advanced(NodeReplacementPhase.ROLLED_BACK,
                                                   environment.observe(original, record).now(),
-                                                  "provisioning refused: " + why));
+                                                  "provisioning refused: " + why)).mapToUnit();
                 }
 
                 return record.reason()
                              .equals(why)
                        ? Promise.unitPromise()
-                       : commit(original, record, record.withReason(why));
+                       : commit(original, record, record.withReason(why)).mapToUnit();
             }
 
             private Promise<Unit> settle(NodeId original,
                                          NodeReplacementValue record,
                                          NodeReplacementPlanner.Plan plan,
-                                         EffectResult result) {
+                                         EffectResult result,
+                                         int round) {
                 return switch (result) {
                     case EffectResult.Done _ -> plan.next().fold(Promise::unitPromise,
-                                                                 next -> commit(original, record, next));
+                                                                 next -> commitThenPlanAgain(original,
+                                                                                             record,
+                                                                                             next,
+                                                                                             round));
                     case EffectResult.Failed failed -> plan.onFailure().fold(Promise::unitPromise,
                                                                              next -> commit(original,
                                                                                             record,
-                                                                                            withCause(next, failed)));
+                                                                                            withCause(next, failed)).mapToUnit());
                     case EffectResult.Deferred _ -> Promise.unitPromise();
                 };
             }
@@ -219,15 +234,44 @@ public interface NodeReplacementReconciler {
                        : next.withReason(next.reason() + ": " + cause);
             }
 
-            private Promise<Unit> commit(NodeId original, NodeReplacementValue before, NodeReplacementValue next) {
+            /// A phase edge is followed at once by the next plan instead of waiting for the next tick (#2221). The plan reads the
+            /// value just committed, not the index, so it cannot repeat the step. A refused or unanswered commit ends the run.
+            private Promise<Unit> commitThenPlanAgain(NodeId original,
+                                                      NodeReplacementValue before,
+                                                      NodeReplacementValue next,
+                                                      int round) {
+                return commit(original, before, next).flatMap(committed -> committed
+                                                                           ? planAgain(original, next, round)
+                                                                           : Promise.unitPromise());
+            }
+
+            private Promise<Unit> planAgain(NodeId original, NodeReplacementValue record, int round) {
+                if (!environment.isLeader() || isTerminal(record.phase())) {
+                    return Promise.unitPromise();
+                }
+
+                if (round < MAX_ROUNDS_PER_TICK) {
+                    return advance(original, record, round + 1);
+                }
+
+                if (boundReported.compareAndSet(false, true)) {
+                    LOG.warn("Replacement of {} committed {} steps in one tick (now {}); the next tick goes on. Reported once",
+                             original.id(),
+                             round,
+                             record.phase());
+                }
+
+                return Promise.unitPromise();
+            }
+
+            private Promise<Boolean> commit(NodeId original, NodeReplacementValue before, NodeReplacementValue next) {
                 return environment.commit(original, before, next)
                                   .timeout(commitBound)
-                                  .recover(_ -> false)
-                                  .mapToUnit();
+                                  .recover(_ -> false);
             }
         }
 
-        return new reconciler(environment, timings, new AtomicBoolean(), commitBound, effectBounds);
+        return new reconciler(environment, timings, new AtomicBoolean(), new AtomicBoolean(), commitBound, effectBounds);
     }
 
     static boolean isTerminal(NodeReplacementPhase phase) {

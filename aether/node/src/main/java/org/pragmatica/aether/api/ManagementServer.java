@@ -2520,8 +2520,8 @@ class ManagementServerImpl implements ManagementServer {
     /// The fallback is now the STRICTEST of the prefix rule and every same-method exact route in the
     /// same resource family (the path up to and including the first segment after `/api/v1` — or
     /// `/repository`): deny-by-default for an unmatched mutation wherever a stricter exact route
-    /// lives. The routing half (an over-length path is a miss) lives in
-    /// `RequestRouter.selectBestRoute`, and neither half alone is the fix.
+    /// lives. The router runs a handler only on an exact match (#4679), so for an unmatched path this role
+    /// decides no dispatch outside `/repository`: it decides who is told that the path does not exist.
     static RoutePermission resolvePermission(String methodName, String path) {
         var method = parseRoutingMethod(methodName);
         var exact = method.flatMap(m -> ManagementRoute.match(m, path).option())

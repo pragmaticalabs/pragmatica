@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.clientSsl;
@@ -37,6 +39,7 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.holdsF
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.infoOf;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.serverSsl;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.startedNetwork;
+import static org.pragmatica.lang.utils.Causes.cause;
 
 /// Tripwire pairs for D-01 and D-02 (cluster T assessment, rc4 `7c786db0d3`).
 ///
@@ -46,8 +49,8 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.starte
 ///
 /// D-02 (second review: mechanism CONFIRMED, severity lowered): `rebuildAndStart` assigns the new server object before
 /// `start(port)`; if the bind then fails, `boundPort()` is empty and every later rotation fails with "Server not
-/// running". The bind failure is forced here by taking the port in the window between the old server closing it and
-/// the new one binding (the old event-loop group's graceful shutdown keeps that window open for seconds).
+/// running". The bind failure is forced here by taking the port inside the rotation itself, from the hook that runs after
+/// the old server has stopped and before the new one is built, so nothing races for the port (#4750).
 ///
 /// How D-01 is fixed (for instance rotation without a server restart) is left to the overhaul; the
 /// real assertions state only the operator-visible claim: an accepted link survives a rotation.
@@ -113,17 +116,20 @@ class CertificateRotationTripwireTest {
         assertThat(acceptedLinkSurvivesARotation()).as("accepted link survives the rotation").isTrue();
     }
 
-    /// Rotation 1 loses the port race and fails; the port is then released; returns whether a second rotation succeeds and
+    /// Rotation 1 finds its port taken and fails; the port is then released; returns whether a second rotation succeeds and
     /// the node accepts a fresh inbound link afterwards.
     private boolean nodeRecoversFromAFailedRotation(AtomicReference<String> secondRotationFailure) {
         var high = startedNetwork(new TripwireTopology(HIGH, false, FAST_PING), MessageRouter.mutable(), networks);
         var low = startedNetwork(new TripwireTopology(LOW, false, FAST_PING), MessageRouter.mutable(), networks);
         var port = high.boundPort().or(-1);
-        var rotation = high.rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client"));
-        var thief = takePortAsSoonAsItIsFree(port);
+        var taken = new AtomicReference<Result<DatagramSocket>>(cause("the rebuild hook never ran").result());
 
-        rotation.await(AWAIT)
-                .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("control: the first rotation was expected to lose the port race"));
+        high.beforeRebuildForTests(() -> takePortOnce(high, port, taken));
+        var rotation = high.rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client")).await(AWAIT);
+        var thief = taken.get()
+                         .fold(cause -> fail("control: port " + port + " was not taken: " + cause.message()), socket -> socket);
+
+        rotation.onSuccess(_ -> fail("control: the first rotation was expected to find its port taken"));
         assertThat(high.boundPort().isEmpty()).as("control: after the failed bind the node has no bound port").isTrue();
         thief.close();
         high.rotateCertificate(serverSsl("rotated-again-server"), clientSsl("rotated-again-client"))
@@ -150,24 +156,15 @@ class CertificateRotationTripwireTest {
         return false;
     }
 
-    /// Spins until the cluster port can be bound exclusively (the old server has closed it), then holds it.
-    private static DatagramSocket takePortAsSoonAsItIsFree(int port) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    /// Removes itself from the network first, so only the first rebuild finds the port taken; a later one can bind it.
+    private static void takePortOnce(QuicClusterNetwork network, int port, AtomicReference<Result<DatagramSocket>> taken) {
+        network.beforeRebuildForTests(() -> {});
+        taken.set(takePort(port));
+    }
 
-        while (System.nanoTime() < deadline) {
-            try {
-                var socket = new DatagramSocket(null);
-
-                socket.setReuseAddress(false);
-                socket.bind(new InetSocketAddress(port));
-
-                return socket;
-            } catch (java.io.IOException stillHeldByTheOldServer) {
-                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
-            }
-        }
-
-        return org.junit.jupiter.api.Assertions.fail("the old server never released port " + port);
+    /// Binds the cluster port exclusively (a plain `DatagramSocket` does not set SO_REUSEADDR); held until the socket is closed.
+    private static Result<DatagramSocket> takePort(int port) {
+        return Result.lift(() -> new DatagramSocket(new InetSocketAddress(port)));
     }
 
     @Test
