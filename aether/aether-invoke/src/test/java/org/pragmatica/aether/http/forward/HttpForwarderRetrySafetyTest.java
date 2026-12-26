@@ -331,7 +331,8 @@ class HttpForwarderRetrySafetyTest {
                                                           Promise<HttpResponseData> forward) {
         assertThat(network.requests()).as("the frame is held").hasSize(1);
         forward.cancel();
-        assertThat(network.withdrawn.await(timeSpan(10).seconds()).isSuccess()).as("the frame is taken back").isTrue();
+        // Below the 5 s unsent limit, which would take the frame back as well.
+        assertThat(network.withdrawn.await(timeSpan(3).seconds()).isSuccess()).as("the cancel takes the frame back").isTrue();
         Promise.<Unit> promise().timeout(timeSpan(500).millis()).await();
         assertThat(network.linkReturns()).as("the frame ended with its caller").isEmpty();
         assertThat(network.requests()).as("nobody waits for another attempt").hasSize(1);
