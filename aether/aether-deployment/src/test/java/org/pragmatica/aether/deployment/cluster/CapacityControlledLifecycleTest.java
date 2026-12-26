@@ -1717,6 +1717,37 @@ class CapacityControlledLifecycleTest {
         assertThat(admissionOf("first")).isEqualTo(admission);
     }
 
+    /// The operator released the node after its record became final. Under the same id it is not admitted again, however often it joins.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"DRAINED", "DELETING"})
+    void aRejoinAfterTheRelease_isRefusedWhenTheReleasedRecordWasFinal(AetherValue.AdmissionState released) {
+        initialize(0);
+        seedReleased("first", released);
+
+        for (var join = 0; join < 2; join++) {
+            var refusal = lifecycle.readmitExternal(new NodeId("first")).await();
+
+            refusal.onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("the node was admitted again"))
+                   .onFailure(cause -> assertThat(cause).isInstanceOf(NodeLifecycleManager.ReadmissionRefused.class));
+        }
+
+        assertThat(store.getTyped(new AetherKey.CapacityReservationKey(new NodeId("first")), AetherValue.CapacityReservationValue.class)).isEqualTo(Option.none());
+        assertThat(ledger().allocated()).isZero();
+    }
+
+    /// The control of the refusal above: the same rejoin after a release of a node that worked, or whose admission was not recorded.
+    @ParameterizedTest
+    @EnumSource(value = AetherValue.AdmissionState.class, names = {"ADMITTED", "UNKNOWN"})
+    void aRejoinAfterTheRelease_isAdmittedAgainWhenTheReleasedRecordWasNotFinal(AetherValue.AdmissionState released) {
+        initialize(0);
+        seedReleased("first", released);
+
+        lifecycle.readmitExternal(new NodeId("first")).await().unwrap();
+
+        assertThat(admissionOf("first")).isEqualTo(AetherValue.AdmissionState.ADMITTED);
+        assertThat(ledger().allocated()).isEqualTo(1);
+    }
+
     @Test
     void admit_isRefusedForADeletingReservation() {
         initialize(1);
@@ -1830,6 +1861,15 @@ class CapacityControlledLifecycleTest {
         return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)), AetherValue.CapacityReservationValue.class)
                     .unwrap()
                     .admission();
+    }
+
+    /// The marker a release leaves behind: it remembers the operator's reservation it deleted.
+    private void seedReleased(String node, AetherValue.AdmissionState admission) {
+        var key = new AetherKey.CapacityAdmissionKey(new NodeId(node));
+        var released = new AetherValue.CapacityReservationValue("east", "", "core", AetherValue.CapacityReservationPhase.OBSERVED).withAdmission(admission);
+
+        seed(new KVCommand.LeaderTransaction<>(key, UUID.randomUUID().toString(), LEADER, List.of(), List.of(
+            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.none(), Option.some(new AetherValue.CapacityAdmissionValue(1, Option.some(released)))))));
     }
 
     /// Reaches `admission` by the steps the store accepts: the first write is a reservation whose admission is not known, or NOT_ADMITTED itself.
