@@ -18,7 +18,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.CapacityReservationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeletionRequester;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Refusal;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;

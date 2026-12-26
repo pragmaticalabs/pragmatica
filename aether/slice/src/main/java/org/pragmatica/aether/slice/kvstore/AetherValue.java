@@ -4582,12 +4582,6 @@ public sealed interface AetherValue {
         }
     }
 
-    /// Who asks for the deletion of a machine. Not part of any committed value.
-    enum DeletionRequester {
-        OPERATOR,
-        AUTOMATIC
-    }
-
     /// #2062: the admission marker of an EXTERNAL node's capacity reservation. A node that joins while its reservation is present bumps the marker; a release of
     /// the reservation is committed only against the marker value it read (a read witness), so a release that began before the join cannot commit after it.
     /// It is a separate value because it outlives the reservation: a release deletes the reservation, and a join after it still reads the marker.
