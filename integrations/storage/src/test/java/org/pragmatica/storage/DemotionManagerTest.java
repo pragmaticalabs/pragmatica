@@ -2,6 +2,7 @@ package org.pragmatica.storage;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -223,6 +224,87 @@ class DemotionManagerTest {
 
             assertThat(demoted).isZero();
             assertThat(diskTier.usedBytes()).isZero();
+        }
+    }
+
+    /// #4748: a tier that is closed to writers refuses the delete at the source; the record must then still name
+    /// every tier that holds the block.
+    @Nested
+    class RefusedDeleteTests {
+
+        @Test
+        void demote_deleteAtTheSourceRefused_recordNamesBothTiers() {
+            var id = storeInMemory(BLOCK_A);
+            var dm = demotionManager(List.of(new UndeletableTier(memoryTier), diskTier),
+                                     metadataStore,
+                                     demotionConfig(DemotionStrategy.LRU, 0.01, 0.005, 100));
+            dm.activate();
+
+            var demoted = dm.demote();
+
+            assertThat(demoted).as("a block that stayed at the source is not demoted").isZero();
+            assertThat(diskTier.exists(id).await().or(false)).as("the copy in the target tier is written").isTrue();
+            assertThat(presentIn(id)).containsExactlyInAnyOrder(TierLevel.MEMORY, TierLevel.LOCAL_DISK);
+        }
+
+        @Test
+        void demote_evictionOfACachedCopyRefused_recordStaysAsItWas() {
+            var id = BlockId.blockId(BLOCK_A).unwrap();
+            memoryTier.put(id, BLOCK_A).await().unwrap();
+            metadataStore.createLifecycle(BlockLifecycle.cacheOnlyLifecycle(id, Set.of(TierLevel.MEMORY)));
+            var before = metadataStore.getLifecycle(id);
+            var dm = demotionManager(List.of(new UndeletableTier(memoryTier), diskTier),
+                                     metadataStore,
+                                     demotionConfig(DemotionStrategy.LRU, 0.01, 0.005, 100));
+            dm.activate();
+
+            var demoted = dm.demote();
+
+            assertThat(demoted).as("a cached copy that stayed is not evicted").isZero();
+            assertThat(metadataStore.getLifecycle(id)).isEqualTo(before);
+        }
+
+        private Set<TierLevel> presentIn(BlockId id) {
+            return metadataStore.getLifecycle(id).map(BlockLifecycle::presentIn).or(Set.of());
+        }
+    }
+
+    /// Reads and writes like its delegate and refuses every delete, as a disk tier does once the storage is closed
+    /// to writers.
+    private record UndeletableTier(MemoryTier delegate) implements StorageTier {
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            return delegate.get(id);
+        }
+
+        @Override
+        public Promise<Unit> put(BlockId id, byte[] content) {
+            return delegate.put(id, content);
+        }
+
+        @Override
+        public Promise<Unit> delete(BlockId id) {
+            return WriterGate.Closed.closed("block delete").promise();
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return delegate.exists(id);
+        }
+
+        @Override
+        public TierLevel level() {
+            return delegate.level();
+        }
+
+        @Override
+        public long usedBytes() {
+            return delegate.usedBytes();
+        }
+
+        @Override
+        public long maxBytes() {
+            return delegate.maxBytes();
         }
     }
 
