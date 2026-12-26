@@ -2192,6 +2192,22 @@ The clear closes the operation and nothing else: the previous worker and the rep
 reconcile pass recomputes the community from what is there. Exit codes: 0 cleared, 3 the community has no operation, 1 any other refusal (the
 operation is not parked, or the node is not the leader) or failure, 2 a missing or blank `--reason`.
 
+### `aether cluster delete-machine`
+
+Delete the machine of ONE node that is no longer a member of the cluster. Wraps `POST /api/v1/nodes/machine/delete/{id}`.
+
+```bash
+aether cluster delete-machine core-2 --confirm-data-loss
+```
+
+| Option | Description |
+|--------|-------------|
+| `--confirm-data-loss` | Confirm that the disk of the machine is deleted with it (required; it overrides no refusal) |
+
+The leader refuses while the node is a member, shows life or has an open drain, and for a node an operator started. The output says whether the machine is
+deleted, or the provider was asked and does not show it gone yet: then repeat the command. Exit codes: 0 deleted or asked, 3 no machine on record for the
+node, 1 any other refusal or failure, 2 a missing `--confirm-data-loss`.
+
 ### `aether cluster drain-attest`
 
 End the RUNNING drain of ONE node on your statement that the drain's own process runs nowhere (#3413 E5). A running drain that nothing else can end (its

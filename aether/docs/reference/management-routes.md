@@ -100,6 +100,7 @@ Every registered management route: 200 entries. The narrative sections are in [m
 | `UPGRADE_RESUME` | `POST /api/v1/upgrade/resume` | OPERATOR | `LEADER` |
 | `UPGRADE_ABORT` | `POST /api/v1/upgrade/abort` | OPERATOR | `LEADER` |
 | `NODE_UNCONFIRMED_CLEAR` | `POST /api/v1/nodes/unconfirmed/clear/{id}` | OPERATOR | `LEADER` |
+| `NODE_MACHINE_DELETE` | `POST /api/v1/nodes/machine/delete/{id}` | OPERATOR | `LEADER` |
 | `NODE_DRAIN_ATTEST` | `POST /api/v1/nodes/drain-attest/{id}` | OPERATOR | `LEADER` |
 | `NODE_PROMOTE` | `POST /api/v1/nodes/promote/{id}` | ADMIN | `LEADER` |
 | `NODE_INFLIGHT` | `GET /api/v1/nodes/inflight` | VIEWER | `LOCAL` |

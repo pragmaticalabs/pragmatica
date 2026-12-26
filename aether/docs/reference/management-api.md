@@ -74,6 +74,7 @@ Roles are hierarchical: ADMIN has all OPERATOR permissions, and OPERATOR has all
 | Node replacement | OPERATOR | `POST /api/v1/nodes/replace/{id}`, `POST /api/v1/nodes/replacements/settle/{id}` |
 | Rolling upgrade run (pause/resume/abort) | OPERATOR | `POST /api/v1/upgrade/pause`, `POST /api/v1/upgrade/resume`, `POST /api/v1/upgrade/abort` |
 | Unconfirmed-termination clear | OPERATOR | `POST /api/v1/nodes/unconfirmed/clear/{id}` |
+| Machine delete | OPERATOR | `POST /api/v1/nodes/machine/delete/{id}` |
 | Drain attestation | OPERATOR | `POST /api/v1/nodes/drain-attest/{id}` |
 | Scaling | OPERATOR | `POST /api/v1/scale` |
 | Schema operations | OPERATOR | `POST /api/v1/schema/*` |
@@ -4780,6 +4781,7 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/upgrade/resume` | Node Lifecycle |
 | POST | `/api/v1/upgrade/abort` | Node Lifecycle |
 | POST | `/api/v1/nodes/unconfirmed/clear/{id}` | Node Lifecycle |
+| POST | `/api/v1/nodes/machine/delete/{id}` | Node Lifecycle |
 | POST | `/api/v1/nodes/drain-attest/{id}` | Node Lifecycle |
 | GET | `/api/v1/scheduled-tasks` | Scheduled Tasks |
 | GET | `/api/v1/scheduled-tasks/{section}` | Scheduled Tasks |
@@ -5071,6 +5073,28 @@ terminated), the provider still lists the instance or cannot be asked, the mark 
 before retrying), or the node is not the leader; `401`/`403` when the caller is not authorized.
 CLI: `aether cluster clear-unconfirmed <node> --instance <id|unknown> [--force]`; exit 0 cleared, 3 no such mark, 1 any other refusal or failure,
 64 a missing or blank `--instance`.
+
+### POST /api/v1/nodes/machine/delete/{id}
+
+Deletes the machine of ONE node that is no longer a member of the cluster. Body `{"confirmDataLoss": true}`: the disk goes with the machine. An absent key
+or `false` is refused (`400`). Route target is `LEADER`, authorization OPERATOR.
+
+The leader refuses while the node is a member (or a voter), shows life or has an open drain, and `confirmDataLoss` overrides none of that. It checks before
+it records the delete and again right before it asks the provider, in the continuation of a leader transaction on the reservation as recorded. The
+reservation is committed `DELETING` first; from then on the node is not admitted under it again.
+
+Response: `{"node": "core-2", "state": "DELETED", "operator": "alice"}`. `DELETED`: the provider shows the machine gone and the reservation is closed (also when
+it was gone before the request). `DELETING`: the provider was asked and does not show the machine gone yet, or lists no machine for the node while it
+still knows the recorded one; the reservation is kept. Repeat the request to finish: it goes on from the recorded state, also after a leader change.
+Each answered delete raises `node-machine-delete` (INFO) naming the node, the authenticated operator and the state.
+
+A node that comes back after `DELETING` is recorded keeps its machine and is not admitted; stop it and repeat the request.
+
+`400` for a missing confirmation or an id that does not parse; `404` when no machine is on record for the node; `409` when the node is a member, shows life
+or has an open drain, when an operator started it (the cluster did not create the machine), when its record changed meanwhile, or when the node asked is not
+the active leader; `401`/`403` when the caller is not authorized.
+CLI: `aether cluster delete-machine <node> --confirm-data-loss`; exit 0 deleted or asked, 3 no machine on record, 1 any other refusal or failure, 2 a
+missing `--confirm-data-loss`.
 
 ### POST /api/v1/nodes/drain-attest/{id}
 
