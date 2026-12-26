@@ -176,6 +176,11 @@ class CoreRetirementCallSiteTest {
         when(replacements.retirementProtected()).thenReturn(Set.of());
         when(replacements.voterSwaps()).thenReturn(Map.of());
 
+        var lifecycle = mock(org.pragmatica.aether.deployment.cluster.CapacityControlledLifecycle.class, ABSENT_OPTIONS);
+
+        // The manager's join handler readmits the joined node before anything else reads it.
+        when(lifecycle.readmitExternal(any())).thenReturn(org.pragmatica.lang.Promise.unitPromise());
+
         var h = new LedgerIssuerHarness();
 
         // Both candidates hold a boot token, so a request for either would commit: the young one is absent from the ledger because the call
@@ -188,7 +193,7 @@ class CoreRetirementCallSiteTest {
                                                                                                   store,
                                                                                                   cluster,
                                                                                                   new AtomicReference<>(fsm),
-                                                                                                  mock(org.pragmatica.aether.deployment.cluster.CapacityControlledLifecycle.class, ABSENT_OPTIONS),
+                                                                                                  lifecycle,
                                                                                                   DeploymentMap.deploymentMap(),
                                                                                                   () -> Set.of(SELF, VOTER_B, YOUNG, MATURE),
                                                                                                   replacements,

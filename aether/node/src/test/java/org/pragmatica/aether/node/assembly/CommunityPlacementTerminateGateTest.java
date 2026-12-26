@@ -48,6 +48,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
@@ -75,7 +76,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -446,6 +449,8 @@ class CommunityPlacementTerminateGateTest {
 
         when(config.self()).thenReturn(CORE);
         when(config.autoHeal()).thenReturn(AutoHealConfig.DEFAULT);
+        // The drain request to OLD: `Promise` is sealed, so a deep stub cannot answer it.
+        doReturn(Promise.success(new WriteOutcome.Sent(OLD))).when(clusterNode.network()).send(any(), any());
 
         return TopologyAssembly.placementReconciler(new TopologyAssembly.PlacementReconcilerInputs(config,
                                                                                                    store,
