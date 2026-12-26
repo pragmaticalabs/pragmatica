@@ -63,6 +63,12 @@ class HttpForwarderRetrySafetyTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
     private static final NodeId A = nodeId("node-a").unwrap();
     private static final NodeId B = nodeId("node-b").unwrap();
+    private static final NodeId C = nodeId("node-c").unwrap();
+    private static final NodeId D = nodeId("node-d").unwrap();
+    /// Far beyond every await below: a result that needs the hop to run out fails the test.
+    private static final TimeSpan LONG_HOP = timeSpan(20).seconds();
+    /// HttpForwarder's MAX_PENDING_FORWARDS.
+    private static final int PENDING_LIMIT = 10_000;
     private static final String PREFIX = "/api/uploads";
     private static final String PATH = "/api/uploads/1";
     private static final HttpResponseData OK = HttpResponseData.httpResponseData(200, "stored");
@@ -109,10 +115,10 @@ class HttpForwarderRetrySafetyTest {
     @Test
     void forward_postWhoseWriteReportsConnectionDead_isNotResent() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.ConnectionDead::new);
-        var result = appForwarder(network, "POST").forward(context("POST", PATH),
-                                                           "POST",
-                                                           PREFIX,
-                                                           "post-dead")
+        var result = appForwarder(network, "POST", LONG_HOP).forward(context("POST", PATH),
+                                                                     "POST",
+                                                                     PREFIX,
+                                                                     "post-dead")
                                  .await(timeSpan(5).seconds());
 
         assertThat(network.requests()).as("a ConnectionDead frame may still be delivered from the offline buffer")
@@ -125,7 +131,7 @@ class HttpForwarderRetrySafetyTest {
     void forward_postWhoseTargetDepartsAfterSend_isNotResent() {
         var targets = new CopyOnWriteArrayList<NodeId>();
         var network = new ScriptedClusterNetwork(Set.of(A, B), node -> sentRecordingTarget(targets, node));
-        var forwarder = appForwarder(network, "POST");
+        var forwarder = appForwarder(network, "POST", LONG_HOP);
         var pending = forwarder.forward(context("POST", PATH), "POST", PREFIX, "post-departed");
 
         network.disconnect(targets.getFirst());
@@ -138,24 +144,76 @@ class HttpForwarderRetrySafetyTest {
                   .contains("departed");
     }
 
+    /// #4766: silence alone never causes a second send, whatever the method: the receiver may still be at work.
     @Test
-    void forward_putWhoseFirstHopTimesOut_isRetried() {
-        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
-
-        appForwarder(network, "PUT").forward(context("PUT", PATH), "PUT", PREFIX, "put").await(timeSpan(5).seconds());
-        assertThat(network.requests()).as("PUT is idempotent (RFC 9110 §9.2.2)").hasSize(2);
+    void forward_putWhoseFirstHopTimesOut_isSentOnce() {
+        assertSentOnceOnTimeout("PUT");
     }
 
     @Test
-    void forward_deleteWhoseFirstHopTimesOut_isRetried() {
-        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+    void forward_putWhoseReceiverDeparts_isAnsweredByTheNextNode() {
+        assertNextNodeAnswersAfterDeparture("PUT");
+    }
 
-        appForwarder(network, "DELETE").forward(context("DELETE", PATH),
-                                                "DELETE",
-                                                PREFIX,
-                                                "delete")
-                    .await(timeSpan(5).seconds());
-        assertThat(network.requests()).as("DELETE is idempotent (RFC 9110 §9.2.2)").hasSize(2);
+    @Test
+    void forward_deleteWhoseFirstHopTimesOut_isSentOnce() {
+        assertSentOnceOnTimeout("DELETE");
+    }
+
+    @Test
+    void forward_deleteWhoseReceiverDeparts_isAnsweredByTheNextNode() {
+        assertNextNodeAnswersAfterDeparture("DELETE");
+    }
+
+    @Test
+    void forward_getWhoseReceiverDeparts_isAnsweredByTheNextNode() {
+        assertNextNodeAnswersAfterDeparture("GET");
+    }
+
+    @Test
+    void forward_getWhoseLinkEnds_isAnsweredByTheNextNodeAtOnce() {
+        var network = linkEndsOnFirstSend(Set.of(A, B));
+        var forwarder = appForwarder(network, "GET", LONG_HOP);
+
+        network.onSend = sent -> replyToSecond(forwarder, network, sent);
+        var result = forwarder.forward(context("GET", PATH), "GET", PREFIX, "get-dead").await(timeSpan(5).seconds());
+
+        assertThat(result.isSuccess()).as("the next node answered: " + failureOf(result)).isTrue();
+        assertThat(network.targets()).containsExactlyInAnyOrder(A, B);
+    }
+
+    /// The wait is the whole remaining budget, not a share per candidate: with four candidates a share would end at a
+    /// quarter of it, before this answer.
+    @Test
+    void forward_getWithFourCandidates_answeredLateInTheBudget_isSentOnce_andSucceeds() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B, C, D), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "GET", LONG_HOP, Set.of(A, B, C, D));
+
+        network.onSend = sent -> replyLater(forwarder, sent, timeSpan(1500).millis());
+        var result = Deadline.runWith(Deadline.fromWireMillis(4_000),
+                                      () -> forwarder.forward(context("GET", PATH), "GET", PREFIX, "get-late"))
+                             .await(timeSpan(10).seconds());
+
+        assertThat(result.isSuccess()).as("answered within the budget: " + failureOf(result)).isTrue();
+        assertThat(network.requests()).hasSize(1);
+    }
+
+    /// The bound on waiting forwards refuses the next one at once; it does not queue it behind the others' wait.
+    @Test
+    void forward_beyondThePendingLimit_isRefusedAtOnce_with503() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "POST", timeSpan(60).seconds());
+
+        for (var i = 0; i < PENDING_LIMIT; i++) {
+            forwarder.forward(context("POST", PATH), "POST", PREFIX, "waiting-" + i);
+        }
+        var refused = forwarder.forward(context("POST", PATH), "POST", PREFIX, "one-too-many").await(timeSpan(5).seconds());
+
+        assertThat(network.requests()).as("the refused request was not sent").hasSize(PENDING_LIMIT);
+        assertThat(failureOf(refused)).isInstanceOf(ForwardError.NotSent.class);
+        assertThat(((ForwardError) failureOf(refused)).status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        forwarder.onNodeDeparture(A);
+        forwarder.onNodeDeparture(B);
     }
 
     @Test
@@ -175,11 +233,11 @@ class HttpForwarderRetrySafetyTest {
     // --- F8 ---
     @Test
     void taskGroupForward_budgetExhausted_answersTheRuling503() {
-        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.ConnectionDead::new);
         var result = Deadline.runWith(Deadline.fromWireMillis(600),
                                       () -> taskGroupForwarder(network,
                                                                timeSpan(100).millis(),
-                                                               50).forwardManagement(context("GET",
+                                                               500).forwardManagement(context("GET",
                                                                                              taskGroupGetPath()),
                                                                                      "tg-budget"))
                              .await(timeSpan(10).seconds());
@@ -207,24 +265,44 @@ class HttpForwarderRetrySafetyTest {
         assertThat(failureOf(result)).isInstanceOf(ForwardError.OutcomeUnknown.class);
     }
 
-    /// The outer loop's memory, not just the last attempt's: the first attempt timed out (may have applied), the
+    /// The outer loop's memory, not just the last attempt's: the first attempt's link ended (may have applied), the
     /// second was refused before write. The answer stays "outcome unknown", never "nothing was applied".
     @Test
-    void taskGroupForward_timeoutThenRefusal_exhaustsOutcomeUnknown() {
+    void taskGroupForward_linkEndedThenRefusal_exhaustsOutcomeUnknown() {
         var calls = new AtomicInteger();
         var network = new ScriptedClusterNetwork(Set.of(A),
                                                  _ -> calls.incrementAndGet() == 1
-                                                      ? WriteOutcome.Sent::new
+                                                      ? WriteOutcome.ConnectionDead::new
                                                       : WriteOutcome.BackpressureRefused::new);
         var result = taskGroupForwarder(network,
-                                        timeSpan(100).millis(),
+                                        LONG_HOP,
                                         1).forwardManagement(context("GET",
                                                                      taskGroupGetPath()),
-                                                             "tg-timeout-refused")
+                                                             "tg-dead-refused")
                                        .await(timeSpan(10).seconds());
 
         assertThat(network.requests()).hasSize(2);
         assertThat(failureOf(result)).isInstanceOf(ForwardError.OutcomeUnknown.class);
+    }
+
+    /// A timeout ends the outer loop too: the owner may still be at work.
+    @Test
+    void managementTaskGroup_getWhoseReplyIsLost_isSentOnce() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+
+        assertSentOnceWithUnknownOutcome(network,
+                                         taskGroupForwarder(network, timeSpan(100).millis(), 3),
+                                         "GET",
+                                         taskGroupGetPath());
+    }
+
+    @Test
+    void managementTaskGroup_getWhoseOwnerDeparts_isAnsweredByTheNextAttempt() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+        var forwarder = taskGroupForwarder(network, LONG_HOP, 3);
+
+        network.onSend = sent -> departThenReply(forwarder, network, sent);
+        assertResent(network, forwarder, "GET", taskGroupGetPath(), 2);
     }
 
     // --- late and duplicate replies (#2569: the receiver re-sends a reply the transport refused) ---
@@ -306,11 +384,36 @@ class HttpForwarderRetrySafetyTest {
     }
 
     @Test
-    void management_getWhoseReplyIsLost_isStillResent() {
+    void management_getWhoseReplyIsLost_isSentOnce() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
 
-        managementForwarder(network).forwardManagement(context("GET", PATH), "get-lost").await(timeSpan(5).seconds());
-        assertThat(network.requests()).hasSize(2);
+        assertSentOnceWithUnknownOutcome(network, managementForwarder(network), "GET", PATH);
+    }
+
+    /// #4353: GET is still resent once its receiver is gone.
+    @Test
+    void management_getWhoseReceiverDeparts_isStillResent() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "GET", LONG_HOP);
+
+        network.onSend = sent -> departThenReply(forwarder, network, sent);
+        assertResent(network, forwarder, "GET", PATH, 2);
+    }
+
+    /// #4353: a write may have been applied before its receiver went, so it is not resent.
+    @Test
+    void management_writeWhoseReceiverDepartsOrLinkEnds_isSentOnce() {
+        for (var method : List.of("PUT", "DELETE")) {
+            var departing = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+            var forwarder = appForwarder(departing, method, LONG_HOP);
+
+            departing.onSend = sent -> departThenReply(forwarder, departing, sent);
+            assertSentOnceWithUnknownOutcome(departing, forwarder, method, PATH);
+
+            var linkEnds = linkEndsOnFirstSend(Set.of(A, B));
+
+            assertSentOnceWithUnknownOutcome(linkEnds, appForwarder(linkEnds, method, LONG_HOP), method, PATH);
+        }
     }
 
     /// Undelivered.SEND_REFUSED.
@@ -363,15 +466,69 @@ class HttpForwarderRetrySafetyTest {
         }
     }
 
+    @Test
+    void appFallbackForward_deleteWhoseReplyIsLost_isSentOnce() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var result = appForwarder(network, "DELETE").forwardToAnyNode(context("DELETE", PATH), "app-delete")
+                                 .await(timeSpan(5).seconds());
+
+        assertThat(network.requests()).hasSize(1);
+        assertThat(failureOf(result)).isInstanceOf(ForwardError.NotRetried.class);
+    }
+
     /// The application forwarder is unchanged by #4353: its fallback entry still resends an idempotent write.
     @Test
-    void appFallbackForward_deleteWhoseReplyIsLost_isStillResent() {
+    void appFallbackForward_deleteWhoseReceiverDeparts_isStillResent() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, "DELETE", LONG_HOP);
 
-        appForwarder(network, "DELETE").forwardToAnyNode(context("DELETE", PATH),
-                                                         "app-delete")
-                    .await(timeSpan(5).seconds());
+        network.onSend = sent -> departThenReply(forwarder, network, sent);
+        var result = forwarder.forwardToAnyNode(context("DELETE", PATH), "app-delete").await(timeSpan(5).seconds());
+
+        assertThat(result.isSuccess()).as("the next node answered: " + failureOf(result)).isTrue();
         assertThat(network.requests()).hasSize(2);
+    }
+
+    private static void assertSentOnceOnTimeout(String method) {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var result = appForwarder(network, method).forward(context(method, PATH), method, PREFIX, method + "-silent")
+                                 .await(timeSpan(5).seconds());
+
+        assertThat(network.requests()).as("the silent receiver may still run " + method).hasSize(1);
+        assertThat(failureOf(result)).isInstanceOf(ForwardError.NotRetried.class);
+    }
+
+    private static void assertNextNodeAnswersAfterDeparture(String method) {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+        var forwarder = appForwarder(network, method, LONG_HOP);
+
+        network.onSend = sent -> departThenReply(forwarder, network, sent);
+        var result = forwarder.forward(context(method, PATH), method, PREFIX, method + "-departed").await(timeSpan(5).seconds());
+
+        assertThat(result.isSuccess()).as("the next node answered " + method + ": " + failureOf(result)).isTrue();
+        assertThat(network.targets()).containsExactlyInAnyOrder(A, B);
+    }
+
+    /// The first receiver departs while it holds the request; whoever gets it next answers.
+    private static void departThenReply(HttpForwarder forwarder, ScriptedClusterNetwork network, HttpForwardRequest sent) {
+        if (network.requests().size() == 1) {
+            forwarder.onNodeDeparture(network.targets().getFirst());
+        } else {
+            forwarder.onHttpForwardResponse(replyTo(sent));
+        }
+    }
+
+    private static void replyLater(HttpForwarder forwarder, HttpForwardRequest sent, TimeSpan delay) {
+        Promise.<Unit> promise().timeout(delay).onResult(_ -> forwarder.onHttpForwardResponse(replyTo(sent)));
+    }
+
+    private static ScriptedClusterNetwork linkEndsOnFirstSend(Set<NodeId> connected) {
+        var calls = new AtomicInteger();
+
+        return new ScriptedClusterNetwork(connected,
+                                          _ -> calls.incrementAndGet() == 1
+                                               ? WriteOutcome.ConnectionDead::new
+                                               : WriteOutcome.Sent::new);
     }
 
     private static void assertSentOnceWithUnknownOutcome(ScriptedClusterNetwork network,
@@ -454,12 +611,23 @@ class HttpForwarderRetrySafetyTest {
     }
 
     private static HttpForwarder appForwarder(ClusterNetwork network, String method) {
+        return appForwarder(network, method, timeSpan(150).millis());
+    }
+
+    private static HttpForwarder appForwarder(ClusterNetwork network, String method, TimeSpan hopTimeout) {
+        return appForwarder(network, method, hopTimeout, Set.of(A, B));
+    }
+
+    private static HttpForwarder appForwarder(ClusterNetwork network,
+                                              String method,
+                                              TimeSpan hopTimeout,
+                                              Set<NodeId> owners) {
         return HttpForwarder.httpForwarder(SELF,
-                                           fixedRouteRegistry(method, Set.of(A, B)),
+                                           fixedRouteRegistry(method, owners),
                                            network,
                                            new NoopSerializer(),
                                            new FixedDeserializer(),
-                                           timeSpan(150).millis(),
+                                           hopTimeout,
                                            10L,
                                            3,
                                            () -> Set.of(SELF, A, B),
@@ -534,6 +702,7 @@ class HttpForwarderRetrySafetyTest {
         private final Set<NodeId> connected = ConcurrentHashMap.newKeySet();
         private final Fn1<Fn1<WriteOutcome, NodeId>, NodeId> outcomes;
         private final List<HttpForwardRequest> requests = new CopyOnWriteArrayList<>();
+        private final List<NodeId> targets = new CopyOnWriteArrayList<>();
 
         private volatile Consumer<HttpForwardRequest> onSend = _ -> {};
 
@@ -545,6 +714,10 @@ class HttpForwarderRetrySafetyTest {
         ScriptedClusterNetwork(Set<NodeId> connected, Fn1<Fn1<WriteOutcome, NodeId>, NodeId> outcomes) {
             this.connected.addAll(connected);
             this.outcomes = outcomes;
+        }
+
+        List<NodeId> targets() {
+            return List.copyOf(targets);
         }
 
         List<HttpForwardRequest> requests() {
@@ -559,6 +732,7 @@ class HttpForwarderRetrySafetyTest {
         public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message, TimeSpan offlineTtl) {
             var request = (HttpForwardRequest) message;
 
+            targets.add(nodeId);
             requests.add(request);
             var outcome = outcomes.apply(nodeId).apply(nodeId);
 

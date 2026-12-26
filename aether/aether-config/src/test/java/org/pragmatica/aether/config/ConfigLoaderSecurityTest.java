@@ -121,6 +121,39 @@ class ConfigLoaderSecurityTest {
             });
     }
 
+    /// #4766: a forwarded application request may take as long as one served where it arrived (the HTTP server's 60 s).
+    /// The management pair is separate and keeps its own defaults.
+    @Test
+    void loadFromString_withoutForwardingTimeouts_appWaitsSixtySeconds() {
+        ConfigLoader.loadFromString(MINIMAL_CLUSTER)
+            .onFailure(cause -> fail(cause.message()))
+            .onSuccess(config -> {
+                var forwarding = config.timeouts().forwarding();
+
+                assertThat(forwarding.appTimeout().millis()).isEqualTo(60_000);
+                assertThat(forwarding.requestBudget().millis()).isEqualTo(60_000);
+                assertThat(forwarding.managementTimeout().millis()).isEqualTo(5_000);
+                assertThat(forwarding.managementRequestBudget().millis()).isEqualTo(10_000);
+            });
+    }
+
+    @Test
+    void loadFromString_keepsTheOperatorsForwardingTimeouts() {
+        var toml = MINIMAL_CLUSTER + """
+
+            [timeouts.forwarding]
+            app_timeout = "7s"
+            request_budget = "9s"
+            """;
+
+        ConfigLoader.loadFromString(toml)
+            .onFailure(cause -> fail(cause.message()))
+            .onSuccess(config -> {
+                assertThat(config.timeouts().forwarding().appTimeout().millis()).isEqualTo(7_000);
+                assertThat(config.timeouts().forwarding().requestBudget().millis()).isEqualTo(9_000);
+            });
+    }
+
     @Test
     void loadFromString_usesDefaultAppHttpWhenNotSpecified() {
         var toml = MINIMAL_CLUSTER;

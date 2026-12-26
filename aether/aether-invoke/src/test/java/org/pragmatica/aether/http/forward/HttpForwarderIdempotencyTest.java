@@ -57,7 +57,7 @@ class HttpForwarderIdempotencyTest {
 
     @Test
     void forward_postWhoseFirstHopTimesOut_isSentExactlyOnce_andFailsNotRetried503() {
-        var network = new CountingClusterNetwork(Set.of(A, B), Set.of());
+        var network = new CountingClusterNetwork(Set.of(A, B), Set.of(), Set.of());
         var forwarder = forwarder(network, "POST");
 
         var result = forwarder.forward(context("POST", "post-timeout"), "POST", PREFIX, "post-timeout")
@@ -71,27 +71,26 @@ class HttpForwarderIdempotencyTest {
                                                             .contains("outcome unknown, may have been applied; retry only an idempotent operation");
     }
 
+    /// #4766: silence alone never causes a second send; its partner, the receiver that is gone, is
+    /// `HttpForwarderRetrySafetyTest.forward_getWhoseReceiverDeparts_isAnsweredByTheNextNode`.
     @Test
-    void forward_getWhoseFirstHopTimesOut_isRetriedOnAnotherNode() {
-        var network = new CountingClusterNetwork(Set.of(A, B), Set.of());
+    void forward_getWhoseFirstHopTimesOut_isSentExactlyOnce() {
+        var network = new CountingClusterNetwork(Set.of(A, B), Set.of(), Set.of());
         var forwarder = forwarder(network, "GET");
 
         var result = forwarder.forward(context("GET", "get-timeout"), "GET", PREFIX, "get-timeout")
                               .await(timeSpan(5).seconds());
 
-        assertThat(network.totalSends()).as("an idempotent GET keeps today's retry").isEqualTo(2);
-        assertThat(network.sendsTo(A)).isEqualTo(1);
-        assertThat(network.sendsTo(B)).isEqualTo(1);
+        assertThat(network.totalSends()).as("the silent receiver may still run it").isEqualTo(1);
         var failure = failureOf(result);
-        assertThat(failure).as("retried, then exhausted after attempts that may have been delivered")
-                           .isInstanceOf(ForwardError.OutcomeUnknown.class);
+        assertThat(failure).isInstanceOf(ForwardError.NotRetried.class);
         assertThat(((ForwardError) failure).status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(HttpError.clientMessage((Cause) failure)).contains("outcome unknown, may have been applied");
     }
 
     @Test
     void forward_patchAnsweredWithRemoteFailure_isNotResent() {
-        var network = new CountingClusterNetwork(Set.of(A, B), Set.of());
+        var network = new CountingClusterNetwork(Set.of(A, B), Set.of(), Set.of());
         var forwarder = forwarder(network, "PATCH");
         var pending = forwarder.forward(context("PATCH", "patch-remote"), "PATCH", PREFIX, "patch-remote");
 
@@ -111,7 +110,7 @@ class HttpForwarderIdempotencyTest {
 
     @Test
     void forward_postRefusedBeforeWrite_isRetriedOnAnotherNode() {
-        var network = new CountingClusterNetwork(Set.of(A, B), Set.of(A, B));
+        var network = new CountingClusterNetwork(Set.of(A, B), Set.of(A, B), Set.of());
         var forwarder = forwarder(network, "POST");
 
         var result = forwarder.forward(context("POST", "post-refused"), "POST", PREFIX, "post-refused")
@@ -125,12 +124,12 @@ class HttpForwarderIdempotencyTest {
         assertThat(HttpError.clientMessage((Cause) failure)).contains("nothing was applied; safe to retry");
     }
 
-    /// One attempt may have been delivered (it timed out) and the other was refused before write: the outcome is
+    /// One attempt may have been delivered (its link ended) and the other was refused before write: the outcome is
     /// unknown, whichever came last. Both orders are run, because the hunt's node order is not fixed by the test.
     @Test
-    void forward_getWithOneTimeoutAndOneRefusal_isOutcomeUnknown_inEitherOrder() {
+    void forward_getWithOneEndedLinkAndOneRefusal_isOutcomeUnknown_inEitherOrder() {
         for (var refused : List.of(A, B)) {
-            var network = new CountingClusterNetwork(Set.of(A, B), Set.of(refused));
+            var network = new CountingClusterNetwork(Set.of(A, B), Set.of(refused), Set.of(A, B));
             var result = forwarder(network, "GET").forward(context("GET", "mixed-" + refused.id()), "GET", PREFIX, "mixed")
                                                   .await(timeSpan(5).seconds());
 
@@ -176,17 +175,19 @@ class HttpForwarderIdempotencyTest {
     }
 
     /// Never answers. Counts every forward handed to it per target; a target in `refusing` reports
-    /// BackpressureRefused, the refusal-before-write outcome.
+    /// BackpressureRefused, the refusal-before-write outcome, and one in `linkEnded` ConnectionDead.
     private static final class CountingClusterNetwork implements ClusterNetwork {
         private final Set<NodeId> connected;
         private final Set<NodeId> refusing;
+        private final Set<NodeId> linkEnded;
         private final Map<NodeId, AtomicInteger> sends = new ConcurrentHashMap<>();
         private final List<HttpForwardRequest> requests = new CopyOnWriteArrayList<>();
         private final Promise<Unit> firstSend = Promise.promise();
 
-        CountingClusterNetwork(Set<NodeId> connected, Set<NodeId> refusing) {
+        CountingClusterNetwork(Set<NodeId> connected, Set<NodeId> refusing, Set<NodeId> linkEnded) {
             this.connected = Set.copyOf(connected);
             this.refusing = Set.copyOf(refusing);
+            this.linkEnded = Set.copyOf(linkEnded);
         }
 
         int totalSends() {return sends.values().stream().mapToInt(AtomicInteger::get).sum();}
@@ -195,13 +196,20 @@ class HttpForwarderIdempotencyTest {
 
         List<HttpForwardRequest> requests() {return List.copyOf(requests);}
 
+        private WriteOutcome outcome(NodeId nodeId) {
+            if (refusing.contains(nodeId)) {
+                return new WriteOutcome.BackpressureRefused(nodeId);
+            }
+            return linkEnded.contains(nodeId)
+                   ? new WriteOutcome.ConnectionDead(nodeId)
+                   : new WriteOutcome.Sent(nodeId);
+        }
+
         @Override public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message, TimeSpan offlineTtl) {
             sends.computeIfAbsent(nodeId, _ -> new AtomicInteger()).incrementAndGet();
             requests.add((HttpForwardRequest) message);
             firstSend.succeed(unit());
-            return Promise.success(refusing.contains(nodeId)
-                                   ? new WriteOutcome.BackpressureRefused(nodeId)
-                                   : new WriteOutcome.Sent(nodeId));
+            return Promise.success(outcome(nodeId));
         }
 
         @Override public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
