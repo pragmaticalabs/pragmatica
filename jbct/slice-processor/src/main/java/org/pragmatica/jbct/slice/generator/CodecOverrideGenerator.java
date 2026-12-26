@@ -72,6 +72,9 @@ final class CodecOverrideGenerator {
     /// message walk leaves any type unfollowed. The second is the larger, so that the sealed type is found first.
     private static final int MAX_SEALED_NESTING = 12;
     private static final int MAX_TYPE_NESTING = 24;
+    /// How many types the spelling of a sealed type holds before its variants count as expanding: a variant can repeat an
+    /// argument (`Chain<Pair<K, K>>`), and the spelling then multiplies with each step while the nesting only adds.
+    private static final int MAX_SEALED_SIZE = 1000;
     private static final String STEP_SEPARATOR = " -> ";
     private static final String ANY_CLASS = "a value of any class can be there";
     private static final String NO_GENERATED_CODEC = "no codec is generated for it";
@@ -694,6 +697,16 @@ final class CodecOverrideGenerator {
         };
     }
 
+    /// How many types the spelling of a type holds, over the same parts as [#nesting].
+    private static int size(TypeMirror type) {
+        return switch (type) {
+            case ArrayType array -> 1 + size(array.getComponentType());
+            case DeclaredType declared -> 1 + size(declared.getEnclosingType()) + declared.getTypeArguments().stream().mapToInt(CodecOverrideGenerator::size).sum();
+            case WildcardType wildcard -> Option.option(wildcard.getExtendsBound()).map(CodecOverrideGenerator::size).or(0) + Option.option(wildcard.getSuperBound()).map(CodecOverrideGenerator::size).or(0);
+            default -> 1;
+        };
+    }
+
     private static void leaveUnnamed(Reach reach, Walk walk) {
         var kind = reach.type().getKind();
 
@@ -955,7 +968,7 @@ final class CodecOverrideGenerator {
     private static boolean isExpanding(DeclaredType type, TypeElement te, Walk walk) {
         var expanding = walk.expanding().or(Set.of());
 
-        if (nesting(type) > MAX_SEALED_NESTING) {
+        if (nesting(type) > MAX_SEALED_NESTING || size(type) > MAX_SEALED_SIZE) {
             expanding.add(te);
         }
 

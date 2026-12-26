@@ -203,6 +203,18 @@ class MessageFormatManifestTest {
         assertWarnedOnTopicAndStream(compilation, "its variants expand without end or it nests too deeply.");
     }
 
+    /// Each step repeats the argument eight times, so the spelling multiplies long before it nests deeply.
+    @Test
+    void build_warnsAboutSealedTypeThatRepeatsItsArgument() {
+        var order = "public record Order(Chain<String> chain) {}";
+        var chain = "public sealed interface Chain<K> { record Link<K>(Chain<Many<K, K, K, K, K, K, K, K>> next) implements Chain<K> {} record End<K>() implements Chain<K> {} }";
+        var many = "public record Many<A, B, C, D, E, F, G, H>(String id) {}";
+        var compilation = compile(order, chain, many);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertWarnedOnTopicAndStream(compilation, "its variants expand without end or it nests too deeply.");
+    }
+
     /// Past the limit the rest of the type is not followed, so the build has to say that it was not.
     @Test
     void build_warnsAboutTypeThatNestsTooDeeply() {
