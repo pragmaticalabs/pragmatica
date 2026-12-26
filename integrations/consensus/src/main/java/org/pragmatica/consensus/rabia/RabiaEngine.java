@@ -896,7 +896,21 @@ public class RabiaEngine<C extends Command> {
         voters = Option.some(configuration);
         voterHistory.addAll(configuration.members());
         currentConfig.set(Option.some(configuration.roster()));
-        voterListeners.forEach(listener -> listener.accept(configuration));
+        notifyVoterListeners(configuration);
+    }
+
+    /// A listener that throws leaves this node with a voter change only some of its parts know (#4775), so it goes the way of a
+    /// throw in the store's apply: the state machine's owner stops the node, and the `Throwable` still reaches the caller.
+    @Contract
+    @SuppressWarnings("JBCT-EX-01")
+    private void notifyVoterListeners(VoterConfiguration configuration) {
+        try {
+            voterListeners.forEach(listener -> listener.accept(configuration));
+        } catch (Throwable t) {
+            stateMachine.stopOwner("voter-change listener", t);
+
+            throw t;
+        }
     }
 
     /// The installed roster once nothing here can still change it: no §4 command is requested or
@@ -1947,6 +1961,10 @@ public class RabiaEngine<C extends Command> {
 
         if (!voters.map(command::retainsTargetMajority).or(false)) {
             return ReconfigurationError.INSUFFICIENT_RETAINED_VOTERS.result();
+        }
+
+        if (voters.map(command::changedVoters).or(0L) > 1) {
+            return ReconfigurationError.MORE_THAN_ONE_VOTER_CHANGED.result();
         }
 
         return addsMembers(command)
