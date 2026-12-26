@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
 /// operator is told once per unreadable text, whichever component reads it first (both share one instance), and told when a readable one (or
 /// none) follows under the same leader: a warning is closed only by the leader that raised it. Only a leader remembers and warns: a follower
 /// reads too rarely for its last readable text to be a recent one.
-record StoredConfigReader(AtomicReference<Memory> memory) {
+record StoredConfigReader(AtomicReference<Memory> memory, AtomicReference<OperatorWarningLog> warningLog) {
     private static final Logger log = LoggerFactory.getLogger(StoredConfigReader.class);
     private static final String SUBJECT = "cluster-config";
 
@@ -58,7 +58,13 @@ record StoredConfigReader(AtomicReference<Memory> memory) {
     }
 
     static StoredConfigReader storedConfigReader() {
-        return new StoredConfigReader(new AtomicReference<>(Memory.EMPTY));
+        return new StoredConfigReader(new AtomicReference<>(Memory.EMPTY), new AtomicReference<>(OperatorWarningLog.none()));
+    }
+
+    /// The event log in which a warning of an earlier leader is looked up and closed (default: none).
+    @Contract
+    void closeWarningsIn(OperatorWarningLog eventLog) {
+        warningLog.set(eventLog);
     }
 
     /// The configuration to act on: none when no text is stored. A failure (the parse error) means the stored text cannot be read and this

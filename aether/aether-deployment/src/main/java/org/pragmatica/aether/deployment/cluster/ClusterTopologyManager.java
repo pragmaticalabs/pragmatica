@@ -544,6 +544,11 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
+    /// #4398: the event log in which the leader closes a stored-configuration warning that an earlier leader left open (default: none).
+    default org.pragmatica.lang.Unit setOperatorWarningLog(OperatorWarningLog eventLog) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
     /// #2062: the node was retired by `replacement`: its admission marker becomes a retirement tombstone, so its identity, if it rejoins, is refused. Default: nothing.
     default org.pragmatica.lang.Unit supersedeAdmission(NodeId node, NodeId replacement) {
         return org.pragmatica.lang.Unit.unit();

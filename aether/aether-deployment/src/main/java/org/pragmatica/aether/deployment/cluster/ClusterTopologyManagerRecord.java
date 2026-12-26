@@ -454,6 +454,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Override
+    public Unit setOperatorWarningLog(OperatorWarningLog eventLog) {
+        storedConfig.closeWarningsIn(eventLog);
+
+        return unit();
+    }
+
+    @Override
     public Unit setHierarchyStateWriter(HierarchyStateWriter writer) {
         hierarchyWriter.set(writer.whileActive(() -> tenure.current() != 0));
 
