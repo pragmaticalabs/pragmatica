@@ -261,6 +261,18 @@ class UnreachableClusterExitTest {
         assertThat(run.err).isEmpty();
     }
 
+    /// The success line repeats what was set, except the value of a secret key.
+    @Test
+    void configSet_200_printsTheValue_unlessTheKeyIsSecret() throws Exception {
+        var target = scripted(200, "{\"status\":\"ok\"}");
+
+        assertThat(runAgainst(target, "config", "set", "database.pool", "MARK7").out).contains("Config set: database.pool = MARK7");
+        assertThat(runAgainst(target, "config", "set", "jwt.secret", "MARK7").out).contains("Config set: jwt.secret = <redacted>")
+                                                                                  .doesNotContain("MARK7");
+        assertThat(runAgainst(target, "config", "set", "app-http.api-keys.x.name", "MARK7").out).contains("Config set: app-http.api-keys.")
+                                                                                               .doesNotContain("MARK7");
+    }
+
     private static void assertRefusedNoSuccess(Run run, String successMarker) {
         assertThat(run.exit).as("exit code — an operation that never ran is not a success; " + run.streams())
                   .isNotEqualTo(ExitCode.SUCCESS);

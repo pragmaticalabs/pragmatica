@@ -746,6 +746,60 @@ class BackupEntryCodecTest {
                                                                                .isInstanceOf(BackupError.MalformedEntry.class);
         }
 
+        @Test
+        void decode_refusedLine_printsTheKeyMasked() {
+            var good = FIXTURES.getFirst().value();
+            var key = "app-http.api-keys.planted-segment";
+            var failures = failures(CODEC.decode(sealedDocument("!!!notbase64 config/" + key,
+                                                                line(good, "config/" + key))));
+
+            assertThat(failures).hasSize(2)
+                                .extracting(Cause::message)
+                                .allMatch(message -> message.contains("app-http.api-keys.<redacted>"))
+                                .noneMatch(message -> message.contains("planted-segment"));
+        }
+
+        /// A damaged line may hold a piece of any entry, so no refusal prints a part of it: not the line, not a text that is no key.
+        @Test
+        void decode_damagedEntryLines_nameTheLine_notItsContent() {
+            var good = FIXTURES.getFirst().value();
+            var failures = failures(CODEC.decode(sealedDocument(MARKER,
+                                                                line(good, "") + "config/" + MARKER + "\\escape",
+                                                                line(good, MARKER),
+                                                                "!!!notbase64 " + MARKER,
+                                                                "!!!notbase64 config/a " + MARKER + " config/b")));
+
+            assertNoMarker(failures);
+            assertThat(failures).extracting(Cause::message)
+                                .allMatch(message -> message.matches("(?s)Line (8|9|10|11|12): .*"))
+                                .noneMatch(message -> message.contains("Illegal base64"));
+        }
+
+        @Test
+        void decode_damagedHeader_namesTheField_notItsContent() {
+            var damaged = seal(List.of("aether-kv-backup/" + MARKER,
+                                       "lineage=" + MARKER + "\\q",
+                                       "incarnation=" + MARKER,
+                                       "revision=" + MARKER,
+                                       "incarnation-id=" + MARKER + "\\q",
+                                       "entries=" + MARKER));
+            var wrongChecksum = sealedDocument().replaceFirst("sha256=.*", "sha256=" + MARKER);
+
+            assertThat(failures(CODEC.decode(damaged))).hasSize(6);
+            assertNoMarker(failures(CODEC.decode(damaged)));
+            assertThat(failures(CODEC.decode(wrongChecksum))).singleElement()
+                                                             .isInstanceOf(BackupError.ChecksumMismatch.class);
+            assertNoMarker(failures(CODEC.decode(wrongChecksum)));
+        }
+
+        private static final String MARKER = "planted-content";
+
+        private static void assertNoMarker(List<? extends Cause> failures) {
+            assertThat(failures).isNotEmpty()
+                                .noneMatch(cause -> cause.message().contains(MARKER))
+                                .noneMatch(cause -> cause.toString().contains(MARKER));
+        }
+
         /// Hostile input surfaces as a failure value, never as an exception out of `decode`.
         @Test
         void decode_hostileInput_neverThrows() {

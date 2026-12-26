@@ -498,6 +498,8 @@ class ProvisioningModelTest {
         private static final List<String> CELLS = List.of("K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9", "K11");
 
         /// 200 seeded schedules. On failure the seed is in the message: `new ProvisioningSchedule(seed).run()` replays it exactly.
+        /// K11 runs are excluded from the I2 check: the late-visible VM is a leftover the replacement then coexists with, which is I4's tripwire
+        /// seen from the count side. Every other I2 violation fails here.
         @Test
         void twoHundredSchedules_keepTheInvariantsThatHoldToday_andReachEveryCell() {
             var started = System.nanoTime();
@@ -528,23 +530,6 @@ class ProvisioningModelTest {
             assertThat(failures).as("invariant violations by seed (replay: new ProvisioningSchedule(seed).run())").isEmpty();
             assertThat(coverage.keySet()).as("NOT EXPLORING: every cell must be reached in %d seeds, reached %s", SEEDS, coverage).containsAll(CELLS);
             assertThat(elapsedMs).as("CI budget").isLessThan(120_000L);
-        }
-
-        /// K11 runs are excluded from the I2 check above: the late-visible VM is a leftover the replacement then coexists with, which is I4's
-        /// tripwire seen from the count side. This pins that the exclusion hides nothing else: every I2 violation in a K11 run is that.
-        @Test
-        void i2_isRedOnlyInRunsThatReachedK11() {
-            var redWithoutK11 = new ArrayList<Long>();
-
-            for (var seed = 1L; seed <= SEEDS; seed++) {
-                var world = new ProvisioningSchedule(seed).run();
-
-                if (!ProvisioningInvariants.i2(world).isEmpty() && !world.cells.contains("K11")) {
-                    redWithoutK11.add(seed);
-                }
-            }
-
-            assertThat(redWithoutK11).as("seeds with an I2 violation and no K11").isEmpty();
         }
 
         /// Seeded runs are deterministic: a seed replays to the same call log (names are random ULIDs, so compare by order of first appearance).

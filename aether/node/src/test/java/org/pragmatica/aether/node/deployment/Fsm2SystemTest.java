@@ -44,6 +44,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
+import org.pragmatica.consensus.topology.ObserverResumedNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.testlogging.LogCapture;
@@ -135,6 +136,42 @@ class Fsm2SystemTest {
                 await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
 
                 harness.wiring.activationDriver(() -> true).run();
+                harness.awaitThat(() -> activeNode(harness));
+            }
+        }
+
+        /// #2221: an observer publishes no ACTIVE edge. Its own signal asks for entry; no level-heal driver exists in this test.
+        @Test
+        void theObserverSignal_entersADormantNode_withoutTheLevelHeal() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
+
+                harness.awaitThat(() -> activeNode(harness));
+                assertThat(harness.count("QuorumEstablished", "applied", "node")).isEqualTo(1.0);
+            }
+        }
+
+        /// #2221: the signal is gated by the readiness condition of the level-heal; while it is false nothing enters.
+        @Test
+        void theObserverSignal_entersNothing_whileConsensusIsNotReady() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.consensusReady.set(false);
+                harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
+
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
+            }
+        }
+
+        /// #2221: behind a closed engine-marker guard the observer's entry is parked, and stepped when the guard opens.
+        @Test
+        void theObserverSignal_behindAClosedGuard_entersOnlyWhenTheGuardOpens() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false, false).assembled()) {
+                harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
+
+                harness.markerCommitted.set(true);
+                harness.guard.evaluate();
+
                 harness.awaitThat(() -> activeNode(harness));
             }
         }

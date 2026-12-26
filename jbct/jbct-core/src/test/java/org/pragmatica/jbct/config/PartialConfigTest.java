@@ -156,7 +156,7 @@ class PartialConfigTest {
     /// the built-in default silently won. Every typed read of the layer is covered: integer, boolean,
     /// long, string list.
     @Test
-    void partialConfig_refusesNamingEveryKeyAndValue_whenKeysHaveWrongTypes() {
+    void partialConfig_refusesNamingEveryKeyOnly_whenKeysHaveWrongTypes() {
         layer("""
               [format]
               maxLineLength = "wide"
@@ -169,11 +169,12 @@ class PartialConfigTest {
               [lint]
               failOnWarning = "yes"
               """).onSuccess(layer -> org.junit.jupiter.api.Assertions.fail("must refuse, captured " + layer))
-                  .onFailure(cause -> assertThat(cause.message()).contains("format.maxLineLength", "wide")
-                                                                 .contains("format.useTabs", "maybe")
-                                                                 .contains("files.maxFileSize", "big")
-                                                                 .contains("files.excludes", "generated")
-                                                                 .contains("lint.failOnWarning", "yes"));
+                  .onFailure(cause -> assertThat(cause.message()).contains("format.maxLineLength: expected integer, got a string")
+                                                                 .contains("format.useTabs: expected boolean, got a string")
+                                                                 .contains("files.maxFileSize: expected ")
+                                                                 .contains("files.excludes: expected array of strings, got a string")
+                                                                 .contains("lint.failOnWarning: expected boolean, got a string")
+                                                                 .doesNotContain("wide", "maybe", "big", "generated", "yes"));
     }
 
     @Test
@@ -181,7 +182,7 @@ class PartialConfigTest {
         TomlParser.parse("[format]\nindentSize = \"four\"\n")
                   .flatMap(JbctConfig::fromToml)
                   .onSuccess(config -> org.junit.jupiter.api.Assertions.fail("must refuse, loaded " + config))
-                  .onFailure(cause -> assertThat(cause.message()).contains("format.indentSize", "four"));
+                  .onFailure(cause -> assertThat(cause.message()).contains("format.indentSize", "got a string").doesNotContain("four"));
         assertThat(TomlParser.parse("[format]\nindentSize = 2\n").flatMap(JbctConfig::fromToml).unwrap().formatter().indentSize()).isEqualTo(2);
     }
 
@@ -193,26 +194,26 @@ class PartialConfigTest {
     /// Invalid VALUES are refused like invalid types (#1455): an unknown severity token left the layer
     /// silent about that rule, an unknown schema mode fell back to REQUIRED.
     @Test
-    void partialConfig_refusesUnknownRuleSeverity_namingKeyValueAndAllowed() {
+    void partialConfig_refusesUnknownRuleSeverity_namingKeyAndAllowed() {
         layer("""
               [lint.rules]
               JBCT-STY-01 = "eror"
               JBCT-STY-02 = "warn"
               """).onSuccess(layer -> org.junit.jupiter.api.Assertions.fail("must refuse, captured " + layer))
-                  .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.JBCT-STY-01", "eror")
+                  .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.JBCT-STY-01", "got a string").doesNotContain("eror")
                                                                  .contains("one of: error, warning (warn), info, off (disabled)")
                                                                  .doesNotContain("JBCT-STY-02"));
     }
 
     /// C8 (#2526): a `[lint.rules]` key that is no registry ID is refused naming the key and the value, never ignored.
     @Test
-    void partialConfig_refusesRuleKeyThatIsNoRegistryId_namingKeyAndValue() {
+    void partialConfig_refusesRuleKeyThatIsNoRegistryId_namingTheKeyOnly() {
         layer("""
               [lint.rules]
               JBCT-NOPE-99 = "warning"
               JBCT-STY-02 = "warning"
               """).onSuccess(layer -> org.junit.jupiter.api.Assertions.fail("must refuse, captured " + layer))
-                  .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.JBCT-NOPE-99", "warning")
+                  .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.JBCT-NOPE-99", "got a string").doesNotContain("warning")
                                                                  .contains("a rule ID of the registry")
                                                                  .doesNotContain("JBCT-STY-02"));
     }
@@ -251,12 +252,12 @@ class PartialConfigTest {
 
     /// F11 (#3738): a registry ID is matched exactly; the same ID in another case is no registry ID and is refused.
     @Test
-    void partialConfig_refusesARuleKeyInTheWrongCase_namingKeyAndValue() {
+    void partialConfig_refusesARuleKeyInTheWrongCase_namingTheKeyOnly() {
         layer("""
               [lint.rules]
               jbct-ret-01 = "off"
               """).onSuccess(layer -> org.junit.jupiter.api.Assertions.fail("must refuse, captured " + layer))
-                  .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.jbct-ret-01", "off")
+                  .onFailure(cause -> assertThat(cause.message()).contains("lint.rules.jbct-ret-01", "got a string").doesNotContain("off")
                                                                  .contains("a rule ID of the registry"));
     }
 
@@ -270,10 +271,10 @@ class PartialConfigTest {
     }
 
     @Test
-    void partialConfig_refusesUnknownSchemaMode_namingKeyValueAndAllowed() {
+    void partialConfig_refusesUnknownSchemaMode_namingKeyAndAllowed() {
         layer("[blueprint]\nschema = \"requird\"\n")
             .onSuccess(layer -> org.junit.jupiter.api.Assertions.fail("must refuse, captured " + layer))
-            .onFailure(cause -> assertThat(cause.message()).contains("blueprint.schema", "requird")
+            .onFailure(cause -> assertThat(cause.message()).contains("blueprint.schema", "got a string").doesNotContain("requird")
                                                            .contains("one of: required, external, optional"));
         layer("[blueprint]\nschema = \"External\"\n")
             .onFailure(PartialConfigTest::fail)

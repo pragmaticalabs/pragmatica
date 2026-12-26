@@ -139,6 +139,8 @@ A management request may land on any core node, but where it is ultimately serve
 - **Per-node diagnostic routes are served node-locally** (metrics, traces, alerts, logs, storage, DHT replication map, certificates). These report the receiving node's own view and are not forwarded.
 - **Per-node addressed routes** (those with an `{id}` node parameter) are forwarded to the named node.
 
+A request runs an operation only when its path matches that operation's route segment for segment; a path with extra segments never runs the parent route. A path that matches no route answers `404 Not Found` (`405 Method Not Allowed` with `Allow` when the path exists for other methods) to a caller who passes authentication and the role check, and `401`/`403` otherwise. A trailing slash is ignored. Paths under `/repository` are served by the artifact repository protocol. Two kinds of request are answered before authentication and route matching, so the rules above do not cover them: the probes at exactly `/health/live` and `/health/ready` (any method; with a trailing slash the path is authenticated like any other), and HTTP/1.1 WebSocket upgrades, which `/ws/status` and `/ws/events` accept and every other path answers with `404`.
+
 The per-node addressed forms of the status, slice and in-flight reads are:
 
 | Request | Same answer as | Role |

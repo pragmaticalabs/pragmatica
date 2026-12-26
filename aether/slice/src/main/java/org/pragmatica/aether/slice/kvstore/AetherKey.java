@@ -30,6 +30,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.GlobalRing;
 import org.pragmatica.dht.api.RingId;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -1265,9 +1266,10 @@ public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits A
                                   nodeId -> NODE_PREFIX + nodeId.id() + "/" + key);
         }
 
+        /// The printed form ([PrintedKey]), for logs and messages. [#asString] is the stored one.
         @Override
         public String toString() {
-            return asString();
+            return PrintedKey.printedKey(asString());
         }
 
         public boolean isClusterWide() {
@@ -1295,7 +1297,7 @@ public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits A
                 var slashIndex = content.indexOf('/');
 
                 if (slashIndex == -1 || slashIndex == 0 || slashIndex == content.length() - 1) {
-                    return CONFIG_KEY_FORMAT_ERROR.apply(raw).result();
+                    return CONFIG_KEY_FORMAT_ERROR.apply(PrintedKey.printedKey(raw)).result();
                 }
 
                 var nodeIdPart = content.substring(0, slashIndex);
@@ -1308,13 +1310,13 @@ public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits A
                 var keyPart = raw.substring(CLUSTER_PREFIX.length());
 
                 if (keyPart.isEmpty()) {
-                    return CONFIG_KEY_FORMAT_ERROR.apply(raw).result();
+                    return CONFIG_KEY_FORMAT_ERROR.apply(PrintedKey.printedKey(raw)).result();
                 }
 
                 return success(new ConfigKey(keyPart, none()));
             }
 
-            return CONFIG_KEY_FORMAT_ERROR.apply(raw).result();
+            return CONFIG_KEY_FORMAT_ERROR.apply(PrintedKey.printedKey(raw)).result();
         }
     }
 
