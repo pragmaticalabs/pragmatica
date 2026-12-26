@@ -191,65 +191,63 @@ class RabiaPauseWhileSyncingTest {
                                             .containsExactly(ResponderState.LIVE);
     }
 
-    /// (f) F1 (#3211): a node restarted on DURABLE persistence holds its history only in `persistence.load()` (phase P)
-    /// while its live state is empty at phase 0. The pause taken while `Syncing` must not save that empty live state over P:
-    /// afterwards the resume round's `activateWithoutAdoption` would see no persisted-ahead state, self-vouch on an empty
-    /// store and answer COLD without P. RED without the guard in `doPauseForQuorumLoss`.
+    /// (f) F1 (#3211): the saved state is what a `Syncing` engine serves as its COLD answer. A pause taken while `Syncing` must not
+    /// replace it: an unsynchronised node has no authoritative state to save. Every snapshot of [NumberedSnapshots] differs, so a
+    /// save in the pause shows up in the answer. RED without the guard in `doPauseForQuorumLoss`.
     @Test
-    void pausedWhileSyncing_doesNotOverwriteDurablePersistedState_andResumeRestoresIt() {
-        var durable = new DurablePersistence(Phase.phase(9));
+    void pausedWhileSyncing_keepsTheStateSavedAtAdoption_andResumeKeepsTheLivePhase() {
         var network = new TestClusterNetwork();
         var engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 3),
                                        network,
-                                       new TestStateMachine(),
+                                       new NumberedSnapshots(),
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       durable,
                                        timeSpan(50).millis());
 
         engines.add(engine);
         engine.clusterState(ClusterStateNotification.active());
         settle(engine);
-        assertThat(engine.isActive()).as("control: with no sync responses the engine stays Syncing").isFalse();
+        LiveHistory.resyncWithHistory(engine, 3, Phase.phase(9), new byte[]{1});
+        var savedAtAdoption = coldAnswer(engine, network);
+
+        assertThat(savedAtAdoption.lastCommittedPhase()).as("control: the adoption saved phase 9").isEqualTo(Phase.phase(9));
 
         pauseAndResume(engine, network);
 
-        assertThat(durable.saves.get()).as("F1: a node that never activated has nothing authoritative to persist").isZero();
-        assertThat(durable.load().map(SyncedState::lastCommittedPhase).or(Phase.ZERO))
-            .as("F1: the durable phase survives the pause").isEqualTo(Phase.phase(9));
+        assertThat(coldAnswer(engine, network)).as("F1: the state saved at adoption survives the pause").isEqualTo(savedAtAdoption);
 
         engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle(engine);
 
         assertThat(engine.isActive()).as("the fresh round activates").isTrue();
-        assertThat(engine.currentPhaseForTesting()).as("F1: the node restored its own durable phase instead of self-vouching on an empty store")
+        assertThat(engine.currentPhaseForTesting()).as("F1: the node keeps its own phase instead of adopting an empty store")
                                                    .isEqualTo(Phase.phase(9));
     }
 
-    /// Durable stand-in: preloaded with a state at `phase`, counts saves, and keeps what a save writes.
-    private static final class DurablePersistence implements RabiaPersistence<TestCommand> {
-        private final java.util.concurrent.atomic.AtomicReference<Option<SyncedState<TestCommand>>> state;
-        private final AtomicInteger saves = new AtomicInteger();
+    /// Asks a `Syncing` engine for its state and returns what it answers.
+    private static SyncedState<?> coldAnswer(RabiaEngine<TestCommand> engine, TestClusterNetwork network) {
+        network.clearMessages();
+        engine.handleSyncRequest(new SyncRequest(NODE_2));
+        settle(engine);
+        assertThat(responderStates(network)).as("a Syncing engine answers COLD").containsExactly(ResponderState.COLD);
 
-        DurablePersistence(Phase phase) {
-            state = new java.util.concurrent.atomic.AtomicReference<>(Option.some(SyncedState.syncedState(new byte[]{1}, phase, List.of())));
-        }
+        return network.getMessages()
+                      .stream()
+                      .filter(SyncResponse.class::isInstance)
+                      .map(message -> ((SyncResponse<?>) message).state())
+                      .findFirst()
+                      .orElseThrow();
+    }
+
+    /// A state machine whose every snapshot is a different one.
+    private static final class NumberedSnapshots extends TestStateMachine {
+        private final AtomicInteger taken = new AtomicInteger();
 
         @Override
-        public Result<Unit> save(org.pragmatica.consensus.StateMachine<TestCommand> stateMachine,
-                                 Phase lastCommittedPhase,
-                                 java.util.Collection<Batch<TestCommand>> pendingBatches) {
-            saves.incrementAndGet();
-            state.set(Option.some(SyncedState.syncedState(new byte[]{1}, lastCommittedPhase, List.copyOf(pendingBatches))));
-
-            return Result.unitResult();
-        }
-
-        @Override
-        public Option<SyncedState<TestCommand>> load() {
-            return state.get();
+        public Result<byte[]> makeSnapshot() {
+            return Result.success(new byte[]{(byte) taken.incrementAndGet()});
         }
     }
 

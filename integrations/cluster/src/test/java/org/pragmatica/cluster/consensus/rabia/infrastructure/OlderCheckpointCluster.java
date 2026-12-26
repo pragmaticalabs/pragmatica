@@ -8,8 +8,8 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.concurrent.locks.LockSupport;
@@ -23,25 +23,21 @@ import org.pragmatica.cluster.state.kvstore.KvstoreCodecs;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.StateMachine;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.net.NetCodecs;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
-import org.pragmatica.consensus.rabia.Phase;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.rabia.RabiaCodecs;
 import org.pragmatica.consensus.rabia.RabiaEngine;
-import org.pragmatica.consensus.rabia.RabiaPersistence;
-import org.pragmatica.consensus.rabia.SyncedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
-import org.pragmatica.consensus.rabia.VoterConfiguration;
+import org.pragmatica.consensus.rabia.ResponderState;
+import org.pragmatica.consensus.rabia.SyncedState;
 import org.pragmatica.consensus.rabia.infrastructure.TestCluster.StringKey;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.TcpCodecs;
@@ -54,8 +50,8 @@ import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
 /// A real three-node Rabia cluster (real engines, real `KVStore`, in-process `LocalNetwork`) that can be stopped and
 /// restarted from an OLDER checkpoint, which is the crash scenario the worker-replica-feed design's anchor exists for.
 ///
-/// `RabiaEngine` persists its state only on pause, stop, restore and reconfigure (`saveState`), never on commit, so a node that
-/// crashes after a pause restarts from the pause-time checkpoint and the slots after it are gone from its history. Restarting
+/// A node keeps no consensus state across a restart, so a crashed cluster is rebuilt from a copy of its state that is older than
+/// its last commit, and the slots after that copy are gone from its history. Restarting
 /// every node from such a checkpoint and committing different values reuses slots with different content under the SAME cluster
 /// (there is no incarnation key in this harness, as in a crash restart where none is written).
 ///
@@ -112,57 +108,26 @@ public final class OlderCheckpointCluster {
     public record Node(NodeId id,
                        RabiaEngine<KVCommand<StringKey>> engine,
                        RecordingStore store,
-                       MessageRouter.MutableRouter router,
-                       SeededPersistence persistence,
-                       List<String> bootFutureHistoryEvents) {}
-
-    /// Persistence that starts from a given saved state (the older checkpoint) and keeps whatever the engine saves afterwards.
-    public static final class SeededPersistence implements RabiaPersistence<KVCommand<StringKey>> {
-        private final AtomicReference<Option<SyncedState<KVCommand<StringKey>>>> state;
-
-        SeededPersistence(Option<SyncedState<KVCommand<StringKey>>> seed) {
-            state = new AtomicReference<>(seed);
-        }
-
-        @Override
-        public Result<Unit> save(StateMachine<KVCommand<StringKey>> machine,
-                                 Phase lastCommittedPhase,
-                                 Collection<Batch<KVCommand<StringKey>>> pending) {
-            return machine.makeSnapshot()
-                          .map(snapshot -> SyncedState.syncedState(snapshot, lastCommittedPhase, List.copyOf(pending)))
-                          .onSuccess(saved -> state.set(Option.some(saved)))
-                          .mapToUnit();
-        }
-
-        @Override
-        public Result<Unit> save(StateMachine<KVCommand<StringKey>> machine,
-                                 Phase nextSlot,
-                                 Collection<Batch<KVCommand<StringKey>>> pending,
-                                 VoterConfiguration configuration) {
-            return machine.makeSnapshot()
-                          .map(snapshot -> new SyncedState<>(snapshot, nextSlot, List.copyOf(pending), Option.some(configuration)))
-                          .onSuccess(saved -> state.set(Option.some(saved)))
-                          .mapToUnit();
-        }
-
-        @Override
-        public Option<SyncedState<KVCommand<StringKey>>> load() {
-            return state.get();
-        }
-    }
+                       MessageRouter.MutableRouter router) {}
 
     private final LocalNetwork network;
     private final Map<NodeId, Node> nodes = new LinkedHashMap<>();
     private final Map<NodeId, MessageRouter.MutableRouter> routers = new LinkedHashMap<>();
+    private final Map<NodeId, SyncedState<KVCommand<StringKey>>> seeds;
+    /// The last sync answer each node gave while [#answersHeld].
+    private final Map<NodeId, SyncedState<KVCommand<StringKey>>> heldAnswers = new ConcurrentHashMap<>();
+    /// While set, sync answers are kept in [#heldAnswers] and reach no engine: the harness reads a checkpoint from them, and a
+    /// restarted node hears only its seed, never the empty answer of a peer that is not seeded yet.
+    private volatile boolean answersHeld;
 
-    private OlderCheckpointCluster(Map<NodeId, Option<SyncedState<KVCommand<StringKey>>>> seeds) {
+    private OlderCheckpointCluster(Map<NodeId, SyncedState<KVCommand<StringKey>>> seeds) {
+        this.seeds = seeds;
+        answersHeld = !seeds.isEmpty();
         network = new LocalNetwork(topology(NodeInfo.nodeInfo(NodeId.randomNodeId(), nodeAddress("localhost", 8090).unwrap())),
                                    routers,
                                    new FaultInjector());
         for (var i = 1; i <= SIZE; i++) {
-            var id = NodeId.nodeId("node-" + i).unwrap();
-
-            addNode(id, seeds.getOrDefault(id, Option.none()));
+            addNode(NodeId.nodeId("node-" + i).unwrap());
         }
         network.start();
     }
@@ -172,13 +137,9 @@ public final class OlderCheckpointCluster {
         return new OlderCheckpointCluster(Map.of());
     }
 
-    /// A restarted generation: every node starts from the given checkpoint (its own persisted state at the crash).
+    /// A restarted generation: every node starts from the given checkpoint (the state its cluster is rebuilt from).
     public static OlderCheckpointCluster restartedFrom(Map<NodeId, SyncedState<KVCommand<StringKey>>> checkpoints) {
-        var seeds = new LinkedHashMap<NodeId, Option<SyncedState<KVCommand<StringKey>>>>();
-
-        checkpoints.forEach((id, checkpoint) -> seeds.put(id, Option.some(checkpoint)));
-
-        return new OlderCheckpointCluster(seeds);
+        return new OlderCheckpointCluster(Map.copyOf(checkpoints));
     }
 
     /// All three nodes are core members. The stock `TestTopologyManager` reports only itself as a core node, which makes every engine a
@@ -239,38 +200,32 @@ public final class OlderCheckpointCluster {
         };
     }
 
-    private void addNode(NodeId id, Option<SyncedState<KVCommand<StringKey>>> seed) {
+    private void addNode(NodeId id) {
         var router = MessageRouter.mutable();
         var codec = codec();
         var store = new RecordingStore(router, codec);
-        var persistence = new SeededPersistence(seed);
         var engine = new RabiaEngine<>(topology(NodeInfo.nodeInfo(id, nodeAddress("localhost", 8090).unwrap())),
                                        network,
                                        store,
                                        ProtocolConfig.testConfig(),
                                        ConsensusMetrics.noop(),
-                                       false,
-                                       persistence);
+                                       false);
 
-        // The one detector the design names (section 8): the boot future-history check reports through this listener.
-        var bootFutureHistoryEvents = new CopyOnWriteArrayList<String>();
-
-        engine.onBootFutureHistory((persisted, cluster) -> bootFutureHistoryEvents.add("persisted " + persisted + " > cluster " + cluster));
         router.addRoute(ClusterStateNotification.class, engine::clusterState);
         routers.put(id, router);
-        nodes.put(id, new Node(id, engine, store, router, persistence, bootFutureHistoryEvents));
+        nodes.put(id, new Node(id, engine, store, router));
         network.addNode(id, handler(engine));
     }
 
     @SuppressWarnings("unchecked")
-    private static Consumer<RabiaProtocolMessage> handler(RabiaEngine<KVCommand<StringKey>> engine) {
+    private Consumer<RabiaProtocolMessage> handler(RabiaEngine<KVCommand<StringKey>> engine) {
         return message -> {
             switch (message) {
                 case RabiaProtocolMessage.Synchronous.Propose<?> propose -> engine.processPropose((RabiaProtocolMessage.Synchronous.Propose<KVCommand<StringKey>>) propose);
                 case RabiaProtocolMessage.Synchronous.VoteRound1 vote -> engine.processVoteRound1(vote);
                 case RabiaProtocolMessage.Synchronous.VoteRound2 vote -> engine.processVoteRound2(vote);
                 case RabiaProtocolMessage.Synchronous.Decision<?> decision -> engine.processDecision((RabiaProtocolMessage.Synchronous.Decision<KVCommand<StringKey>>) decision);
-                case RabiaProtocolMessage.Synchronous.SyncResponse<?> response -> engine.processSyncResponse((RabiaProtocolMessage.Synchronous.SyncResponse<KVCommand<StringKey>>) response);
+                case RabiaProtocolMessage.Synchronous.SyncResponse<?> response -> deliverAnswer(engine, (RabiaProtocolMessage.Synchronous.SyncResponse<KVCommand<StringKey>>) response);
                 case RabiaProtocolMessage.Asynchronous.SyncRequest request -> engine.handleSyncRequest(request);
                 case RabiaProtocolMessage.Asynchronous.SyncRejected rejected -> engine.handleSyncRejected(rejected);
                 case RabiaProtocolMessage.Asynchronous.RoundRequest request -> engine.handleRoundRequest(request);
@@ -284,6 +239,14 @@ public final class OlderCheckpointCluster {
                      RabiaProtocolMessage.Asynchronous.SnapshotResp _ -> {}
             }
         };
+    }
+
+    private void deliverAnswer(RabiaEngine<KVCommand<StringKey>> engine, RabiaProtocolMessage.Synchronous.SyncResponse<KVCommand<StringKey>> response) {
+        if (answersHeld) {
+            heldAnswers.put(response.sender(), response.state());
+        } else {
+            engine.processSyncResponse(response);
+        }
     }
 
     private static SliceCodec codec() {
@@ -311,9 +274,28 @@ public final class OlderCheckpointCluster {
     /// Starts every engine and waits until all are active.
     public OlderCheckpointCluster awaitActive() {
         nodes.values().forEach(node -> node.engine().start());
-        awaitCondition("every node is active", () -> nodes.values().stream().allMatch(node -> node.engine().isActive()));
+        awaitCondition("every node is active", this::seededAndActive);
+        answersHeld = false;
 
         return this;
+    }
+
+    private boolean seededAndActive() {
+        nodes.values().stream().filter(node -> !node.engine().isActive()).forEach(this::offerSeed);
+
+        return nodes.values().stream().allMatch(node -> node.engine().isActive());
+    }
+
+    /// Hands a restarted node its checkpoint as the COLD answer of both peers. Offered until the node is active: an engine drops
+    /// answers that arrive before its sync round is open.
+    private void offerSeed(Node node) {
+        Option.option(seeds.get(node.id()))
+              .onPresent(seed -> peersOf(node).forEach(peer -> node.engine()
+                                                                   .processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(peer, seed, ResponderState.COLD))));
+    }
+
+    private List<NodeId> peersOf(Node node) {
+        return nodes.keySet().stream().filter(id -> !id.equals(node.id())).toList();
     }
 
     /// Commits one `Put` through `node-1` and waits until every node has applied it.
@@ -336,8 +318,15 @@ public final class OlderCheckpointCluster {
         return nodes.values().stream().map(node -> node.id().id() + "=" + node.store().applied().size() + (node.engine().isActive() ? " active" : " inactive")).toList().toString();
     }
 
+    /// Asks every node for its state on behalf of a peer, and checks the answers received so far.
     private boolean checkpointsDescribeTheFrontier() {
-        return nodes.values().stream().allMatch(node -> node.persistence().load().map(saved -> saved.lastCommittedPhase().value() == frontier(node)).or(false));
+        nodes.values().forEach(node -> node.engine().handleSyncRequest(new RabiaProtocolMessage.Asynchronous.SyncRequest(peersOf(node).getFirst())));
+
+        return nodes.values().stream().allMatch(node -> answeredPhase(node) == frontier(node));
+    }
+
+    private long answeredPhase(Node node) {
+        return Option.option(heldAnswers.get(node.id())).map(state -> state.lastCommittedPhase().value()).or(-1L);
     }
 
     private static long frontier(Node node) {
@@ -347,26 +336,28 @@ public final class OlderCheckpointCluster {
     }
 
     private String frontiers() {
-        return nodes.values().stream().map(node -> node.id().id() + " applied-frontier=" + frontier(node) + " saved=" + node.persistence().load().map(saved -> saved.lastCommittedPhase().value()).or(-1L)).toList().toString();
+        return nodes.values().stream().map(node -> node.id().id() + " applied-frontier=" + frontier(node) + " answered=" + answeredPhase(node)).toList().toString();
     }
 
-    /// Pauses every node (quorum loss: each engine saves its state), reads back each node's checkpoint, and resumes.
-    /// The checkpoints are the states a crash at this moment would restart from.
+    /// Pauses every node (quorum loss), reads each node's state from its sync answer, and resumes.
+    /// The checkpoints are the engines' own states at this moment, which a later restart is seeded with.
     public Map<NodeId, SyncedState<KVCommand<StringKey>>> pauseAndCheckpoint() {
+        heldAnswers.clear();
+        answersHeld = true;
         routers.values().forEach(router -> router.route(ClusterStateNotification.passive()));
         awaitCondition("every node paused", () -> nodes.values().stream().allMatch(node -> node.engine().isPaused()));
-        // The engine flips to Paused BEFORE it persists, so paused is not "saved": wait for the checkpoint to describe the applied frontier.
-        awaitCondition(() -> "every node persisted its pause-time checkpoint; frontiers " + frontiers(), this::checkpointsDescribeTheFrontier);
-        var checkpoints = new LinkedHashMap<NodeId, SyncedState<KVCommand<StringKey>>>();
+        // A commit may still be settling when the pause lands: wait for the answers to describe the applied frontier.
+        awaitCondition(() -> "every node answered with its pause-time state; frontiers " + frontiers(), this::checkpointsDescribeTheFrontier);
+        var checkpoints = Map.copyOf(heldAnswers);
 
-        nodes.forEach((id, node) -> checkpoints.put(id, node.persistence().load().unwrap()));
+        answersHeld = false;
         routers.values().forEach(router -> router.route(ClusterStateNotification.active()));
         awaitCondition("every node resumed", () -> nodes.values().stream().allMatch(node -> node.engine().isActive()));
 
         return checkpoints;
     }
 
-    /// The crash: the engines stop. What they persist on the way out is irrelevant, the checkpoints were taken earlier.
+    /// The crash: the engines stop; the checkpoints were taken earlier.
     public void close() {
         nodes.values().forEach(node -> node.engine().stop().await(timeSpan(10).seconds()));
     }

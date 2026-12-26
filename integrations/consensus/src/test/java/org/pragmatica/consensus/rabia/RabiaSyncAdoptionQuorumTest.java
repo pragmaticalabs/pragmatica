@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine;
-import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
@@ -29,15 +28,12 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -62,9 +58,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///    whose own state is more advanced than every response must REFUSE to adopt rather than regress onto
 ///    it. Relaxing (1) without (2) would trade the deadlock for silent state loss.
 ///
-/// Self is a floor and never an adopted candidate: `persistence.save` never runs on commit, so a node's
-/// persisted snapshot lags its live state machine by an unbounded amount and installing it would be its
-/// own regression. Refusing installs nothing and keeps what the node already has.
+/// Self is a floor and never an adopted candidate: the floor is the live phase, and the live state machine
+/// already holds that history. Refusing installs nothing and keeps what the node already has.
 ///
 /// Both the arrival gate ([RabiaEngine#handleSyncResponse]) and the retry gate
 /// ([RabiaEngine#doSynchronize]) route through the same `adoptionThresholdMet()` predicate, so these
@@ -181,25 +176,24 @@ class RabiaSyncAdoptionQuorumTest {
 
         /// The safety half of #660, and the reason the threshold change is sound. Self is counted toward
         /// the majority, so self's own history must be able to REFUSE a response set that is behind it.
-        /// Here self holds phase 42 while both responders are at phase 0: adopting a response would
+        /// Here self holds phase 42 while both responders are at phase 10: adopting a response would
         /// silently discard a committed phase this node may be the sole surviving witness of.
         ///
-        /// Self is a FLOOR, not an adopted candidate — so the assertion is that the RESPONDERS' snapshot
-        /// was not installed. What IS installed is self's own durable checkpoint: #1020 installs it
-        /// when a cold process activates on its own state over an EMPTY live store, and no older peer
-        /// snapshot may overwrite that recovered committed prefix. (Before #1020 this asserted that NOTHING was installed, which
-        /// holds for a resync from ACTIVE — where the live phase is at or past the persisted one — and
-        /// not for a fresh process whose committed history sat on disk.)
+        /// Self is a FLOOR, not an adopted candidate — so the assertion is that NOTHING was installed: a node
+        /// whose live phase is ahead of every response already holds the state it activates on.
         ///
         /// The responders carry a NON-EMPTY snapshot on purpose. `restoreState` skips `restoreSnapshot`
-        /// entirely when the adopted state's snapshot is empty, so stale-but-EMPTY responders would leave
-        /// the own-snapshot install as the last one whether the floor held or not, and this assertion
+        /// entirely when the adopted state's snapshot is empty, so stale-but-EMPTY responders would
+        /// install nothing whether the floor held or not, and this assertion
         /// would pass against an engine with no floor at all. A mutation run caught exactly that: with
         /// the floor deleted, this test stayed green until the responders were given real bytes to install.
         @Test
         void ownMoreAdvancedState_isNotRegressed_byStalerResponses() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(42), SELF_SNAPSHOT));
+            var engine = coldStarted(5, stateMachine);
+            LiveHistory.resyncWithHistory(engine, 5, Phase.phase(42), SELF_SNAPSHOT);
+            stateMachine.forgetRestored();
+
             var stale = SyncedState.<TestCommand>syncedState(PEER_SNAPSHOT, Phase.phase(10), List.of());
 
             engine.processSyncResponse(new SyncResponse<>(NODE_2, stale, ResponderState.COLD));
@@ -209,8 +203,8 @@ class RabiaSyncAdoptionQuorumTest {
                 .as("the node must still ACTIVATE — refusing to regress is not a reason to stay dead")
                 .isTrue();
             assertThat(stateMachine.lastRestored())
-                .as("self at phase 42 outranks both responders at phase 10, so their snapshot must NOT be installed — self's own is")
-                .isEqualTo(SELF_SNAPSHOT);
+                .as("self at phase 42 outranks both responders at phase 10, so their snapshot must NOT be installed")
+                .isNull();
             assertThat(engine.currentPhaseForTesting()).isEqualTo(Phase.phase(42));
         }
 
@@ -220,7 +214,10 @@ class RabiaSyncAdoptionQuorumTest {
         @Test
         void responseState_isAdopted_whenMoreAdvancedThanOwnState() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(7), SELF_SNAPSHOT));
+            var engine = coldStarted(5, stateMachine);
+
+            LiveHistory.resyncWithHistory(engine, 5, Phase.phase(7), SELF_SNAPSHOT);
+            stateMachine.forgetRestored();
 
             engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3,
@@ -243,7 +240,10 @@ class RabiaSyncAdoptionQuorumTest {
         @Test
         void responseAtTheSamePhaseAsOwnState_isAdopted_becauseItIsNotARegression() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(5), SELF_SNAPSHOT));
+            var engine = coldStarted(5, stateMachine);
+
+            LiveHistory.resyncWithHistory(engine, 5, Phase.phase(5), SELF_SNAPSHOT);
+            stateMachine.forgetRestored();
 
             engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3,
@@ -257,63 +257,6 @@ class RabiaSyncAdoptionQuorumTest {
             assertThat(stateMachine.lastRestored())
                 .as("an equal phase is an equal committed prefix — adopting it loses nothing and is not a regression")
                 .isEqualTo(PEER_SNAPSHOT);
-        }
-    }
-
-    /// The §6.4 / D9 boot future-history interaction — the one place #660's floor changes a RATIFIED
-    /// behaviour, pinned in both halves because only one of them changed.
-    ///
-    /// D9 as ratified: "Wave-1 boot-time detect-only WARN; recovery design RC2." A node whose PERSISTED
-    /// phase exceeds the cluster-reported phase carries history the cluster never saw (the mixed-wipe /
-    /// `down -v` hazard). It warned, notified the journal feed, and then **restored anyway** — regressing
-    /// onto the cluster's older state.
-    ///
-    /// After #660 the detection is UNCHANGED (the candidate handed to `detectBootFutureHistory` is still
-    /// the max over peer RESPONSES, deliberately not folded with self — folding self in would make
-    /// `persisted > candidate` unsatisfiable and retire the detector while burning its one-shot latch),
-    /// but the OUTCOME changes: `ownStateFloor` refuses a candidate behind the node's own state, so the
-    /// node now holds its own history instead of discarding it. Safety wins over detect-only: committed
-    /// state must not be discardable by sync adoption.
-    ///
-    /// Operator consequence, which is why this is documented and not just tested: a deliberately wiped
-    /// cluster plus one node that kept its old disk no longer converges by silently regressing that node.
-    /// It activates on its own old state and the cluster diverges. Intentional cluster reset with durable
-    /// persistence requires clearing per-node persistence — see the backup/persistence operator docs. The
-    /// WARN this test pins is what names the condition.
-    @Nested
-    class BootFutureHistoryD9 {
-
-        @Test
-        void futureHistory_stillDetected_butNoLongerRegressesOntoTheOlderClusterState() {
-            var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(42), SELF_SNAPSHOT));
-            var detected = new AtomicReference<String>();
-
-            engine.onBootFutureHistory((persisted, clusterReported) -> detected.set(persisted + "/" + clusterReported));
-
-            var stale = SyncedState.<TestCommand>syncedState(PEER_SNAPSHOT, Phase.phase(10), List.of());
-
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, stale, ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(NODE_3, stale, ResponderState.COLD));
-
-            assertThat(awaitActive(engine))
-                .as("the node must still ACTIVATE — holding its own history is not a reason to stay dead")
-                .isTrue();
-
-            // HALF ONE — UNCHANGED by #660. The detector still fires, so the mixed-wipe WARN and the
-            // onBootFutureHistory journal feed still reach the operator. This is the half that would
-            // have gone silent had self been folded into the adoption candidate.
-            assertThat(detected.get())
-                .as("D9 detection must survive #660: persisted phase 42 exceeds the cluster-reported 10")
-                .isEqualTo("42/10");
-
-            // HALF TWO — CHANGED by #660. D9 previously restored anyway, discarding the node's own
-            // committed history. It now holds that history: the cluster's older snapshot is not
-            // installed, and its own checkpoint is (restored at boot, #1390; own-state install, #1020).
-            assertThat(stateMachine.lastRestored())
-                .as("the node must NOT regress onto the cluster's older state — that is the ratified behaviour #660 supersedes")
-                .isEqualTo(SELF_SNAPSHOT);
-            assertThat(engine.currentPhaseForTesting()).isEqualTo(Phase.phase(42));
         }
     }
 
@@ -335,8 +278,7 @@ class RabiaSyncAdoptionQuorumTest {
     /// The single-node case is the exception: it has no responses to preserve and needs the retry tick
     /// to run its adoption, so it gets a short interval.
     private RabiaEngine<TestCommand> coldStarted(int clusterSize,
-                                                 StateMachine<TestCommand> stateMachine,
-                                                 RabiaPersistence<TestCommand> persistence) {
+                                                 StateMachine<TestCommand> stateMachine) {
         var network = new TestClusterNetwork();
         var retryInterval = clusterSize <= 1
                             ? timeSpan(100).millis()
@@ -347,7 +289,6 @@ class RabiaSyncAdoptionQuorumTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), retryInterval),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       persistence,
                                        timeSpan(50).millis());
 
         engines.add(engine);
@@ -360,24 +301,6 @@ class RabiaSyncAdoptionQuorumTest {
             .isTrue();
 
         return engine;
-    }
-
-    private static RabiaPersistence<TestCommand> persistedAt(Phase phase, byte[] snapshot) {
-        record fixed(Phase phase, byte[] snapshot) implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<Batch<TestCommand>> pendingBatches) {
-                return Result.success(Unit.unit());
-            }
-
-            @Override
-            public Option<SyncedState<TestCommand>> load() {
-                return Option.some(SyncedState.syncedState(snapshot, phase, List.of()));
-            }
-        }
-
-        return new fixed(phase, snapshot);
     }
 
     /// Records what the engine actually installed, which is the only externally visible answer to "which
@@ -394,6 +317,10 @@ class RabiaSyncAdoptionQuorumTest {
 
         byte[] lastRestored() {
             return lastRestored;
+        }
+
+        void forgetRestored() {
+            lastRestored = null;
         }
     }
 

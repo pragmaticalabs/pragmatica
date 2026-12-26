@@ -30,7 +30,6 @@ class RabiaVoterReconfigurationTest {
     private static final ClusterConfig REPLACED = new ClusterConfig(List.of(A, B, D));
     private final TestClusterNetwork network = new TestClusterNetwork();
     private final TestStateMachine machine = new TestStateMachine();
-    private RabiaPersistence<TestCommand> persistence = RabiaPersistence.inMemory();
     private RabiaEngine<TestCommand> engine;
 
     @AfterEach void stop() { if (engine != null) { engine.stop().await(); } }
@@ -154,10 +153,9 @@ class RabiaVoterReconfigurationTest {
         assertThat(network.getMessages()).noneMatch(ReconfigurationRequest.class::isInstance);
     }
 
-    /// Cold restart forms a fresh genesis (owner ruling, #1526): a backup's voter configuration is data,
-    /// never authority, so it neither overrides the genesis roster nor travels in a COLD sync answer.
-    @Test void backupConfiguration_neitherOverridesGenesisNorTravelsInAColdSyncAnswer() {
-        assertThat(persistence.save(machine, Phase.phase(12), List.of(), new VoterConfiguration(1, REPLACED)).isSuccess()).isTrue();
+    /// Cold restart forms a fresh genesis (owner ruling, #1526): an engine that has not adopted or paused yet has nothing saved,
+    /// so its COLD answer is empty and does not carry its genesis roster as if it were adopted state.
+    @Test void coldAnswerOfAnEngineThatSavedNothing_carriesNoVoterConfiguration() {
         engine = create(B);
 
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
@@ -166,7 +164,7 @@ class RabiaVoterReconfigurationTest {
         engine.handleSyncRequest(new SyncRequest(A));
         settle();
         assertThat(network.getMessages()).anyMatch(message -> message instanceof SyncResponse<?> response
-                                                              && response.state().lastCommittedPhase().equals(Phase.phase(12))
+                                                              && response.state().lastCommittedPhase().equals(Phase.ZERO)
                                                               && response.state().configuration().isEmpty());
     }
 
@@ -292,7 +290,7 @@ class RabiaVoterReconfigurationTest {
     private RabiaEngine<TestCommand> create(NodeId self) {
         var created = new RabiaEngine<>(new TestTopologyManager(self, 5), network, machine,
             ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-            ConsensusMetrics.noop(), false, persistence);
+            ConsensusMetrics.noop(), false);
         assertThat(created.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
         return created;
     }

@@ -6,7 +6,6 @@ package org.pragmatica.consensus.rabia;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -23,7 +22,6 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -43,7 +41,6 @@ final class LifecycleRig {
     static final NodeId N3 = nodeId("node-3").unwrap();
     static final NodeId N4 = nodeId("node-4").unwrap();
     static final NodeId N5 = nodeId("node-5").unwrap();
-    static final Cause DISK_FULL = Causes.cause("no space left on device");
     static final long FAR = 500;
 
     volatile java.util.Set<NodeId> peers = java.util.Set.of();
@@ -63,14 +60,13 @@ final class LifecycleRig {
     private int seenCompletions;
     private int seenMessages;
 
-    private LifecycleRig(boolean gated, int topologySize, RabiaPersistence<TestCommand> persistence, NodeId self) {
+    private LifecycleRig(boolean gated, int topologySize, NodeId self) {
         engine = new RabiaEngine<>(new TestTopologyManager(self, topologySize),
                                    network,
                                    machine,
                                    ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds(), Option.some(marker)),
                                    ConsensusMetrics.noop(),
                                    gated,
-                                   persistence,
                                    timeSpan(60).seconds(),
                                    event -> events.add(event.getClass().getSimpleName()));
         engine.onStateRestored(hooks::incrementAndGet);
@@ -78,10 +74,6 @@ final class LifecycleRig {
 
     static LifecycleRig rig(boolean gated) {
         return new LifecycleRig(gated, 3, N1);
-    }
-
-    static LifecycleRig rig(boolean gated, RabiaPersistence<TestCommand> persistence) {
-        return new LifecycleRig(gated, 3, persistence, N1);
     }
 
     static LifecycleRig fiveNodeRig() {
@@ -322,21 +314,5 @@ final class LifecycleRig {
 
             return Unit.unit();
         }
-    }
-
-    static RabiaPersistence<TestCommand> failingSave() {
-        record failingSave() implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine, Phase lastCommittedPhase, Collection<StateMachine.Batch<TestCommand>> pendingBatches) {
-                return DISK_FULL.result();
-            }
-
-            @Override
-            public Option<SyncedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new failingSave();
     }
 }
