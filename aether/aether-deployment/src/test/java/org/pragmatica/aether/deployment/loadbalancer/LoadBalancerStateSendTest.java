@@ -283,6 +283,32 @@ class LoadBalancerStateSendTest {
         assertThat(provider.targets).containsExactly(IP3);
     }
 
+    /// A publish can leave no instance for a moment: that does not empty the balancer, whether the address is known or not.
+    @Test
+    void nodeWithoutAKnownAddress_losesItsRoutes_noEmptyStateIsSent() {
+        provider.targets = Set.of(IP3);
+        store(stranger);
+        manager.activate().await();
+
+        remove(stranger);
+
+        assertThat(provider.calls).isZero();
+        assertThat(provider.targets).containsExactly(IP3);
+    }
+
+    @Test
+    void nodeWithoutAKnownAddress_departsAfterItsRoutes_theEmptyStateIsSent() {
+        provider.targets = Set.of(IP3);
+        store(stranger);
+        manager.activate().await();
+        remove(stranger);
+
+        manager.onNodeDeparture(stranger);
+
+        assertThat(provider.calls).isEqualTo(1);
+        assertThat(provider.targets).isEmpty();
+    }
+
     @Test
     void addressLearnedAfterAFailedCall_isInTheRepeat() {
         manager.activate().await();
