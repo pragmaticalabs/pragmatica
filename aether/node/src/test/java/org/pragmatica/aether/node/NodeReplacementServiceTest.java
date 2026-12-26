@@ -228,6 +228,20 @@ class NodeReplacementServiceTest {
         assertThat(recordIn(onlyTransaction(), OLD_WORKER).replacement().id()).startsWith("aether-node-").doesNotContain("prod");
     }
 
+    /// #4398: the id shape cannot be told from a stored configuration that does not parse, so nothing is committed. The control is
+    /// [#begin_cloudSource_mintsAClusterlessId].
+    @Test
+    void begin_storedConfigDoesNotParse_isRefusedWithTheParseError_andCommitsNothing() {
+        var unreadable = new org.pragmatica.aether.config.cluster.ClusterConfigError.ParseFailed("the stored text cannot be read");
+        when(ctm.nodeIsCloudBacked(any(), any())).thenReturn(unreadable.result());
+
+        var refused = wiring.service().begin(OLD_WORKER, "").await();
+
+        assertThat(refused.isFailure()).isTrue();
+        refused.onFailure(cause -> assertThat(cause).isEqualTo(unreadable));
+        assertThat(commands).isEmpty();
+    }
+
     @Test
     void begin_dockerSource_mintsAClusterScopedId() {
         cloudBackedSources();

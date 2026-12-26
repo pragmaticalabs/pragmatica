@@ -88,6 +88,18 @@ class ClusterConfigApplierTest {
 
     @Nested
     class NonCoreScaleRoutes {
+        /// #4398: whether communities own the capacity is not known, so the parse error refuses the change. The control is the test below.
+        @Test
+        void apply_workerScaleUp_storedConfigDoesNotParse_isRefusedWithTheParseError() {
+            var unreadable = new ClusterConfigError.ParseFailed("the stored text cannot be read");
+            topologyManager.explicitCommunities = unreadable.result();
+
+            var result = applier.validate(List.of(new DiffAction.ScaleUp(sourceNameOrDefault("default"), NodeRole.WORKER, 0, 3))).await();
+
+            assertThat(result.isFailure()).isTrue();
+            result.onFailure(cause -> assertThat(cause).isEqualTo(unreadable));
+        }
+
         @Test
         void apply_workerScaleUp_writesTheWorkerDesiredCount() {
             var result = applier.validate(List.of(new DiffAction.ScaleUp(sourceNameOrDefault("default"), NodeRole.WORKER, 0, 3))).await();
@@ -310,7 +322,9 @@ class ClusterConfigApplierTest {
         @Override public org.pragmatica.lang.Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
             return org.pragmatica.lang.Result.success(SourceName.DEFAULT);
         }
-        @Override public Result<Boolean> usesExplicitCommunities() { return Result.success(false); }
+        private Result<Boolean> explicitCommunities = Result.success(false);
+
+        @Override public Result<Boolean> usesExplicitCommunities() { return explicitCommunities; }
         @Override public void installCommunityPlacement(org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler reconciler) {}
         @Override public org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> provisionPlacementNode(org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperationValue operation) {
             return org.pragmatica.lang.Promise.unitPromise();

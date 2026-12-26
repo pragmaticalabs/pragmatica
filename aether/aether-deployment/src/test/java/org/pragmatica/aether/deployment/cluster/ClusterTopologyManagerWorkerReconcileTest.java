@@ -1184,6 +1184,78 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertWarningsStay("stored-cluster-config-unreadable", "stored-cluster-config-readable");
     }
 
+    /// #4398: once a readable text was seen, an unreadable one changes nothing: the communities it declared still own their workers.
+    @Test
+    void reconcile_storedConfigStopsParsing_keepsTheLastReadableCommunities() {
+        var requested = captureRetirementRequests();
+        seedConfig(communityToml(3), entry("pool", "core", 3), entry("pool", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("pool", "pool-worker-0"),
+                                     workerInstance("pool", "pool-worker-1"),
+                                     workerInstance("pool", "pool-worker-2"));
+        ctm.activate();
+        ctm.reconcileWorkerTopology();
+        assertThat(requested).as("control: the readable text gives the workers to the community").isEmpty();
+
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3), entry("pool", "worker", 1));
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).isEmpty();
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        awaitWarnings(1);
+        assertThat(warningTexts.getFirst()).contains("workers are kept to the last readable configuration");
+
+        seedConfig(Option.none(), entry("pool", "core", 3), entry("pool", "worker", 1));
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).as("control: with no stored text the same workers are surplus").contains("pool-worker-2", "pool-worker-1");
+    }
+
+    /// #4398: a worker past its joining limit is terminated and replaced only by a configuration that can be read.
+    @Test
+    void reconcile_storedConfigDoesNotParse_terminatesNoExpiredWorker() {
+        seedConfig(BROKEN_TOML, entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        ctm.activate();
+
+        passAfter(PAST_THE_LIMIT_MS);
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        passAfter(PAST_THE_LIMIT_MS);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("control: with no stored text the same workers have expired").isNotEmpty();
+    }
+
+    /// #4398: the refusal is a deferral, asked again on the next pass, and no provider failure: the breaker does not count it.
+    @Test
+    void provisionReplacement_storedConfigDoesNotParse_isDeferred_andNoBreakerCountsIt() {
+        seedConfig(BROKEN_TOML, entry("primary", "core", 3));
+        ctm.activate();
+
+        for (var i = 0; i < 4; i++) {
+            var disposition = ctm.provisionReplacement(NodeId.randomNodeId(), Option.none(), Set.of(SELF), NodeRole.CORE).await().unwrap();
+
+            assertThat(disposition).isEqualTo(ProvisionDisposition.deferred(ProvisionDisposition.DeferralReason.STORED_CONFIG_UNREADABLE));
+        }
+
+        assertThat(ctm.circuitBreakerState().consecutiveFailures()).isZero();
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+    }
+
+    /// #4398: an unreadable text does not say that the community is gone, so its open hold stays. The control is the readable changed size.
+    @Test
+    void scalingHeld_community_staysHeldWhileTheStoredConfigDoesNotParse() {
+        var manager = (ClusterTopologyManagerRecord) ctm;
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, Map.of("community stable", 1))));
+
+        assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).as("the size cannot be told").isTrue();
+
+        seedConfig(communityToml(2), entry("pool", "core", 3));
+
+        assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).as("control: the size changed").isFalse();
+    }
+
     private void commitText(KVStore<AetherKey, AetherValue> placementStore, long version, String toml) {
         var value = new ClusterConfigValue(Option.some(toml), CLUSTER, "1.0.0", List.of(entry("pool", "core", 3)), 3, 9, "test", version, 0L);
 

@@ -30,6 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StoredConfigParseCallTest {
     private static final String CLI = "aether/cli/src/main/java/";
     private static final String PARSER = "aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ClusterBootstrapConfigParser.java";
+    private static final String APPLY_ROUTE = "aether/node/src/main/java/org/pragmatica/aether/api/routes/ClusterConfigRoutes.java";
+    private static final Pattern SUBMITTED_PARSE = Pattern.compile("\\bClusterBootstrapConfigParser\\s*(?:\\.|::)\\s*parseSubmitted\\b");
     private static final Pattern PLAIN_PARSE = Pattern.compile("\\bClusterBootstrapConfigParser\\s*(?:\\.\\s*parse\\s*\\(|::\\s*parse\\b|\\.\\s*(?:parse|\\*)\\s*;)");
 
     @Test
@@ -43,6 +45,19 @@ class StoredConfigParseCallTest {
                           .filter(path -> callsPlainParse(read(root.resolve(path))))).as("files that call ClusterBootstrapConfigParser.parse; "
                                                                                          + "call parseStored, or parseSubmitted for a document submitted now")
                                                                                      .isEmpty();
+    }
+
+    /// A stored text is read through `StoredClusterConfig` (#4398), which tells an unreadable text from an absent one; `parseStored` is not
+    /// visible outside its package. `parseSubmitted` is, so a stored text could be read with it: only the apply route has a submitted document.
+    @Test
+    void serverMainSources_parseSubmittedDocumentsOnlyInTheApplyRoute() {
+        var root = repositoryRoot();
+
+        assertThat(mainSources(root).stream()
+                                    .filter(path -> !path.startsWith(CLI) && !path.equals(PARSER))
+                                    .filter(path -> SUBMITTED_PARSE.matcher(read(root.resolve(path))).find())).as("server files that call parseSubmitted; "
+                                                                                                                  + "read a stored text through StoredClusterConfig")
+                                                                                                              .containsExactly(APPLY_ROUTE);
     }
 
     @ParameterizedTest
