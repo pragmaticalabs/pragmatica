@@ -12,13 +12,17 @@ package org.pragmatica.consensus.net.quic;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.consensus.net.NetworkServiceMessage.ConnectionFailed;
 import org.pragmatica.consensus.net.quic.PeerState.AttachResult;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
@@ -27,6 +31,7 @@ import io.netty.handler.codec.quic.QuicChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.invocation.InvocationOnMock;
 
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
@@ -35,10 +40,13 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.connec
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.infoOf;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.observeAttaches;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.serverSsl;
-import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.startedNetwork;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 
@@ -70,9 +78,9 @@ class AcceptorVerdictTripwireTest {
     @Test
     void dialer_keepsFramesBuffered_whileATombstonedAcceptorRefuses_andTheyArriveInOrderAfterReadmission() {
         var acceptorTopology = topologyOf(HIGH);
-        var acceptor = startedNetwork(acceptorTopology, recordingRouter(), networks);
+        var acceptor = startedNetwork(acceptorTopology, recordingRouter());
         var dialerTopology = topologyOf(LOW);
-        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable(), networks);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable());
 
         acceptor.seedPeerForTests(LOW, tombstoneOf(LOW));
         dialerTopology.addPeer(infoOf(HIGH, acceptor));
@@ -97,8 +105,8 @@ class AcceptorVerdictTripwireTest {
     @Test
     void acceptedDial_getsTheHelloFirst_whenTheAcceptorsOwnBufferIsFull() {
         var acceptorTopology = topologyOf(HIGH);
-        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable(), networks);
-        var dialer = startedNetwork(topologyOf(LOW), recordingRouter(), networks);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable());
+        var dialer = startedNetwork(topologyOf(LOW), recordingRouter());
 
         acceptorTopology.addPeer(infoOf(LOW, dialer));
         bufferFrames(acceptor, HIGH, LOW, StreamType.CONTROL, PeerState.OFFLINE_BUFFER_MAX);
@@ -115,9 +123,9 @@ class AcceptorVerdictTripwireTest {
     /// other end's dial arrives and loses the arbitration.
     @Test
     void dialer_keepsFramesBuffered_whenItsDialLosesTheDualDialRace() {
-        var acceptor = startedNetwork(topologyOf(LOW), MessageRouter.mutable(), networks);
+        var acceptor = startedNetwork(topologyOf(LOW), MessageRouter.mutable());
         var dialerTopology = topologyOf(HIGH);
-        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable(), networks);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable());
         var decisions = observeAttaches(acceptor);
         var attaches = observeAttaches(dialer);
 
@@ -133,17 +141,106 @@ class AcceptorVerdictTripwireTest {
         assertNoHelloAndBufferWhole(acceptor, dialer, LOW, attaches);
     }
 
+    /// The dual-dial race with two real links. HIGH's Hello is parked in LOW's admission while LOW dials HIGH and wins; HIGH
+    /// drains its buffer over the winner, and only then does LOW decide, and refuse, HIGH's own dial.
+    @Test
+    void dualDialLoser_isRefusedQuietly_andItsFramesGoOverTheWinnerInOrder() {
+        var parked = new AtomicBoolean();
+        var release = Promise.<Unit>promise();
+        var failures = new CopyOnWriteArrayList<ConnectionFailed>();
+        var highRouter = MessageRouter.mutable();
+        var lowTopology = topologyOf(LOW);
+        var highTopology = topologyOf(HIGH);
+        var low = startedNetwork(lowTopology, recordingRouter(), parkingFirstHello(parked, release));
+
+        highRouter.addRoute(ConnectionFailed.class, failures::add);
+        var high = startedNetwork(highTopology, highRouter);
+
+        lowTopology.addPeer(infoOf(HIGH, high));
+        highTopology.addPeer(infoOf(LOW, low));
+        // Only the tick this test runs itself.
+        high.overrideReconcileTickOffsetForTests(() -> 3_600_000L);
+        high.setDesiredConnections(() -> List.of(infoOf(LOW, low)));
+        var decisions = observeAttaches(low);
+
+        bufferFrames(high, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        high.dialForTests(infoOf(LOW, low), true);
+        awaitTrue(parked::get, AWAIT, "HIGH's Hello is parked at LOW");
+        low.dialForTests(infoOf(HIGH, high), false);
+        awaitTrue(() -> connected(low, HIGH) && received.size() >= FRAMES, AWAIT, "LOW's dial won and carried HIGH's frames");
+        var winner = high.activeConnectionForTests(LOW);
+
+        release.succeed(Unit.unit());
+        awaitTrue(() -> high.quicMetrics().dialAbandonedCount() == 1, AWAIT, "HIGH dropped its refused dial");
+        high.reconcileMissingPeersTick();
+        IntStream.range(FRAMES, 2 * FRAMES)
+                 .forEach(i -> high.send(LOW, LaneProbe.laneProbe(HIGH, StreamType.CONSENSUS, "frame-" + i)));
+        awaitTrue(() -> received.size() >= 2 * FRAMES, AWAIT, "the winner still carries frames after the refusal");
+
+        assertThat(decisions.getLast().result()).as("control: HIGH's dial lost the arbitration at LOW")
+                  .isEqualTo(Option.some(AttachResult.DUPLICATE));
+        assertThat(markers()).as("every frame, once, in send order").isEqualTo(markersUpTo(2 * FRAMES));
+        assertThat(high.activeConnectionForTests(LOW)).as("the winner is untouched").isEqualTo(winner);
+        assertThat(connected(low, HIGH) && connected(high, LOW)).as("both ends keep the one link").isTrue();
+        assertThat(dialFailures(high)).as("dial failures counted at the loser's dialer").isZero();
+        assertThat(failures).as("peer failures reported by the loser's dialer").isEmpty();
+        assertThat(high.reconcileLastAttemptMsForTests(LOW)).as("redials while the winner is up").isZero();
+        assertThat(high.peerStateForTests(LOW).reconcileCurrentDelayMs()).as("reconcile backoff").isZero();
+    }
+
+    /// The acceptor still holds the dialer's previous link, dead but not yet noticed: the next dial outranks it and is kept at
+    /// once, so the refusal cannot outlast the dead link.
+    @Test
+    void redial_isKeptAtOnce_whenTheAcceptorStillHoldsTheDialersDeadLink() {
+        var acceptor = startedNetwork(topologyOf(LOW), recordingRouter());
+        var dialerTopology = topologyOf(HIGH);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable());
+
+        dialerTopology.addPeer(infoOf(LOW, acceptor));
+        acceptor.seedPeerForTests(HIGH, connectedOver(HIGH, HIGH, 1L));
+        bufferFrames(dialer, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        assertThat(dialer.peerStateForTests(LOW).nextDialGeneration()).as("control: the generation of the dead link").isEqualTo(1L);
+
+        dialer.dialForTests(infoOf(LOW, acceptor), true);
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the first redial carried the frames");
+
+        assertThat(dialFailures(dialer)).as("refused redials").isZero();
+        assertThat(markers()).as("every kept frame, once, in send order").isEqualTo(markersUpTo(FRAMES));
+    }
+
+    /// The worst case of a dead link: it was dialed by the acceptor and ties with the dialer's first generation. One dial is
+    /// refused with the frames kept, the second outranks the incumbent.
+    @Test
+    void secondDial_isKept_whenTheFirstTiedWithTheAcceptorsOwnDeadLink() {
+        var acceptor = startedNetwork(topologyOf(LOW), recordingRouter());
+        var dialerTopology = topologyOf(HIGH);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable());
+        var attaches = observeAttaches(dialer);
+
+        dialerTopology.addPeer(infoOf(LOW, acceptor));
+        acceptor.seedPeerForTests(HIGH, connectedOver(HIGH, LOW, 1L));
+        bufferFrames(dialer, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
+        dialer.dialForTests(infoOf(LOW, acceptor), true);
+        awaitTrue(() -> dialFailed(dialer, LOW), AWAIT, "the tied dial was refused");
+        assertNoHelloAndBufferWhole(acceptor, dialer, LOW, attaches);
+
+        dialer.dialForTests(infoOf(LOW, acceptor), true);
+        awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the second dial carried the frames");
+
+        assertThat(markers()).as("every kept frame, once, in send order").isEqualTo(markersUpTo(FRAMES));
+    }
+
     /// An identity retired between the admission of its Hello and the attach (the network's registry knows it as retired, the
     /// server's registry has just admitted it) is told so, and not just cut off.
     @Test
     void retiredIdentity_isToldWhyItIsRefused_whenItWasRetiredAfterItsHelloWasAdmitted() {
-        var acceptor = startedNetwork(topologyOf(HIGH), MessageRouter.mutable(), networks);
+        var acceptor = startedNetwork(topologyOf(HIGH), MessageRouter.mutable());
         var reasons = new CopyOnWriteArrayList<String>();
         var dialerTokens = BootTokens.bootTokens(0x0011L);
 
         dialerTokens.onSelfRefused(reasons::add);
         var dialerTopology = topologyOf(LOW).addPeer(infoOf(HIGH, acceptor));
-        var dialer = startedDialer(dialerTopology, dialerTokens);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable(), dialerTokens);
         var attaches = observeAttaches(dialer);
 
         acceptor.setBootTokens(registryRetiring(LOW));
@@ -178,12 +275,16 @@ class AcceptorVerdictTripwireTest {
         return router;
     }
 
-    private QuicClusterNetwork startedDialer(TripwireTopology topology, BootTokens tokens) {
+    private QuicClusterNetwork startedNetwork(TripwireTopology topology, MessageRouter router) {
+        return TransportTripwireFixtures.startedNetwork(topology, router, networks);
+    }
+
+    private QuicClusterNetwork startedNetwork(TripwireTopology topology, MessageRouter router, BootTokens tokens) {
         var codec = LaneProbe.codec();
         var network = new QuicClusterNetwork(topology,
                                              codec,
                                              codec,
-                                             MessageRouter.mutable(),
+                                             router,
                                              serverSsl("tripwire-server"),
                                              clientSsl("tripwire-client"));
 
@@ -208,12 +309,33 @@ class AcceptorVerdictTripwireTest {
         return state;
     }
 
+    /// Passes every Hello to the real registry, but holds the first verdict back until `release`.
+    private static BootTokens parkingFirstHello(AtomicBoolean parked, Promise<Unit> release) {
+        var tokens = spy(BootTokens.bootTokens(0x0033L));
+
+        doAnswer(invocation -> heldBack(invocation, parked, release)).when(tokens).admitOffered(any(), anyLong(), any());
+
+        return tokens;
+    }
+
+    private static Object heldBack(InvocationOnMock invocation, AtomicBoolean parked, Promise<Unit> release) throws Throwable {
+        var verdict = (Promise<?>) invocation.callRealMethod();
+
+        return parked.compareAndSet(false, true)
+               ? release.flatMap(_ -> verdict)
+               : verdict;
+    }
+
     private static PeerState connectedOverOwnDial(NodeId peer, NodeId self) {
+        return connectedOver(peer, self, 5L);
+    }
+
+    private static PeerState connectedOver(NodeId peer, NodeId initiator, long generation) {
         var state = PeerState.peerState(peer, System.nanoTime());
         var channel = mock(QuicChannel.class);
 
         when(channel.isActive()).thenReturn(true);
-        state.attach(QuicPeerConnection.quicPeerConnection(peer, self, 5L, channel), System.nanoTime());
+        state.attach(QuicPeerConnection.quicPeerConnection(peer, initiator, generation, channel), System.nanoTime());
 
         return state;
     }
