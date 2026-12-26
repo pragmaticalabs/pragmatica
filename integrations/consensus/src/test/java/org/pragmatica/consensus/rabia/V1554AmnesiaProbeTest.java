@@ -33,17 +33,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// v1554 adversarial probe. Voters {v0,v1,v2}; §4 swap to {v0,v1,v3} while v2 lags at epoch 0.
-/// In slot S (epoch 1) v1 and v3 decide X; v3 decides, v1 crashes (in-memory: amnesia), v3 is slow.
+/// v1554 adversarial probe. Voters {v0,v1,v2}; §4 swap to {v0,v1,v3}, in two changes (one voter per command, #4775): v2 leaves
+/// (epoch 1), v3 is added (epoch 2), while v2 lags at epoch 0.
+/// In slot S (epoch 2) v1 and v3 decide X; v3 decides, v1 crashes (in-memory: amnesia), v3 is slow.
 /// v1 restarts genesis-pending under the SAME NodeId. This harness has no transport, so nothing refuses it.
 ///
 /// Lagging arm: the lagging v2's epoch-0 `formed` answer reaches v1' first. v1' also receives v0's LIVE sync
-/// response carrying epoch 1 before its genesis round; it records that as the newest formed configuration
-/// (the sync-response hunk of the join rule, "J2") and joins epoch 1, where the same-epoch arm needs a
+/// response carrying epoch 2 before its genesis round; it records that as the newest formed configuration
+/// (the sync-response hunk of the join rule, "J2") and joins epoch 2, where the same-epoch arm needs a
 /// majority it cannot get while v3 is slow — so it STALLS instead of deciding. Once the partition heals every
-/// replica agrees on slot S. With J2 removed, v1' installs v2's epoch 0, then adopts v0's epoch-1 state from
+/// replica agrees on slot S. With J2 removed, v1' installs v2's epoch 0, then adopts v0's epoch-2 state from
 /// one live responder and decides Y in slot S with v0: divergence, which `verifyPrefixes` reports.
-/// Control arm: v0 answers the announcement (epoch 1) directly: the same-epoch arm waits for a majority.
+/// Control arm: v0 answers the announcement (epoch 2) directly: the same-epoch arm waits for a majority.
 ///
 /// [limit: amnesiac-same-id-excluded-by-boot-token] The stall is a property of THIS schedule, not a guard: a
 /// LIVE response that arrives after v1''s genesis round is not recorded, and single-responder newer-epoch
@@ -75,12 +76,8 @@ class V1554AmnesiaProbeTest {
         cluster.start();
         // Stage 1: swap v2 -> v3 while v2 hears nothing (it stays at epoch 0).
         cluster.held = d -> d.target() == C;
-        var target = new ClusterConfig(List.of(cluster.members.get(A), cluster.members.get(B), cluster.members.get(D)));
-        var change = cluster.engines.get(A).reconfigure(target);
-        cluster.pumpUntil(() -> change.isResolved() && cluster.pending.isEmpty() && cluster.emitted.isEmpty());
-        assertThat(change.await().isSuccess()).isTrue();
-        cluster.pumpUntil(() -> List.of(A, B, D).stream().allMatch(i -> cluster.engines.get(i).voterConfiguration().unwrap().epoch() == 1)
-                                && cluster.pending.isEmpty());
+        change(cluster, 1, A, B);
+        change(cluster, 2, A, B, D);
         assertThat(cluster.engines.get(C).voterConfiguration().unwrap().epoch()).as("v2 lags at epoch 0").isZero();
         var slotS = cluster.engines.get(A).currentPhaseForTesting();
 
@@ -122,6 +119,17 @@ class V1554AmnesiaProbeTest {
         assertThat(cluster.machines.get(A).getProcessedCommands()).as("seed %s: slot S agreement", seed)
                                                                .containsExactlyElementsOf(dLog);
         cluster.stop();
+    }
+
+    /// One §4 change to `voters`, proposed by v0, applied by v0, v1 and v3 before it returns.
+    private static void change(Cluster cluster, long epoch, Integer... voters) {
+        var target = new ClusterConfig(List.of(voters).stream().map(cluster.members::get).toList());
+        var change = cluster.engines.get(A).reconfigure(target);
+
+        cluster.pumpUntil(() -> change.isResolved() && cluster.pending.isEmpty() && cluster.emitted.isEmpty());
+        assertThat(change.await().isSuccess()).as("change to epoch %s", epoch).isTrue();
+        cluster.pumpUntil(() -> List.of(A, B, D).stream().allMatch(i -> cluster.engines.get(i).voterConfiguration().unwrap().epoch() == epoch)
+                                && cluster.pending.isEmpty());
     }
 
     private record Delivery(int source, int target, ProtocolMessage message) {}

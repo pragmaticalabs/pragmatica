@@ -334,7 +334,7 @@ class RabiaEnginePauseResumeTest {
 
         startActiveVoter(routed);
 
-        var removal = ReconfigurationCommand.reconfigurationCommand(0, new ClusterConfig(List.of(NODE_2, NODE_3, nodeId("node-4").unwrap())));
+        var removal = ReconfigurationCommand.reconfigurationCommand(0, new ClusterConfig(List.of(NODE_2, NODE_3)));
 
         engine.processDecision(new Decision<>(NODE_2, 0, Phase.phase(0), StateValue.V1, Batch.emptyBatch(), Option.some(removal)));
         settle();

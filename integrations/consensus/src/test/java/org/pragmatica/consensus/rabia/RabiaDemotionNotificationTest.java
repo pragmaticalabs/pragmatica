@@ -23,9 +23,8 @@ class RabiaDemotionNotificationTest {
     private static final NodeId A = new NodeId("node-1");
     private static final NodeId B = new NodeId("node-2");
     private static final NodeId C = new NodeId("node-3");
-    private static final NodeId D = new NodeId("node-4");
     private static final ClusterConfig GENESIS_ROSTER = new ClusterConfig(List.of(A, B, C));
-    private static final ClusterConfig WITHOUT_SELF = new ClusterConfig(List.of(B, C, D));
+    private static final ClusterConfig WITHOUT_SELF = new ClusterConfig(List.of(B, C));
     private final TestClusterNetwork network = new TestClusterNetwork();
     private final TestStateMachine machine = new TestStateMachine();
     private final List<ClusterStateNotification> routed = new CopyOnWriteArrayList<>();

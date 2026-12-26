@@ -16,10 +16,10 @@ import org.pragmatica.serialization.Codec;
 /// never apply on top of a roster it did not see. Every replica evaluates [#successorOf] against the
 /// same log prefix, so every replica reaches the same verdict.
 ///
-/// The target is a complete roster, so a single add, a single remove and a one-slot replacement are all
-/// expressible. A change is applicable only while the voters it retains from the current roster are a
-/// majority of the target: the retained members then carry the applied prefix and keep the new
-/// configuration deciding before any added member has caught up.
+/// The target is a complete roster, but a change is applicable only when it adds or removes exactly ONE voter (T-24b,
+/// #4775): a replacement is two commands. The voters it retains from the current roster must also be a majority of the
+/// target: the retained members then carry the applied prefix and keep the new configuration deciding before an added
+/// member has caught up.
 @Codec
 public record ReconfigurationCommand(long baseEpoch, ClusterConfig target) {
     public ReconfigurationCommand {
@@ -40,9 +40,17 @@ public record ReconfigurationCommand(long baseEpoch, ClusterConfig target) {
     public boolean appliesTo(VoterConfiguration current) {
         return baseEpoch == current.epoch()
                && isWellFormed()
-               && !current.roster()
-                          .sameMembership(target)
+               && changedVoters(current) == 1
                && retainsTargetMajority(current);
+    }
+
+    /// The voters `target` adds to `current` plus the ones it drops from it.
+    public long changedVoters(VoterConfiguration current) {
+        var added = target.members().stream().filter(node -> !current.contains(node)).count();
+        var removed = current.members().stream().filter(node -> !target.members()
+                                                                       .contains(node)).count();
+
+        return added + removed;
     }
 
     public boolean retainsTargetMajority(VoterConfiguration current) {

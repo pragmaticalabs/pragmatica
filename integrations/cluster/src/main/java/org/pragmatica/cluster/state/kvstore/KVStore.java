@@ -1552,6 +1552,15 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         return dispatcher.completeAfterDelivery(promise, value);
     }
 
+    /// The failure path of a throw in the apply ([#mutate]), for a step the engine runs outside it: the store closes and the
+    /// failure sink stops the node. Inline delivery has no node to stop.
+    @Override
+    public Unit stopOwner(String step, Throwable cause) {
+        return dispatcher.threaded()
+               ? dispatcher.fail(step, cause)
+               : StateMachine.super.stopOwner(step, cause);
+    }
+
     /// Node teardown, outside the `StateMachine` contract (design §3.2 Lifecycle): closes the store, fails every pending
     /// wait with outcome-unknown, drops the undelivered queue (one INFO line with the count) and joins the delivery thread
     /// with a bound. An engine stop must NOT call this: the store stays open across an engine stop/start.

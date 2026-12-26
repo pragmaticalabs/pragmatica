@@ -27,7 +27,9 @@ class RabiaVoterReconfigurationTest {
     private static final NodeId D = new NodeId("node-4");
     private static final NodeId E = new NodeId("node-5");
     private static final ClusterConfig GENESIS_ROSTER = new ClusterConfig(List.of(A, B, C));
+    /// A one-for-one swap: two voters away from genesis, so no single command installs it (#4775).
     private static final ClusterConfig REPLACED = new ClusterConfig(List.of(A, B, D));
+    private static final ClusterConfig GROWN = new ClusterConfig(List.of(A, B, C, D));
     private final TestClusterNetwork network = new TestClusterNetwork();
     private final TestStateMachine machine = new TestStateMachine();
     private RabiaPersistence<TestCommand> persistence = RabiaPersistence.inMemory();
@@ -37,22 +39,22 @@ class RabiaVoterReconfigurationTest {
 
     @Test void staleCommand_decidedWithOutdatedBaseEpoch_appliesAsNoOp() {
         engine = activeVoter(A);
-        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, REPLACED)));
+        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, GROWN)));
         settle();
-        assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
+        assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, GROWN));
 
         // Base epoch 0 no longer matches: the decided command consumes slot 1 and changes nothing.
         engine.processDecision(reconfigurationDecision(B, 1, 1, command(0, new ClusterConfig(List.of(A, B, C)))));
         settle();
 
-        assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
+        assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(1, GROWN));
         assertThat(engine.currentPhaseForTesting()).isEqualTo(Phase.phase(2));
         assertThat(engine.voterReconfigurationStatus().effectiveSlot().unwrap()).isEqualTo(1L);
     }
 
     @Test void appliedChange_governsFromNextSlot_andRefusesOldEpochBallots() {
         engine = activeVoter(A);
-        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, REPLACED)));
+        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, GROWN)));
         settle();
         assertThat(engine.voterReconfigurationStatus().effectiveSlot().unwrap()).isEqualTo(1L);
         network.clearMessages();
@@ -70,19 +72,22 @@ class RabiaVoterReconfigurationTest {
 
     @Test void removedVoter_ballotAtCurrentEpoch_isNotCounted() {
         engine = activeVoter(A);
-        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, REPLACED)));
+        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, GROWN)));
         settle();
+        engine.processDecision(reconfigurationDecision(B, 1, 1, command(1, REPLACED)));
+        settle();
+        assertThat(engine.voterConfiguration().unwrap()).isEqualTo(new VoterConfiguration(2, REPLACED));
         network.clearMessages();
 
-        // C left at slot 0. Even carrying the current epoch, its proposal is not a voter's.
-        engine.processPropose(new Propose<>(C, 1, Phase.phase(1), batch("removed")));
+        // C left at slot 1. Even carrying the current epoch, its proposal is not a voter's.
+        engine.processPropose(new Propose<>(C, 2, Phase.phase(2), batch("removed")));
         settle();
-        assertThat(ownProposalsFor(Phase.phase(1))).as("a removed voter's proposal must not count").isEmpty();
+        assertThat(ownProposalsFor(Phase.phase(2))).as("a removed voter's proposal must not count").isEmpty();
 
         // Positive control: the member that replaced it is counted.
-        engine.processPropose(new Propose<>(D, 1, Phase.phase(1), batch("added")));
+        engine.processPropose(new Propose<>(D, 2, Phase.phase(2), batch("added")));
         settle();
-        assertThat(ownProposalsFor(Phase.phase(1))).isNotEmpty();
+        assertThat(ownProposalsFor(Phase.phase(2))).isNotEmpty();
     }
 
     @Test void newerEpochBallot_isHeldUntilTheChangeIsApplied_andRepairIsRequested() {
@@ -96,7 +101,7 @@ class RabiaVoterReconfigurationTest {
         assertThat(network.getMessages()).anyMatch(message -> message instanceof RoundRequest request
                                                               && request.phase().equals(Phase.ZERO));
 
-        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, REPLACED)));
+        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, GROWN)));
         settle();
 
         assertThat(engine.voterConfiguration().unwrap().epoch()).isEqualTo(1);
@@ -105,7 +110,7 @@ class RabiaVoterReconfigurationTest {
 
     @Test void reconfigure_completesWhenApplied_andRetirementWaitsForAddedMemberCatchUp() {
         engine = activeVoter(A);
-        var promise = engine.reconfigure(REPLACED);
+        var promise = engine.reconfigure(GROWN);
         settle();
         assertThat(network.getMessages()).anyMatch(ReconfigurationRequest.class::isInstance);
         assertThat(network.getMessages()).anyMatch(message -> message instanceof Propose<?> propose
@@ -114,7 +119,7 @@ class RabiaVoterReconfigurationTest {
         assertThat(engine.voterReconfigurationStatus().stage()).isEqualTo("REQUESTED");
         assertThat(engine.retirementSafeVoters().isEmpty()).isTrue();
 
-        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, REPLACED)));
+        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, GROWN)));
         settle();
 
         assertThat(promise.await(timeSpan(3).seconds()).isSuccess()).isTrue();
@@ -125,21 +130,44 @@ class RabiaVoterReconfigurationTest {
         engine.processPropose(new Propose<>(D, 1, Phase.phase(1), batch("caught-up")));
         settle();
 
-        assertThat(engine.retirementSafeVoters().unwrap()).isEqualTo(new VoterConfiguration(1, REPLACED));
+        assertThat(engine.retirementSafeVoters().unwrap()).isEqualTo(new VoterConfiguration(1, GROWN));
         assertThat(engine.voterReconfigurationStatus().stage()).isEqualTo("STABLE");
     }
 
     @Test void reconfigure_failsSuperseded_whenADifferentChangeIsApplied() {
         engine = activeVoter(A);
-        var promise = engine.reconfigure(REPLACED);
+        var promise = engine.reconfigure(GROWN);
         settle();
 
-        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, new ClusterConfig(List.of(A, B, E)))));
+        engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, new ClusterConfig(List.of(A, B, C, E)))));
         settle();
 
         var outcome = promise.await(timeSpan(3).seconds());
         assertThat(outcome.isFailure()).isTrue();
         outcome.onFailure(cause -> assertThat(cause).isEqualTo(ReconfigurationError.SUPERSEDED));
+    }
+
+    /// T-24b (#4775): a decided command that changes two voters installs nothing on any replica and still consumes its slot.
+    @Test void twoVoterCommand_decided_appliesAsNoOp() {
+        for (var target : List.of(REPLACED, new ClusterConfig(List.of(A, B, C, D, E)))) {
+            engine = activeVoter(A);
+            engine.processDecision(reconfigurationDecision(B, 0, 0, command(0, target)));
+            settle();
+
+            assertThat(engine.voterConfiguration().unwrap()).as("target %s", target).isEqualTo(new VoterConfiguration(0, GENESIS_ROSTER));
+            assertThat(engine.currentPhaseForTesting()).as("the slot is consumed").isEqualTo(Phase.phase(1));
+            engine.stop().await();
+        }
+    }
+
+    @Test void twoVoterChange_isRefusedWithItsOwnCause_beforeAnyCommandIsProposed() {
+        engine = activeVoter(A);
+        network.clearMessages();
+
+        assertRefused(engine.reconfigure(REPLACED), ReconfigurationError.MORE_THAN_ONE_VOTER_CHANGED);
+        assertRefused(engine.reconfigure(new ClusterConfig(List.of(A, B, C, D, E))), ReconfigurationError.MORE_THAN_ONE_VOTER_CHANGED);
+        assertThat(engine.isActive()).isTrue();
+        assertThat(network.getMessages()).noneMatch(ReconfigurationRequest.class::isInstance);
     }
 
     @Test void invalidElectorateIsRejectedBeforeAnyCommandIsProposed() {
