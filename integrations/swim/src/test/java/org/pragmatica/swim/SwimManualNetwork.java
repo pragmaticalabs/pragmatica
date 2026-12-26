@@ -57,6 +57,7 @@ public final class SwimManualNetwork {
     private final Queue<Datagram> wire = new ConcurrentLinkedQueue<>();
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
+    private final Set<Set<InetSocketAddress>> closed = ConcurrentHashMap.newKeySet();
     private final Set<InetSocketAddress> hung = ConcurrentHashMap.newKeySet();
     private final Set<InetSocketAddress> silenced = ConcurrentHashMap.newKeySet();
 
@@ -86,7 +87,7 @@ public final class SwimManualNetwork {
     }
 
     /// A started node that announced itself at `incarnation` and knows `peers` (id to port) as seeds. Its transport view
-    /// calls a peer connected while the link to it is not cut. Its first tick comes `phaseMs` after one period, in place of
+    /// calls a peer connected while the link to it is neither cut nor closed. Its first tick comes `phaseMs` after one period, in place of
     /// the random startup offset, so a run repeats exactly.
     public SwimProtocol node(NodeId id, int port, long incarnation, long suspectMs, long phaseMs, Map<NodeId, Integer> peers) {
         var self = addressOf(port);
@@ -104,7 +105,7 @@ public final class SwimManualNetwork {
                                                                   new SilentListener(),
                                                                   id,
                                                                   self,
-                                                                  peer -> isLinked(self, addressOf(peers.getOrDefault(peer, 0))),
+                                                                  peer -> isConnected(self, addressOf(peers.getOrDefault(peer, 0))),
                                                                   () -> OwnerLifetime.ownerLifetime((wrapper, delay, period) -> enqueue(wrapper,
                                                                                                                        firstDelay(delay, period, phaseMs),
                                                                                                                        period)),
@@ -130,9 +131,23 @@ public final class SwimManualNetwork {
         cuts.add(Set.of(addressOf(portA), addressOf(portB)));
     }
 
+    /// The transport link between the two is down, while their datagrams still arrive.
+    public void closeLink(int portA, int portB) {
+        closed.add(Set.of(addressOf(portA), addressOf(portB)));
+    }
+
+    public void openLink(int portA, int portB) {
+        closed.remove(Set.of(addressOf(portA), addressOf(portB)));
+    }
+
     /// The node at `port` no longer receives anything, while every link to it stays connected.
     public void hang(int port) {
         hung.add(addressOf(port));
+    }
+
+    /// Ends [#hang].
+    public void resume(int port) {
+        hung.remove(addressOf(port));
     }
 
     /// No protocol runs at `port`: whoever pings it gets an ack of `id` without gossip, until [#hang].
@@ -309,6 +324,10 @@ public final class SwimManualNetwork {
                                                                                   member.state() + "@" + member.incarnation())));
 
         return views;
+    }
+
+    private boolean isConnected(InetSocketAddress from, InetSocketAddress to) {
+        return isLinked(from, to) && !closed.contains(Set.of(from, to));
     }
 
     private boolean isLinked(InetSocketAddress from, InetSocketAddress to) {
