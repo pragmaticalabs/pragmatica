@@ -1630,6 +1630,8 @@ class CrossBlueprintDependencyTest {
 
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply ended").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         publish(SHOP_V2, ORDERS_V2);
+        nodesFollowTheirGoals();
+        assertThat(applyOf(SHOP_V2)).as("control: the deployment of 2.0.0 ended").isEqualTo(Option.none());
         assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(outcomeOf(SHOP).isPresent()).as("control: its outcome is stored").isTrue();
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
