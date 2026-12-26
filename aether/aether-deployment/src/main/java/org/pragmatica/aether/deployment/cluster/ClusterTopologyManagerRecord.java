@@ -416,7 +416,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 ConcurrentHashMap.newKeySet(),
                                                 new ConcurrentHashMap<>(),
                                                 e4ReadTimeout,
-                                                StoredConfigReader.storedConfigReader());
+                                                StoredConfigReader.storedConfigReader(StoredConfigReader.Wording.TOPOLOGY));
     }
 
     @Override
