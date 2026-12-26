@@ -507,10 +507,10 @@ public final class DHTAntiEntropy {
     }
 
     /// An empty live set means the adapter has no liveness view (non-cluster paths): every source stays. A leaving
-    /// node still in the ring is asked too ([DHTNetwork#catchUpPeers]): left out, the round would complete without the
+    /// node still in the ring is asked too ([DHTNetwork#runningPeers]): left out, the round would complete without the
     /// writes only it has (#4457). Once it is closed to reads it refuses, which counts as silence.
     private void retainLive(Set<NodeId> sources) {
-        var live = network.catchUpPeers();
+        var live = network.runningPeers();
 
         if (!live.isEmpty()) {
             sources.retainAll(live);

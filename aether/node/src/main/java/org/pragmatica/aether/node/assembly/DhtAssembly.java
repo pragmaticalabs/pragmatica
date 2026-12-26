@@ -101,9 +101,9 @@ public sealed interface DhtAssembly {
                 // MembershipFsm.dhtRoutableMembers() (OBSERVED + MEMBER + SUSPECT) plus self. This is
                 // the NARROWER projection that, unlike broadcastEligibleMembers(), ALSO excludes
                 // DEPARTING: a drained node (commanded to leave on a scale-down) is about to halt, so
-                // routing a NEW DHT replica write/read to it produces a silent zombie target — the QUIC
+                // routing a NEW DHT read to it produces a silent zombie target — the QUIC
                 // send returns Sent, the QuorumCollector never sees a failure, and the op stalls until
-                // the per-op timeout (surfacing as a 500 on a write issued shortly after scale-down).
+                // the per-op timeout. Writes do go to it, see runningPeers() (#4457).
                 // Excluding DEPARTING closes that window at drain-COMMAND time (~1s post-scale-down via
                 // the leader ping → DrainRequested), before the node halts and far ahead of the ~14s
                 // SWIM aging path. This governs only NEW-op target selection; in-flight ops (tracked by
@@ -117,11 +117,13 @@ public sealed interface DhtAssembly {
                 return peersIn(MembershipFsm::dhtRoutableMembers);
             }
 
-            /// Every member not DEAD, DEPARTING included. The exclusion above protects operations that would wait on a node
-            /// about to halt; a catch-up only reads, bounds its wait, and may need a write that only the leaving node has.
+            /// Every member not DEAD, DEPARTING included: the targets of writes and the sources of a catch-up (#4457). The
+            /// exclusion above protects reads, which would wait on a node about to halt. A write needs the leaving node when
+            /// two replicas of its key leave at once, and is safe there: the node closes to writes before it lists the keys it
+            /// owes. A catch-up bounds its wait and may need a write that only the leaving node has.
             /// A worker's view is its connections, which keep a leaving node until it halts, so there both views are one.
             @Override
-            public Set<NodeId> catchUpPeers() {
+            public Set<NodeId> runningPeers() {
                 return peersIn(MembershipFsm::broadcastEligibleMembers);
             }
 

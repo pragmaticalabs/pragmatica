@@ -894,8 +894,8 @@ class DHTCatchUpGateTest {
                 }
 
                 @Override
-                public Set<NodeId> catchUpPeers() {
-                    return Cluster.this.catchUpPeers();
+                public Set<NodeId> runningPeers() {
+                    return Cluster.this.runningPeers();
                 }
             };
         }
@@ -1055,7 +1055,7 @@ class DHTCatchUpGateTest {
         }
 
         private Set<NodeId> livePeers() {
-            var live = catchUpPeers();
+            var live = runningPeers();
 
             if (live.isEmpty() && !departing.isEmpty()) {
                 live = new HashSet<>(members.keySet());
@@ -1067,7 +1067,7 @@ class DHTCatchUpGateTest {
         }
 
         /// Every member not killed, the leaving ones included; no view at all until one is killed.
-        private Set<NodeId> catchUpPeers() {
+        private Set<NodeId> runningPeers() {
             if (dead.isEmpty()) {
                 return new HashSet<>();
             }

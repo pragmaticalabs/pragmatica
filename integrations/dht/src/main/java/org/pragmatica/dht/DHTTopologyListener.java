@@ -166,7 +166,9 @@ public final class DHTTopologyListener {
     /// The transient transport-disconnect edge that caused the reverted rebalance storm never reaches `Departing` — see the not-wired note below — so this
     /// seam cannot reintroduce the per-flap storm.
     /// ```tla DHTDepartureDrain:DepartingEdge
-    /// \* `o` sees `x` enter DEPARTING (a drainer once its drain began, or a stale entry flapping once): departing add, ring prune.
+    /// \* `o` sees `x` enter DEPARTING because it left or stayed absent (a drainer that is still pushing, or a stale entry flapping
+    /// \* once): departing add, ring prune. A commanded drain alone prunes nothing (onNodeDraining, #4457), so for a drainer this step may
+    /// \* never come before its halt and is not fair.
     /// \* Then DHTRebalancer.onViewChange (#3576): `o`'s push re-plans in a later step (Replan: its ring is no longer its V).
     /// \* `o` may be `x` itself: nothing in the listener skips self. Which stale flaps happen is the Flap switch.
     /// DepartingEdge(o, x) ==

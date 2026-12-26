@@ -422,7 +422,7 @@ public final class DistributedDHTClient implements DHTClient {
             return DHTError.REPLICATION_UNRESOLVED.promise();
         }
 
-        var targets = targetNodes(key);
+        var targets = writeTargets(key);
 
         if (targets.isEmpty()) {
             return DHTError.NO_AVAILABLE_NODES.promise();
@@ -455,7 +455,7 @@ public final class DistributedDHTClient implements DHTClient {
     /// A put with an explicit stamp. The fallback read's re-homing uses it with the copy's ORIGINAL stamp (#1777
     /// track 3): re-stamping a stranded copy as new would let it beat a later remove's tombstone.
     private Promise<Unit> putStamped(byte[] key, byte[] value, WriteStamp stamp) {
-        var targets = targetNodes(key);
+        var targets = writeTargets(key);
         var quorum = config.get().effectiveWriteQuorum(node.ring().nodeCount());
 
         return targets.isEmpty() || quorumUnreachable(targets, quorum)
@@ -750,7 +750,7 @@ public final class DistributedDHTClient implements DHTClient {
             return DHTError.REPLICATION_UNRESOLVED.promise();
         }
 
-        var targets = targetNodes(key);
+        var targets = writeTargets(key);
 
         if (targets.isEmpty()) {
             return DHTError.NO_AVAILABLE_NODES.promise();
@@ -1121,27 +1121,55 @@ public final class DistributedDHTClient implements DHTClient {
         return targets.size() < quorum;
     }
 
+    /// The replicas a read asks: those of this node's ring that are live and not leaving ([DHTNetwork#livePeers]).
     private List<NodeId> targetNodes(byte[] key) {
-        var ringTargets = node.ring().nodesFor(key,
-                                               config.get().effectiveReplicationFactor(node.ring().nodeCount()));
-
-        return filterByLiveness(ringTargets);
+        return filterByLiveness(ringTargets(key), network.livePeers());
     }
 
-    /// Filter the static consistent-hash target list to peers currently reachable from
-    /// this node. The ring describes ownership (which replicas are responsible for the
-    /// key); reachability is decided at runtime by the transport. Pre-filtering targets
-    /// avoids stalling the `QuorumCollector` on replicas that have no chance of
+    /// The replicas a write goes to — put, remove and the read-repair's put: those of this node's ring that are not dead
+    /// ([DHTNetwork#runningPeers], #4457). A leaving replica is one of them, and its acknowledgement counts, until it refuses the
+    /// write itself; it closes its store before it lists the keys it owes ([DHTRebalancer#pushOnDeparture]), so a write it
+    /// acknowledged is pushed. Left out, a key with two leaving replicas could reach no write quorum although all three take it.
+    /// ```tla DHTDepartureDrain:WriteStart
+    /// \* `c` starts the put: it goes to the replicas of c's ring that c takes for alive, and its quorum is sized by that ring. A
+    /// \* departing ring member is one of them (`writeleaving`): it stays in the ring, stores and acknowledges until it closes its store.
+    /// \* Too few targets refuse the put at once (quorumUnreachable). The step is there only when that is wrong: enough replicas of
+    /// \* the ring would have taken it. Any node may write, a draining one too.
+    /// WriteStart(c) ==
+    ///     /\ WQ > 0 /\ write = "none"
+    ///     /\ phase[c] # "halted"
+    ///     /\ LET need == Min(WQ, RFOf(Ring(c)))
+    ///            to   == {t \in Cur(c) : phase[t] # "halted" /\ (Fix("writeleaving") \/ ~Departing(c, t))}
+    ///            open == {t \in Cur(c) : phase[t] # "halted" /\ ~Closed(t)}
+    ///        IN IF Cardinality(to) >= need
+    ///           THEN /\ write' = "open" /\ wTo' = to /\ wNeed' = need
+    ///                /\ UNCHANGED <<wGot, wLeft>>
+    ///           ELSE /\ Cardinality(open) >= need
+    ///                /\ write' = "refused"
+    ///                /\ UNCHANGED <<wTo, wNeed, wGot, wLeft>>
+    ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, phase, view, leaving, inv, rfAt, pages,
+    ///                    claimed, strayNack, deliverers, lost, acked, delivered>>
+    /// ```
+    private List<NodeId> writeTargets(byte[] key) {
+        return filterByLiveness(ringTargets(key), network.runningPeers());
+    }
+
+    private List<NodeId> ringTargets(byte[] key) {
+        return node.ring()
+                   .nodesFor(key,
+                             config.get().effectiveReplicationFactor(node.ring().nodeCount()));
+    }
+
+    /// Filter the static consistent-hash target list to the peers in `live`, one of the network's two views. The ring
+    /// describes ownership (which replicas are responsible for the key); reachability is decided at runtime by the
+    /// transport. Pre-filtering targets avoids stalling the `QuorumCollector` on replicas that have no chance of
     /// responding within the per-op timeout.
     ///
-    /// When `network.livePeers()` returns the empty set (default impl, no
-    /// connectivity-introspection adapter), the ring targets are returned unchanged —
-    /// preserving the pre-RC1 behaviour for non-cluster paths (e.g. worker DHT).
+    /// When `live` is empty (default impl, no connectivity-introspection adapter), the ring targets are returned
+    /// unchanged — preserving the pre-RC1 behaviour for non-cluster paths (e.g. worker DHT).
     ///
     /// See `aether/docs/specs/dht-resilience-spec.md` Layer 2.
-    private List<NodeId> filterByLiveness(List<NodeId> ringTargets) {
-        var live = network.livePeers();
-
+    private static List<NodeId> filterByLiveness(List<NodeId> ringTargets, Set<NodeId> live) {
         if (live.isEmpty()) {
             return ringTargets;
         }

@@ -402,7 +402,7 @@ class DHTDepartureOrdersTest {
             }
 
             @Override
-            public Set<NodeId> catchUpPeers() {
+            public Set<NodeId> runningPeers() {
                 return Set.copyOf(members.keySet());
             }
         }

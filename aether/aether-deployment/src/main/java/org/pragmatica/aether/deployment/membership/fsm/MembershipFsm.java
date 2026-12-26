@@ -1306,18 +1306,19 @@ public final class MembershipFsm {
     }
 
     /// The DHT data-path routing set: every tracked member that is ROUTABLE for a NEW replica
-    /// op — NOT terminally DEAD AND NOT DEPARTING (i.e. OBSERVED + MEMBER + SUSPECT). This is
+    /// read — NOT terminally DEAD AND NOT DEPARTING (i.e. OBSERVED + MEMBER + SUSPECT). This is
     /// strictly NARROWER than [`#broadcastEligibleMembers`], which keeps DEPARTING reachable so
     /// consensus broadcast and best-effort forward-routing ([`#reachableMembers`]) still flow to a
     /// drainer while it serves its in-flight work.
     ///
     /// A DEPARTING node has been commanded to drain and will `Runtime.halt` within the grace
-    /// window; routing a NEW DHT write/read replica to it produces a silent zombie target (the
+    /// window; routing a NEW DHT read to it produces a silent zombie target (the
     /// QUIC send returns `Sent`, no synchronous refusal, so the [`QuorumCollector`] never sees a
     /// failure and stalls until the per-op timeout). Excluding DEPARTING here closes that window
     /// at drain-COMMAND time (the `DrainRequested` ingress, ~1s after a scale-down via the leader
     /// ping), well before the node halts and far ahead of the ~14s SWIM suspect-aging path — so a
-    /// write arriving a few seconds after a scale-down never targets the drainer.
+    /// read arriving a few seconds after a scale-down never targets the drainer. DHT writes take
+    /// [`#broadcastEligibleMembers`]: a leaving node takes them until it closes its store (#4457).
     ///
     /// This only governs NEW-op target SELECTION; in-flight ops (tracked by correlation id) and
     /// the drainer's own [`InFlightRequestTracker`] are untouched, so in-flight drain semantics are
@@ -2788,7 +2789,7 @@ public final class MembershipFsm {
             return ! isDead();
         }
 
-        /// Whether this member may receive a NEW DHT replica op: it is in the lifecycle (NOT DEAD)
+        /// Whether this member may receive a NEW DHT replica read: it is in the lifecycle (NOT DEAD)
         /// AND has NOT been commanded to drain (NOT DEPARTING). Used by
         /// [`#dhtRoutableMembers`] — a DEPARTING node is about to halt, so it must drop out of the
         /// DHT routing view immediately at the drain edge, before SWIM ages it out. Single monitor

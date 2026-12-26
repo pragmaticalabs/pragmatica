@@ -1080,6 +1080,22 @@ public final class DHTNode {
     /// across the whole change, past the settle — so it is refused (`replicationStale`) and the writer retries under the
     /// newer change. A put this node accepted BEFORE it applied the change is safe: every core's writers-switched
     /// catch-up begins only after every member, this one included, reported the change applied, so it pulls that copy.
+    /// ```tla DHTDepartureDrain:WriteApply
+    /// \* The put reaches replica t, which stores it and answers. The receiver does not ask whether it is a replica in its own ring. A
+    /// \* closed or halted node takes nothing: the step is not enabled, which reads the same as a refusal or an answer that never comes.
+    /// \* A request may arrive after the put was acknowledged; it is stored and changes no count.
+    /// WriteApply(t) ==
+    ///     /\ write \in {"open", "acked"} /\ t \in wTo
+    ///     /\ phase[t] # "halted" /\ ~Closed(t)
+    ///     /\ store' = [store EXCEPT ![t] = TRUE]
+    ///     /\ wTo' = wTo \ {t}
+    ///     /\ wGot' = IF write = "open" THEN wGot + 1 ELSE wGot
+    ///     /\ wLeft' = (wLeft \/ (write = "open" /\ phase[t] # "member"))
+    ///     /\ write' = IF write = "open" /\ wGot + 1 >= wNeed THEN "acked" ELSE write
+    ///     /\ UNCHANGED wNeed
+    ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, phase, view, leaving, inv, rfAt, pages, claimed,
+    ///                    strayNack, deliverers, lost, acked, delivered>>
+    /// ```
     @Contract
     public void handlePutRequest(DHTMessage.PutRequest request, Consumer<DHTMessage.PutResponse> responseHandler) {
         if (!acceptsWrites()) {

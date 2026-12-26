@@ -70,7 +70,7 @@ class DhtAssemblyNetworkAdapterTest {
         var adapter = DhtAssembly.dhtNetwork(new DhtAssembly.DhtNetworkInputs(coreConfig(), null, null, new AtomicReference<>(fsm)));
 
         assertThat(adapter.livePeers()).containsExactlyInAnyOrder(SELF, TARGET);
-        assertThat(adapter.catchUpPeers()).containsExactlyInAnyOrder(SELF, TARGET, DEPARTING);
+        assertThat(adapter.runningPeers()).containsExactlyInAnyOrder(SELF, TARGET, DEPARTING);
     }
 
     private static AetherNodeConfig coreConfig() {

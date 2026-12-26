@@ -234,7 +234,7 @@ class DHTWriteToLeavingReplicaTest {
         return Promise.success(new WriteOutcome.Sent(target));
     }
 
-    /// Every node knows who is leaving: `livePeers` is without them, `catchUpPeers` has everyone.
+    /// Every node knows who is leaving: `livePeers` is without them, `runningPeers` has everyone.
     private final class Wire implements DHTNetwork {
         @Override
         public Promise<WriteOutcome> send(NodeId target, ProtocolMessage message) {
@@ -247,7 +247,7 @@ class DHTWriteToLeavingReplicaTest {
         }
 
         @Override
-        public Set<NodeId> catchUpPeers() {
+        public Set<NodeId> runningPeers() {
             return Set.copyOf(members.keySet());
         }
     }

@@ -24,7 +24,8 @@
 /// passing config says no violation exists within its constants.
 ///
 /// What the model leaves out, so a pass says nothing about it: the survivor-side rebalance ([DHTRebalancer#onNodeRemoved]),
-/// anti-entropy, joins, client writes (that the close refuses them, and waits for those in progress, is pinned by Java tests),
+/// anti-entropy, joins, client writes except one put of a new key in the `write*` rows (an overwrite, a remove and the rollback of a
+/// failed put are not in them; that the close waits for the writes in progress is pinned by Java tests), reads,
 /// deletes and versions (one key, one value), the page windows except as the `Deadline` switch, the at-risk events except as the `delivered` report, node crashes, and the failures that halt a page with its keys at risk
 /// (a page read that fails, an encode failure, an inventory not enumerated in time: in the abstract each is the `Deadline`
 /// arm, which `abandon` shows red). The two left-out copy paths act in opposite directions:
@@ -152,6 +153,8 @@
 /// \*   former    - the former replicas are paged too (#4457: drainTargets' second part); without it, only the gaining members and
 /// \*               the candidates are. It hides `exhaust`, `selfcheck` and `pruned` from every data invariant, so a row that
 /// \*               checks one without them drops it too
+/// \*   writeleaving - a put counts a departing ring member as a target until it refuses (#4457); without it, the writer leaves out
+/// \*               every node it knows to be departing, and a put is refused while enough replicas would take it (`writeskips`, red)
 /// \* A known-bad models the code its defect lived in, so a fix named after it stays off there: every fail row that drops a
 /// \* fix, and `waves`, omits replan, exit and revoke (#3580: with exit on, emptyset, nocodrain and waves find no violation
 /// \* in 900 s, measured when the exit re-read could still add a key; with replan or revoke alone on, each still fails).
@@ -159,10 +162,19 @@
 ///
 /// AllFixes == {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
 ///              "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses",
-///              "probefirst", "former"}
+///              "probefirst", "former", "writeleaving"}
 /// ASSUME Fixed \subseteq AllFixes /\ Flap \in {"none", "peer", "self", "settle"}
 /// Fix(f) == f \in Fixed
 ///
+/// \* Definitions a config overrides (`WQ <- Two`), so the rows without a write keep their constants and their state counts.
+/// \* WQ: DHTConfig.writeQuorum; 0 = no write, the key is in the store from Init. Above 0 the key is NOT there at Init and one put of
+/// \* it may start at any time: what the drain does with a copy that arrives while it runs. Readers see the newest version, so a put
+/// \* over an older copy differs from this only in the older copy, which no `write*` invariant counts.
+/// WQ == 0
+/// Two == 2
+/// \* Withdraws: the leader may stop naming a drainer that goes on draining (its record of the drain was withdrawn).
+/// Withdraws == FALSE
+/// On == TRUE
 /// Nodes == 1..N
 /// Order == [i \in 1..N |-> i]
 /// Min(a, b) == IF a < b THEN a ELSE b
@@ -187,10 +199,16 @@
 ///     deliverers, \* deliverers[d]: drainTargets' deliverers in the last observation (the targets whose holding makes it safe)
 ///     lost,       \* lost[d]: DeparturePushRun.lost, the targets that refused d with a "draining" nack (terminal within the run)
 ///     acked,      \* acked[d]: DeparturePushRun.holders (the targets with a counted applied ack in their current tenure)
-///     delivered   \* delivered[d]: d's report: the key is delivered (kept after d halts)
+///     delivered,  \* delivered[d]: d's report: the key is delivered (kept after d halts)
+///     write,      \* the put: "none" | "open" | "acked" (its quorum answered) | "refused" (at once, though enough replicas take writes)
+///     wTo,        \* the replicas the put was sent to and that have not applied it
+///     wNeed,      \* its quorum, sized by the writer's ring when it started
+///     wGot,       \* how many replicas applied it while it was open
+///     wLeft       \* a node that was leaving is among them (history, read only by `writereach`)
 ///
+/// wvars == <<write, wTo, wNeed, wGot, wLeft>>
 /// vars == <<drainers, held0, stale, drainSet, known, pruned, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
-///           strayNack, deliverers, lost, acked, delivered>>
+///           strayNack, deliverers, lost, acked, delivered, wvars>>
 ///
 /// \* ConsistentHashRing.nodesFor(key, rf[, filter]) as a set: the first rf members of `set` met in ring order.
 /// Walk(set, rf) == LET s == SelectSeq(Order, LAMBDA x : x \in set) IN {s[i] : i \in 1..Min(rf, Len(s))}
@@ -316,6 +334,16 @@
 ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, pruned, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
 ///                strayNack, deliverers, lost, acked, delivered>>
 ///
+/// \* The leader's record of d's drain is withdrawn while d goes on draining (a refutation that was on its way when the command was
+/// \* delivered): the next pings name d no more. Nothing was pruned for a commanded drain, so no ring changes.
+/// Withdraw(d) ==
+///     /\ Withdraws
+///     /\ d \in drainers \cap drainSet
+///     /\ phase[d] \notin {"member", "halted"}
+///     /\ drainSet' = drainSet \ {d}
+///     /\ UNCHANGED <<drainers, held0, stale, known, pruned, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
+///                strayNack, deliverers, lost, acked, delivered>>
+///
 /// Init ==
 ///     /\ drainers \in {D \in SUBSET Nodes : Cardinality(D) \in 1..MaxDrain /\ D # Nodes}
 ///     /\ stale \in {S \in SUBSET (Nodes \ drainers) : Cardinality(S) <= MaxStale}
@@ -323,7 +351,7 @@
 ///     /\ known = [n \in Nodes |-> {}]
 ///     /\ pruned = [n \in Nodes |-> {}]
 ///     /\ flapped = [n \in Nodes |-> {}]
-///     /\ store \in {f \in [Nodes -> BOOLEAN] : \E n \in Nodes : f[n]}
+///     /\ store \in IF WQ > 0 THEN {[n \in Nodes |-> FALSE]} ELSE {f \in [Nodes -> BOOLEAN] : \E n \in Nodes : f[n]}
 ///     /\ held0 = store
 ///     /\ phase = [n \in Nodes |-> "member"]
 ///     /\ view = [n \in Nodes |-> {}]
@@ -337,30 +365,40 @@
 ///     /\ lost = [n \in Nodes |-> {}]
 ///     /\ acked = [n \in Nodes |-> {}]
 ///     /\ delivered = [n \in Nodes |-> FALSE]
+///     /\ write = "none" /\ wTo = {} /\ wNeed = 0 /\ wGot = 0 /\ wLeft = FALSE
 ///
 /// \* Once every drainer has halted no copy can move or vanish (no pages remain, survivors never halt): the run is over. Every
 /// \* config stops exploring there (CONSTRAINT Active in `common`); the state itself is still checked.
 /// \* Flap = "settle" keeps the run open while a flapped stale entry is still out of a live node's ring, so FlapRestored sees the
-/// \* recovery (or its absence) instead of the cut ending the run first.
+/// \* recovery (or its absence) instead of the cut ending the run first. An open put keeps it open too: its last answer may come
+/// \* after the last halt.
 /// Active == \/ \E d \in drainers : phase[d] # "halted"
 ///           \/ Flap = "settle" /\ \E o \in Nodes, x \in stale : phase[o] # "halted" /\ x \in pruned[o]
+///           \/ write = "open"
 ///
-/// Next ==
-///     \/ \E d \in Nodes : Command(d) \/ Close(d) \/ Replan(d) \/ Halt(d)
+/// \* The steps of the drain leave the put alone; of the put's steps only WriteApply touches the drain's state (`store`).
+/// DrainStep ==
+///     \/ \E d \in Nodes : Command(d) \/ Withdraw(d) \/ Close(d) \/ Replan(d) \/ Halt(d)
 ///     \/ \E n \in Nodes : LearnDrain(n)
 ///     \/ \E o, x \in Nodes : DepartingEdge(o, x) \/ Recover(o, x) \/ Removed(o, x)
 ///     \/ \E d, t \in Nodes : Deliver(d, t)
 ///
+/// Next ==
+///     \/ DrainStep /\ UNCHANGED wvars
+///     \/ \E n \in Nodes : WriteStart(n) \/ WriteApply(n)
+///
 /// \* A commanded drainer starts, re-plans on each trigger and halts once its push resolves; every live node eventually
-/// \* receives the drain set and sees every drainer enter DEPARTING and, once halted, removed; a page that can be delivered
+/// \* receives the drain set and sees every halted drainer removed; that it sees a drainer leave its ring before the halt is not
+/// \* assumed, since a commanded drain prunes no ring (#4457, DHTTopologyListener.onNodeDraining); a page that can be delivered
 /// \* eventually is. A stale entry's flap is not fair: it may never happen, but a flap that happened is recovered (the entry
 /// \* reaches MEMBER again). Close is not fair: only `closelate` enables it, and that row checks safety only.
 /// Fairness ==
-///     /\ \A d \in Nodes : WF_vars(Command(d)) /\ WF_vars(Replan(d)) /\ WF_vars(HaltFair /\ Halt(d))
-///     /\ \A n \in Nodes : WF_vars(LearnDrain(n))
-///     /\ \A o, x \in Nodes : WF_vars(x \in drainers /\ DepartingEdge(o, x)) /\ WF_vars(Removed(o, x))
-///     /\ \A o, x \in Nodes : WF_vars(Recover(o, x))
-///     /\ \A d, t \in Nodes : WF_vars(Deliver(d, t))
+///     /\ \A d \in Nodes : /\ WF_vars(Command(d) /\ UNCHANGED wvars)
+///                         /\ WF_vars(Replan(d) /\ UNCHANGED wvars)
+///                         /\ WF_vars(HaltFair /\ Halt(d) /\ UNCHANGED wvars)
+///     /\ \A n \in Nodes : WF_vars(LearnDrain(n) /\ UNCHANGED wvars)
+///     /\ \A o, x \in Nodes : WF_vars(Removed(o, x) /\ UNCHANGED wvars) /\ WF_vars(Recover(o, x) /\ UNCHANGED wvars)
+///     /\ \A d, t \in Nodes : WF_vars(Deliver(d, t) /\ UNCHANGED wvars)
 ///
 /// Spec == Init /\ [][Next]_vars /\ Fairness
 ///
@@ -371,6 +409,7 @@
 ///     /\ store \in [Nodes -> BOOLEAN]
 ///     /\ lost \in [Nodes -> SUBSET Nodes]
 ///     /\ \A p \in pages : p.from \in Nodes /\ p.to \in Nodes
+///     /\ write \in {"none", "open", "acked", "refused"} /\ wTo \subseteq Nodes /\ wNeed \in 0..RF /\ wGot \in 0..N /\ wLeft \in BOOLEAN
 ///
 /// \* The key had a copy before the drain (Init); some node that has not halted always holds one. A halted node's store is
 /// \* gone, so once every drainer has halted the key survives only on a node that stays.
@@ -410,12 +449,25 @@
 ///         \A d \in drainers : \A t \in Walk(Nodes \ (drainers \cup stale), 1) :
 ///             (~held0[t] /\ t \in Held(d, view[d])) => t \in SafeBy(d, view[d], leaving[d])
 ///
+/// \* -- The put (#4457): what an acknowledgement is worth while nodes leave --
+/// \* An acknowledged put is on as many running nodes as its quorum asked for, at every moment, also when a leaving node's answer was
+/// \* counted: that node's push replaces its copy before it halts. Fewer when fewer nodes stay.
+/// Enough == Min(wNeed, Cardinality(Nodes \ drainers))
+/// AckedKept == write = "acked" => Cardinality({n \in Nodes : phase[n] # "halted" /\ store[n]}) >= Enough
+/// \* A put is not refused for want of targets while enough replicas would take it.
+/// WriteNotRefused == write # "refused"
+/// \* Reach probe, red on purpose (`writereach`): a leaving node's answer was counted, the put was acknowledged, the drains ended.
+/// NeverCountedLeaving == ~(write = "acked" /\ wLeft /\ \A d \in drainers : phase[d] = "halted")
+///
 /// AllHalted == \A d \in drainers : phase[d] = "halted"
 ///
 /// \* #3209: a key whose copies were all on drainers ends on a member of the final replica set (the ring without the drainers;
 /// \* stale entries stay members), where reads find it and no stray purge drops it. NoLastCopyLoss counts any copy.
 /// ReplicaPlacement ==
 ///     (AllHalted /\ \A n \in Nodes \ drainers : ~held0[n]) => \E n \in Walk(Nodes \ drainers, RF) : store[n]
+///
+/// \* ... and once the drains have ended the copies of an acknowledged put are on the final replica set, not on strays.
+/// AckedPlaced == (AllHalted /\ write = "acked") => Cardinality({n \in Walk(Nodes \ drainers, RF) : store[n]}) >= Enough
 ///
 /// \* #2684 F3: a key placed exactly on its replica set keeps its degree: once every drainer has halted, as many nodes hold it
 /// \* as the ring outside the drain set can carry (a named stale entry receives a copy only as a final-primary candidate,
@@ -871,5 +923,100 @@
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "view", "accept", "primary", "deliverer", "namedself",
 ///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
 /// INVARIANT NewCopySafe
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:write
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+///           WQ <- Two
+/// INVARIANT AckedKept
+/// INVARIANT AckedPlaced
+/// INVARIANT WriteNotRefused
+/// INVARIANT ReceiverAgrees
+/// INVARIANT ReportTruthful
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:writereach
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+///           WQ <- Two
+/// INVARIANT NeverCountedLeaving
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:writeskips
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer",
+///                    "namedself", "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
+///           WQ <- Two
+/// INVARIANT WriteNotRefused
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:writelate
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer",
+///                    "namedself", "replan", "exit", "revoke", "close", "lostleaves", "nackrefuses", "probefirst", "former", "writeleaving"}
+///           WQ <- Two
+/// INVARIANT AckedKept
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:writenoclose
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer",
+///                    "namedself", "replan", "exit", "revoke", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former", "writeleaving"}
+///           WQ <- Two
+/// INVARIANT AckedKept
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:withdraw
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+///           Withdraws <- On
+/// INVARIANT NoLastCopyLoss
+/// INVARIANT ReportTruthful
+/// INVARIANT ReceiverAgrees
+/// INVARIANT ReplicaDegree
+/// INVARIANT ReplicaPlacement
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:withdrawwrite
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+///           WQ <- Two
+///           Withdraws <- On
+/// INVARIANT AckedKept
+/// INVARIANT AckedPlaced
+/// INVARIANT WriteNotRefused
+/// INVARIANT ReceiverAgrees
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:withdrawstuck
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+///           Withdraws <- On
+/// PROPERTY DrainCompletes
 /// ```
 package org.pragmatica.dht;
