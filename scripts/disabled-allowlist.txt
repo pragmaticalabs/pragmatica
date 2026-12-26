@@ -1,0 +1,10 @@
+# @Disabled tests whose reason names no ticket yet: `path Class#method`, read by scripts/disabled-check.py.
+# Give the reason a ticket number and remove the line; do not add one.
+aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/ProvisioningModelTest.java ProvisioningModelTest$Tripwires#i1_everyCreateFollowsACommittedNodeIdentityIntent
+aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/node/machine/NodeFsmWriteProbeTest.java NodeFsmWriteProbeTest#nt134b2_l20Target_otherHoldersIncrementSurvives
+aether/node/src/test/java/org/pragmatica/aether/node/DrainSetReadersTripwireTest.java DrainSetReadersTripwireTest#afterP10c_noReaderOfTheDeletedChainRemains
+aether/node/src/test/java/org/pragmatica/aether/worker/metadata/ReplicaFilterTripwireTest.java ReplicaFilterTripwireTest#replicaHoldsEveryKeyOutsideTheFilter_andNoneInsideIt
+aether/node/src/test/java/org/pragmatica/aether/worker/metadata/ReplicaFilterTripwireTest.java ReplicaFilterTripwireTest#replicaHoldsNoStreamCursorCheckpoint
+integrations/consensus/src/test/java/org/pragmatica/consensus/net/quic/AcceptorVerdictTripwireTest.java AcceptorVerdictTripwireTest#dialer_keepsFramesBuffered_untilTheAcceptorHasAcceptedTheLink
+integrations/consensus/src/test/java/org/pragmatica/consensus/net/quic/CertificateRotationTripwireTest.java CertificateRotationTripwireTest#rotateCertificate_afterAFailedRestart_recovers
+integrations/consensus/src/test/java/org/pragmatica/consensus/net/quic/CertificateRotationTripwireTest.java CertificateRotationTripwireTest#rotateCertificate_keepsTheLinksTheNodeAccepted
