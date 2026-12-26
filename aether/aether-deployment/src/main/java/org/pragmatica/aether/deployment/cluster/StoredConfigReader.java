@@ -154,23 +154,31 @@ record StoredConfigReader(AtomicReference<Memory> memory, AtomicReference<Operat
     // FER (degrade forward): guarantee: a warning an earlier leader left open is closed while this leadership lasts, as soon as the log
     // answers and takes the recovery. Mechanism: a failed or refused attempt puts the cell back, and the next read of the configuration tries
     // again; the leader reads it on every reconcile pass.
+    // The log is read and written on a pool thread, never on the caller's: the caller can hold the topology manager's monitor, and a local log
+    // read resolves at once and the write waits for the disk. Not `continueOn().flatMap(..)`: a step attached after that hop has resolved
+    // runs on the caller.
     @Contract
     private void closeEarlierWarning(AtomicReference<EarlierWarning> earlier) {
         if (earlier.compareAndSet(EarlierWarning.UNKNOWN, EarlierWarning.ASKED)) {
-            warningLog.get()
-                      .openInLog(OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
-                                 OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE,
-                                 SUBJECT)
-                      .flatMap(open -> closeIfOpen(open, earlier))
-                      .onResult(closed -> earlier.compareAndSet(EarlierWarning.ASKED,
-                                                                settledIf(closed.or(false))));
+            Promise.<Boolean> promise(settled -> closeInLog(earlier).onResult(settled::resolve)).onResult(closed -> settle(earlier,
+                                                                                                                           closed.or(false)));
         }
     }
 
-    private static EarlierWarning settledIf(boolean closed) {
-        return closed
-               ? EarlierWarning.SETTLED
-               : EarlierWarning.UNKNOWN;
+    private Promise<Boolean> closeInLog(AtomicReference<EarlierWarning> earlier) {
+        return warningLog.get()
+                         .openInLog(OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
+                                    OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE,
+                                    SUBJECT)
+                         .flatMap(open -> closeIfOpen(open, earlier));
+    }
+
+    @Contract
+    private static void settle(AtomicReference<EarlierWarning> earlier, boolean closed) {
+        earlier.compareAndSet(EarlierWarning.ASKED,
+                              closed
+                              ? EarlierWarning.SETTLED
+                              : EarlierWarning.UNKNOWN);
     }
 
     /// `true` when no warning of an earlier leader is left open.
