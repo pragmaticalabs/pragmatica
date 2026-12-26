@@ -364,7 +364,7 @@ class CrossBlueprintDependencyTest {
         var version = Outcomes.successorVersion(outcomeOf(PAYMENTS));
 
         h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, version, "attempt-p2"));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)), DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p2", Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)), DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p2", Option.none(), h.wallMs, h.targetsBefore(payments("attempt-p2"), Option.none())));
         h.advanceBySeconds(10);
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p2"));
         h.advanceBySeconds(120);
@@ -599,7 +599,7 @@ class CrossBlueprintDependencyTest {
                    SliceTargetValue.sliceTargetValue(BILLING.version(), 3, blueprintId(PAYMENTS_BEFORE)));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, "attempt-p"));
             h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)),
-                   DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p", Option.some(paymentsBefore()), h.wallMs));
+                   DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p", Option.some(paymentsBefore()), h.wallMs, h.targetsBefore(payments("attempt-p"), Option.some(paymentsBefore()))));
         }
 
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
@@ -1858,7 +1858,7 @@ class CrossBlueprintDependencyTest {
         assertThat(ended.status()).as("control: the apply ended").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         publish(SHOP_V2, ORDERS_V2);
         assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), ended.attemptId(), Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), ended.attemptId(), Option.none(), h.wallMs, Map.of()));
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 
         assertThat(applyOf(SHOP)).isEqualTo(Option.none());
@@ -1887,7 +1887,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStart_overAnApplyRecordOfAnOlderAttempt_isAllowed() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), "attempt-older", Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)), DeploymentApplyValue.deploymentApplyValue(blueprintId(SHOP), "attempt-older", Option.none(), h.wallMs, Map.of()));
 
         assertThat(rolloutActive(startAccepted(SHOP_V2))).isTrue();
     }
@@ -2220,7 +2220,7 @@ class CrossBlueprintDependencyTest {
         var id = value.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(openedAt, 1L, value.attemptId()));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, value.attemptId(), Option.none(), openedAt));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, value.attemptId(), Option.none(), openedAt, h.targetsBefore(value, Option.none())));
         h.seed(new AppBlueprintKey(id), value);
     }
 

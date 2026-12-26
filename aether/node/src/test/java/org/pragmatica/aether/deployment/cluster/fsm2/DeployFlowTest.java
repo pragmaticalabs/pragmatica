@@ -43,7 +43,7 @@ class DeployFlowTest {
         var id = value.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs, h.targetsBefore(value, Option.none())));
         h.seed(new AppBlueprintKey(id), value);
         h.drain();
     }

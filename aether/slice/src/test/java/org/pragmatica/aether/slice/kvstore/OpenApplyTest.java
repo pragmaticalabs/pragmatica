@@ -4,6 +4,7 @@
 package org.pragmatica.aether.slice.kvstore;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
@@ -23,7 +24,7 @@ class OpenApplyTest {
     private static final String ATTEMPT = "attempt-2";
     private static final String OLDER = "attempt-1";
     private static final BlueprintId SHOP = BlueprintId.blueprintId("org.example:shop:1.0.0").unwrap();
-    private static final DeploymentApplyValue APPLY = DeploymentApplyValue.deploymentApplyValue(SHOP, ATTEMPT, Option.none(), 1L);
+    private static final DeploymentApplyValue APPLY = DeploymentApplyValue.deploymentApplyValue(SHOP, ATTEMPT, Option.none(), 1L, Map.of());
 
     // Red when: an apply that has no outcome record yet does not count as open.
     @Test

@@ -5505,21 +5505,30 @@ public sealed interface AetherValue {
     /// `attemptId` names the attempt and `previous` is what a rollback restores, where `none` means delete. No marker: the blueprint
     /// publish batch writes it, never the deployment state machine. `abortRequested` is the operator's committed decision to end this attempt
     /// by a rollback (#4534); every tick of every leader reads it from here.
+    ///
+    /// `targetsBefore` holds, for each slice the version or `previous` declares, the committed target at the moment the publish was accepted, or
+    /// `none` where the slice had no target. It is there for a rollback to give each slice back to the version and the owner recorded here (#4534).
     record DeploymentApplyValue(BlueprintId blueprintId,
                                 String attemptId,
                                 Option<AppBlueprintValue> previous,
                                 long openedAt,
-                                boolean abortRequested) implements AetherValue {
+                                boolean abortRequested,
+                                Map<ArtifactBase, Option<SliceTargetValue>> targetsBefore) implements AetherValue {
+        public DeploymentApplyValue {
+            targetsBefore = Map.copyOf(targetsBefore);
+        }
+
         public static DeploymentApplyValue deploymentApplyValue(BlueprintId blueprintId,
                                                                 String attemptId,
                                                                 Option<AppBlueprintValue> previous,
-                                                                long openedAt) {
-            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, false);
+                                                                long openedAt,
+                                                                Map<ArtifactBase, Option<SliceTargetValue>> targetsBefore) {
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, false, targetsBefore);
         }
 
         /// The same apply with the operator's abort mark.
         public DeploymentApplyValue withAbortRequested() {
-            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, true);
+            return new DeploymentApplyValue(blueprintId, attemptId, previous, openedAt, true, targetsBefore);
         }
     }
 

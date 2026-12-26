@@ -387,7 +387,7 @@ class ApplyDeadlineTest {
         node(h, host, 1L).follows(ORDERS);
         h.drain();
         assertThat(status(h)).as("control: succeeded").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(ID), DeploymentApplyValue.deploymentApplyValue(ID, ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(ID), DeploymentApplyValue.deploymentApplyValue(ID, ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.advanceBySeconds(20 * 60);
         assertThat(status(h)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();

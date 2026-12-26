@@ -287,7 +287,7 @@ class BlueprintRemovalReplayTest {
 
         deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
         h.advance(1L);
-        h.seed(APPLY, DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), REPUBLISHED, Option.none(), h.wallMs));
+        h.seed(APPLY, DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), REPUBLISHED, Option.none(), h.wallMs, Map.of()));
         h.drain();
         pastTheRetry(h);
         assertThat(applyAttempt(h, APPLY)).as("a newer publish's apply record stays")
@@ -330,7 +330,7 @@ class BlueprintRemovalReplayTest {
         var id = blueprintId(APP);
         var batch = List.of(new ClusterInput.KvPut(new DeploymentOutcomeKey(id),
                                                    DeploymentOutcomeValue.inProgress(h.wallMs, 2L, REPUBLISHED)),
-                            new ClusterInput.KvPut(APPLY, DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), REPUBLISHED, Option.none(), h.wallMs)),
+                            new ClusterInput.KvPut(APPLY, DeploymentApplyValue.deploymentApplyValue(blueprintId(APP), REPUBLISHED, Option.none(), h.wallMs, Map.of())),
                             new ClusterInput.KvPut(new AppBlueprintKey(id), app(APP, REPUBLISHED, ORDERS)));
 
         batch.forEach(put -> h.seedQuietly(put.key(), put.value()));

@@ -105,7 +105,7 @@ class DurableJudgmentTest {
         h.seedQuietly(new DeploymentOutcomeKey(value.blueprint().id()),
                       DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(value.blueprint().id()),
-                      DeploymentApplyValue.deploymentApplyValue(value.blueprint().id(), ATTEMPT, Option.none(), h.wallMs));
+                      DeploymentApplyValue.deploymentApplyValue(value.blueprint().id(), ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.seedQuietly(new AppBlueprintKey(value.blueprint().id()),
                       value);
         h.seedQuietly(new ArtifactJudgmentKey(ORDERS),
@@ -128,7 +128,7 @@ class DurableJudgmentTest {
         var id = value.blueprint().id();
 
         h.seedQuietly(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
+        h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.seedQuietly(new AppBlueprintKey(id), value);
         h.activate();
         var batch = h.submits(SubmitKind.TARGETS);

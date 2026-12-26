@@ -373,7 +373,7 @@ class GapFailureTest {
         var nextId = next.blueprint().id();
 
         h.seed(new DeploymentOutcomeKey(nextId), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(nextId), DeploymentApplyValue.deploymentApplyValue(nextId, ATTEMPT, Option.some(prior), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(nextId), DeploymentApplyValue.deploymentApplyValue(nextId, ATTEMPT, Option.some(prior), h.wallMs, h.targetsBefore(next, Option.some(prior))));
         h.seed(new AppBlueprintKey(nextId), next);
         h.drain();
         assertThat(ordersTarget(h)).as("control: the failed version is the target").isEqualTo(Option.some(ORDERS_V2.version()));

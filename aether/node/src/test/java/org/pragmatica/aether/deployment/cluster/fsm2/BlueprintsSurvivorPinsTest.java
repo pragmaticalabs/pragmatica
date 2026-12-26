@@ -165,7 +165,7 @@ class BlueprintsSurvivorPinsTest {
         var id = value.blueprint().id();
 
         Indexer.indexBlueprint(m, id, value);
-        Indexer.indexApply(m, id.base(), DeploymentApplyValue.deploymentApplyValue(id, "a1", Option.none(), 0L));
+        Indexer.indexApply(m, id.base(), DeploymentApplyValue.deploymentApplyValue(id, "a1", Option.none(), 0L, Map.of()));
         m.redriveAt = m.redriveAt.put(id, 0L);
         Blueprints.redrive(m, SurvivorPinSupport.ctx(1_000L, monoNs));
 

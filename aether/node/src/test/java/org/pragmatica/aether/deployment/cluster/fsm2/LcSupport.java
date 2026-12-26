@@ -55,7 +55,7 @@ final class LcSupport {
 
         h.seed(new DeploymentOutcomeKey(id),
                DeploymentOutcomeValue.inProgress(h.wallMs, version, value.attemptId()));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, value.attemptId(), previous, h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, value.attemptId(), previous, h.wallMs, h.targetsBefore(value, previous)));
         h.seed(new AppBlueprintKey(id), value);
         h.drain();
     }

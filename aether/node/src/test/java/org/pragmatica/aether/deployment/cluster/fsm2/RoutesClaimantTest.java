@@ -215,7 +215,7 @@ class RoutesClaimantTest {
         assertThat(flip).as("control: 1.0.0's flip is in flight").hasSize(1);
         var value = blueprintOf("attempt-2", LIST);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs, Map.of());
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
@@ -301,7 +301,7 @@ class RoutesClaimantTest {
         var flip = heldRoutes(h);
         var value = blueprintOf("attempt-2", LIST);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs, Map.of());
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);
@@ -346,7 +346,7 @@ class RoutesClaimantTest {
         var flip = heldRoutes(h);
         var value = blueprintOf("attempt-2", LIST, GET_ONE);
         var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
-        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+        var apply = DeploymentApplyValue.deploymentApplyValue(APP_ID, "attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs, Map.of());
 
         h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(APP_ID), apply);

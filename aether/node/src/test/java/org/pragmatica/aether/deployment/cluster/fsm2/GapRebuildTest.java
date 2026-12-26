@@ -91,7 +91,7 @@ class GapRebuildTest {
         h.seedQuietly(new ArtifactJudgmentKey(ORDERS_V2),
                       new ArtifactJudgmentValue(true, Map.of(CORE_1, 2), Map.of(), Set.of()));
         h.seedQuietly(DeploymentApplyKey.deploymentApplyKey(OTHER),
-                      DeploymentApplyValue.deploymentApplyValue(OTHER, ATTEMPT, Option.none(), FsmHarness.START_WALL));
+                      DeploymentApplyValue.deploymentApplyValue(OTHER, ATTEMPT, Option.none(), FsmHarness.START_WALL, Map.of()));
         h.seedQuietly(new DeploymentOutcomeKey(OTHER),
                       DeploymentOutcomeValue.inProgress(FsmHarness.START_WALL, 1L, ATTEMPT));
         h.seedQuietly(new SchemaVersionKey("ds"),
@@ -215,7 +215,7 @@ class GapRebuildTest {
         var id = blueprint.blueprint().id();
 
         h.activate();
-        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, ATTEMPT));
         h.drain();
         assertThat(h.model().apply(id).isPresent()).isTrue();

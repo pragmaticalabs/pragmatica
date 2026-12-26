@@ -80,7 +80,7 @@ class Fsm2RoutesTest {
     private static final BlueprintId BLUEPRINT = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
     private static final ResourceAddress TOPIC = ResourceAddress.resourceAddress("org.example", "orders", "1.0.0").unwrap();
     private static final Path INDEXER = Path.of("..", "aether-deployment", "src", "main", "java", "org", "pragmatica", "aether", "deployment", "cluster", "fsm2", "Indexer.java");
-    private static final AetherValue HARMLESS = AetherValue.DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt", Option.none(), 1L);
+    private static final AetherValue HARMLESS = AetherValue.DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt", Option.none(), 1L, Map.of());
 
     private record Delivered<I>(I input, long revision, boolean replay) {}
 

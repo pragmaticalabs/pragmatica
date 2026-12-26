@@ -24,6 +24,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.SliceStore;
 import org.pragmatica.aether.slice.blueprint.Blueprint;
 import org.pragmatica.aether.slice.blueprint.BlueprintArtifact;
@@ -756,11 +757,29 @@ class BlueprintServiceInstance implements BlueprintService {
     private static Put<AetherKey, AetherValue> applyRecordPut(ExpandedBlueprint expanded,
                                                               String attemptId,
                                                               CommittedReads reads) {
+        var previous = predecessor(expanded, reads);
+
         return new Put<>(AetherKey.DeploymentApplyKey.deploymentApplyKey(expanded.id()),
                          AetherValue.DeploymentApplyValue.deploymentApplyValue(expanded.id(),
                                                                                attemptId,
-                                                                               predecessor(expanded, reads),
-                                                                               System.currentTimeMillis()));
+                                                                               previous,
+                                                                               System.currentTimeMillis(),
+                                                                               targetsBefore(expanded, previous, reads)));
+    }
+
+    /// #4534: what the committed target of each slice says now, before the publish changes it: every slice the published version or its
+    /// predecessor declares. Read through `reads`, so a target that moves before the commit refuses the publish, and the record is taken again.
+    private static Map<ArtifactBase, Option<AetherValue.SliceTargetValue>> targetsBefore(ExpandedBlueprint expanded,
+                                                                                         Option<AppBlueprintValue> previous,
+                                                                                         CommittedReads reads) {
+        return Stream.concat(Stream.of(expanded),
+                             previous.map(AppBlueprintValue::blueprint).stream())
+                     .flatMap(blueprint -> blueprint.loadOrder()
+                                                    .stream())
+                     .map(slice -> slice.artifact()
+                                        .base())
+                     .distinct()
+                     .collect(Collectors.toMap(base -> base, reads::target));
     }
 
     /// R-4.1.2: what a rollback restores: the version that runs, as the targets of the declared slices name it. When they name none, the

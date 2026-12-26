@@ -42,6 +42,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UnresponsiveEntry;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorized;
@@ -207,10 +208,16 @@ class DeploymentFsmKvRecordsCodecTest {
         void deploymentApply_roundTripsWithAndWithoutPreviousAndAbortMark() {
             var key = DeploymentApplyKey.deploymentApplyKey(BLUEPRINT);
             var previous = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT, List.of()), 1L);
+            var orders = Artifact.artifact("org.example:orders:1.2.2").unwrap();
+            var billing = Artifact.artifact("org.example:billing:1.2.3").unwrap();
+            var targetsBefore = Map.of(orders.base(),
+                                       Option.some(SliceTargetValue.sliceTargetValue(orders.version(), 3, BLUEPRINT)),
+                                       billing.base(),
+                                       Option.<SliceTargetValue>none());
 
-            roundTrip(key, DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-17", Option.some(previous), 1_760_000_333_000L));
+            roundTrip(key, DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-17", Option.some(previous), 1_760_000_333_000L, targetsBefore));
 
-            var open = DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-18", Option.none(), 1_760_000_444_000L);
+            var open = DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-18", Option.none(), 1_760_000_444_000L, Map.of());
 
             assertThat(open.abortRequested()).as("a published apply is not marked").isFalse();
             assertThat(open.withAbortRequested().abortRequested()).isTrue();

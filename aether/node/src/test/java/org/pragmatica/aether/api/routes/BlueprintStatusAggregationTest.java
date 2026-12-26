@@ -382,7 +382,7 @@ class BlueprintStatusAggregationTest {
                                                           DeploymentApplyValue.deploymentApplyValue(id,
                                                                                                     attempt,
                                                                                                     none(),
-                                                                                                    1L)))));
+                                                                                                    1L, Map.of())))));
     }
 
     private static BlueprintStatusResponse statusOf(ManageableNode node, BlueprintId id) {

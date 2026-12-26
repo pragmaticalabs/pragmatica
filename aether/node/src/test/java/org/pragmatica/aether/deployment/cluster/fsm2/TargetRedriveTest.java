@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -327,7 +328,7 @@ class TargetRedriveTest {
 
         h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.failed(List.of(), "closed", h.wallMs, 1L, ATTEMPT));
-        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs));
+        h.seed(DeploymentApplyKey.deploymentApplyKey(id), DeploymentApplyValue.deploymentApplyValue(id, ATTEMPT, Option.none(), h.wallMs, Map.of()));
         h.seed(new AppBlueprintKey(id), value);
         h.drain();
         h.policy = FsmHarness.SettlePolicy.APPLY;
