@@ -673,6 +673,12 @@ public final class PeerState {
         };
     }
 
+    /// Take back a frame still held unsent, matched by instance. Per-peer synchronized like
+    /// [#drainOfflineBuffer], so a `true` here means no flush has it or will get it.
+    public synchronized boolean withdraw(Message.Wired message) {
+        return offlineBuffer.removeIf(entry -> entry.message() == message);
+    }
+
     /// Called only from [#offerOutbound], under the per-peer monitor.
     private OfferOutcome buffered(Message.Wired message, Expiry expiry) {
         var evictedLane = evictOldestIfFull();

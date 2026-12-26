@@ -105,6 +105,28 @@ class QuicClusterNetworkOfflineTtlTest {
     /// by the caller's wait: buffered while the peer is down (reported `Sent`, since
     /// it may still be delivered), and dropped at the flush once that wait has passed.
     @Test
+    void withdrawnFrame_isNeverFlushed_andOnlyThatInstanceIsTaken() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-late");
+        var state = connectingPeer(network, peerId);
+        var stream = writableStream();
+        var abandoned = request(peerId);
+        var kept = request(peerId);
+
+        network.send(peerId, abandoned, LONG_WAIT);
+        network.send(peerId, kept, LONG_WAIT);
+
+        assertThat(network.withdraw(peerId, abandoned)).as("a held frame is taken back").isTrue();
+        assertThat(network.withdraw(peerId, abandoned)).as("it is no longer held").isFalse();
+        assertThat(network.offlineBufferSizeForTests(peerId)).isEqualTo(1);
+
+        network.drainOfflineBufferForTests(state, connectionWith(peerId, stream));
+
+        verify(stream).writeAndFlush(any());
+        assertThat(network.withdraw(peerId, kept)).as("a flushed frame proves nothing").isFalse();
+    }
+
+    @Test
     void sendWithTtl_reportsSent_frameFlushedAfterItsCallerGaveUp_isDropped() {
         var routed = new CopyOnWriteArrayList<NetworkServiceMessage.OfflineFramesExpired>();
         var network = network(routed);

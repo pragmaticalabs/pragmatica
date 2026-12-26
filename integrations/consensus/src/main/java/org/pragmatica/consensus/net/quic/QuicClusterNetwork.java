@@ -1283,6 +1283,11 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     @Override
+    public <M extends ProtocolMessage> boolean withdraw(NodeId peerId, M message) {
+        return Option.option(peers.get(peerId)).filter(state -> state.withdraw(message)).isPresent();
+    }
+
+    @Override
     public Unit setOfflineBufferCap(TimeSpan cap) {
         offlineBufferCap = cap;
 
