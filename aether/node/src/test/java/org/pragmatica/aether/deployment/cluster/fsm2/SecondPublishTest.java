@@ -323,6 +323,93 @@ class SecondPublishTest {
         assertThat(ownerOf(BILLING)).as("billing stays with 2.0.0").isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
+    /// 3.0.0 takes orders from 1.0.0 and billing from 2.0.0. Red when: the rollback gives both to one version, or reads the owners after 3.0.0
+    /// took the slices.
+    @Test
+    void failedVersion_withSlicesOfTwoVersions_givesEachBackToItsOwner() {
+        openTheThirdVersionOverTwo();
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(ownerOf(BILLING)).as("owner of billing").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// The same under a leader that never saw the publish. Red when: a new leader does not have the record of the open deployment.
+    @Test
+    void failedVersion_withSlicesOfTwoVersions_theNextLeaderGivesEachBackToItsOwner() {
+        openTheThirdVersionOverTwo();
+        changeLeader();
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(ownerOf(BILLING)).as("owner of billing").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// Red when: the rollback gives a slice to a version that is deleted, or leaves it to the version it removes.
+    @Test
+    void failedVersion_whoseSliceCameFromAVersionDeletedMeanwhile_leavesThatSliceWithoutATarget() {
+        openTheThirdVersionOverTwo();
+        deleteWhileOpen(SHOP);
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(target(ORDERS)).as("target of orders, whose owner is gone").isEqualTo(Option.none());
+        assertThat(ownerOf(BILLING)).as("owner of billing").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// Red when: the delete of the predecessor leaves nothing to go back to. The open deployment recorded that version, so it comes back.
+    @Test
+    void predecessorDeleted_whileADeploymentIsOpen_comesBackWithItsSlices() {
+        openTheSecondVersion();
+        deleteWhileOpen(SHOP);
+        fail(ORDERS_V2);
+        assertThat(statusOf(SHOP_V2)).as("control: 2.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(storedBlueprint(SHOP).isPresent()).as("1.0.0 is committed again").isTrue();
+        assertThat(runningOrders()).as("orders after 2.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// 1.0.0 is only registered, is published, and is aborted before its first target commits. Red when: the put of the aborted attempt goes on
+    /// holding orders for 1.0.0, so the engine refuses the application that takes the slice next.
+    @Test
+    void registeredVersion_abortedBeforeItsTargetCommits_leavesTheSliceFree() {
+        accepted(service.publishFromArtifact(SHOP, true).await());
+        h.drain();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        publish(SHOP, ORDERS);
+        assertThat(target(ORDERS)).as("control: no target committed").isEqualTo(Option.none());
+        abort(SHOP);
+        h.drain();
+        assertAborted(SHOP);
+        assertThat(storedBlueprint(SHOP).map(AppBlueprintValue::registerOnly)).as("control: 1.0.0 is only registered again")
+                  .isEqualTo(Option.some(true));
+        h.holdKinds = Set.of();
+        publish(PAYMENTS_BEFORE, ORDERS);
+        assertThat(h.warns("blueprint-rejected")).as("refusals").isEmpty();
+        assertThat(ownerOf(ORDERS)).as("owner of orders").isEqualTo(Option.some(blueprintId(PAYMENTS_BEFORE)));
+    }
+
+    private void openTheThirdVersionOverTwo() {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        publish(SHOP_V3, ORDERS_V3, BILLING);
+        assertOpen(SHOP_V3);
+        assertThat(ownerOf(ORDERS)).as("control: 3.0.0 took orders").isEqualTo(Option.some(blueprintId(SHOP_V3)));
+        assertThat(ownerOf(BILLING)).as("control: 3.0.0 took billing").isEqualTo(Option.some(blueprintId(SHOP_V3)));
+    }
+
+    private void changeLeader() {
+        h.deliver(new ClusterInput.Deactivate());
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        nodesFollowTheirGoals();
+    }
+
+    private void deleteWhileOpen(String id) {
+        accepted(service.delete(blueprintId(id)).await());
+        h.drain();
+        assertThat(storedBlueprint(id).isPresent()).as("control: %s is deleted", id).isFalse();
+    }
+
     // -- the running version published again without the slices it runs ------------------------------------------------------
     /// 1.0.0 runs orders and is published again declaring only stock, so no target of a declared slice names a predecessor. Red when: the
     /// failure of stock takes the running orders away, or 1.0.0 comes back with other content than it had.
