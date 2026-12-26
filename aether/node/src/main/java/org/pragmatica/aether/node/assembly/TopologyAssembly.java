@@ -622,10 +622,10 @@ public sealed interface TopologyAssembly {
                                  Predicate<NodeId> alive) implements ClusterTopologyManager.OrderedDrains {
         private static final TimeSpan DRAIN_BOUND = TimeSpan.timeSpan(NodeReplacementWiring.DRAIN_BOUND_MS).millis();
 
-        static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry,
-                                                           Predicate<NodeId> settled,
-                                                           Supplier<Set<NodeId>> queued,
-                                                           Predicate<NodeId> alive) {
+        public static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry,
+                                                                  Predicate<NodeId> settled,
+                                                                  Supplier<Set<NodeId>> queued,
+                                                                  Predicate<NodeId> alive) {
             return new RegistryOrderedDrains(registry, settled, queued, alive);
         }
 
