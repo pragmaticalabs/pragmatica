@@ -42,6 +42,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
 /// A republish that also declares a slice of another application is refused, and its rollback puts the running version back: the stored blueprint, the
 /// target and the live route are the running version's, with and without a leader change, and the leader repairs what is lost once that commits.
@@ -146,6 +147,7 @@ class RefusedRepublishTest {
     @Test
     void aChangedRoute_learnedFromARefusalAheadOfItsNotification_theRouteOfTheRunningVersionStaysLive() {
         var h = running(ROUTE);
+        var onlyTheOldRoute = "/orders: Published at " + ATTEMPT + ", /orders/{id}: none";
         var goal = heldGoalOfALostInstance(h);
         var publish = commitUnnoticed(h, republished(NEW_ROUTE));
         var refusal = h.applyHeld(goal.correlationId());
@@ -157,16 +159,20 @@ class RefusedRepublishTest {
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         h.clearLog();
         h.settleHeld(goal, refusal);
-        assertThat(claimants(h, ORDERS)).as("the claim ahead of the notification").containsExactly(APP);
+        var claimedAhead = claimants(h, ORDERS);
+
         h.advanceBySeconds(5);
-        assertThat(routes(h)).as("the routes ahead of the notification").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
+        var routesAhead = routes(h);
+
         publish.forEach(h::deliver);
         follow(h, 2);
 
         assertThat(h.submits(SubmitKind.ROLLBACK)).as("control: the rollback is sent").hasSize(1);
         assertThat(stored(h)).as("control: it has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
-        assertThat(claimants(h, ORDERS)).as("the claim").containsExactly(APP);
-        assertThat(routes(h)).as("the routes").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
+        assertAll(() -> assertThat(claimedAhead).as("the claim ahead of the notification").containsExactly(APP),
+                  () -> assertThat(routesAhead).as("the routes ahead of the notification").isEqualTo(onlyTheOldRoute),
+                  () -> assertThat(claimants(h, ORDERS)).as("the claim").containsExactly(APP),
+                  () -> assertThat(routes(h)).as("the routes").isEqualTo(onlyTheOldRoute));
     }
 
     /// The slice and its route are the same in both versions, so nothing that runs is replaced or removed.
