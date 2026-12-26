@@ -177,7 +177,7 @@ final class BackupFixtures {
         var topic = ResourceAddress.resourceAddress("io.acme.inventory:stock-updates:2.0.0").unwrap();
 
         return List.of(new Fixture(SliceTargetKey.sliceTargetKey(base),
-                                   SliceTargetValue.sliceTargetValue(v1, 3, Option.some(owner))),
+                                   SliceTargetValue.sliceTargetValue(v1, 3, owner)),
                        new Fixture(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(blueprint(), true, 1L)),
                        new Fixture(DeploymentOutcomeKey.deploymentOutcomeKey(owner),
                                    DeploymentOutcomeValue.failed(List.of("org.example:orders-slice:1.2.3", AWKWARD), AWKWARD, 1_700_000_000_000L)),

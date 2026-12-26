@@ -15,7 +15,6 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
-import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -114,14 +113,10 @@ import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintResponse
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
-/// #1497 — the CLI/REST deploy path (`POST /api/v1/scale`, `SliceRoutes.applyDeployCommand`) used to write a
-/// slice's FIRST target with `minInstances == instances`. The #1488 drain guard then could never drain an
-/// owner of that slice, so a surplus drain deferred forever. Owner ruling (2026-09-25): every writer with no
-/// explicit value uses the blueprint default `ceil(instances/2)`.
+/// `POST /api/v1/scale` for a slice that has no target, and the fixture of the other scale route tests.
 ///
-/// Driven through the real `ManagementRouter.handle` over a real, empty `KVStore` (so the route takes its
-/// first-write branch) and a stub node that records what `apply` was handed. The slice is listed by an active
-/// blueprint, which the route requires before it will write a target at all.
+/// Driven through the real `ManagementRouter.handle` over a real `KVStore` and a stub node that records what `apply` was handed. The slice is
+/// listed by an active blueprint, which the route requires before it looks at the target at all.
 class SliceRoutesScaleFloorTest {
     static final Artifact SLICE = Artifact.artifact("org.example:svc-a:1.0.0").unwrap();
     static final BlueprintId BLUEPRINT_ID = BlueprintId.blueprintId("org.example:orders-app:1.0.0").unwrap();
@@ -130,38 +125,19 @@ class SliceRoutesScaleFloorTest {
                                                                                                                               3,
                                                                                                                               false).unwrap()));
 
+    /// A scale changes the count of a slice that is deployed; only a deployment of a blueprint creates the slice's target. Red when: the scale
+    /// writes a target for a slice that has none, or its refusal does not say what to do instead.
     @Test
-    void scaleRoute_firstWrite_takesTheDefaultFloor_notTheInstanceCount() {
-        var target = firstWriteFor(4);
-
-        assertThat(target.targetInstances()).isEqualTo(4);
-        assertThat(target.minInstances()).as("#1497: ceil(4/2), not the instance count")
-                                         .isEqualTo(2);
-    }
-
-    @Test
-    void scaleRoute_firstWrite_oddCount_roundsTheFloorUp() {
-        assertThat(firstWriteFor(5).minInstances()).isEqualTo(3);
-    }
-
-    /// #2662: the first write is a fenced creation, so the store holds the committed leader and the blueprint declaring the slice, and
-    /// the stub applies what it is handed into the store, as consensus would.
-    private static SliceTargetValue firstWriteFor(int instances) {
+    void scaleRoute_sliceWithoutATarget_refusedNamingTheWayOut_andNothingSubmitted() {
         var applied = new CopyOnWriteArrayList<KVCommand<AetherKey>>();
         var kvStore = fencedStore();
         var node = new ScaleManageableNode(listingBlueprintService(), kvStore, commands -> recordAndApply(kvStore, applied, commands));
-        var recorder = scale(node, instances);
+        var recorder = scale(node, 4);
 
         assertThat(recorder.status.get()).as(recorder.body())
-                                         .isEqualTo(HttpStatus.OK);
-
-        var targets = applied.stream()
-                             .flatMap(SliceRoutesScaleFloorTest::targetValues)
-                             .toList();
-
-        assertThat(targets).as("the scale route must write exactly one slice target").hasSize(1);
-
-        return targets.getFirst();
+                                         .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(recorder.body()).contains(SLICE.base().asString(), "Deploy the blueprint that declares the slice");
+        assertThat(applied).as("a refused scale writes nothing").isEmpty();
     }
 
     /// A store holding a committed leader and the blueprint that declares the slice.
@@ -194,19 +170,6 @@ class SliceRoutesScaleFloorTest {
         recorder.awaitStatus();
 
         return recorder;
-    }
-
-    /// The `SliceTargetValue`s a command writes: a plain put's, or the replacements of a transaction's mutations.
-    static java.util.stream.Stream<SliceTargetValue> targetValues(KVCommand<AetherKey> command) {
-        return switch (command) {
-            case KVCommand.Put<AetherKey, ?> put when put.value() instanceof SliceTargetValue value -> java.util.stream.Stream.of(value);
-            case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
-                                                                                       .stream()
-                                                                                       .flatMap(mutation -> mutation.replacement().stream())
-                                                                                       .filter(SliceTargetValue.class::isInstance)
-                                                                                       .map(SliceTargetValue.class::cast);
-            default -> java.util.stream.Stream.empty();
-        };
     }
 
     static BlueprintService listingBlueprintService() {

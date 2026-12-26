@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
@@ -26,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// value marker is dropped (the gap `LeaderAuthorized` on the value cannot close alone: it protects only once a ledger exists).
 /// The in-run control puts the same kind of value under a plain key and sees it stored, so the drop is the key's arm and not a blanket refusal.
 class DrainLedgerKeyFenceTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private KVStore<AetherKey, AetherValue> store;
 
     @BeforeEach
@@ -50,7 +52,7 @@ class DrainLedgerKeyFenceTest {
     private static SliceTargetValue unmarkedValue() {
         var version = Version.version("1.0.0").unwrap();
 
-        return new SliceTargetValue(version, 2, 1, Option.none(), "CORE_ONLY", 1000L);
+        return new SliceTargetValue(version, 2, 1, TARGET_OWNER, "CORE_ONLY", 1000L);
     }
 
     private void bareValuePut(AetherKey key) {

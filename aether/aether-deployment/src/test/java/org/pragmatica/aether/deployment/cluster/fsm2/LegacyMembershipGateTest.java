@@ -20,6 +20,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvRemove;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.SuspicionReported;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
@@ -61,6 +62,7 @@ import static org.pragmatica.lang.Option.some;
 /// A node whose committed membership record says it departed is never a member again for the legacy departure path: no join, liveness window or
 /// rebuild re-admits it, and the path records the departure of what it still holds of the node.
 class LegacyMembershipGateTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = node("core-1");
     private static final NodeId B = node("core-2");
     private static final NodeId C = node("core-3");
@@ -488,7 +490,7 @@ class LegacyMembershipGateTest {
 
     private static KvPut targetOf(int instances) {
         return new KvPut(SliceTargetKey.sliceTargetKey(ARTIFACT.base()),
-                         new SliceTargetValue(ARTIFACT.version(), instances, 1, none(), "CORE_ONLY", WALL));
+                         new SliceTargetValue(ARTIFACT.version(), instances, 1, TARGET_OWNER, "CORE_ONLY", WALL));
     }
 
     private static ClusterInput listing(NodeId node) {

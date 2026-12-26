@@ -174,8 +174,7 @@ class RollbackNoPromotionTest {
         return m.auditDue;
     }
 
-    // Red when: a target with no owning blueprint (a direct deployment) or no target at all counts as owner-removed (`.or(false)` weakened
-    // to `.or(true)`), or an owner still present counts as removed.
+    // Red when: no target at all counts as owner-removed (`.or(false)` weakened to `.or(true)`), or an owner still present counts as removed.
     @Test
     void ownerRemoved_onlyWhenTheNamedOwnerIsGone() {
         var m = new ClusterModel();
@@ -183,10 +182,7 @@ class RollbackNoPromotionTest {
 
         assertThat(Blueprints.ownerRemoved(m, BILLING)).as("no target").isFalse();
 
-        Indexer.indexTarget(m, new SliceTargetKey(BILLING.base()), SliceTargetValue.sliceTargetValue(BILLING.version(), 3));
-        assertThat(Blueprints.ownerRemoved(m, BILLING)).as("target without an owning blueprint").isFalse();
-
-        Indexer.indexTarget(m, new SliceTargetKey(BILLING.base()), SliceTargetValue.sliceTargetValue(BILLING.version(), 3, Option.some(owner)));
+        Indexer.indexTarget(m, new SliceTargetKey(BILLING.base()), SliceTargetValue.sliceTargetValue(BILLING.version(), 3, owner));
         assertThat(Blueprints.ownerRemoved(m, BILLING)).as("owner absent from the mirror").isTrue();
 
         Indexer.indexBlueprint(m, owner, BLUEPRINT);
@@ -527,7 +523,7 @@ class RollbackNoPromotionTest {
         var nodes = nodes(h);
         var target = new SliceTargetKey(ORDERS.base());
 
-        h.seed(target, SliceTargetValue.sliceTargetValue(ORDERS.version(), 3));
+        h.seed(target, SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Fixtures.TARGET_OWNER));
         h.drain();
         settle(h, nodes, List.of(ORDERS), 4);
         assertActiveOnAllCores(h, ORDERS);

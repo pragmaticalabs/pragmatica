@@ -4,10 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
@@ -162,6 +164,136 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
                                  .withQualifier()
                  + " -> " + versions.newVersion()
                                     .withQualifier();
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — the blueprint declares slices that other blueprints own (#4395): it would deploy them a second time, and a rollout of the
+    /// owner would then unload the version this blueprint's slices are compiled against. Answered by the publish, before anything is stored,
+    /// and by the start of a rollout. `owners` maps each such slice to the blueprint that owns it.
+    record SliceOwnershipConflict(BlueprintId rejected, Map<ArtifactBase, BlueprintId> owners) implements DeploymentError {
+        public SliceOwnershipConflict {
+            owners = Map.copyOf(owners);
+        }
+
+        public static SliceOwnershipConflict sliceOwnershipConflict(BlueprintId rejected,
+                                                                    Map<ArtifactBase, BlueprintId> owners) {
+            return new SliceOwnershipConflict(rejected, owners);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + rejected.asString()
+                 + "' rejected: it declares slices other blueprints own: " + owned()
+                 + ". Deploy these slices from one blueprint, or take them from their owner: publish another version without the slice,"
+                 + " then delete the version named by its target.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+
+        private String owned() {
+            return owners.entrySet()
+                         .stream()
+                         .map(entry -> entry.getKey()
+                                            .asString() + " (owned by " + entry.getValue()
+                                                                               .asString() + ")")
+                         .sorted()
+                         .collect(Collectors.joining(", "));
+        }
+    }
+
+    /// 409 — a delete or a publish of the blueprint would change what an active rollout, or its rollback, runs. `refused` says which of the two
+    /// was not done: `deleted` or `published`. Nothing was written; ending the rollout lifts the refusal.
+    record BlueprintInRollout(BlueprintId blueprint,
+                              String refused,
+                              String deploymentId,
+                              String rolledOut,
+                              String state) implements DeploymentError {
+        public static BlueprintInRollout blueprintInRollout(BlueprintId blueprint,
+                                                            String refused,
+                                                            String deploymentId,
+                                                            String rolledOut,
+                                                            String state) {
+            return new BlueprintInRollout(blueprint, refused, deploymentId, rolledOut, state);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not " + refused
+                 + ": deployment " + deploymentId
+                 + " is rolling out blueprint " + rolledOut
+                 + " (state " + state
+                 + "). Complete this deployment or roll it back, then retry.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — an apply of a version of the blueprint is open: `applying`, since `openedAt`. Its success or its rollback would write
+    /// over what the rollout runs. Nothing was started. The apply ends by itself.
+    record BlueprintApplyOpen(BlueprintId blueprint, BlueprintId applying, long openedAt) implements DeploymentError {
+        public static BlueprintApplyOpen blueprintApplyOpen(BlueprintId blueprint,
+                                                            BlueprintId applying,
+                                                            long openedAt) {
+            return new BlueprintApplyOpen(blueprint, applying, openedAt);
+        }
+
+        @Override
+        public String message() {
+            return "No rollout of blueprint '" + blueprint.asString()
+                 + "' was started: the apply of blueprint " + applying.asString()
+                 + " is open (opened at " + Instant.ofEpochMilli(openedAt)
+                 + "). Start the rollout again once this apply has ended.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — a register-only publish over the open apply of the same version, opened at `openedAt`: it would take away the record that the
+    /// running deployment succeeds or is rolled back by. Nothing was stored; the apply ends by itself, and its end lifts the refusal.
+    record BlueprintRegistrationInApply(BlueprintId blueprint, long openedAt) implements DeploymentError {
+        public static BlueprintRegistrationInApply blueprintRegistrationInApply(BlueprintId blueprint, long openedAt) {
+            return new BlueprintRegistrationInApply(blueprint, openedAt);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not registered: its apply is open (opened at " + Instant.ofEpochMilli(openedAt)
+                 + "). Register the blueprint again once this apply has ended.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — a register-only publish, with other content, of a version that owns a slice target: a registration runs nothing, and this version
+    /// runs. Nothing was stored.
+    record BlueprintRegistrationWhileRunning(BlueprintId blueprint) implements DeploymentError {
+        public static BlueprintRegistrationWhileRunning blueprintRegistrationWhileRunning(BlueprintId blueprint) {
+            return new BlueprintRegistrationWhileRunning(blueprint);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not registered: this version is deployed, and a registration cannot change its content. Publish it to deploy the new content.";
         }
 
         @Override

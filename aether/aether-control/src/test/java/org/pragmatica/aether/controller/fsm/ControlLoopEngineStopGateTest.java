@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.controller.ControllerConfig;
@@ -36,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// runs behind the engine-alive gate. The seam that records the call is the cooldown map plus the FSM state: a mark that
 /// ran leaves the slice in [ControlLoopContext#sliceCooldownsSnapshot] and the loop in [ControlLoopState.Cooldown].
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopEngineStopGateTest {
     private static final String COMPONENT = "ControlLoop";
     private static final NodeId SELF = NodeId.nodeId("ctl-loop-gate").unwrap();
