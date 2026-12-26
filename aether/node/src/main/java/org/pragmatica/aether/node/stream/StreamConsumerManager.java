@@ -129,7 +129,10 @@ import org.slf4j.LoggerFactory;
 ///   - **Quorum loss** — a node that loses quorum cannot learn of a reassignment made by the majority, so
 ///     its mirror freezes; it abandons every subscription at the quorum-loss DETECTION ([#abandonAll], wired
 ///     to the self-fence), which bounds that overlap by the detector's threshold rather than by the drain's
-///     halt. [unverified: the end-to-end bound on a partitioned cluster has not been measured]
+///     halt. At default timings that is up to about 10 s plus the batch in flight: the majority can name another
+///     assignee about 5-10 s after the cut, and the minority abandons at about 15 s. [computed from constants, not
+///     measured: the dead verdict at 4-5 s (`SwimProtocol.TRANSPORT_HINT_SUSPECT_FLOOR_MS` 3 s), a reconcile tick of
+///     up to 5 s (`AetherNode.STREAM_CONSUMER_RECONCILE_INTERVAL`), `MembershipConfig.splitTimeout` 15 s]
 ///
 /// Operator recovery: none is needed for an overlap — it ends on its own when the mirrors converge or the
 /// minority side's detector fires; its cost is duplicate delivery, which consumers must tolerate anyway.

@@ -49,7 +49,9 @@ import org.slf4j.LoggerFactory;
 /// **What this does not do.** It does not stop the old run: the invocation is not cancellable, so a run fenced out at its
 /// release has already executed, and its side effect is a duplicate of the new holder's. It bounds the RECORDED runs, and
 /// the window in which a second run can START to the stale bound below. A claim whose holder is gone is taken over after
-/// that bound, so a leader lost mid-fire costs its task that long.
+/// that bound, so a leader lost mid-fire costs its task that long. The bound does not cover the loss of the node that
+/// RUNS the fire: once that node is declared dead the leader ends the fire as a failure and releases the claim, and a
+/// second run can start while the first one goes on.
 ///
 /// **Stale bound** = `max(interval, completionBound + max(1 s, completionBound / 10))`. A healthy holder gives up its own
 /// wait at the completion bound and releases; the margin covers the release round trip, so a claim older than the bound is a

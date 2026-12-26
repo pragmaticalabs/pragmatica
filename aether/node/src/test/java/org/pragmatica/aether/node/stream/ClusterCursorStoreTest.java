@@ -391,6 +391,22 @@ class ClusterCursorStoreTest {
                                    .isEqualTo(before);
         }
 
+        /// #3857: a node that was cut off keeps delivering for a bounded time after the majority named another assignee. Its late
+        /// commit, made under its own old assignment, is refused before the successor has written anything, so the cursor the
+        /// successor resumes from does not move.
+        @Test
+        void checkpoint_ofTheDeposedAssignee_isRefused_beforeTheSuccessorsFirstCommit() {
+            assign(SELF, EPOCH);
+            put(StreamCursorCheckpointValue.streamCursorCheckpointValue(7L, SELF_TOKEN));
+            var before = committed();
+
+            assign(PEER, NEXT_EPOCH);
+            put(StreamCursorCheckpointValue.streamCursorCheckpointValue(50L, SELF_TOKEN));
+
+            assertThat(committed()).describedAs("the successor resumes from the last cursor committed before the move")
+                                   .isEqualTo(before);
+        }
+
         /// Both admit: the committed assignee's checkpoint at the committed rewind epoch lands and is Persisted.
         @Test
         void checkpoint_withTheCommittedToken_atTheCommittedRewindEpoch_isPersisted() {

@@ -183,6 +183,10 @@ public interface ScheduledTaskManager {
     /// takes the task over only once the claim is stale (older than the bound plus a margin), after which the old run's outcome
     /// is not recorded and the old run itself, not cancellable, has still executed; the `/trigger` and `/inject` routes take the same claim
     /// ([ManualClaim]).
+    ///
+    /// The bound is not the only way the claim is given up. When the node executing a remote fire is declared dead, the wait
+    /// ends at once as a failure ([SliceInvokerError.TargetDeparted]) and the claim is released, so the next tick may start
+    /// the task elsewhere. The first run is not cancelled and may still be going, so the two can overlap.
     TimeSpan DEFAULT_COMPLETION_BOUND = TimeSpan.timeSpan(10).minutes();
 
     /// The bound the manager awaits a remote fire for (see [#DEFAULT_COMPLETION_BOUND]); the trigger route holds the same
@@ -811,9 +815,10 @@ public interface ScheduledTaskManager {
 
         /// ALL-mode runs independently on every node (`Following` + `Leading`), so a shared,
         /// no-node key would have every node clobber the same counter row (#841). Scoping the key
-        /// by `ctx.self()` gives each node its own row. SINGLE-mode runs on exactly one node at a
-        /// time (the leader) — leadership can change hands, but only one node ever writes at a
-        /// given moment, so the pre-#841 global (no-node) key is kept unchanged.
+        /// by `ctx.self()` gives each node its own row. A SINGLE-mode row is written by the leader
+        /// that started the fire, whichever node executes it; leadership can change hands, and a
+        /// superseded leader's write of a fire's outcome is refused by the claim it is bound to, so
+        /// the pre-#841 global (no-node) key is kept unchanged.
         private static ScheduledTaskStateKey stateKeyFor(Context ctx, ScheduledTask task) {
             return task.executionMode() == ExecutionMode.ALL
                    ? ScheduledTaskStateKey.scheduledTaskStateKey(task.configSection(),
