@@ -16,6 +16,8 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -156,7 +158,7 @@ class DHTDeposedWriterRollbackTest {
                                                         new NodeId("another-writer"),
                                                         KEY,
                                                         "v".getBytes(StandardCharsets.UTF_8),
-                                                        System.nanoTime() * 1_000L,
+                                                        writeVersionAt(System.nanoTime() * 1_000L),
                                                         NEW_EPOCH[0],
                                                         NEW_EPOCH[1],
                                                         NEW_EPOCH[2],
@@ -174,7 +176,7 @@ class DHTDeposedWriterRollbackTest {
         var cluster = new Cluster();
         var prior = "prior".getBytes(StandardCharsets.UTF_8);
 
-        cluster.member(DEPOSED).node().storage().putVersioned(KEY, prior, 1L, 0L, 1L, 1L).await();
+        cluster.member(DEPOSED).node().storage().putVersioned(KEY, prior, writeVersionAt(1L), 0L, 1L, 1L).await();
         cluster.holding = true;
         var put = cluster.member(DEPOSED).client().put(KEY, VALUE);
         cluster.holding = false;
@@ -197,17 +199,17 @@ class DHTDeposedWriterRollbackTest {
     void displacingWrite_returnsWhatItReplaced_andRestoreLeavesANewerWriteAlone() {
         var storage = memoryStorageEngine();
 
-        storage.putVersioned(KEY, "first".getBytes(StandardCharsets.UTF_8), 1L, 0L, 1L, 1L).await();
-        var displaced = storage.putVersionedDisplacing(KEY, VALUE, 10L, 0L, 1L, 1L).await().fold(cause -> { throw new AssertionError(cause.message()); }, displacedWrite -> displacedWrite);
+        storage.putVersioned(KEY, "first".getBytes(StandardCharsets.UTF_8), writeVersionAt(1L), 0L, 1L, 1L).await();
+        var displaced = storage.putVersionedDisplacing(KEY, VALUE, writeVersionAt(10L), 0L, 1L, 1L).await().fold(cause -> { throw new AssertionError(cause.message()); }, displacedWrite -> displacedWrite);
 
         assertThat(displaced.written()).isTrue();
         assertThat(displaced.prior().map(entry -> new String(entry.value(), StandardCharsets.UTF_8)).or("absent")).isEqualTo("first");
 
-        storage.putVersioned(KEY, "newer".getBytes(StandardCharsets.UTF_8), 20L, 0L, 1L, 1L).await();
+        storage.putVersioned(KEY, "newer".getBytes(StandardCharsets.UTF_8), writeVersionAt(20L), 0L, 1L, 1L).await();
 
-        assertThat(storage.restoreIfExactly(KEY, 10L, 0L, 1L, 1L, displaced.prior()).await().or(true)).as("superseded: left alone").isFalse();
+        assertThat(storage.restoreIfExactly(KEY, writeVersionAt(10L), 0L, 1L, 1L, displaced.prior()).await().or(true)).as("superseded: left alone").isFalse();
         assertThat(new String(storage.get(KEY).await().or(Option.none()).or(new byte[0]), StandardCharsets.UTF_8)).isEqualTo("newer");
-        assertThat(storage.restoreIfExactly(KEY, 20L, 0L, 1L, 1L, displaced.prior()).await().or(false)).as("control: the exact entry is restored").isTrue();
+        assertThat(storage.restoreIfExactly(KEY, writeVersionAt(20L), 0L, 1L, 1L, displaced.prior()).await().or(false)).as("control: the exact entry is restored").isTrue();
         assertThat(new String(storage.get(KEY).await().or(Option.none()).or(new byte[0]), StandardCharsets.UTF_8)).isEqualTo("first");
     }
 
@@ -216,12 +218,12 @@ class DHTDeposedWriterRollbackTest {
     void rollback_leavesAnEntrySupersededSinceTheWrite() {
         var storage = memoryStorageEngine();
 
-        storage.putVersioned(KEY, VALUE, 10L, 0L, 1L, 1L).await();
-        storage.putVersioned(KEY, "newer".getBytes(StandardCharsets.UTF_8), 20L, 0L, 1L, 1L).await();
+        storage.putVersioned(KEY, VALUE, writeVersionAt(10L), 0L, 1L, 1L).await();
+        storage.putVersioned(KEY, "newer".getBytes(StandardCharsets.UTF_8), writeVersionAt(20L), 0L, 1L, 1L).await();
 
-        assertThat(storage.removeIfExactly(KEY, 10L, 0L, 1L, 1L).await().or(true)).isFalse();
+        assertThat(storage.removeIfExactly(KEY, writeVersionAt(10L), 0L, 1L, 1L).await().or(true)).isFalse();
         assertThat(storage.get(KEY).await().or(Option.none()).isPresent()).isTrue();
-        assertThat(storage.removeIfExactly(KEY, 20L, 0L, 1L, 1L).await().or(false)).as("control: the exact entry goes")
+        assertThat(storage.removeIfExactly(KEY, writeVersionAt(20L), 0L, 1L, 1L).await().or(false)).as("control: the exact entry goes")
                                                                                  .isTrue();
     }
 
@@ -341,7 +343,7 @@ class DHTDeposedWriterRollbackTest {
         long entryVersion(NodeId id) {
             return members.get(id).node().storage().entries().await().or(List.of()).stream()
                           .filter(entry -> Arrays.equals(entry.key(), KEY))
-                          .mapToLong(DHTMessage.KeyValue::version)
+                          .mapToLong(kv -> readingOf(kv.version()))
                           .findFirst()
                           .orElse(Long.MIN_VALUE);
         }

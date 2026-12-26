@@ -41,8 +41,7 @@ public record HlcTimestamp(long packed, NodeId nodeId) implements Comparable<Hlc
         return physicalMillis(packed);
     }
 
-    /// The physical milliseconds component of a packed value, for callers that carry only the packed long (the DHT
-    /// stores its versions that way, #1777).
+    /// The physical milliseconds component of a packed value, for callers that carry only the packed long.
     public static long physicalMillis(long packed) {
         return packed >>> COUNTER_BITS;
     }
@@ -53,7 +52,7 @@ public record HlcTimestamp(long packed, NodeId nodeId) implements Comparable<Hlc
     }
 
     /// Compares two packed values without considering node identity.
-    /// Useful for DHT operations where only temporal ordering matters.
+    /// Equal readings of two nodes compare as equal, so this does not order the writes of different nodes.
     public static int compareTime(long packed1, long packed2) {
         return Long.compare(packed1, packed2);
     }

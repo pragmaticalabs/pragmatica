@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -156,7 +157,7 @@ class DHTDeposedWriterSameEpochTest {
         long version(NodeId id) {
             return nodes.get(id).storage().entries().await().or(List.of()).stream()
                         .filter(entry -> Arrays.equals(entry.key(), KEY))
-                        .mapToLong(DHTMessage.KeyValue::version).findFirst().orElse(Long.MIN_VALUE);
+                        .mapToLong(kv -> readingOf(kv.version())).findFirst().orElse(Long.MIN_VALUE);
         }
 
         /// Deliver to `target` only the held requests that `sender` made.

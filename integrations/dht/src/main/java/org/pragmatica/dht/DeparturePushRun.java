@@ -41,6 +41,7 @@ import java.util.stream.Stream;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.storage.KeyStamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -140,7 +141,7 @@ final class DeparturePushRun {
     }
 
     /// One copy's identity: the key and the stamp it carried.
-    record StampId(String key, long version, long epochIncarnation, long epochTerm, long epochCounter) {
+    record StampId(String key, WriteVersion version, long epochIncarnation, long epochTerm, long epochCounter) {
         static StampId stampId(KeyStamp stamp) {
             return new StampId(HEX.formatHex(stamp.key()),
                                stamp.version(),

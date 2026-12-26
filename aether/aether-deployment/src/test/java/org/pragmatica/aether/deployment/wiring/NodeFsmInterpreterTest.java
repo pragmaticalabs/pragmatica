@@ -620,9 +620,7 @@ class NodeFsmInterpreterTest {
         }
 
         private long activeWrites(NodeRig rig) {
-            synchronized (rig.cluster.applied) {
-                return rig.cluster.applied.stream().filter(NodeFsmInterpreterTest::observedActive).count();
-            }
+            return rig.cluster.applied.stream().filter(NodeFsmInterpreterTest::observedActive).count();
         }
 
         private NodeRig lostActiveWrites() {

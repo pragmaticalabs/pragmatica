@@ -66,6 +66,7 @@ import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -1654,6 +1655,12 @@ public sealed interface AetherValue {
         public static ConfigValue configValue(String key, String value) {
             return new ConfigValue(key, value, System.currentTimeMillis());
         }
+
+        /// Names the key in its printed form ([PrintedKey]) and leaves the value out; the components keep both.
+        @Override
+        public String toString() {
+            return "ConfigValue[key=" + PrintedKey.printedKey(key) + ", updatedAt=" + updatedAt + "]";
+        }
     }
 
     /// Worker/core activation directive (worker-membership-spec §4 line 79): the leader-authored,
@@ -1721,6 +1728,15 @@ public sealed interface AetherValue {
                                   int previousKeyId,
                                   String previousKey,
                                   long rotatedAt) implements AetherValue, VersionFenced {
+        /// Names the key ids, not the keys.
+        @Override
+        public String toString() {
+            return "GossipKeyRotationValue[currentKeyId=" + currentKeyId
+                 + ", previousKeyId=" + previousKeyId
+                 + ", rotatedAt=" + rotatedAt
+                 + "]";
+        }
+
         @Override
         public long fenceVersion() {
             return currentKeyId;
@@ -3358,6 +3374,21 @@ public sealed interface AetherValue {
             desiredTopology = List.copyOf(desiredTopology);
         }
 
+        /// Gives the length of the document, not its text; the component keeps it.
+        @Override
+        public String toString() {
+            return "ClusterConfigValue[tomlContent=" + tomlContent.map(text -> text.length() + " characters")
+                 + ", clusterName=" + clusterName
+                 + ", version=" + version
+                 + ", desiredTopology=" + desiredTopology
+                 + ", coreMin=" + coreMin
+                 + ", coreMax=" + coreMax
+                 + ", deploymentType=" + deploymentType
+                 + ", configVersion=" + configVersion
+                 + ", updatedAt=" + updatedAt
+                 + "]";
+        }
+
         /// Lost-update fence version (RFC-0018, #570): the applier rejects a `Put` of this value
         /// unless its `configVersion` is the immediate successor of the committed one. Every write
         /// site therefore derives from the CURRENT committed value and bumps by exactly one — which
@@ -3531,6 +3562,19 @@ public sealed interface AetherValue {
         static final String REVOKED = "REVOKED";
         static final String EXPIRED = "EXPIRED";
         public static final String DEFAULT_ROLE = "VIEWER";
+
+        /// Leaves the key hash out; the component keeps it.
+        @Override
+        public String toString() {
+            return "ApiKeyValue[keyId=" + keyId
+                 + ", createdAt=" + createdAt
+                 + ", expiresAt=" + expiresAt
+                 + ", status=" + status
+                 + ", revokedAt=" + revokedAt
+                 + ", gracePeriodMs=" + gracePeriodMs
+                 + ", authorizationRole=" + authorizationRole
+                 + "]";
+        }
 
         public static ApiKeyValue apiKeyValue(String keyId, String keyHash, long gracePeriodMs) {
             return new ApiKeyValue(keyId,

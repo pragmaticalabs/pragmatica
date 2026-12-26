@@ -60,6 +60,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
+import org.pragmatica.consensus.topology.ObserverResumedNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -527,14 +528,23 @@ public final class DeploymentWiring {
         return name.substring(name.lastIndexOf('.') + 1);
     }
 
-    /// B2, B7, B8, B9: the message routes the FSM2 engine consumes; for a worker the quorum edge (B2) only.
+    /// B2, B3, B7, B8, B9: the message routes the FSM2 engine consumes; for a worker the quorum edge (B2) only.
     @Contract
-    public void registerEntries(List<MessageRouter.Entry<?>> entries) {
+    public void registerEntries(List<MessageRouter.Entry<?>> entries, BooleanSupplier consensusReady) {
         if (worker) {
             registerQuorumEdge(entries);
         } else {
             registerFsm2Entries(entries);
+            registerObserverEdge(entries, consensusReady);
         }
+    }
+
+    /// B3, the edge beside the level-heal (#2221): an observer publishes no `ACTIVE` quorum edge, so its own signal asks for entry. A worker's
+    /// engine is a passive client and never publishes it.
+    private void registerObserverEdge(List<MessageRouter.Entry<?>> entries, BooleanSupplier consensusReady) {
+        entries.add(MessageRouter.Entry.route(ObserverResumedNotification.class,
+                                              _ -> system.onPresent(fsm2 -> fsm2.onObserverResumed(consensusReady))));
+        bindings.put("B3.ObserverResumed", "fsm2:Fsm2System.onObserverResumed");
     }
 
     private void registerQuorumEdge(List<MessageRouter.Entry<?>> entries) {

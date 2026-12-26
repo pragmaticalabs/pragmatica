@@ -10,6 +10,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.routes.ManagementRouter.GrantedHandler;
 import org.pragmatica.aether.http.security.Authenticated;
+import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
@@ -22,7 +23,10 @@ import org.pragmatica.lang.Result;
 /// package-private, so only code here can implement it). It records the [Authenticated] the router handed it and
 /// whether that grant was live while the handler ran; the throwing variant then throws, as a broken handler does.
 public final class GrantedRouteProbe implements RouteSource {
-    public static final String PATH = "/api/v1/test/granted-probe";
+    /// The router dispatches only a path a [ManagementRoute] matches (#4679), so the probe stands in for a real one.
+    private static final ManagementRoute STANDS_IN_FOR = ManagementRoute.CLUSTER_MEMBERSHIP_GET;
+
+    public static final String PATH = STANDS_IN_FOR.prefix();
 
     private final boolean throwing;
     private final AtomicReference<Authenticated> received = new AtomicReference<>();
@@ -41,17 +45,22 @@ public final class GrantedRouteProbe implements RouteSource {
         return new GrantedRouteProbe(true);
     }
 
-    /// The router a management server assembles from its own `sources`, with this probe's route added.
+    /// The router a management server assembles from its own `sources`, with this probe's route in place of the one it
+    /// stands in for.
     public Result<ManagementRouter> routerWith(RouteSource[] sources) {
-        return ManagementRouter.managementRouter(Stream.concat(Stream.of(sources), Stream.of(this))
-                                                       .toArray(RouteSource[]::new));
+        RouteSource others = () -> Stream.of(sources)
+                                         .flatMap(RouteSource::routes)
+                                         .filter(route -> !route.name()
+                                                                .equals(STANDS_IN_FOR.name()));
+
+        return ManagementRouter.managementRouter(others, this);
     }
 
     @Override
     public Stream<Route<?>> routes() {
         GrantedHandler<String> handler = this::handle;
 
-        return Stream.of(Route.<String>get(PATH).toJson(handler));
+        return Stream.of(ManagementRoutes.<String>route(STANDS_IN_FOR).toJson(handler));
     }
 
     /// The [Authenticated] the router handed the route, none if the route never ran.

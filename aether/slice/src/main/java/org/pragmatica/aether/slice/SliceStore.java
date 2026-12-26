@@ -28,6 +28,7 @@ import org.pragmatica.config.IntrinsicConfigProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
 import org.pragmatica.config.RuntimeSecretKeys;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -459,7 +460,9 @@ public interface SliceStore {
                                             ConfigurationProvider intrinsic,
                                             ConfigurationProvider composite) {
             for (var key : shadowedKeys(intrinsic, composite)) {
-                log.info("slice {} intrinsic key {} shadowed by operator override", artifact.asString(), key);
+                log.info("slice {} intrinsic key {} shadowed by operator override",
+                         artifact.asString(),
+                         PrintedKey.printedKey(key));
             }
         }
 

@@ -15,6 +15,8 @@ import org.pragmatica.config.toml.TomlDocument.Read;
 import org.pragmatica.config.toml.TomlDocument.Unread;
 import org.pragmatica.lang.Option;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 /// The difference between what a document holds and what was asked of it ([TomlDocument#unreadNames]).
 sealed interface UnreadNames {
@@ -46,7 +48,7 @@ sealed interface UnreadNames {
         if (!section.isEmpty() && !tables(reads, Read.SECTION).contains(section) && !headsReadTable(document,
                                                                                                     section,
                                                                                                     reads)) {
-            return Stream.of(unread(section, "[" + section + "]", nearestTable(section, reads)));
+            return Stream.of(unread(section, "[" + printedKey(section) + "]", nearestTable(section, reads)));
         }
 
         return document.keys(section)
@@ -86,7 +88,7 @@ sealed interface UnreadNames {
     private static Stream<Unread> inArray(List<Map<String, Object>> tables, String name, Set<Read> reads) {
         return reads.contains(new Read(name, Read.ARRAY, ""))
                ? inTables(tables, name, reads)
-               : Stream.of(unread(name, "[[" + name + "]]", nearestTable(name, reads)));
+               : Stream.of(unread(name, "[[" + printedKey(name) + "]]", nearestTable(name, reads)));
     }
 
     private static Stream<Unread> inTables(List<?> tables, String name, Set<Read> reads) {
@@ -104,9 +106,11 @@ sealed interface UnreadNames {
     }
 
     private static Unread inTable(String name, int index, String key, Set<Read> reads) {
-        var prefix = "[[" + name + "]][" + index + "] ";
+        var prefix = "[[" + printedKey(name) + "]][" + index + "] ";
 
-        return unread(name, prefix + quoted(key), closest(key, keysAsked(reads, name)).map(nearest -> prefix + nearest));
+        return unread(name,
+                      prefix + quotedKey(name, key),
+                      closest(key, keysAsked(reads, name)).map(nearest -> prefix + printedKey(name, nearest)));
     }
 
     private static Unread unread(String table, String name, Option<String> nearest) {
@@ -115,8 +119,16 @@ sealed interface UnreadNames {
 
     private static String keyName(String section, String key) {
         return section.isEmpty()
+               ? quotedKey(section, key)
+               : "[" + printedKey(section) + "] " + quotedKey(section, key);
+    }
+
+    private static String quotedKey(String section, String key) {
+        var printed = printedKey(section, key);
+
+        return printed.equals(key)
                ? quoted(key)
-               : "[" + section + "] " + quoted(key);
+               : printed;
     }
 
     private static String quoted(String key) {
@@ -131,7 +143,7 @@ sealed interface UnreadNames {
         var dot = key.lastIndexOf('.');
 
         if (allTables(reads).contains(path)) {
-            return Option.some("[" + path + "]");
+            return Option.some("[" + printedKey(path) + "]");
         }
 
         if (dot > 0 && reads.contains(new Read(key.substring(0, dot), Read.SECTION, key.substring(dot + 1)))) {
@@ -143,8 +155,8 @@ sealed interface UnreadNames {
 
     private static Option<String> nearestTable(String name, Set<Read> reads) {
         return closest(name, allTables(reads)).map(nearest -> tables(reads, Read.ARRAY).contains(nearest)
-                                                              ? "[[" + nearest + "]]"
-                                                              : "[" + nearest + "]");
+                                                              ? "[[" + printedKey(nearest) + "]]"
+                                                              : "[" + printedKey(nearest) + "]");
     }
 
     private static Set<String> tables(Set<Read> reads, int kind) {

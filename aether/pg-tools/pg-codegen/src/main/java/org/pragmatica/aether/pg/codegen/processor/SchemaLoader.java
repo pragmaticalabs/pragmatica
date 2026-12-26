@@ -16,11 +16,14 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import org.pragmatica.aether.pg.schema.builder.MigrationProcessor;
 import org.pragmatica.aether.pg.schema.model.Schema;
+import org.pragmatica.jbct.inputs.InputRecord;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -31,6 +34,7 @@ import org.pragmatica.lang.parse.Number;
 public final class SchemaLoader {
     private final ProcessingEnvironment processingEnv;
     private final Map<String, Schema> cache = new HashMap<>();
+    private final Set<String> requested = new TreeSet<>();
 
     public SchemaLoader(ProcessingEnvironment processingEnv) {
         this.processingEnv = processingEnv;
@@ -49,6 +53,7 @@ public final class SchemaLoader {
     }
 
     public Option<Schema> loadSchema(String configPath) {
+        requested.add(configPath);
         var cached = cache.get(configPath);
 
         if (cached != null) {
@@ -81,6 +86,20 @@ public final class SchemaLoader {
         cache.put(configPath, schema);
 
         return Option.present(schema);
+    }
+
+    /// Leaves the record that packaging compares with the project files: the migrations of every schema the queries
+    /// were checked against, and the manifest beside them.
+    public Result<Unit> recordInputs() {
+        return Result.allOf(requested.stream().map(this::recordInputs).toList()).mapToUnit();
+    }
+
+    private Result<Unit> recordInputs(String configPath) {
+        var schemaPath = configToSchemaPath(configPath);
+
+        return InputRecord.write(processingEnv.getFiler(),
+                                 "pg-" + configPath,
+                                 List.of(schemaPath + "V*__*.sql", schemaPath + MANIFEST_NAME));
     }
 
     public boolean isCached(String configPath) {

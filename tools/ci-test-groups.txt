@@ -5,7 +5,7 @@
 # summed suite time and ignores build order: compare its result with this file before committing it.
 # Checked by tools/ci-test-groups.py check.
 # g1: 20.0 min predicted test step, 1 modules
-# g2: 17.6 min predicted test step, 41 modules
+# g2: 17.6 min predicted test step, 42 modules
 # g3: 17.4 min predicted test step, 44 modules
 # g4: 18.7 min predicted test step, 24 modules
 g1 aether/node  # 1198.0 s wall, median over these runs
@@ -42,6 +42,7 @@ g2 integrations/metrics/micrometer  # 6.5 s wall, median over these runs
 g2 integrations/serialization/api  # 6.8 s wall, median over these runs
 g2 integrations/serialization/codec-processor  # 18.2 s wall, median over these runs
 g2 jbct/jbct-derive  # 5.2 s wall, median over these runs
+g2 jbct/processor-inputs  # new module, not measured yet
 g2 jbct/slice-processor-tests  # 14.3 s wall, median over these runs
 g2 script-gate  # 37.8 s wall, median over these runs
 g2 terra/conduit-acceptance  # 10.8 s wall, median over these runs

@@ -159,6 +159,7 @@ import io.netty.handler.codec.http3.Http3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -1293,7 +1294,7 @@ class ManagementServerImpl implements ManagementServer {
         var method = ctx.method();
         var methodName = method.name();
 
-        log.debug("Received {} {}", method, path);
+        log.debug("Received {} {}", method, printedKey(path));
         var instrumented = InstrumentedResponseWriter.instrumentedResponseWriter(response);
 
         if (handleProbeRequest(path, instrumented)) {
@@ -1457,7 +1458,7 @@ class ManagementServerImpl implements ManagementServer {
         response.header("Allow", allowed);
         ProblemResponses.writeProblem(response,
                                       HttpStatus.METHOD_NOT_ALLOWED,
-                                      "Method not allowed for " + ctx.path() + "; allowed: " + allowed,
+                                      "Method not allowed for " + printedKey(ctx.path()) + "; allowed: " + allowed,
                                       ctx.path(),
                                       ctx.requestId());
     }
@@ -1475,7 +1476,7 @@ class ManagementServerImpl implements ManagementServer {
     /// unversioned path reads the same as before.
     private static void writeNotFound(ResponseWriter response, String path) {
         response.write(HttpStatus.NOT_FOUND,
-                       ("File not found: " + path).getBytes(StandardCharsets.UTF_8),
+                       ("File not found: " + printedKey(path)).getBytes(StandardCharsets.UTF_8),
                        CommonContentType.TEXT_PLAIN);
     }
 
@@ -1953,7 +1954,7 @@ class ManagementServerImpl implements ManagementServer {
     }
 
     private void sendForwardError(InstrumentedResponseWriter response, String path, String requestId, Cause cause) {
-        log.warn("Management forward failed [{}] {}: {}", requestId, path, cause.message());
+        log.warn("Management forward failed [{}] {}: {}", requestId, printedKey(path), cause.message());
         ProblemResponses.writeProblem(response,
                                       cause,
                                       managementForwardFailureStatus(cause),
@@ -1975,7 +1976,7 @@ class ManagementServerImpl implements ManagementServer {
                                         String requestId,
                                         String methodName,
                                         long startTime) {
-        log.warn("Management forwarder unavailable [{}] {} {}", requestId, methodName, path);
+        log.warn("Management forwarder unavailable [{}] {} {}", requestId, methodName, printedKey(path));
         ProblemResponses.writeProblem(response,
                                       org.pragmatica.http.HttpStatus.SERVICE_UNAVAILABLE,
                                       "Management forwarding not yet available",
@@ -1999,7 +2000,7 @@ class ManagementServerImpl implements ManagementServer {
     private void recordRequestMetrics(String method, String path, InstrumentedResponseWriter writer, long startTime) {
         var durationNanos = System.nanoTime() - startTime;
 
-        requestObserver.recordRequest(method, path, writer.statusCategory(), durationNanos);
+        requestObserver.recordRequest(method, printedKey(path), writer.statusCategory(), durationNanos);
     }
 
     @SuppressWarnings("JBCT-RET-01")
@@ -2215,7 +2216,7 @@ class ManagementServerImpl implements ManagementServer {
 
         var notFoundBody = ProblemResponses.renderProblemBytes(org.pragmatica.http.HttpStatus.NOT_FOUND,
                                                                "No route found for " + context.method()
-                                                              + " " + context.path(),
+                                                              + " " + printedKey(context.path()),
                                                                context.path(),
                                                                context.requestId());
         var notFound = new HttpResponseData(HttpStatus.NOT_FOUND.code(),
@@ -2520,8 +2521,8 @@ class ManagementServerImpl implements ManagementServer {
     /// The fallback is now the STRICTEST of the prefix rule and every same-method exact route in the
     /// same resource family (the path up to and including the first segment after `/api/v1` — or
     /// `/repository`): deny-by-default for an unmatched mutation wherever a stricter exact route
-    /// lives. The routing half (an over-length path is a miss) lives in
-    /// `RequestRouter.selectBestRoute`, and neither half alone is the fix.
+    /// lives. The router runs a handler only on an exact match (#4679), so for an unmatched path this role
+    /// decides no dispatch outside `/repository`: it decides who is told that the path does not exist.
     static RoutePermission resolvePermission(String methodName, String path) {
         var method = parseRoutingMethod(methodName);
         var exact = method.flatMap(m -> ManagementRoute.match(m, path).option())
@@ -2639,7 +2640,7 @@ class ManagementServerImpl implements ManagementServer {
         AuditLog.authFailure(requestId, cause.message(), method, path);
         var status = resolveSecurityErrorStatus(cause);
 
-        requestObserver.recordSecurityDenial(classifyDenialType(cause), method, path);
+        requestObserver.recordSecurityDenial(classifyDenialType(cause), method, printedKey(path));
         if (status == HttpStatus.UNAUTHORIZED) {
             response.header("WWW-Authenticate", authenticateChallenge(cause));
         }

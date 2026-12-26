@@ -29,7 +29,6 @@ import org.pragmatica.http.routing.Handler;
 import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.http.routing.PathUtils;
 import org.pragmatica.http.routing.RequestContext;
-import org.pragmatica.http.routing.RequestRouter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.http.HttpRequest;
@@ -50,30 +49,27 @@ import org.slf4j.LoggerFactory;
 public final class ManagementRouter {
     private static final Logger log = LoggerFactory.getLogger(ManagementRouter.class);
 
-    private final RequestRouter requestRouter;
     private final JsonCodec jsonCodec;
     private final Map<String, Route<?>> routesByName;
 
-    private ManagementRouter(RequestRouter requestRouter, JsonCodec jsonCodec, Map<String, Route<?>> routesByName) {
-        this.requestRouter = requestRouter;
+    private ManagementRouter(JsonCodec jsonCodec, Map<String, Route<?>> routesByName) {
         this.jsonCodec = jsonCodec;
         this.routesByName = routesByName;
     }
 
     /// Assembles the router over `sources`. A route table has one handler per route name: a name two registrations share
     /// refuses the whole table with a [DuplicateRoute] naming both sources, so a node never starts with one handler silently
-    /// hiding another. A route with no name is not a registration under a name (it dispatches by path) and may repeat.
+    /// hiding another. A route with no name is not a registration: it may repeat, and it is never dispatched.
     public static Result<ManagementRouter> managementRouter(RouteSource... sources) {
         var registrations = Stream.of(sources).flatMap(ManagementRouter::registrationsOf).toList();
 
-        return firstDuplicate(registrations).fold(() -> Result.success(assemble(sources, registrations)),
-                                                  DuplicateRoute::result);
+        return firstDuplicate(registrations).fold(() -> Result.success(assemble(registrations)), DuplicateRoute::result);
     }
 
-    private static ManagementRouter assemble(RouteSource[] sources, List<Registration> registrations) {
+    private static ManagementRouter assemble(List<Registration> registrations) {
         var byName = registrations.stream().collect(Collectors.toMap(Registration::name, Registration::route));
 
-        return new ManagementRouter(RequestRouter.with(sources), JsonCodecAdapter.strictCodec(), Map.copyOf(byName));
+        return new ManagementRouter(JsonCodecAdapter.strictCodec(), Map.copyOf(byName));
     }
 
     private static Stream<Registration> registrationsOf(RouteSource source) {
@@ -165,36 +161,34 @@ public final class ManagementRouter {
                           .or(false);
     }
 
+    /// A handler runs only for a path [ManagementRoute#match] accepts, under the name it matched. There is no lookup by
+    /// prefix: a path that matches no route is left to the caller, which serves the `/repository` protocol or refuses it.
     private Option<Boolean> dispatch(HttpMethod method,
                                      HttpRequest ctx,
                                      ResponseWriter response,
                                      Authenticated authenticated) {
-        var matchResult = ManagementRoute.match(method, ctx.path());
+        return ManagementRoute.match(method,
+                                     ctx.path())
+                              .option()
+                              .flatMap(this::registeredFor)
+                              .map(route -> handled(route, ctx, response, authenticated));
+    }
 
-        if (matchResult.isSuccess()) {
-            var matched = matchResult.unwrap();
-            var route = routesByName.get(matched.route().name());
+    private Option<Route<?>> registeredFor(MatchedRoute matched) {
+        var name = matched.route().name();
 
-            if (route != null) {
-                log.trace("ManagementRoute matched: {} target={}",
-                          matched.route().name(),
-                          matched.route().target());
-                handleRoute(route, ctx, response, authenticated);
+        log.trace("ManagementRoute matched: {} target={}",
+                  name,
+                  matched.route().target());
 
-                return Option.some(true);
-            }
+        return registered(name).onEmpty(() -> log.debug("ManagementRoute {} has no handler registered under that name",
+                                                        name));
+    }
 
-            log.debug("ManagementRoute {} matched but no Route handler registered under that name",
-                      matched.route().name());
-        }
+    private boolean handled(Route<?> route, HttpRequest ctx, ResponseWriter response, Authenticated authenticated) {
+        handleRoute(route, ctx, response, authenticated);
 
-        return requestRouter.findRoute(method,
-                                       ctx.path())
-                            .map(route -> {
-                                handleRoute(route, ctx, response, authenticated);
-
-                                return true;
-                            });
+        return true;
     }
 
     private void handleRoute(Route<?> route,
