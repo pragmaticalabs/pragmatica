@@ -88,7 +88,7 @@ final class ScheduledCluster {
         }
     }
 
-    /// Builds replica `index` with no durable state (in-memory persistence) and puts it in that slot.
+    /// Builds replica `index` with no state and puts it in that slot.
     private void install(int index) {
         var sender = index;
         var machine = new SnapshotMachine();

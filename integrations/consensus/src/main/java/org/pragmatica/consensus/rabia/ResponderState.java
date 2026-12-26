@@ -19,7 +19,7 @@ import org.pragmatica.serialization.Codec;
 
 
 /// What a `SyncResponse` was served from (#667). The receiver cannot otherwise tell a live engine's
-/// snapshot from a stopped or syncing engine's `persistence.load().or(empty)`, and the adoption rule
+/// snapshot from the state a stopped or syncing engine saved earlier (or none), and the adoption rule
 /// depends on the difference: a LIVE majority among the responders intersects every committed
 /// majority, so its most advanced state is safe to adopt; COLD responders carry no such guarantee.
 @Codec

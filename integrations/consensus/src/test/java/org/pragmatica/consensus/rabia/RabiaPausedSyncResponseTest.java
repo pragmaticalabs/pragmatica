@@ -182,7 +182,7 @@ class RabiaPausedSyncResponseTest {
     /// EMPTY pendingBatches set — proving only Active/Observing/Paused serve live state.
     @Test
     void stoppedEngine_servesEmptyFallback_onSyncRequest() {
-        // Fresh engine: initial state is Stopped(), in-memory persistence is empty.
+        // Fresh engine: initial state is Stopped(), nothing is saved yet.
         assertThat(engine.isActive()).isFalse();
         assertThat(engine.isPaused()).isFalse();
 
