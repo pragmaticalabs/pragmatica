@@ -7,10 +7,13 @@
   fixed text. A column read which fails in the JDBC, PostgreSQL async or jOOQ async PostgreSQL adapter, and a row conversion which
   fails in jOOQ, report the read and the error's class only; the error itself is not kept. Both jOOQ connectors keep
   only the class and the SQLSTATE of a converter's exception or non-fatal `Error`, of a failed column read, of a failed bind
-  converter and of what a transaction callback throws; over JDBC also of any failure raised after the statement has run.
+  converter and of what a transaction callback itself throws; over JDBC also of any failure raised after the statement has run.
   Before, such a failure could be a `DatabaseFailure` holding the original. What the driver reports for the statement or the
   connection (syntax, constraint, connection, pool, timeout) is reported as before.
   `[mechanism: the JDBC and PostgreSQL async connectors type a mapper rejection; read failures keep no error text]`
+- Limit: a function which throws inside a continuation the callback attaches (`.map` and the like) breaks the contract
+  that supplied functions are total. The connector does not handle it: the runtime logs the exception with its text at
+  ERROR, and the returned failure's `message()` and cause carry the text. The client text does not.
 - Over JDBC, a read through `tx.dsl()` which fails after the statement has run reaches the callback as a jOOQ
   `DataAccessException` with a fixed text and no cause; its `sqlState()` is the SQLSTATE of the failure, or `00000`.
 - A JDBC transaction whose callback throws an `Error` is now rolled back, as it was for an exception.
