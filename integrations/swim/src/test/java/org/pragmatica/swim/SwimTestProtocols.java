@@ -21,9 +21,11 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.utils.TimeSource;
+import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 
 /// The one place a test builds a [SwimProtocol] (#3568, the class of #3560): the executor is chosen at construction,
 /// so no entry point needs a waiting wrapper in the test that calls it.
@@ -164,5 +166,16 @@ public final class SwimTestProtocols {
                                                SerialExecutor.quiescingSerialExecutor(),
                                                lifetimes,
                                                timeSource));
+    }
+
+    /// `update` as a node sends it that heard of the failed probe of `accuser`, or whose own probe failed (#4798).
+    static MembershipUpdate accusedBy(NodeId accuser, MembershipUpdate update) {
+        return MembershipUpdate.membershipUpdate(update.nodeId(),
+                                                 update.state(),
+                                                 update.incarnation(),
+                                                 update.address(),
+                                                 update.bootToken(),
+                                                 update.labels(),
+                                                 Option.some(accuser));
     }
 }

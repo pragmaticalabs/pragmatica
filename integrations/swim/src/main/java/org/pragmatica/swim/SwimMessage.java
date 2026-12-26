@@ -121,14 +121,17 @@ public sealed interface SwimMessage {
     /// `labels` are the subject's descriptor labels (role/source) as known to the sender — empty
     /// when the sender learned the subject without them. Carrying them is what lets a peer that
     /// learns the subject ONLY by gossip still classify its role (a core counts only with an
-    /// explicit `role=core`).
+    /// explicit `role=core`). `accuser` is the node whose OWN probe of the subject failed (#4798), set only on
+    /// a SUSPECT or FAULTY update: a relay passes it on unchanged and never names itself. Empty when nobody's
+    /// probe speaks against the subject yet, which makes the update no evidence of a second observer.
     @Codec
     record MembershipUpdate(NodeId nodeId,
                             MemberState state,
                             long incarnation,
                             InetSocketAddress address,
                             long bootToken,
-                            Map<String, String> labels) {
+                            Map<String, String> labels,
+                            Option<NodeId> accuser) {
         /// Compact constructor ensures labels are an immutable copy.
         public MembershipUpdate {
             labels = Map.copyOf(labels);
@@ -139,7 +142,7 @@ public sealed interface SwimMessage {
                                                         MemberState state,
                                                         long incarnation,
                                                         InetSocketAddress address) {
-            return new MembershipUpdate(nodeId, state, incarnation, address, 0L, Map.of());
+            return new MembershipUpdate(nodeId, state, incarnation, address, 0L, Map.of(), Option.none());
         }
 
         /// An update carrying a process token and no labels.
@@ -148,7 +151,7 @@ public sealed interface SwimMessage {
                                                         long incarnation,
                                                         InetSocketAddress address,
                                                         long bootToken) {
-            return new MembershipUpdate(nodeId, state, incarnation, address, bootToken, Map.of());
+            return new MembershipUpdate(nodeId, state, incarnation, address, bootToken, Map.of(), Option.none());
         }
 
         public static MembershipUpdate membershipUpdate(NodeId nodeId,
@@ -157,7 +160,17 @@ public sealed interface SwimMessage {
                                                         InetSocketAddress address,
                                                         long bootToken,
                                                         Map<String, String> labels) {
-            return new MembershipUpdate(nodeId, state, incarnation, address, bootToken, labels);
+            return new MembershipUpdate(nodeId, state, incarnation, address, bootToken, labels, Option.none());
+        }
+
+        public static MembershipUpdate membershipUpdate(NodeId nodeId,
+                                                        MemberState state,
+                                                        long incarnation,
+                                                        InetSocketAddress address,
+                                                        long bootToken,
+                                                        Map<String, String> labels,
+                                                        Option<NodeId> accuser) {
+            return new MembershipUpdate(nodeId, state, incarnation, address, bootToken, labels, accuser);
         }
     }
 }

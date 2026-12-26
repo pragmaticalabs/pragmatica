@@ -385,11 +385,11 @@ class SwimProtocolWave6Test {
             gossipFrom(NODE_B, ADDR_B, 6L, updateOf(NODE_B, MemberState.ALIVE, 1L));
             gossipFrom(NODE_B, ADDR_B, 7L, updateOf(NODE_C, MemberState.ALIVE, 1L));
             gossipFrom(NODE_B, ADDR_B, 8L, updateOf(NODE_D, MemberState.ALIVE, 1L));
-            gossipFrom(NODE_B, ADDR_B, 9L, updateOf(NODE_A, MemberState.SUSPECT, 1L));
+            gossipFrom(NODE_B, ADDR_B, 9L, SwimTestProtocols.accusedBy(NODE_B, updateOf(NODE_A, MemberState.SUSPECT, 1L)));
         }
 
         private void confirmFrom(NodeId accuser, InetSocketAddress accuserAddr, long seq) {
-            gossipFrom(accuser, accuserAddr, seq, updateOf(NODE_A, MemberState.SUSPECT, 1L));
+            gossipFrom(accuser, accuserAddr, seq, SwimTestProtocols.accusedBy(accuser, updateOf(NODE_A, MemberState.SUSPECT, 1L)));
         }
 
         @Test
@@ -630,9 +630,9 @@ class SwimProtocolWave6Test {
 
             sloProtocol.onMessage(ADDR_B, Ping.ping(NODE_B, 1L, List.of(updateOf(NODE_A, MemberState.ALIVE, 1L))));
             var suspicionStart = System.currentTimeMillis();
-            sloProtocol.onMessage(ADDR_B, Ping.ping(NODE_B, 2L, List.of(updateOf(NODE_A, MemberState.SUSPECT, 1L))));
-            sloProtocol.onMessage(ADDR_C, Ping.ping(NODE_C, 3L, List.of(updateOf(NODE_A, MemberState.SUSPECT, 1L))));
-            sloProtocol.onMessage(ADDR_D, Ping.ping(NODE_D, 4L, List.of(updateOf(NODE_A, MemberState.SUSPECT, 1L))));
+            sloProtocol.onMessage(ADDR_B, Ping.ping(NODE_B, 2L, List.of(SwimTestProtocols.accusedBy(NODE_B, updateOf(NODE_A, MemberState.SUSPECT, 1L)))));
+            sloProtocol.onMessage(ADDR_C, Ping.ping(NODE_C, 3L, List.of(SwimTestProtocols.accusedBy(NODE_C, updateOf(NODE_A, MemberState.SUSPECT, 1L)))));
+            sloProtocol.onMessage(ADDR_D, Ping.ping(NODE_D, 4L, List.of(SwimTestProtocols.accusedBy(NODE_D, updateOf(NODE_A, MemberState.SUSPECT, 1L)))));
 
             sloProtocol.start();
             try {

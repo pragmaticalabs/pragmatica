@@ -214,7 +214,7 @@ class SwimDeathPathCoConfirmationTest {
 
             // NODE_A ever-HEALTHY, then SUSPECT — THIS node's own suspect-window expiry → first-hand FAULTY.
             tightProtocol.onMessage(ADDR_B, new Ping(NODE_B, 1L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.ALIVE, 0, ADDR_A))));
-            tightProtocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 1, ADDR_A))));
+            tightProtocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 1, ADDR_A)))));
 
             tightProtocol.start();
             try {
@@ -551,7 +551,7 @@ class SwimDeathPathCoConfirmationTest {
                     .isGreaterThan(SUSPECT_TIMEOUT_MS);
                 assertThat(capture.messages())
                     .as("The suspicion-start line names no accuser for a hint and prints the window the expiry check enforces")
-                    .anyMatch(line -> line.contains("suspect node-a accused by the transport only; effective window " + enforcedAtStart + "ms"));
+                    .anyMatch(line -> line.contains("suspect node-a accused by nobody yet; effective window " + enforcedAtStart + "ms"));
 
                 accusedByTwoOthers();
                 assertThat(windowOf(NODE_A))
@@ -846,7 +846,7 @@ class SwimDeathPathCoConfirmationTest {
 
     /// The own probe of `accuser` failed, and it says so: another accuser of NODE_A beside this node (#4798).
     private static void accusedBy(SwimProtocol target, NodeId accuser, InetSocketAddress from) {
-        target.onMessage(from, new Ping(accuser, 7L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 0, ADDR_A))));
+        target.onMessage(from, new Ping(accuser, 7L, List.of(SwimTestProtocols.accusedBy(accuser, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 0, ADDR_A)))));
     }
 
     record SentMessage(InetSocketAddress target, SwimMessage message) {}

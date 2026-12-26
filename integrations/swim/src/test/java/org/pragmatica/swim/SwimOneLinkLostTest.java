@@ -337,7 +337,16 @@ class SwimOneLinkLostTest {
 
         var history = network.historyOf(id(1), since);
 
-        return new Round(declaredAt.get(), firstAt(history, " tells n000 ", " SUSPECT"), history);
+        return new Round(declaredAt.get(), accusedAt(history), history);
+    }
+
+    /// When node 0 first heard of an accuser other than itself: its own accusation relayed back is none.
+    private static long accusedAt(String history) {
+        return firstAt(history.lines()
+                              .filter(line -> !line.contains(" accused by n000"))
+                              .collect(Collectors.joining("\n")),
+                       " tells n000 ",
+                       " accused by ");
     }
 
     /// The time of the first line of `history` with both texts, or -1.

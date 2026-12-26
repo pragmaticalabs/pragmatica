@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
@@ -175,7 +176,9 @@ public final class PiggybackBuffer {
                                                  update.state(),
                                                  update.incarnation(),
                                                  update.address(),
-                                                 update.bootToken());
+                                                 update.bootToken(),
+                                                 Map.of(),
+                                                 update.accuser());
     }
 
     private MembershipUpdate withoutLabels(MembershipUpdate update, int itemBytes, int budgetBytes) {
@@ -196,7 +199,9 @@ public final class PiggybackBuffer {
                                                  update.state(),
                                                  update.incarnation(),
                                                  update.address(),
-                                                 update.bootToken());
+                                                 update.bootToken(),
+                                                 Map.of(),
+                                                 update.accuser());
     }
 
     /// Largest SWIM datagram this node sends, on the wire (after encryption). 1400 B is the choice: a
@@ -223,7 +228,8 @@ public final class PiggybackBuffer {
     /// Conservative (never under-) estimate of an update's encoded size: per-field framing is rounded up
     /// to 10 B, strings count their UTF-8 bytes, and every label costs its key and value plus framing.
     public static int estimatedBytes(MembershipUpdate update) {
-        var bytes = 48 + utf8Length(update.nodeId().id()) + utf8Length(update.address().getHostString());
+        var accuserBytes = update.accuser().map(accuser -> 10 + utf8Length(accuser.id())).or(4);
+        var bytes = 48 + utf8Length(update.nodeId().id()) + utf8Length(update.address().getHostString()) + accuserBytes;
 
         for (var label : update.labels().entrySet()) {
             bytes += 10 + utf8Length(label.getKey()) + utf8Length(label.getValue());

@@ -285,7 +285,7 @@ class SwimDeadIdAnsweredByAnotherNodeTest {
             protocol.onMessage(ACCUSER_ADDR,
                                Ping.ping(ACCUSER,
                                          900_100L,
-                                         List.of(membershipUpdate(DEAD, MemberState.SUSPECT, suspect.incarnation(), DEAD_ADDR))));
+                                         List.of(SwimTestProtocols.accusedBy(ACCUSER, membershipUpdate(DEAD, MemberState.SUSPECT, suspect.incarnation(), DEAD_ADDR)))));
         }
     }
 

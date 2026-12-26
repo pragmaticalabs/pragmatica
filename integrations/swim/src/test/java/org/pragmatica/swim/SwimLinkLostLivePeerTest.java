@@ -284,7 +284,10 @@ class SwimLinkLostLivePeerTest {
 
     private void accuseLeaderAfterTheHint() {
         time.until(() -> transport.hintedAt.get() > 0, timeSpan(5).seconds());
-        gossipAboutLeader(MemberState.SUSPECT, 0);
+        protocol.onMessage(ADDR_B,
+                           new Ping(NODE_B,
+                                    2L,
+                                    List.of(SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(LEADER, MemberState.SUSPECT, 0, ADDR_A)))));
     }
 
     private void gossipAboutLeader(MemberState state, long incarnation) {

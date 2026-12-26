@@ -61,12 +61,15 @@ public final class SwimManualNetwork {
     private final Set<InetSocketAddress> silenced = ConcurrentHashMap.newKeySet();
 
     private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
+    private final Queue<Told> told = new ConcurrentLinkedQueue<>();
     private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
     private final List<Event> history = new CopyOnWriteArrayList<>();
     private long passedMs;
 
     /// What one node told another about `subject`, whatever message carried it.
-    private record Claim(NodeId speaker, NodeId listener, NodeId subject, MemberState state, long incarnation) {}
+    private record Claim(NodeId speaker, NodeId listener, NodeId subject, MemberState state, long incarnation, Option<NodeId> accuser) {}
+
+    private record Told(InetSocketAddress speaker, MembershipUpdate update) {}
 
     private record View(NodeId observer, NodeId peer) {}
 
@@ -193,6 +196,15 @@ public final class SwimManualNetwork {
                       .collect(Collectors.joining("\n"));
     }
 
+    /// Every update about `subject` the node at `port` has sent, whether or not anybody received it.
+    public List<MembershipUpdate> toldBy(int port, NodeId subject) {
+        return told.stream()
+                   .filter(claim -> claim.speaker().equals(addressOf(port)))
+                   .map(Told::update)
+                   .filter(update -> update.nodeId().equals(subject))
+                   .toList();
+    }
+
     /// What `observer` holds about `peer`: the state name, or `ABSENT`.
     public static String stateOf(SwimProtocol observer, NodeId peer) {
         return Option.option(observer.members().get(peer))
@@ -247,13 +259,17 @@ public final class SwimManualNetwork {
     }
 
     private void noteClaim(Datagram datagram, String kind, MembershipUpdate update) {
-        var claim = new Claim(names.get(datagram.from()), names.get(datagram.to()), update.nodeId(), update.state(), update.incarnation());
+        var claim = new Claim(names.get(datagram.from()), names.get(datagram.to()), update.nodeId(), update.state(), update.incarnation(), update.accuser());
 
         if (claimsHeard.add(claim)) {
             history.add(new Event(passedMs,
                                   claim.subject(),
-                                  claim.speaker().id() + " tells " + claim.listener().id() + " " + claim.state() + "@" + claim.incarnation() + " (" + kind + ")"));
+                                  claim.speaker().id() + " tells " + claim.listener().id() + " " + claim.state() + "@" + claim.incarnation() + accusedBy(claim) + " (" + kind + ")"));
         }
+    }
+
+    private static String accusedBy(Claim claim) {
+        return claim.accuser().map(accuser -> " accused by " + accuser.id()).or("");
     }
 
     private void noteChanges(String trigger, Runnable step) {
@@ -306,6 +322,7 @@ public final class SwimManualNetwork {
 
         @Override
         public Promise<Unit> send(InetSocketAddress target, SwimMessage message) {
+            claimsOf(message).forEach(update -> told.add(new Told(self, update)));
             wire.add(new Datagram(self, target, message));
 
             return Promise.success(Unit.unit());

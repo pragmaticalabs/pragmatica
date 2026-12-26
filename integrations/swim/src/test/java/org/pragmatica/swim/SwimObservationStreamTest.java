@@ -131,7 +131,7 @@ class SwimObservationStreamTest {
             assertThat(protocol.everSeenHealthyForTest(NODE_A)).isTrue();
 
             // Step 2: peer transitions to SUSPECT via gossip
-            var suspectUpdate = MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 1, ADDR_A);
+            var suspectUpdate = SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 1, ADDR_A));
             protocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(suspectUpdate)));
 
             assertThat(observations.byType(SwimObservation.SuspectObserved.class)).hasSize(1);
@@ -188,7 +188,7 @@ class SwimObservationStreamTest {
             assertThat(protocol.everSeenHealthyForTest(NODE_A)).isTrue();
 
             // Drive NODE_A into SUSPECT via gossip
-            var suspectUpdate = MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 1, ADDR_A);
+            var suspectUpdate = SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 1, ADDR_A));
             protocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(suspectUpdate)));
             assertThat(observations.byType(SwimObservation.SuspectObserved.class)).hasSize(1);
 
@@ -480,7 +480,7 @@ class SwimObservationStreamTest {
 
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerUnreachable(NODE_A, TestCause.NETWORK_LOST, TransportObservation.HintOrigin.LINK_LOST));
             // Another node accuses it too: the hint shortens only a verdict two nodes share (#4798).
-            protocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 0, ADDR_A))));
+            protocol.onMessage(ADDR_B, new Ping(NODE_B, 2L, List.of(SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 0, ADDR_A)))));
             assertThat(protocol.members().get(NODE_A).state()).isEqualTo(MemberState.SUSPECT);
 
             protocol.start();
