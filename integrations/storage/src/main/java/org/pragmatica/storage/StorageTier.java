@@ -98,6 +98,12 @@ public interface StorageTier {
         return Unit.unit();
     }
 
+    /// Resolves when what [#release] gives up has been given up, which is after the last change to it has ended. It has no bound of its
+    /// own; the caller sets one. A tier that holds nothing has nothing to wait for.
+    default Promise<Unit> released() {
+        return Promise.unitPromise();
+    }
+
     /// Hands the tier the degrade reporter of the instance it belongs to, so a condition only the tier can see (a durable disk
     /// tier that is full) reaches the operator. Called once, when the instance is assembled. Defaults to nothing.
     default Unit reportTo(DegradeReporter reporter) {
