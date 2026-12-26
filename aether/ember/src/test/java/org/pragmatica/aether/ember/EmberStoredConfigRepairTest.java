@@ -4,14 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -27,8 +25,14 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4398: a worker that joins while the stored cluster configuration cannot be read, and whose leader is gone before the repair, on a real
 /// cluster. The pending join is the memory of the leader that saw it, so the FSM tests alone cannot tell whether the next leader learns of the
@@ -42,18 +46,22 @@ class EmberStoredConfigRepairTest {
     private static final int SLOTS = CORES + 3;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_OFFSET = 80;
+
     private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
-                                                                                EmberTestPorts.POOL_LAST,
-                                                                                EmberTestPorts.POOL_STEP,
-                                                                                SLOTS,
-                                                                                MGMT_OFFSET,
-                                                                                APP_OFFSET);
+                                                                               EmberTestPorts.POOL_LAST,
+                                                                               EmberTestPorts.POOL_STEP,
+                                                                               SLOTS,
+                                                                               MGMT_OFFSET,
+                                                                               APP_OFFSET);
+
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan APPLY_BOUND = TimeSpan.timeSpan(30).seconds();
-    private static final long WAIT_BOUND_MS = 150_000L;
-    private static final long UNPLACED_MS = 10_000L;
+    private static final Duration WAIT_BOUND = Duration.ofSeconds(150);
+    private static final Duration UNPLACED_WINDOW = Duration.ofSeconds(10);
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     private static final String BROKEN = "[cluster";
+
     private static final String READABLE = """
         config_version = "1.0.0"
         [cluster]
@@ -82,14 +90,22 @@ class EmberStoredConfigRepairTest {
     @Test
     @Timeout(900)
     void workerJoinedWhileTheConfigWasUnreadable_leaderChangesBeforeTheRepair_isPlacedAfterIt() {
-        cluster = EmberTestPorts.startedCluster(PORTS, candidate -> {
-            var started = emberCluster(CORES, candidate, candidate + MGMT_OFFSET, candidate + APP_OFFSET, "scr");
+        cluster = EmberTestPorts.startedCluster(PORTS,
+                                                candidate -> {
+                                                    var started = emberCluster(CORES,
+                                                                               candidate,
+                                                                               candidate + MGMT_OFFSET,
+                                                                               candidate + APP_OFFSET,
+                                                                               "scr");
 
-            started.withRaisedSwimTimeouts();
-            return started;
-        }, START_BOUND);
-        await("a leader is elected and the core cap is committed", () -> cluster.currentLeader().isPresent() && committedConfig().isPresent());
+                                                    started.withRaisedSwimTimeouts();
 
+                                                    return started;
+                                                },
+                                                START_BOUND);
+        await("a leader is elected and the core cap is committed",
+              () -> cluster.currentLeader()
+                           .isPresent() && committedConfig().isPresent());
         commitText(BROKEN);
         stopLeader();
         var worker = joinWorker();
@@ -99,15 +115,14 @@ class EmberStoredConfigRepairTest {
         stopLeader();
         await("the next leader counts the worker", () -> leaderCounts(worker));
         staysUnplaced("under the next leader, before the repair", worker);
-
         commitText(READABLE);
-
         await("the worker is placed after the repair", () -> communityOf(worker).isPresent());
         assertThat(communityOf(worker)).isEqualTo(Option.some("eu-w-0"));
     }
 
     private NodeId joinWorker() {
-        var added = cluster.addNode(Map.of(NodeInfo.LABEL_ROLE, "worker", NodeInfo.LABEL_SOURCE, "eu")).await(START_BOUND);
+        var added = cluster.addNode(Map.of(NodeInfo.LABEL_ROLE, "worker", NodeInfo.LABEL_SOURCE, "eu"))
+                           .await(START_BOUND);
 
         assertThat(added.isSuccess()).as("the worker starts").isTrue();
 
@@ -118,32 +133,39 @@ class EmberStoredConfigRepairTest {
         var old = cluster.currentLeader().unwrap();
 
         assertThat(cluster.killNode(old).await(STOP_BOUND).isSuccess()).as("the leader %s stops", old).isTrue();
-        await("another leader than " + old + " is in charge", () -> inCharge().filter(id -> !id.equals(old)).isPresent());
+        await("another leader than " + old + " is in charge",
+              () -> inCharge().filter(id -> !id.equals(old))
+                            .isPresent());
     }
 
     /// The leader whose own store names it: only then does it accept a leader transaction.
     private Option<String> inCharge() {
         return cluster.currentLeader()
                       .filter(id -> cluster.getNode(id)
-                                           .flatMap(node -> node.kvStore().getTyped(LeaderKey.INSTANCE, LeaderValue.class))
-                                           .filter(value -> value.leader().id().equals(id))
+                                           .flatMap(node -> node.kvStore()
+                                                                .getTyped(LeaderKey.INSTANCE, LeaderValue.class))
+                                           .filter(value -> value.leader()
+                                                                 .id()
+                                                                 .equals(id))
                                            .isPresent());
     }
 
     private boolean leaderCounts(NodeId worker) {
         return cluster.currentLeader()
                       .flatMap(cluster::getNode)
-                      .filter(node -> node.membershipFsm().countedMembers().contains(worker))
+                      .filter(node -> node.membershipFsm()
+                                          .countedMembers()
+                                          .contains(worker))
                       .isPresent();
     }
 
     private void staysUnplaced(String when, NodeId worker) {
-        var until = System.currentTimeMillis() + UNPLACED_MS;
+        var report = pollUntil(() -> communityOf(worker), Option::isPresent, UNPLACED_WINDOW, POLL_INTERVAL);
 
-        while (System.currentTimeMillis() < until) {
-            assertThat(communityOf(worker)).as("control: no community is known, %s", when).isEqualTo(Option.none());
-            sleep(250);
-        }
+        assertThat(report.met()).as("control: no community is known, %s: %s",
+                                    when,
+                                    report.describe("a community"))
+                  .isFalse();
     }
 
     /// Writes the cluster config again as the leader does, with `toml` as its text and every other field as it was.
@@ -162,7 +184,10 @@ class EmberStoredConfigRepairTest {
         commit(leader(), ClusterConfigKey.CURRENT, Option.some(before), Option.some(value));
     }
 
-    private void commit(AetherNode node, AetherKey key, Option<? extends AetherValue> expected, Option<? extends AetherValue> replacement) {
+    private void commit(AetherNode node,
+                        AetherKey key,
+                        Option<? extends AetherValue> expected,
+                        Option<? extends AetherValue> replacement) {
         var id = UUID.randomUUID().toString();
         var authority = node.kvStore().getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap();
         var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,
@@ -174,45 +199,36 @@ class EmberStoredConfigRepairTest {
                                                                                                                                          replacement.map(value -> (AetherValue) value))));
         var results = node.<Object> apply(List.of(transaction)).await(APPLY_BOUND).unwrap();
 
-        assertThat(results).as("the leader transaction on %s is accepted", key.asString())
-                           .anyMatch(outcome -> outcome instanceof KVCommand.TransactionResult accepted
-                                                && accepted.transactionId().equals(id)
-                                                && accepted.accepted());
+        assertThat(results).as("the leader transaction on %s is accepted",
+                               key.asString())
+                  .anyMatch(outcome -> outcome instanceof KVCommand.TransactionResult accepted
+                                       && accepted.transactionId()
+                                                  .equals(id)
+                                       && accepted.accepted());
     }
 
     private Option<ClusterConfigValue> committedConfig() {
         return cluster.currentLeader()
                       .flatMap(cluster::getNode)
-                      .flatMap(node -> node.kvStore().getTyped(ClusterConfigKey.CURRENT, ClusterConfigValue.class));
+                      .flatMap(node -> node.kvStore()
+                                           .getTyped(ClusterConfigKey.CURRENT, ClusterConfigValue.class));
     }
 
     private Option<String> communityOf(NodeId worker) {
         return leader().kvStore()
-                       .getTyped(new ActivationDirectiveKey(worker), ActivationDirectiveValue.class)
-                       .map(ActivationDirectiveValue::communityId)
-                       .filter(id -> !id.isBlank());
+                     .getTyped(new ActivationDirectiveKey(worker),
+                               ActivationDirectiveValue.class)
+                     .map(ActivationDirectiveValue::communityId)
+                     .filter(id -> !id.isBlank());
     }
 
     private AetherNode leader() {
-        return cluster.currentLeader().flatMap(cluster::getNode).unwrap();
+        return cluster.currentLeader()
+                      .flatMap(cluster::getNode)
+                      .unwrap();
     }
 
     private static void await(String what, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + WAIT_BOUND_MS;
-
-        while (!condition.getAsBoolean()) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("timed out waiting: " + what);
-            }
-            sleep(250);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        pollUntil(condition::getAsBoolean, Boolean::booleanValue, WAIT_BOUND, POLL_INTERVAL).assertMet(what);
     }
 }
