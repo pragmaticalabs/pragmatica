@@ -1,0 +1,2 @@
+### Fixed (2026-12-26 — #4805: SWIM boot test could inject a removal before the join had arrived)
+- **`SwimFaultyReArmBootTest` removed its made-up node as soon as the membership state showed it, which can be before the topology manager has received the node's `NodeJoined`.** A join handled after the removal ends the reap the test is waiting for. The test now waits until the join has been handled. Test code only. `[verified: aether/node/src/test/java/org/pragmatica/aether/node/SwimFaultyReArmBootTest.java]`
