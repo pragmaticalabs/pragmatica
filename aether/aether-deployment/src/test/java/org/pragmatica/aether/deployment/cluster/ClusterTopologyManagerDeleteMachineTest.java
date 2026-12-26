@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,7 @@ import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
+import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
@@ -72,6 +74,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -168,6 +171,28 @@ class ClusterTopologyManagerDeleteMachineTest {
         seed(RESERVATION_KEY, Option.none(), reservationValue("", AdmissionState.ADMITTED));
 
         assertRefused(Refused.refused(REMOVED, Reason.NOT_PROVISIONED));
+    }
+
+    @Test
+    void deleteMachine_ofAMachineTheClusterDidNotCreate_saysWhereToRemoveIt_andWhatEndsItsReservation() {
+        seed(RESERVATION_KEY, Option.none(), reservationValue("", AdmissionState.ADMITTED));
+
+        delete().onSuccess(done -> Assertions.fail("not refused: " + done))
+                .onFailure(cause -> assertThat(cause.message()).contains("the cluster did not create it")
+                                                               .contains("Remove it where it was started")
+                                                               .contains("Its reservation ends when the leader sees the node leave")
+                                                               .contains("aether cluster clear-unconfirmed <node> --instance unknown --force"));
+    }
+
+    @Test
+    void theReservationOfAMachineTheClusterDidNotCreate_endsWhenTheNodeLeaves_withoutAProviderCall() {
+        seed(RESERVATION_KEY, Option.none(), reservationValue("", AdmissionState.ADMITTED));
+
+        manager.onMembershipDecision(MembershipDecision.nodeRemoved(REMOVED, List.of(SELF)));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(reservation().isPresent()).isFalse());
+        assertThat(kvStore.getTyped(CapacityLedgerKey.INSTANCE, CapacityLedgerValue.class).unwrap().allocated()).as("its slot is returned").isZero();
+        assertThat(account.terminated).as("the provider is not asked").isEmpty();
     }
 
     @Test

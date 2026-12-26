@@ -369,7 +369,11 @@ public interface ClusterTopologyManager extends TopologyManager {
             MEMBER("the node is a member of the cluster, or may not be retired yet"),
             LIVE("the node shows life"),
             DRAIN_OPEN("the node has an open drain"),
-            NOT_PROVISIONED("the cluster did not create it"),
+            /// The reservation of such a node ends without a delete: the leader returns it when the node leaves the membership, and a return that fails leaves
+            /// the unconfirmed-termination mark, whose forced clear returns it.
+            NOT_PROVISIONED("the cluster did not create it. Remove it where it was started. Its reservation ends when the leader sees the node leave; "
+                           + "if that fails, the node is reported as an unconfirmed termination, and once the machine is gone this ends it: "
+                           + "aether cluster clear-unconfirmed <node> --instance unknown --force"),
             CHANGED("its record changed meanwhile; check the node and repeat the command");
             private final String text;
             Reason(String text) {
