@@ -34,6 +34,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #4798: node 0 of 20 loses its links to all others but node 1, for five minutes, and nobody dies. Whether the others keep
 /// it, and it them, hangs on answers through the single relay and on refutations that come back through it. The test records
 /// the wrong verdicts in both directions without a limit; it promises only that the nodes with whole links stay out of it.
+/// The counts vary from run to run although the seeds are fixed: they fix the start times only, while the protocol shuffles
+/// the relays of its indirect probes with a random source of its own.
 class SwimHalfCutNodeTest {
     private static final long PERIOD = SwimManualNetwork.PERIOD_MS;
     private static final int SIZE = 20;
