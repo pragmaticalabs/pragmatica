@@ -195,6 +195,8 @@ public final class ClusterModel {
     boolean sampledAfterRebuild;
     PSet<NodeId> departed = PSet.empty(scans);
     PMap<NodeId, PendingDeparture> departing = PMap.empty(scans);
+    /// The slots of workers declared Dead that no goal may fill yet (#3374, [Holds]); by time, so it survives the removal of the record.
+    PMap<NodeId, Holds.Hold> departureHolds = PMap.empty(scans);
     PMap<NodeId, PendingJoin> pendingJoins = PMap.empty(scans);
     /// NT-88 J9 test hook: ids whose joins are treated as matching no row. Under MQ-4 no enumerated combination reaches J9, so a test injects
     /// one here. Production code never writes it `[guess: a model field set by tests is the shape of "a test hook"; the spec fixes none]`.
@@ -371,6 +373,7 @@ public final class ClusterModel {
         c.sampledAfterRebuild = sampledAfterRebuild;
         c.departed = departed.rebound(meter);
         c.departing = departing.rebound(meter);
+        c.departureHolds = departureHolds.rebound(meter);
         c.pendingJoins = pendingJoins.rebound(meter);
         c.unforeseenJoins = unforeseenJoins.rebound(meter);
         c.unresponsiveByNode = unresponsiveByNode.rebound(meter);
@@ -649,6 +652,7 @@ public final class ClusterModel {
         ORPHAN,
         ORPHAN_TARGET,
         STALE_MARK,
+        /// A topic row or a slice row of a node no departure record covers (`DepartureFlow.sweepStaleRows`).
         STALE_TOPIC_ROW,
         DIVERGENCE,
         WARNINGS,

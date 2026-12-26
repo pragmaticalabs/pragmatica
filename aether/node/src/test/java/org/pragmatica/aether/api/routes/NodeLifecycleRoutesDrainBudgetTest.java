@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Option;
@@ -144,10 +145,17 @@ class NodeLifecycleRoutesDrainBudgetTest {
                 case "membershipFsm" -> fsm;
                 case "kvStore" -> kvStore;
                 case "leader" -> currentLeader;
+                case "topologyManager" -> noTopology();
                 case "self" -> handlingNode;
                 case "route" -> recordRoute(args);
                 default -> throw new UnsupportedOperationException("Not implemented in test proxy: " + method.getName());
             });
+    }
+
+    private static TopologyManager noTopology() {
+        return (TopologyManager) Proxy.newProxyInstance(TopologyManager.class.getClassLoader(),
+                                                        new Class[]{TopologyManager.class},
+                                                        (_, _, _) -> Option.none());
     }
 
     private Object recordRoute(Object[] args) {
@@ -250,7 +258,7 @@ class NodeLifecycleRoutesDrainBudgetTest {
     }
 
     /// #3348: an operator drain of the current leader is a typed 409 decided before the readiness lookup and before
-    /// anything is dispatched; the leader has no row in the readiness view, so without it the answer is the 404.
+    /// anything is dispatched; the leader has no row in the readiness view, so without it the answer is the absent-view one.
     @Nested
     class LeaderDrain {
         @Test
@@ -285,7 +293,7 @@ class NodeLifecycleRoutesDrainBudgetTest {
         }
 
         @Test
-        void nonLeaderTargetUnknownToTheView_stillLifecycleNotFound() {
+        void nonLeaderMemberAbsentFromTheView_isReadinessUnknown() {
             currentLeader = Option.some(node(1));
             allPresent = Set.of(node(1), node(2), node(3), node(4));
 
@@ -294,20 +302,20 @@ class NodeLifecycleRoutesDrainBudgetTest {
             answer.onSuccess(_ -> fail("a target with no reported state must not be admitted"))
                   .onFailure(cause -> {
                       assertThat(cause).isInstanceOf(HttpError.class);
-                      assertThat(((HttpError) cause).status()).isEqualTo(HttpStatus.NOT_FOUND);
-                      assertThat(cause.message()).contains("Node lifecycle not found");
+                      assertThat(((HttpError) cause).status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                      assertThat(cause.message()).contains("readiness of node-5 is unknown");
                   });
             assertThat(pendingDrains).isEmpty();
         }
 
         @Test
-        void noLeaderKnown_targetUnknownToTheView_keepsLifecycleNotFound() {
+        void noLeaderKnown_memberAbsentFromTheView_isReadinessUnknown() {
             currentLeader = Option.none();
             allPresent = Set.of(node(2), node(3), node(4), node(5));
 
             routes().drainNodeForTest(node(1).id()).await()
                     .onSuccess(_ -> fail("a target with no reported state must not be admitted"))
-                    .onFailure(cause -> assertThat(cause.message()).contains("Node lifecycle not found"));
+                    .onFailure(cause -> assertThat(cause.message()).contains("readiness of node-1 is unknown"));
             assertThat(pendingDrains).isEmpty();
         }
 

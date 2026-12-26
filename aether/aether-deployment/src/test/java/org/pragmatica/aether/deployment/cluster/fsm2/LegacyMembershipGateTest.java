@@ -345,9 +345,10 @@ class LegacyMembershipGateTest {
     }
 
     /// Failing input: a worker's removal retired everything the legacy path held of it, then its record reaches a later phase; a new DEPARTED
-    /// row is written, and nothing removes it.
+    /// row is written, and nothing removes it. The retirement itself waits for the worker's stop bound (#3374).
     @Test
     void retiredWorker_isNotRemovedAgain() {
+        var stopBound = ClusterTimeouts.clusterTimeouts().workerStopBound().nanos();
         var directive = ActivationDirectiveKey.activationDirectiveKey(WORKER);
         var row = NodeDepartureKey.nodeDepartureKey(WORKER);
         var rig = Rig.activated(record(SELF, NodePhase.ACTIVE),
@@ -356,6 +357,10 @@ class LegacyMembershipGateTest {
 
         rig.step(record(WORKER, NodePhase.DEPARTED));
         rig.commitLastRow(WORKER);
+        rig.advance(stopBound - 1);
+        rig.reconcile(1);
+        assertThat(List.of(rig.removals(row), rig.removals(directive))).as("held until the worker's stop bound").containsExactly(0L, 0L);
+        rig.advance(1);
         rig.reconcile(1);
         assertThat(List.of(rig.removals(row), rig.removals(directive))).as("precondition: the worker is retired").containsExactly(1L, 1L);
         rig.step(new KvRemove(row));

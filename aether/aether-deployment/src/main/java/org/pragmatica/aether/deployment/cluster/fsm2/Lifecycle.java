@@ -85,6 +85,7 @@ public sealed interface Lifecycle {
         Warnings.inherit(m, ctx);
         Blueprints.warnRefusedApplies(m, ctx);
         m.inherited = inheritedAtRebuild(m);
+        Holds.atRebuild(m, ctx);
         m.announcementSeenAt = PMap.empty(m.scans);
         m.absentSince = PMap.empty(m.scans);
         Liveness.refresh(m, ctx);

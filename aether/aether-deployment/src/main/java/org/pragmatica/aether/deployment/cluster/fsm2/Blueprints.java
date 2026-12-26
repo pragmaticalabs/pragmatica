@@ -541,9 +541,9 @@ public sealed interface Blueprints {
                                       .withGuards(List.of(ownerWitness(m, owner))));
     }
 
-    /// The owner blueprint at the value the mirror holds when the batch is built. On the awaited-target re-send (`watch` ->
+    /// The owner blueprint at the value the mirror holds when the batch is built. On the awaited-target re-send (`watch` -> `resend` ->
     /// `submitTargets`) that is the mirror's value at re-send time, not the declaration's; the two differ only after a change that does
-    /// not re-declare (registerOnly, or a republish C2 rejected).
+    /// not re-declare (a republish C2 rejected; an owner that is only registered by now is not re-sent, [#ownerDeclares]).
     static KVCommand.ReadWitness<AetherKey> ownerWitness(ClusterModel m, BlueprintId owner) {
         return new KVCommand.ReadWitness<>(new AppBlueprintKey(owner),
                                            m.blueprints.get(owner).map(value -> (Object) value));
@@ -935,8 +935,9 @@ public sealed interface Blueprints {
     // -- step 1: the awaited-target watch (#1109, B-036) ------------------------------------------------------------
     /// A target put that has not committed is watched. Once the artifact has waited for the bound, the operator is told
     /// once, and the put is re-submitted at most once per bound while the blueprint is still desired (6.2: 1 per 2 min).
-    /// A put whose target committed, or whose blueprint is gone, is forgotten and the wait ends. So is a put over a target that committed
-    /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it.
+    /// A put whose target committed, or whose blueprint is gone or no longer deploys it ([#ownerDeclares]), is forgotten and the wait ends.
+    /// So is a put over a target that committed meanwhile and that its blueprint may not change: a re-send expects the target the mirror
+    /// holds now, so it would replace it.
     /// A put a rollout overtook is not here any more: [#onRoutingPut] forgot it.
     static ClusterModel sweepAwaited(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget();
@@ -962,7 +963,7 @@ public sealed interface Blueprints {
         var artifact = base.withVersion(pending.currentVersion());
         var landed = landed(m, base, pending);
 
-        if (landed || !m.blueprintsByArtifact.containsKey(artifact) || !ownerPublished(m, pending)) {
+        if (landed || !m.blueprintsByArtifact.containsKey(artifact) || !ownerDeclares(m, pending, artifact)) {
             return forgetPending(m,
                                  ctx,
                                  artifact,
@@ -996,20 +997,26 @@ public sealed interface Blueprints {
         }
 
         if (resubmit) {
-            resubmit(m, ctx, base, pending);
+            resend(m, ctx, artifact, pending);
         }
 
         return m;
     }
 
-    /// The put goes out over the target the mirror holds now, so it carries the count and the placement of that target, not of the one it
-    /// was built from.
-    private static ClusterModel resubmit(ClusterModel m, Ctx ctx, ArtifactBase base, SliceTargetValue pending) {
-        var target = overCommitted(m, ctx, base, pending);
+    /// The put goes out over the target the mirror holds now. #2141: it expects that value (absent stays expected absent), so a target
+    /// committed meanwhile refuses it. Over a committed target the slice is declared afresh from its blueprint, so the count and the placement
+    /// of that target survive; with none the put is sent as it was built.
+    private static ClusterModel resend(ClusterModel m, Ctx ctx, Artifact artifact, SliceTargetValue pending) {
+        var base = artifact.base();
+        var owner = pending.owningBlueprint();
+        var target = m.targets.get(base)
+                              .flatMap(_ -> declaredSlice(m, owner, artifact))
+                              .map(slice -> declaredTarget(m, ctx, owner, slice))
+                              .or(pending);
 
         m.pendingTargetPuts = m.pendingTargetPuts.put(base, target);
 
-        return submitTargets(m, target.owningBlueprint(), List.of(targetPut(m, base, target)));
+        return submitTargets(m, owner, List.of(targetPut(m, base, target)));
     }
 
     /// The committed target names the version of the pending put with the owner and the bounds the put declares. Another write of the target
@@ -1034,8 +1041,21 @@ public sealed interface Blueprints {
                         .equals(pending.scaleDownThreshold());
     }
 
-    /// The blueprint that declared the pending put is still published: a re-send is witnessed on it (CF-5), so a put whose owner is
-    /// gone is not re-sent at all.
+    private static Option<ResolvedSlice> declaredSlice(ClusterModel m, BlueprintId owner, Artifact artifact) {
+        return m.blueprints.get(owner)
+                           .filter(value -> !value.registerOnly())
+                           .flatMap(value -> Option.from(declared(value.blueprint()).stream()
+                                                                 .filter(slice -> slice.artifact()
+                                                                                       .equals(artifact))
+                                                                 .findFirst()));
+    }
+
+    /// The blueprint that declared the pending put still deploys `artifact`: a re-send is witnessed on it (CF-5), so a put whose owner is
+    /// gone, was published again without the slice, or is only registered now is not re-sent at all.
+    private static boolean ownerDeclares(ClusterModel m, SliceTargetValue pending, Artifact artifact) {
+        return declaredSlice(m, pending.owningBlueprint(), artifact).isPresent();
+    }
+
     private static boolean ownerPublished(ClusterModel m, SliceTargetValue pending) {
         return m.blueprints.containsKey(pending.owningBlueprint());
     }
