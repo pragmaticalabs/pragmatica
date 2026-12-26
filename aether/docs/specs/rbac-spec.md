@@ -259,7 +259,7 @@ port = 8080
 ```
 handleRequest (line 253)
   -> handleRequestInScope (line 259)
-    -> findMatchingLocalRoute / findMatchingRemoteRoute
+    -> HttpRouteIndex.pick  // local or remote, one pick for policy, limits and dispatch
     -> handleLocalRoute (line 342)
       -> invokeLocalRouter (line 360)
         -> toHttpRequestContext (line 379)  // CREATES HttpRequestContext WITH ANONYMOUS SECURITY
@@ -389,25 +389,15 @@ private void dispatchToRoute(RequestContext request,
                               RouteTable routeTable,
                               String method,
                               String normalizedPath,
-                              String requestId) {
-    // Try local route
-    if (httpRoutePublisher.isPresent()) {
-        var localRouteOpt = findMatchingLocalRoute(routeTable.localRoutes(), method, normalizedPath);
-        if (localRouteOpt.isPresent()) {
-            handleLocalRouteAuthenticated(response, localRouteOpt.unwrap(),
-                                          authenticatedContext, requestId);
-            return;
-        }
+                              String requestId,
+                              RoutePick pick) {
+    // The pick that gave the request its policy; being hosted here decides only how it is served
+    switch (pick) {
+        case RoutePick.Local local -> handleLocalRouteAuthenticated(response, local, authenticatedContext, requestId);
+        case RoutePick.Remote remote -> handleRemoteRouteAuthenticated(request, response, remote.route(),
+                                                                       authenticatedContext, requestId);
+        case RoutePick.Unrouted _ -> sendNoRouteFound(response, request, method, requestId);
     }
-    // Try remote route
-    var remoteRouteOpt = findMatchingRemoteRoute(routeTable.remoteRoutes(), method, normalizedPath);
-    if (remoteRouteOpt.isPresent()) {
-        handleRemoteRouteAuthenticated(request, response, remoteRouteOpt.unwrap(),
-                                        authenticatedContext, requestId);
-        return;
-    }
-    // No route found (same logic as current)
-    // ...
 }
 ```
 

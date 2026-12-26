@@ -250,8 +250,8 @@ class DeclaredRouteDispatchParityTest {
         return counts;
     }
 
-    /// Red when: the view's matcher and the dispatch matcher (`findMatchingRemoteRoute`, longest prefix then serving shape) give a request
-    /// different answers, over the table where the registry's `floorEntry` matcher drops a shorter prefix (`/orders/zzz`, `/orders/mmm`,
+    /// Red when: the view's matcher and the dispatch matcher (`HttpRouteIndex.pick`, longest prefix then serving shape) give a request
+    /// different answers, over the table where a nearest-key (`floorEntry`) matcher drops a shorter prefix (`/orders/zzz`, `/orders/mmm`,
     /// `/orders/zzzz`).
     @Test
     void probeTable_theViewAnswersWhereTheDispatchServes() {

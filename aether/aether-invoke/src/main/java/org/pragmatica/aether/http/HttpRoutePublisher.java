@@ -823,8 +823,8 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
 
     /// #884: the ONE local-route selection. Every local lookup that has to name a route resolves
     /// through this method over the same `publishedRoutes` snapshot and the same total order, so
-    /// the route that AUTHORIZES a request (`AppHttpServer.findRouteSecurityPolicy` ->
-    /// [#findLocalRoute]), the route that DISPATCHES it (`AppHttpServer.dispatchToRoute`, through
+    /// the route that AUTHORIZES a request (`AppHttpServer.resolveEffectivePolicy`, over the pick
+    /// [HttpRouteIndex] made with [#resolveLocal]), the route that DISPATCHES it (`AppHttpServer.dispatchToRoute`, through
     /// the same call) and the router that SERVES it ([#findLocalRouter]) cannot disagree.
     ///
     /// They could, and did. Dispatch ran its own scan over [#allLocalRoutes], whose `Set.copyOf`
@@ -867,7 +867,7 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
 
     /// #887: the matched route's security policy is resolved against the CURRENT overrides here,
     /// at read time, because this is the value the hosting node's authorization decision uses
-    /// (`AppHttpServer.findRouteSecurityPolicy`). `publishedRoutes` deliberately keeps the RAW
+    /// (`AppHttpServer.resolveEffectivePolicy`). `publishedRoutes` deliberately keeps the RAW
     /// routes: they are the input to the override rule, not its output, and storing a pre-resolved
     /// copy alongside them would create a second collection that goes stale the moment
     /// `updateSecurityOverrides` runs -- which is the defect this fixes, re-introduced one layer up.

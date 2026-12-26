@@ -86,6 +86,26 @@ class HttpRouteRegistryTest {
                 });
     }
 
+    /// #3941: `/a/b/` sorts between `/a/` and `/a/c/`, so the nearest lower key is a sibling that does not match; the broader
+    /// `/a/` still does.
+    @Test
+    void findRoute_returns_the_broader_prefix_when_a_sibling_sorts_between() {
+        registerNodeRoute("GET", "/a/", NODE_1);
+        registerNodeRoute("GET", "/a/b/", NODE_2);
+
+        assertThat(registry.findRoute("GET", "/a/c/").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/a/"));
+        assertThat(registry.findRoute("GET", "/a/b/x").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/a/b/"));
+    }
+
+    /// #3941: who serves a picked route is asked by its exact prefix, so a route that left is not answered by a broader one.
+    @Test
+    void routeAt_returns_only_the_route_under_exactly_that_prefix() {
+        registerNodeRoute("GET", "/api/", NODE_1);
+
+        assertThat(registry.routeAt("GET", "/api/").map(HttpRouteRegistry.RouteInfo::pathPrefix)).isEqualTo(Option.some("/api/"));
+        assertThat(registry.routeAt("GET", "/api/admin/").isEmpty()).isTrue();
+    }
+
     @Test
     void findRoute_returns_empty_when_no_prefix_match() {
         registerNodeRoute("GET", "/users/", NODE_1);

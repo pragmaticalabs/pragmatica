@@ -35,7 +35,16 @@ import org.slf4j.LoggerFactory;
 
 
 public interface HttpRouteRegistry {
+    /// The route with the longest prefix that admits `path`, with every sibling under it.
     Option<RouteInfo> findRoute(String httpMethod, String path);
+
+    /// #3941: the route published under exactly `pathPrefix`. Unlike [#findRoute] it never answers with a broader one, so
+    /// whoever already picked a route and asks who serves it NOW is not handed another route's nodes.
+    default Option<RouteInfo> routeAt(String httpMethod, String pathPrefix) {
+        return findRoute(httpMethod, pathPrefix).filter(route -> route.pathPrefix()
+                                                                      .equals(pathPrefix));
+    }
+
     List<RouteInfo> allRoutes();
 
     /// Applies a committed route publication. There is deliberately no generation or staleness check here: the
@@ -478,11 +487,16 @@ public interface HttpRouteRegistry {
 
             private Option<RouteInfo> findMatchingRoute(TreeMap<String, RouteInfo> routes, String path) {
                 var normalizedPath = normalizePath(path);
-
-                return Option.option(routes.floorEntry(normalizedPath))
-                             .filter(entry -> isSameOrStartOfPath(normalizedPath,
-                                                                  entry.getKey()))
-                             .map(Map.Entry::getValue);
+                // #3941: descending from the path, the first prefix that admits it is the longest. The nearest key alone is
+                // not enough: `/a/b/` sorts between `/a/` and `/a/c/`, and does not admit `/a/c/`.
+                return Option.from(routes.headMap(normalizedPath, true)
+                                         .descendingMap()
+                                         .entrySet()
+                                         .stream()
+                                         .filter(entry -> isSameOrStartOfPath(normalizedPath,
+                                                                              entry.getKey()))
+                                         .map(Map.Entry::getValue)
+                                         .findFirst());
             }
 
             @Override
