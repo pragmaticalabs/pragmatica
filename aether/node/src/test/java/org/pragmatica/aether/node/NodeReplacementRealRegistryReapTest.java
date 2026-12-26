@@ -9,9 +9,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +48,7 @@ import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -152,6 +156,8 @@ class NodeReplacementRealRegistryReapTest {
     private final Map<NodeId, String> states = new java.util.concurrent.ConcurrentHashMap<>();
     private final NodeReplacementIndex index = NodeReplacementIndex.nodeReplacementIndex();
     private NodeLifecycleManager lifecycle;
+    /// What a manager built from here on asks its drains of.
+    private DrainSink drainSink = DrainSink.synchronous(requestedDrains::add, _ -> {});
     private ClusterTopologyManager ctmUnderTest;
     private NodeReplacementWiring.Wiring wiring;
     private String realBinding;
@@ -181,32 +187,38 @@ class NodeReplacementRealRegistryReapTest {
         var ctm = ctmOver(lifecycle);
 
         ctmUnderTest = ctm;
+        wiring = replacements(ctm, _ -> false, _ -> true, () -> 1_000L);
+    }
+
+    /// The replacement wiring over `ctm`: what it reads of the drains, and its clock in milliseconds.
+    private NodeReplacementWiring.Wiring replacements(ClusterTopologyManager ctm, Predicate<NodeId> commanded, Predicate<NodeId> settled, LongSupplier clock) {
         var fsm = mock(MembershipFsm.class);
 
         when(fsm.memberStates()).thenAnswer(call -> Map.copyOf(states));
-        wiring = NodeReplacementWiring.wire(new NodeReplacementWiring.Inputs(CORE,
-                                                                             () -> true,
-                                                                             store,
-                                                                             this::process,
-                                                                             index,
-                                                                             () -> fsm,
-                                                                             Option::none,
-                                                                             Option::none,
-                                                                             java.util.Set::of,
-                                                                             java.util.Set::of,
-                                                                             node -> "",
-                                                                             ctm,
-                                                                             node -> Promise.success(NodeReplacementWiring.DrainOutcome.admitted()),
-                                                                             node -> false,
-                                                                             node -> false,
-                                                                             node -> true,
-                                                                             Option::none,
-                                                                             node -> false,
-                                                                             java.util.Set::of,
-                                                                             () -> 10,
-                                                                             OperatorWarningSink.logOnly(),
-                                                                             () -> 1_000L,
-                                                                             NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
+
+        return NodeReplacementWiring.wire(new NodeReplacementWiring.Inputs(CORE,
+                                                                           () -> true,
+                                                                           store,
+                                                                           this::process,
+                                                                           index,
+                                                                           () -> fsm,
+                                                                           Option::none,
+                                                                           Option::none,
+                                                                           java.util.Set::of,
+                                                                           java.util.Set::of,
+                                                                           node -> "",
+                                                                           ctm,
+                                                                           node -> Promise.success(NodeReplacementWiring.DrainOutcome.admitted()),
+                                                                           node -> false,
+                                                                           commanded,
+                                                                           settled,
+                                                                           Option::none,
+                                                                           node -> false,
+                                                                           java.util.Set::of,
+                                                                           () -> 10,
+                                                                           OperatorWarningSink.logOnly(),
+                                                                           clock,
+                                                                           NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
     }
 
     /// The managers' timers are stopped while time is still held.
@@ -292,7 +304,7 @@ class NodeReplacementRealRegistryReapTest {
                                                                       : Option.<ClusterConfigValue> none(),
                                                                 commands -> Promise.success(List.<Object> of()),
                                                                 () -> AetherValue.ClusterPhase.NORMAL,
-                                                                DrainSink.synchronous(requestedDrains::add, _ -> {}),
+                                                                drainSink,
                                                                 clearedDrains::add,
                                                                 Option::none,
                                                                 MembershipLiveness.membershipLiveness(() -> replayCapable ? Set.of(CORE, new NodeId("c-2"), new NodeId("c-3")) : Set.of(),
@@ -624,6 +636,123 @@ class NodeReplacementRealRegistryReapTest {
         joins(OLD);
 
         assertThat(clearedAtForget).containsExactly(true);
+    }
+
+    // ---- #4761: a replacement deletes through the same gate ---------------------------------------------------------------
+
+    /// The bound of a replaced node counts from the command: 12 s in the queue, then the member is held Dead 15 s after the order, 3 s into its
+    /// drain, and its command is dropped.
+    @Test
+    void aReplacedNode_isNotDeleted_beforeTheBoundFromItsCommand_howeverLongItWasQueued() {
+        var now = new AtomicLong(1_000L);
+        var registry = registryAt(now);
+        var queued = new AtomicReference<>(Set.of(OLD));
+        var replacements = gatedReplacements(ctmUnderTest, registry, _ -> false, queued::get, now);
+
+        hosted(OLD);
+        states.put(OLD, "Departing");
+        record(new NodeReplacementValue(FRESH, "core", NodeReplacementPhase.DRAINING_OLD, 999_999L, "west", "", NodeReplacementValue.MODE_CTM, 0, "", 1L));
+        passes(replacements);
+
+        now.addAndGet(12_000L);
+        registry.projectExactly(Option.some(commandOf(OLD)), 1L);
+        passes(replacements);
+
+        now.addAndGet(3_000L);
+        states.put(OLD, "Dead");
+        queued.set(Set.of());
+        registry.projectExactly(Option.none(), 1L);
+        passes(replacements);
+
+        now.addAndGet(NodeReplacementWiring.DRAIN_BOUND_MS - 3_001L);
+        passes(replacements);
+        assertThat(terminates.get()).as("the drain may still run").isZero();
+
+        now.addAndGet(1L);
+        passes(replacements);
+        assertThat(terminates.get()).as("the bound from the command is over").isEqualTo(1);
+    }
+
+    /// A replacement that hosts work is drained before the rollback deletes it. Its wait in the queue is longer than the 60 s the rollback has
+    /// for a deletion that fails: a hold is "not yet" and spends none of them.
+    @Test
+    void aRolledBackReplacement_isNotDeleted_beforeItsDrainEnded_andTheHoldSpendsNoBudget() {
+        var now = new AtomicLong(1_000L);
+        var registry = registryAt(now);
+        var replacements = gatedReplacements(ctmUnderTest, registry, _ -> false, () -> Set.copyOf(requestedDrains), now);
+
+        hosted(FRESH);
+        states.put(FRESH, "Member");
+        record(new NodeReplacementValue(FRESH, "core", NodeReplacementPhase.JOINING, 1L, "west", "", NodeReplacementValue.MODE_CTM, 0, "", 1L));
+        passes(replacements);
+        assertThat(requestedDrains).as("control: the rollback orders the drain").containsExactly(FRESH);
+
+        now.addAndGet(61_000L);
+        passes(replacements);
+        assertThat(committed().unwrap().phase()).as("queued past the budget").isEqualTo(NodeReplacementPhase.JOINING);
+
+        registry.projectExactly(Option.some(commandOf(FRESH)), 1L);
+        now.addAndGet(NodeReplacementWiring.DRAIN_BOUND_MS - 1L);
+        passes(replacements);
+        assertThat(terminates.get()).as("the drain may still run").isZero();
+
+        now.addAndGet(1L);
+        passes(replacements);
+        assertThat(terminates.get()).as("the bound from the command is over").isEqualTo(1);
+        assertThat(committed().unwrap().phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
+    }
+
+    /// A replacement that never connected has no boot token, so the ledger takes no drain for it: there is nothing to drain.
+    @Test
+    void aRolledBackReplacementThatNeverBecameAMember_isDeletedAtOnce() {
+        var now = new AtomicLong(1_000L);
+
+        drainSink = DrainSink.acknowledging((node, _) -> new DrainLedgerWriter.Failure.NoBootToken(node, "no boot token").promise(), _ -> {});
+        var replacements = gatedReplacements(ctmOver(lifecycle), registryAt(now), _ -> false, Set::of, now);
+
+        hosted(FRESH);
+        record(new NodeReplacementValue(FRESH, "core", NodeReplacementPhase.JOINING, 1L, "west", "", NodeReplacementValue.MODE_CTM, 0, "", 1L));
+        passes(replacements);
+
+        assertThat(terminates.get()).isEqualTo(1);
+        assertThat(committed().unwrap().phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
+    }
+
+    private static DrainCommandRegistry registryAt(AtomicLong nowMs) {
+        return DrainCommandRegistry.drainCommandRegistry(() -> nowMs.get() * 1_000_000L);
+    }
+
+    private static DrainCommandRegistry.Head commandOf(NodeId node) {
+        return DrainCommandRegistry.Head.head(node, DrainCommandRegistry.Requester.OPERATOR, 0L, 0L);
+    }
+
+    /// `ctm` and the replacements over it, with the production rule for a drain that may still run.
+    private NodeReplacementWiring.Wiring gatedReplacements(ClusterTopologyManager ctm,
+                                                           DrainCommandRegistry registry,
+                                                           Predicate<NodeId> settled,
+                                                           Supplier<Set<NodeId>> queued,
+                                                           AtomicLong nowMs) {
+        ctm.setOrderedDrains(TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry,
+                                                                                         settled,
+                                                                                         queued,
+                                                                                         node -> !"Dead".equals(states.get(node))));
+
+        return replacements(ctm, registry::isDrainRequested, settled, nowMs::get);
+    }
+
+    /// The node's machine runs at the provider and holds a counted slot.
+    private void hosted(NodeId node) {
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(4, 1, true));
+        put(new AetherKey.CapacityReservationKey(node), new CapacityReservationValue("west", realBinding, "core", CapacityReservationPhase.OBSERVED));
+        listing.set(Promise.success(List.of(instance(node, "i-1", InstanceStatus.RUNNING))));
+    }
+
+    /// Two passes, each on the record that is committed by then.
+    private void passes(NodeReplacementWiring.Wiring replacements) {
+        for (int i = 0; i < 2; i++) {
+            replacements.reconciler().reconcile().await();
+            index.put(new AetherKey.NodeReplacementKey(OLD), committed().unwrap());
+        }
     }
 
     private static ClusterTopologyManager.OrderedDrains drains(Predicate<NodeId> mayStillRun, Consumer<NodeId> forget) {
