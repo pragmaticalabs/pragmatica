@@ -455,7 +455,6 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<Runnable> settledAnsweredListener = new AtomicReference<>(() -> {});
 
     private final Set<NodeId> settledSenders = ConcurrentHashMap.newKeySet();
-
     /// The nodes whose last report is `DRAINING`: they have acknowledged their drain and have not ended it.
     private final Set<NodeId> drainingSenders = ConcurrentHashMap.newKeySet();
 
@@ -1253,8 +1252,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     @Override
     public boolean isDepartedWorker(NodeId peer) {
-        return !drainingSenders.contains(peer) && departedWorkers.get()
-                                                                 .test(peer);
+        return ! drainingSenders.contains(peer) && departedWorkers.get()
+                                                                  .test(peer);
     }
 
     @Override
