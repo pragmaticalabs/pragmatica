@@ -3247,13 +3247,16 @@ public interface AetherNode extends ManageableNode {
         // #4778: the ready nodes that may be given work. Every reader of readiness that picks voters or placement goes through this record.
         var nodeAdmission = NodeAdmission.nodeAdmission(() -> cdmReadyNodesRef.get()
                                                                               .get(),
+                                                        () -> Option.option(membershipFsmRef.get())
+                                                                    .map(MembershipFsm::countedMembers)
+                                                                    .or(Set.of()),
                                                         CapacityView.overStore(kvStore),
                                                         () -> clusterNode.leaderManager()
                                                                          .isLeader() && clusterNode.isActive(),
                                                         lifecycleManager::admit);
         Supplier<Set<NodeId>> stableCdmReadyNodesSupplier = nodeAdmission::ready;
 
-        periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitReady,
+        periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(nodeAdmission::admitSeen,
                                                                       TimeSpan.timeSpan(1).seconds()));
         var retirementIndexesOut = TopologyAssembly.retirementIndexes(new TopologyAssembly.RetirementIndexesInputs(kvStore,
                                                                                                                    clusterNode));

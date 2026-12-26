@@ -23,16 +23,18 @@ import org.slf4j.LoggerFactory;
 /// placement and slice placement all read readiness through this record, so a node whose reservation says NOT_ADMITTED is a candidate for none of
 /// them until the leader's ADMITTED is committed.
 public record NodeAdmission(Supplier<Set<NodeId>> reportingReady,
+                            Supplier<Set<NodeId>> members,
                             CapacityView reservations,
                             BooleanSupplier leader,
                             Function<NodeId, Promise<Unit>> admit) {
     private static final Logger LOG = LoggerFactory.getLogger(NodeAdmission.class);
 
     public static NodeAdmission nodeAdmission(Supplier<Set<NodeId>> reportingReady,
+                                              Supplier<Set<NodeId>> members,
                                               CapacityView reservations,
                                               BooleanSupplier leader,
                                               Function<NodeId, Promise<Unit>> admit) {
-        return new NodeAdmission(reportingReady, reservations, leader, admit);
+        return new NodeAdmission(reportingReady, members, reservations, leader, admit);
     }
 
     /// The nodes that report ready and may be given work.
@@ -46,7 +48,7 @@ public record NodeAdmission(Supplier<Set<NodeId>> reportingReady,
     }
 
     /// One pass of the leader: every node that reports ready and is not admitted yet is admitted.
-    public Promise<Unit> admitReady() {
+    public Promise<Unit> admitSeen() {
         return leader.getAsBoolean()
                ? Promise.allOf(reportingReady.get()
                                              .stream()
