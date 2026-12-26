@@ -409,7 +409,6 @@ public sealed interface Blueprints {
                            .map(held -> refused(m, held))
                            .or(false);
     }
-    }
 
     /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
     static ClusterModel warnRefusedApplies(ClusterModel m, Ctx ctx) {
