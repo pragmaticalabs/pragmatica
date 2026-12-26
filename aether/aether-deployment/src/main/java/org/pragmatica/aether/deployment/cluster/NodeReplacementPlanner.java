@@ -150,6 +150,8 @@ public final class NodeReplacementPlanner {
     public static final String CANARY_OK_SINCE = "canary-ok-since:";
     /// The old node left the ready set while its drain was not over (#4715): a new leader must not take it for a crashed one.
     public static final String DRAIN_UNFINISHED = "drain-unfinished";
+    /// While the drain gate holds the old node, its retiring deadline moves on at most once per this step. [taste, marked: chosen, not measured]
+    static final long DRAIN_HOLD_STEP_MS = 30_000L;
 
     public static Plan plan(NodeReplacementValue record, Observation o, Timings t) {
         return switch (record.phase()) {
@@ -429,6 +431,14 @@ public final class NodeReplacementPlanner {
             return Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
                                           o.now(),
                                           "replacement died before the old node retired"));
+        }
+
+        if (o.oldDrainMayStillRun() && r.phaseDeadlineMs() < o.now() + t.retiringMs()) {
+            // am8: time held by the drain gate is not retiring time. The new deadline is in the record, so it holds for the next leader too; the
+            // step spares a commit per tick. The reason stays: it tells that leader that the drain was unfinished.
+            return Plan.commit(r.advanced(NodeReplacementPhase.RETIRING_OLD,
+                                          o.now() + t.retiringMs() + DRAIN_HOLD_STEP_MS,
+                                          r.reason()));
         }
 
         if (o.now() > r.phaseDeadlineMs()) {
