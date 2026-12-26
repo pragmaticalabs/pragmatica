@@ -38,6 +38,7 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 
 /// #4457: an artifact upload that was acknowledged, before or during a drain, is readable in full after the drained node has
@@ -69,11 +70,14 @@ class EmberUploadDuringDrainTest {
     private static final TimeSpan READ_BOUND = TimeSpan.timeSpan(10).seconds();
     /// Longer than the store's own 30 s limit for one upload, so a slow upload is answered by the server, not cut by the client.
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(45);
-    private static final long FORMATION_BUDGET_MS = 90_000L;
-    private static final long DRAINS_BUDGET_MS = 120_000L;
-    private static final long READABLE_BUDGET_MS = 60_000L;
-    private static final long UPLOAD_PAUSE_MS = 100L;
-    private static final long SAMPLE_MS = 5L;
+    private static final Duration FORMATION_BUDGET = Duration.ofSeconds(90);
+    private static final Duration DRAINS_BUDGET = Duration.ofSeconds(120);
+    private static final Duration READABLE_BUDGET = Duration.ofSeconds(60);
+    private static final Duration READ_AGAIN_AFTER = Duration.ofMillis(200);
+    /// Longer than everything the uploads run beside; the loop ends when the test tells it to.
+    private static final Duration UPLOADING_BUDGET = Duration.ofMinutes(5);
+    private static final Duration UPLOAD_PAUSE = Duration.ofMillis(100);
+    private static final Duration SAMPLE = Duration.ofMillis(5);
     private static final int UPLOADS_BEFORE = 6;
     /// Four blocks and the manifest: an artifact is spread over several partitions.
     private static final int ARTIFACT_BYTES = 200 * 1024;
@@ -154,7 +158,7 @@ class EmberUploadDuringDrainTest {
         var drains = drainBoth(leaderPort, first, second);
 
         awaitCondition("both drained nodes have left",
-                       DRAINS_BUDGET_MS,
+                       DRAINS_BUDGET,
                        () -> cluster.getNode(idOf(first)).isEmpty() && cluster.getNode(idOf(second)).isEmpty());
         uploading.set(false);
         for (var client : clients) {
@@ -190,12 +194,12 @@ class EmberUploadDuringDrainTest {
 
         var overlaps = new ArrayList<String>();
 
-        awaitCondition("the first drain ends", DRAINS_BUDGET_MS, () -> endedAlone(firstProcedure, secondProcedure, overlaps));
+        awaitCondition("the first drain ends", DRAINS_BUDGET, () -> endedAlone(firstProcedure, secondProcedure, overlaps));
         var firstEnd = System.currentTimeMillis();
         var secondBlocks = blocksOf(second);
         var shortAtFirst = shortOfCopies(firstBlocks, Set.of(idOf(first)));
 
-        awaitCondition("the second drain ends", DRAINS_BUDGET_MS, () -> secondProcedure.state() == DrainState.EXITED);
+        awaitCondition("the second drain ends", DRAINS_BUDGET, () -> secondProcedure.state() == DrainState.EXITED);
         var secondEnd = System.currentTimeMillis();
         var shortAtSecond = shortOfCopies(secondBlocks, Set.of(idOf(first), idOf(second)));
 
@@ -260,10 +264,13 @@ class EmberUploadDuringDrainTest {
     }
 
     private void uploadUntilStopped(String via, int port) {
-        while (uploading.get()) {
-            upload(via, port);
-            sleepQuietly(UPLOAD_PAUSE_MS);
-        }
+        pollUntil(() -> uploadedAndGoOn(via, port), goOn -> !goOn, UPLOADING_BUDGET, UPLOAD_PAUSE);
+    }
+
+    private boolean uploadedAndGoOn(String via, int port) {
+        upload(via, port);
+
+        return uploading.get();
     }
 
     private void upload(String via, int port) {
@@ -290,17 +297,19 @@ class EmberUploadDuringDrainTest {
     /// Read on every staying node by its own store, not by the route: the route forwards to the one node that ran the uploads and
     /// has the bytes in its local tiers. A read may be refused until catch-up has ended, so each one is repeated for a bounded time.
     private static void assertReadableInFull(List<AetherNode> staying, List<Upload> acknowledged) {
-        var deadline = System.currentTimeMillis() + READABLE_BUDGET_MS;
+        var missing = pollUntil(() -> notFull(staying, acknowledged), Map::isEmpty, READABLE_BUDGET, READ_AGAIN_AFTER).finalValue();
+
+        assertThat(missing).as("acknowledged uploads that a staying node cannot read in full after the drained nodes left")
+                  .isEqualTo(Map.of());
+    }
+
+    /// One pass over every staying node and every upload: what each read answered where it was not the whole artifact.
+    private static Map<String, String> notFull(List<AetherNode> staying, List<Upload> acknowledged) {
         var missing = new HashMap<String, String>();
 
         for (var node : staying) {
             for (var upload : acknowledged) {
                 var outcome = read(node, upload.number());
-
-                while (!outcome.equals("full") && System.currentTimeMillis() < deadline) {
-                    sleepQuietly(200L);
-                    outcome = read(node, upload.number());
-                }
 
                 if (!outcome.equals("full")) {
                     missing.put(upload + " on " + idOf(node), outcome);
@@ -308,8 +317,7 @@ class EmberUploadDuringDrainTest {
             }
         }
 
-        assertThat(missing).as("acknowledged uploads that a staying node cannot read in full after the drained nodes left")
-                  .isEqualTo(Map.of());
+        return missing;
     }
 
     private static String read(AetherNode node, int number) {
@@ -321,11 +329,11 @@ class EmberUploadDuringDrainTest {
 
     private void start() {
         cluster = EmberTestPorts.startedCluster(PORTS, EmberUploadDuringDrainTest::placedCluster, START_BOUND);
-        awaitCondition("a leader is elected", FORMATION_BUDGET_MS, () -> cluster.getLeaderManagementPort().isPresent());
+        awaitCondition("a leader is elected", FORMATION_BUDGET, () -> cluster.getLeaderManagementPort().isPresent());
         awaitCondition("every DHT node has its replication factors",
-                       FORMATION_BUDGET_MS,
+                       FORMATION_BUDGET,
                        () -> cluster.allNodes().stream().map(EmberUploadDuringDrainTest::dhtNode).allMatch(DHTNode::replicationResolved));
-        awaitCondition("every node is ready", FORMATION_BUDGET_MS, () -> cluster.allNodes().stream().allMatch(AetherNode::isReady));
+        awaitCondition("every node is ready", FORMATION_BUDGET, () -> cluster.allNodes().stream().allMatch(AetherNode::isReady));
     }
 
     /// The harness default keeps every key on every node, where a drain has nothing to push.
@@ -371,23 +379,7 @@ class EmberUploadDuringDrainTest {
         }
     }
 
-    private static void awaitCondition(String what, long budgetMs, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + budgetMs;
-        var met = condition.getAsBoolean();
-
-        while (!met && System.currentTimeMillis() < deadline) {
-            sleepQuietly(SAMPLE_MS);
-            met = condition.getAsBoolean();
-        }
-
-        assertThat(met).as(what + " within " + budgetMs + " ms").isTrue();
-    }
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+    private static void awaitCondition(String what, Duration budget, BooleanSupplier condition) {
+        pollUntil(condition::getAsBoolean, met -> met, budget, SAMPLE).assertMet(what);
     }
 }
