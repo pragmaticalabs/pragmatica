@@ -455,6 +455,7 @@ public final class NodeReplacementWiring {
             noteLiveInstance(original, record, oldAlive);
             noteLiveInstance(record.replacement(), record, alive(newState));
             forgetReapOfLiveNode(original, oldAlive);
+            takeFirstSight(original, record);
 
             return new Observation(in.clock().getAsLong(),
                                    oldAlive,
@@ -486,6 +487,14 @@ public final class NodeReplacementWiring {
             }
         }
 
+        /// #4715: the node's drain was unfinished when it left. A leader that took over since has not seen the command, so its bound runs from here.
+        /// Taken before the gate is asked: the plan judges the retiring deadline by the answer (am9).
+        private void takeFirstSight(NodeId original, NodeReplacementValue record) {
+            if (record.phase() == NodeReplacementPhase.RETIRING_OLD && NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason()) && !reaped.contains(original)) {
+                in.orderedDrains().leftUnfinished(original);
+            }
+        }
+
         private DrainState drainState(NodeId original, boolean oldAlive) {
             if (!oldAlive) {
                 return DrainState.COMPLETE;
@@ -503,7 +512,7 @@ public final class NodeReplacementWiring {
                 case PROVISION -> provision(original, record);
                 case TERMINATE_REPLACEMENT -> terminate(record.replacement(), record, true);
                 case DRAIN_OLD -> drain(original, record);
-                case RETIRE_OLD -> retire(original, record);
+                case RETIRE_OLD -> terminate(original, record, false);
                 case NONE -> Promise.success(new EffectResult.Done());
             };
         }
@@ -558,15 +567,6 @@ public final class NodeReplacementWiring {
             provisionWait.remove(record.replacement());
 
             return new EffectResult.Done();
-        }
-
-        /// #4715: the node's drain was unfinished when it left. A leader that took over since has not seen the command, so its bound runs from here.
-        private Promise<EffectResult> retire(NodeId original, NodeReplacementValue record) {
-            if (NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason()) && !reaped.contains(original)) {
-                in.orderedDrains().leftUnfinished(original);
-            }
-
-            return terminate(original, record, false);
         }
 
         /// Done only when the provider's own listing, taken after the terminate, shows the instance gone. A refusal, a listing that

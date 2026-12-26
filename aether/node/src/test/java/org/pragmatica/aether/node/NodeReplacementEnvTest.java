@@ -319,6 +319,42 @@ class NodeReplacementEnvTest {
         verifyDeleted();
     }
 
+    /// The record is past its deadline when the new leader reads it: the first sight comes before the deadline is judged (am9).
+    @Test
+    void aNewLeader_pastTheRetiringDeadline_holdsTheDeadOldNodeForTheBound_thenDeletesIt_neverKeepsBoth() {
+        oldDrainSettled.set(false);
+        states.put(OLD, "Dead");
+        states.put(NEW, "Member");
+        index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", NodeReplacementPhase.RETIRING_OLD, now - 1, "dock", "", NodeReplacementValue.MODE_CTM, 0, NodeReplacementPlanner.DRAIN_UNFINISHED, 0L));
+        var phases = new ArrayList<>(appliedPasses(2));
+
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        phases.addAll(appliedPasses(2));
+
+        verifyNotDeleted();
+
+        now += 1;
+        phases.addAll(appliedPasses(2));
+
+        verifyDeleted();
+        assertThat(phases).doesNotContain(NodeReplacementPhase.FAILED_KEPT_BOTH).endsWith(NodeReplacementPhase.DONE);
+    }
+
+    /// Passes whose commits reach the index, as the store's notification does. Answers the phases committed.
+    private List<NodeReplacementPhase> appliedPasses(int count) {
+        return IntStream.range(0, count).boxed().flatMap(_ -> appliedPass().stream()).toList();
+    }
+
+    private List<NodeReplacementPhase> appliedPass() {
+        commands.clear();
+        passes(1);
+        var committed = IntStream.range(0, commands.size()).mapToObj(this::committedAt).toList();
+
+        committed.forEach(value -> index.put(new AetherKey.NodeReplacementKey(OLD), value));
+
+        return committed.stream().map(NodeReplacementValue::phase).toList();
+    }
+
     // ---- N1: a drain under way is not a drain nobody asked for --------------------------------------------------------
 
     /// The old node is reported DRAINING (by the leader's commanded set or by the node itself, which a NEW leader still sees): the
