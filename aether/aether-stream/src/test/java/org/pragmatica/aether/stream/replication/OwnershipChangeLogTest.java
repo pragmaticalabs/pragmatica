@@ -60,7 +60,7 @@ class OwnershipChangeLogTest {
         apply(proposals, true);
         assertThat(capture.messages()).containsExactly("Stream ownership committed: stream=orders partition=0 owner=node-a->node-b "
                                                       + "isr=[node-a,node-b]->[node-b] fenced=[]->[node-a] isrVersion=5 reason=failover "
-                                                      + "leaderView=[node-b,node-c]");
+                                                      + "leader=node-c leaderView=[node-b,node-c]");
     }
 
     @Test
@@ -117,6 +117,28 @@ class OwnershipChangeLogTest {
     void tick_ownerShrinkRefused_logsNothing() {
         assertThat(shrink(false)).hasSize(1);
         assertThat(capture.messages()).isEmpty();
+    }
+
+    @Test
+    void logged_loggerThrows_writeStillSucceeds() {
+        var proposals = leaderWriter(Option.none()).proposeOwnershipChanges(partitions());
+        var reached = new AtomicLong();
+
+        try (var _ = LogCapture.captureRethrowing(OwnershipChangeLog.class.getName(),
+                                                  Level.INFO,
+                                                  false,
+                                                  _ -> failLogging(reached))) {
+            apply(proposals, true);
+        }
+
+        assertThat(reached).hasValue(1L);
+    }
+
+    @SuppressWarnings("JBCT-EX-01")  // The injected logger fault is the input under test.
+    private static void failLogging(AtomicLong reached) {
+        reached.incrementAndGet();
+
+        throw new IllegalStateException("logger failure injected by the test");
     }
 
     /// Ticks an owner whose one follower stays behind for longer than `lagMax`; returns the shrink proposals.

@@ -56,9 +56,10 @@ public sealed interface OwnershipChangeLog {
                        .toList();
     }
 
-    /// `applied`, the outcome of applying the commands of `proposals`, with each accepted change logged.
+    /// `applied`, the outcome of applying the commands of `proposals`, with each accepted change logged by an observer
+    /// that cannot change that outcome, so that logging never fails a write.
     static Promise<List<Object>> logged(Promise<List<Object>> applied, List<Proposal> proposals) {
-        return applied.withSuccess(results -> logAccepted(proposals, acceptedIds(results)));
+        return applied.onSuccess(results -> logAccepted(proposals, acceptedIds(results)));
     }
 
     private static Set<String> acceptedIds(List<Object> results) {
@@ -78,19 +79,21 @@ public sealed interface OwnershipChangeLog {
     @Contract
     private static void logAccepted(Proposal proposal, Set<String> accepted) {
         if (proposal.command() instanceof KVCommand.LeaderTransaction<?, ?> transaction && accepted.contains(transaction.transactionId())) {
-            transaction.mutations().forEach(mutation -> logChange(mutation, proposal.leaderView()));
+            var leader = transaction.leader().leader();
+
+            transaction.mutations().forEach(mutation -> logChange(mutation, leader, proposal.leaderView()));
         }
     }
 
     @Contract
-    private static void logChange(KVCommand.Mutation<?, ?> mutation, Option<LeaderView> view) {
+    private static void logChange(KVCommand.Mutation<?, ?> mutation, NodeId leader, Option<LeaderView> view) {
         if (mutation.key() instanceof StreamPartitionOwnershipKey key) {
             var previous = mutation.expected().map(StreamPartitionOwnershipValue.class::cast);
 
             mutation.replacement()
                     .map(StreamPartitionOwnershipValue.class::cast)
                     .filter(next -> !previous.equals(Option.some(next)))
-                    .onPresent(next -> log(key, previous, next, view));
+                    .onPresent(next -> log(key, previous, next, leader, view));
         }
     }
 
@@ -98,8 +101,9 @@ public sealed interface OwnershipChangeLog {
     private static void log(StreamPartitionOwnershipKey key,
                             Option<StreamPartitionOwnershipValue> previous,
                             StreamPartitionOwnershipValue next,
+                            NodeId leader,
                             Option<LeaderView> view) {
-        LOG.info("Stream ownership committed: stream={} partition={} owner={}->{} isr={}->{} fenced={}->{} isrVersion={} reason={} leaderView={}",
+        LOG.info("Stream ownership committed: stream={} partition={} owner={}->{} isr={}->{} fenced={}->{} isrVersion={} reason={} {}",
                  key.stream(),
                  key.partition(),
                  previous.map(value -> value.owner()
@@ -111,7 +115,13 @@ public sealed interface OwnershipChangeLog {
                  ids(next.fenced()),
                  next.isrVersion(),
                  previous.map(current -> reason(current, next, view)).or("first record"),
-                 view.map(seen -> ids(seen.live())).or("none (computed by the owner)"));
+                 decision(leader, view));
+    }
+
+    /// Names the leader only for a write it computed: on an owner's write the leader is just the transaction's guard.
+    private static String decision(NodeId leader, Option<LeaderView> view) {
+        return view.map(seen -> "leader=" + leader.id() + " leaderView=" + ids(seen.live()))
+                   .or("leaderView=none (computed by the owner)");
     }
 
     private static String ids(List<NodeId> nodes) {
