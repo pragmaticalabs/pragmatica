@@ -162,7 +162,6 @@ public final class PeerState {
         AFTER_BUFFER,
         /// Every frame waits until the dialer has shown that it took the link.
         AWAITS_DIALER;
-
         private boolean holds(boolean bufferEmpty) {
             return this == AWAITS_DIALER || (this == AFTER_BUFFER && !bufferEmpty);
         }
@@ -768,11 +767,13 @@ public final class PeerState {
     /// Removes the buffered frames whose callers had given up by `nowNanos` and returns them, so the caller can report them.
     synchronized List<Message.Wired> removeExpired(long nowNanos) {
         var expired = offlineBuffer.stream()
-                                   .filter(entry -> entry.expiry().passed(nowNanos))
+                                   .filter(entry -> entry.expiry()
+                                                         .passed(nowNanos))
                                    .map(Buffered::message)
                                    .toList();
 
-        offlineBuffer.removeIf(entry -> entry.expiry().passed(nowNanos));
+        offlineBuffer.removeIf(entry -> entry.expiry()
+                                             .passed(nowNanos));
 
         return expired;
     }

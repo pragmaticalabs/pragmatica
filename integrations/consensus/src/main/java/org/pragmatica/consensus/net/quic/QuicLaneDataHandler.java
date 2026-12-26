@@ -90,10 +90,8 @@ final class QuicLaneDataHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
             return;
         }
-
         // #4801: before the decode, so a frame this node cannot decode still shows that the dialer took the link.
         onConnection(ctx, QuicPeerConnection::peerFrameArrived);
-
         var bytes = new byte[buf.readableBytes()];
 
         buf.readBytes(bytes);

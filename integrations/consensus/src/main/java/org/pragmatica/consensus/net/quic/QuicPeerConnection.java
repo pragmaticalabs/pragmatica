@@ -259,7 +259,8 @@ public final class QuicPeerConnection {
     }
 
     boolean awaitsPeerFrame() {
-        return onPeerFrame.get().isPresent();
+        return onPeerFrame.get()
+                          .isPresent();
     }
 
     /// #4801: `action` runs when a lane becomes writable, opens or ends.
@@ -284,10 +285,10 @@ public final class QuicPeerConnection {
     /// #4801: whether a write to `lane` is taken now rather than refused or queued. A lane that is missing takes the one frame
     /// that opens it; the next frame waits until that open has completed.
     synchronized boolean takesFrame(StreamType lane) {
-        return !inFlightLaneOpens.containsKey(lane)
-               && stream(lane).fold(() -> stream(StreamType.CONSENSUS), Option::some)
-                              .map(QuicStreamChannel::isWritable)
-                              .or(true);
+        return ! inFlightLaneOpens.containsKey(lane) && stream(lane).fold(() -> stream(StreamType.CONSENSUS),
+                                                                          Option::some)
+                                                              .map(QuicStreamChannel::isWritable)
+                                                              .or(true);
     }
 
     /// #1727 (M2) — install the activity kick: after a lane data write ([#noteLaneWrite]) a CONTROL-lane

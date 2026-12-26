@@ -990,7 +990,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
             // #4801: a dialer that has not taken the link yet would drop it.
             state.activeConnection()
                  .filter(conn -> !conn.awaitsPeerFrame())
-                 .onPresent(conn -> sendKeepaliveTo(state.peerId(), keepalive, conn));
+                 .onPresent(conn -> sendKeepaliveTo(state.peerId(),
+                                                    keepalive,
+                                                    conn));
         }
 
         return unit();
@@ -2314,7 +2316,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     @Contract
     private void confirmAndDrain(PeerState state, QuicPeerConnection connection) {
         if (!blackholed) {
-            sendKeepaliveTo(state.peerId(), new NetworkMessage.KeepAlive(self.id()), connection);
+            sendKeepaliveTo(state.peerId(),
+                            new NetworkMessage.KeepAlive(self.id()),
+                            connection);
         }
 
         drainOnEventLoop(state, connection);
@@ -2326,12 +2330,14 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// per connection: it is started once, and [QuicPeerConnection#laneReady] hands a stopped one to a single caller.
     @Contract
     private void drainOfflineBufferInto(PeerState state, QuicPeerConnection connection) {
-        reportExpiredFrames(state.peerId(), state.removeExpired(System.nanoTime()));
-
+        reportExpiredFrames(state.peerId(),
+                            state.removeExpired(System.nanoTime()));
         // A dead link takes nothing: its close listener evicts it and the frames wait for the next one.
         while (connection.isActive()) {
             switch (state.pollHeld(connection, connection::takesFrame)) {
-                case PeerState.HeldFrame.Next(PeerState.Buffered frame) -> writeHeldFrame(state.peerId(), frame, connection);
+                case PeerState.HeldFrame.Next(PeerState.Buffered frame) -> writeHeldFrame(state.peerId(),
+                                                                                          frame,
+                                                                                          connection);
                 case PeerState.HeldFrame.Blocked _ -> {
                     connection.onNextLaneReady(() -> drainOfflineBufferInto(state, connection));
 
@@ -4535,7 +4541,10 @@ public class QuicClusterNetwork implements ClusterNetwork {
     @Contract
     void drainOfflineBufferForTests(PeerState state, QuicPeerConnection connection) {
         if (state.activeConnection().isEmpty()) {
-            var _ = state.attach(connection, System.nanoTime(), () -> {}, PeerState.LinkUse.AFTER_BUFFER);
+            var _ = state.attach(connection,
+                                 System.nanoTime(),
+                                 () -> {},
+                                 PeerState.LinkUse.AFTER_BUFFER);
         }
 
         drainOfflineBufferInto(state, connection);

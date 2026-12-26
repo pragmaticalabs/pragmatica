@@ -890,7 +890,6 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         @Contract
         private void dropDuringAdmission() {
             quicMetrics.onFrameDuringAdmission();
-
             if (!admissionDropLogged) {
                 admissionDropLogged = true;
                 log.warn("Dropped a frame from {} that arrived before its Hello was admitted. Counter: quic_frames_during_admission_total.",
