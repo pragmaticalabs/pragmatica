@@ -10,7 +10,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -211,13 +213,20 @@ public final class ReplicaSetController implements AutoCloseable {
                                                             StreamCatalog catalog,
                                                             BiConsumer<String, Integer> onBecameReplica,
                                                             Consumer<List<PartitionKey>> onReconcilePassComplete) {
-        var executor = Executors.newSingleThreadExecutor(runnable -> {
-            var thread = new Thread(runnable, "replica-set-controller");
+        // The queue is unbounded, so a refusal means closed: a reconcile after close is dropped, not thrown at the trigger.
+        var executor = new ThreadPoolExecutor(1,
+                                              1,
+                                              0L,
+                                              TimeUnit.MILLISECONDS,
+                                              new LinkedBlockingQueue<>(),
+                                              runnable -> {
+                                                  var thread = new Thread(runnable, "replica-set-controller");
 
-            thread.setDaemon(true);
+                                                  thread.setDaemon(true);
 
-            return thread;
-        });
+                                                  return thread;
+                                              },
+                                              new ThreadPoolExecutor.DiscardPolicy());
 
         return new ReplicaSetController(registry,
                                         self,
