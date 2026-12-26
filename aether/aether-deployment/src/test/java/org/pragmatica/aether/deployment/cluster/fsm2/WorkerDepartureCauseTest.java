@@ -19,6 +19,7 @@ import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.statemachine.FsmObserver;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,7 +89,14 @@ class WorkerDepartureCauseTest {
     }
 
     private MembershipFsm fsmWithWorker(TimeSpan departureTimeout) {
-        var fsm = MembershipFsm.membershipFsm(Long.MAX_VALUE, LONG_TIMEOUT, departureTimeout, LONG_TIMEOUT);
+        // The drain grace is as short: an acknowledged drain ends after both together, which is at least 45 s by default (#4457).
+        var fsm = MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                              System::currentTimeMillis,
+                                              Long.MAX_VALUE,
+                                              LONG_TIMEOUT,
+                                              departureTimeout,
+                                              departureTimeout,
+                                              LONG_TIMEOUT);
 
         fsm.onMembershipDelta(projector::onDelta);
         fsm.onMemberDescriptor(NodeInfo.nodeInfo(WORKER,
