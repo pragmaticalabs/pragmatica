@@ -110,6 +110,9 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
 
     @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         if ( roundEnv.processingOver()) {
+            schemaLoader.recordInputs()
+                        .onFailure(cause -> processingEnv.getMessager()
+                                                         .printMessage(Diagnostic.Kind.ERROR, cause.message()));
         return false;}
         generateJsonbConverters(roundEnv);
         var processed = new java.util.HashSet<String>();
