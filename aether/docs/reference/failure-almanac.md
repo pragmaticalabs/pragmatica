@@ -256,7 +256,7 @@ Failure modes surface through a small, fixed set of observables. Learn these onc
 - **Symptom:** the minority side loses quorum and self-drains; the majority continues.
 - **Detection surface:** `/api/v1/events` `QUORUM_LOST` (raised by voters only; a non-voter raises the WARNING `observer-consensus-lagging`); `aether cluster membership`.
 - **Automatic response:** identical to quorum-loss self-drain; on heal, CTM re-provisions to N.
-- **Budget:** prompt eviction ~3 s on a dual-signal partition; heal to N ON_DUTY ≤30 s (12-network C10); post-event convergence window 180 s. **SWIM's 15 s faulty-detection budget is a `[CONTRACT-GAP]`** — demoted to a warning, accepted in the [16 s, 60 s] band.
+- **Budget:** prompt eviction ~3 to 5 s on a dual-signal partition; heal to N ON_DUTY ≤30 s (12-network C10); post-event convergence window 180 s. **SWIM's 15 s faulty-detection budget is a `[CONTRACT-GAP]`** — demoted to a warning, accepted in the [16 s, 60 s] band.
 - **Degraded / at risk:** minority unavailable (by design); majority serves.
 - **Operator action:** repair the partition; the drained side restarts and rejoins.
 - **Proof anchor:** `12-network/test-partition-quorum-gate.sh` (C9/C10).
