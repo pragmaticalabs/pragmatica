@@ -42,11 +42,15 @@ final class LocalOpsDouble implements LocalOps {
 
     @Override
     public void run(NodeFsmEffect.LocalOp op, LongSupplier currentIncarnation, Consumer<NodeFsmInput.LocalOpSettled> settled) {
-        runs.add(new Run(op));
+        var hold = held.contains(op.step());
 
-        if (held.contains(op.step())) {
+        if (hold) {
             pending.add(new Pending(op, settled));
-        } else {
+        }
+
+        // Recorded after the op is held: a test that has seen the run may release it at once.
+        runs.add(new Run(op));
+        if (!hold) {
             settle(op, settled);
         }
     }

@@ -226,14 +226,17 @@ final class ClusterRig implements AutoCloseable {
     }
 
     private Seams seams() {
-        snapshots.incrementAndGet();
+        var fail = failNextSnapshot || failMoreSnapshots > 0;
+
         if (failNextSnapshot) {
             failNextSnapshot = false;
-            throw new IllegalStateException("snapshot unavailable");
+        } else if (failMoreSnapshots > 0) {
+            failMoreSnapshots--;
         }
 
-        if (failMoreSnapshots > 0) {
-            failMoreSnapshots--;
+        // Counted after the fault is taken: a test that has seen the count may arm the next one.
+        snapshots.incrementAndGet();
+        if (fail) {
             throw new IllegalStateException("snapshot unavailable");
         }
 
@@ -244,15 +247,17 @@ final class ClusterRig implements AutoCloseable {
 
     private void stepped(String fsm, String input, long nanos) {
         stepThreads.add(Thread.currentThread().getName());
-        stepped.add(input);
         if (input.equals("Rebuild") && interpreter.state() instanceof ClusterState.Active active) {
             atRebuild = active.model().seams();
             modelAtRebuild = active.model();
         }
 
-        if (input.equals(gatedInput)) {
-            var held = gate;
+        var hold = input.equals(gatedInput);
+        var held = gate;
 
+        // Recorded last: a test that has seen the record finds what this step left, and may set the next gate at once.
+        stepped.add(input);
+        if (hold) {
             RigMailbox.await("the gate opens", () -> held.getCount() == 0);
         }
     }

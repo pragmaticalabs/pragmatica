@@ -106,9 +106,11 @@ final class NodeRig implements AutoCloseable {
                                                                                          submitter,
                                                                                          KvSnapshotter.kvSnapshotter(store),
                                                                                          () -> {
+                                                                                             var fault = snapshotFault;
+
                                                                                              snapshots.incrementAndGet();
-                                                                                             if (snapshotFault != null) {
-                                                                                                 throw snapshotFault;
+                                                                                             if (fault != null) {
+                                                                                                 throw fault;
                                                                                              }
                                                                                              return loaded;
                                                                                          },
@@ -121,8 +123,10 @@ final class NodeRig implements AutoCloseable {
                                                                                          selfReady::incrementAndGet,
                                                                                          (_, input, _) -> {
                                                                                              stepThreads.add(Thread.currentThread().getName());
+                                                                                             var held = gate;
+
                                                                                              stepped.add(input);
-                                                                                             holdAtGate();
+                                                                                             holdAt(held);
                                                                                          }),
                                                                   FsmRuntime.STOP_WAIT_MS,
                                                                   replayRule);
@@ -171,9 +175,8 @@ final class NodeRig implements AutoCloseable {
         return settlements.get() >= cluster.answered(true).size() && localOps.inFlight.get() == 0;
     }
 
-    private void holdAtGate() {
-        var held = gate;
-
+    /// `held` is read before the input is recorded: a test that has seen the record may set the next gate at once.
+    private void holdAt(CountDownLatch held) {
         if (held != null) {
             RigMailbox.await("the gate opens", () -> held.getCount() == 0);
         }
