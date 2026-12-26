@@ -78,9 +78,15 @@ sealed interface UsageErrors {
                : error;
     }
 
-    /// The kinds of error whose message can carry typed text.
+    /// The kinds of error whose message can carry typed text. A refused blank value is none: its message says so, and
+    /// it cannot be a key.
     private static boolean quotesValue(ParameterException error) {
-        return error instanceof MissingParameterException || error instanceof MaxValuesExceededException || error instanceof UnmatchedArgumentException || option(error.getArgSpec()).isPresent();
+        return error instanceof MissingParameterException || error instanceof MaxValuesExceededException || error instanceof UnmatchedArgumentException || refusesTypedValue(error);
+    }
+
+    private static boolean refusesTypedValue(ParameterException error) {
+        return option(error.getArgSpec()).isPresent() && option(error.getValue()).filter(String::isBlank)
+                                                               .isEmpty();
     }
 
     private static List<ArgSpec> refusedArguments(ParameterException error) {
