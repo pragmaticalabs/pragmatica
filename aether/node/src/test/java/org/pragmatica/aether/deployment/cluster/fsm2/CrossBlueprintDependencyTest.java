@@ -82,9 +82,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintApplyOpen.blueprintApplyOpen;
@@ -117,16 +117,12 @@ class CrossBlueprintDependencyTest {
     private FsmHarness h;
     private ClusterNode<KVCommand<AetherKey>> cluster;
     private BlueprintService service;
-
     /// What another node commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
-
     /// The slices the nodes load when they follow their goals.
     private List<Artifact> loaded = SLICES;
-
     /// What reads the committed state after every batch, before any node is notified of it.
     private Runnable afterEveryWrite = () -> {};
-
     /// Resolved with the commit of the next batch, which stays in flight until that runs; none commits every batch at once.
     private Option<Promise<Runnable>> nextWriteInFlight = Option.none();
 
@@ -147,31 +143,19 @@ class CrossBlueprintDependencyTest {
     }
 
     private void emptyCluster(FsmHarness harness) throws IOException {
-        var jars = new HashMap<Artifact, Path>(Map.of(ORDERS,
-                                                      jar(ORDERS, ""),
-                                                      ORDERS_V2,
-                                                      jar(ORDERS_V2, ""),
-                                                      ORDERS_V3,
-                                                      jar(ORDERS_V3, ""),
-                                                      STOCK,
-                                                      jar(STOCK, ""),
-                                                      STOCK_V2,
-                                                      jar(STOCK_V2, "[slices]\n" + ORDERS_V2.asString() + "\n"),
-                                                      BILLING,
-                                                      jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
-                                                      artifact(SHOP),
-                                                      blueprintJar(SHOP, ORDERS),
-                                                      artifact(SHOP_V2),
-                                                      blueprintJar(SHOP_V2, ORDERS_V2),
-                                                      artifact(SHOP_V3),
-                                                      blueprintJar(SHOP_V3, ORDERS_V3)));
+        var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
+                                                      ORDERS_V2, jar(ORDERS_V2, ""),
+                                                      ORDERS_V3, jar(ORDERS_V3, ""),
+                                                      STOCK, jar(STOCK, ""),
+                                                      STOCK_V2, jar(STOCK_V2, "[slices]\n" + ORDERS_V2.asString() + "\n"),
+                                                      BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
+                                                      artifact(SHOP), blueprintJar(SHOP, ORDERS),
+                                                      artifact(SHOP_V2), blueprintJar(SHOP_V2, ORDERS_V2),
+                                                      artifact(SHOP_V3), blueprintJar(SHOP_V3, ORDERS_V3)));
 
         jars.put(artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING));
         jars.put(artifact(SHOP_WITH_STOCK), blueprintJar(SHOP_WITH_STOCK, ORDERS_V2, STOCK_V2));
-        Repository repository = artifact -> Result.lift(Causes::fromThrowable,
-                                                        () -> jars.get(artifact)
-                                                                  .toUri()
-                                                                  .toURL())
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
 
@@ -200,8 +184,8 @@ class CrossBlueprintDependencyTest {
         publishWithoutDraining(SHOP, ORDERS);
         publishWithoutDraining(PAYMENTS, BILLING);
         h.drain();
-        assertThat(storedSlices(PAYMENTS)).as("control: both publishes passed the check")
-                  .containsExactly(ORDERS, BILLING);
+
+        assertThat(storedSlices(PAYMENTS)).as("control: both publishes passed the check").containsExactly(ORDERS, BILLING);
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
         assertNothingOfPaymentsRuns();
     }
@@ -210,6 +194,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStart_ofTheRefusedBlueprint_isRefused() {
         storePaymentsAsBeforeTheRule();
+
         assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
     }
@@ -219,6 +204,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStart_ofABlueprintOnlyRegistered_isRefused() {
         storePaymentsAsBeforeTheRule(true);
+
         assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
     }
@@ -228,13 +214,11 @@ class CrossBlueprintDependencyTest {
     void rolloutStart_ofANewSlice_makesItsBlueprintTheOwner() {
         nodesFollowTheirGoals();
         h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
-               blueprint(SHOP_V2,
-                         true,
-                         "attempt-v2",
-                         slice(ORDERS_V2, 3, 2, Set.of()),
-                         slice(BILLING, 3, 2, Set.of(ORDERS_V2))));
+               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS_V2))));
         h.drain();
+
         start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message()));
+
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
@@ -249,10 +233,10 @@ class CrossBlueprintDependencyTest {
                blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
         h.drain();
         start(SHOP_V2).onSuccess(this::finish).onFailure(cause -> Assertions.fail("control: " + cause.message()));
+
         assertThat(running(ORDERS)).as("nodes running ORDERS 1.0.0, which must include every node running BILLING; goals: " + goals())
                   .containsAll(running(BILLING));
-        assertThat(running(ORDERS_V2)).as("control: the shop's rollout finished")
-                  .containsExactlyInAnyOrderElementsOf(CORES);
+        assertThat(running(ORDERS_V2)).as("control: the shop's rollout finished").containsExactlyInAnyOrderElementsOf(CORES);
     }
 
     /// Red when: a new leader deploys the blueprint the previous leader refused.
@@ -264,6 +248,7 @@ class CrossBlueprintDependencyTest {
         h.drain();
         h.activate();
         h.advanceBySeconds(120);
+
         assertNothingOfPaymentsRuns();
     }
 
@@ -272,9 +257,9 @@ class CrossBlueprintDependencyTest {
     void newLeader_closesTheOpenApplyOfABlueprintThatMayNotOwnItsSlices() {
         h.clearLog();
         changeLeader(() -> storeOpen(payments("attempt-p"), h.wallMs));
+
         assertNothingOfPaymentsRuns();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record")
-                  .isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isEqualTo(Option.some("blueprint-rejected"));
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
@@ -291,6 +276,7 @@ class CrossBlueprintDependencyTest {
         });
         assertThat(ownerOf(ORDERS)).as("the shop published first").isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(targetOf(BILLING)).isEqualTo(Option.none());
+
         emptyCluster();
         changeLeader(() -> {
             storeOpen(publishedAt(shop("attempt-s", Set.of()), 2L), 2L);
@@ -308,13 +294,10 @@ class CrossBlueprintDependencyTest {
         changeLeader(() -> {
             h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-                   DeploymentOutcomeValue.failed(List.of(ORDERS.asString()),
-                                                 "blueprint-rejected",
-                                                 h.wallMs,
-                                                 2L,
-                                                 "attempt-p"));
+                   DeploymentOutcomeValue.failed(List.of(ORDERS.asString()), "blueprint-rejected", h.wallMs, 2L, "attempt-p"));
             storeOpen(shop("attempt-s", Set.of()), h.wallMs);
         });
+
         assertNothingOfPaymentsRuns();
     }
 
@@ -325,6 +308,7 @@ class CrossBlueprintDependencyTest {
         service.publishFromArtifact(PAYMENTS, true).await().onFailure(cause -> Assertions.fail(cause.message()));
         h.drain();
         publish(SHOP, ORDERS);
+
         assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
     }
@@ -335,13 +319,14 @@ class CrossBlueprintDependencyTest {
     void publish_ofASliceItsOwnerNoLongerDeclares_isRefusedUntilItsTargetIsGone() {
         nodesFollowTheirGoals();
         publish(SHOP_V2, STOCK);
-        assertThat(ownerOf(ORDERS)).as("control: the target names the version before")
-                  .isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(ownerOf(ORDERS)).as("control: the target names the version before").isEqualTo(Option.some(blueprintId(SHOP)));
         assertRefusedAndNotStored(publishText(PAYMENTS, BILLING));
+
         delete(SHOP);
         assertThat(targetOf(ORDERS)).as("control: the target is gone").isEqualTo(Option.none());
         assertThat(storedSlices(SHOP_V2)).as("control: another version of the owner exists").containsExactly(STOCK);
         publish(PAYMENTS, BILLING);
+
         assertThat(h.warns("blueprint-rejected")).isEmpty();
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
@@ -351,9 +336,9 @@ class CrossBlueprintDependencyTest {
     @Test
     void publish_ofASliceAnotherBlueprintOwns_theRefusalNamesTheWayOut() {
         publishText(PAYMENTS, BILLING).onSuccess(_ -> Assertions.fail("not refused; goals: " + goals()))
-                   .onFailure(cause -> assertThat(cause.message()).contains(ORDERS.base().asString(),
-                                                                            SHOP)
-                                                 .containsIgnoringCase("publish another version without the slice, then delete the version named by its target"));
+                                      .onFailure(cause -> assertThat(cause.message())
+                                          .contains(ORDERS.base().asString(), SHOP)
+                                          .containsIgnoringCase("publish another version without the slice, then delete the version named by its target"));
     }
 
     /// The shop's target is still in flight when its next version is registered. Red when: the registration hides the shop's ownership, so
@@ -362,10 +347,10 @@ class CrossBlueprintDependencyTest {
     void registeringTheOwnersNextVersion_doesNotFreeTheSlice() throws IOException {
         emptyCluster();
         publishWithoutDraining(SHOP, ORDERS);
-        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
-               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)), blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
         publishWithoutDraining(PAYMENTS, BILLING);
         h.drain();
+
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
         assertNothingOfPaymentsRuns();
     }
@@ -378,13 +363,12 @@ class CrossBlueprintDependencyTest {
         deleteShop();
         var version = Outcomes.successorVersion(outcomeOf(PAYMENTS));
 
-        h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-               DeploymentOutcomeValue.inProgress(h.wallMs, version, "attempt-p2"));
-        h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)),
-               new DeploymentApplyValue("attempt-p2", Option.none(), h.wallMs));
+        h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, version, "attempt-p2"));
+        h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)), new DeploymentApplyValue("attempt-p2", Option.none(), h.wallMs));
         h.advanceBySeconds(10);
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p2"));
         h.advanceBySeconds(120);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some("attempt-p2"));
@@ -399,19 +383,18 @@ class CrossBlueprintDependencyTest {
         LcSupport.publish(h, blueprint(PAYMENTS_BEFORE, false, "attempt-p0", slice(BILLING, 3, 2, Set.of())));
         nodesFollowTheirGoals();
         LcSupport.publish(h,
-                          blueprint(PAYMENTS,
-                                    false,
-                                    "attempt-p",
-                                    slice(BILLING, 3, 2, Set.of()),
-                                    slice(ORDERS, 3, 2, Set.of(BILLING))));
+                          blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of(BILLING))));
         h.advanceBySeconds(120);
         assertThat(ownerOf(ORDERS)).as("control: the shop keeps its slice").isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(dependenciesOf(ORDERS)).as("control: the payments blueprint is refused").isEmpty();
+
         deleteShop();
         start(PAYMENTS).onFailure(cause -> Assertions.fail(cause.message()));
         h.advanceBySeconds(120);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(dependenciesOf(ORDERS)).containsExactly(BILLING);
+
         changeLeader(() -> {});
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(dependenciesOf(ORDERS)).as("after a leader change").containsExactly(BILLING);
@@ -436,8 +419,9 @@ class CrossBlueprintDependencyTest {
         assertThat(refused).as("control: the targets are refused").isInstanceOf(Settlement.Refused.class);
         h.settle(targets.getFirst(), refused);
         h.drain();
+
         assertThat(h.model().blueprints.get(blueprintId(PAYMENTS)).map(AppBlueprintValue::attemptId)).as("control: the mirror is indexed again")
-                  .isEqualTo(Option.some("attempt-p2"));
+                                                                                                     .isEqualTo(Option.some("attempt-p2"));
         assertThat(dependenciesOf(BILLING)).isEmpty();
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
@@ -453,6 +437,7 @@ class CrossBlueprintDependencyTest {
         assertThat(goals(BILLING)).as("control: the goals of the target are committed").isNotEmpty();
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
         h.advanceBySeconds(120);
+
         assertThat(dependenciesOf(BILLING)).as("control: the payments blueprint is refused").isEmpty();
         assertThat(h.submits(ClusterModel.SubmitKind.ORPHAN_TARGET)).isEmpty();
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
@@ -466,6 +451,7 @@ class CrossBlueprintDependencyTest {
         storePaymentsAsBeforeTheRule();
         h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
         h.advanceBySeconds(120);
+
         assertThat(dependenciesOf(ORDERS)).containsExactly(BILLING);
         assertThat(Idx.members(h.model().dependents, BILLING).toList()).containsExactly(ORDERS);
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
@@ -478,12 +464,11 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).as("control: the shop runs").isNotEmpty();
         LcSupport.publish(h, blueprint(PAYMENTS, false, "attempt-p", slice(ORDERS, 3, 2, Set.of())));
         h.advanceBySeconds(120);
+
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
         assertThat(h.submits(ClusterModel.SubmitKind.SUCCEEDED)
                     .stream()
-                    .flatMap(submit -> submit.transaction()
-                                             .mutations()
-                                             .stream())
+                    .flatMap(submit -> submit.transaction().mutations().stream())
                     .map(KVCommand.Mutation::key)).doesNotContain(new DeploymentOutcomeKey(blueprintId(PAYMENTS)));
     }
 
@@ -491,16 +476,13 @@ class CrossBlueprintDependencyTest {
     @Test
     void refusedBlueprint_declaresNoRoutes() {
         var route = DeclaredRoute.declaredRoute("GET", "/billing");
-        var value = AppBlueprintValue.appBlueprintValue(payments("attempt-p").blueprint(),
-                                                        false,
-                                                        "attempt-p",
-                                                        Map.of(BILLING, List.of(route)),
-                                                        1L);
+        var value = AppBlueprintValue.appBlueprintValue(payments("attempt-p").blueprint(), false, "attempt-p", Map.of(BILLING, List.of(route)), 1L);
         var key = DeclaredRouteKey.declaredRouteKey(BILLING, route.httpMethod(), route.pathTemplate()).unwrap();
 
         LcSupport.publish(h, value);
         h.advanceBySeconds(120);
         assertThat(h.store.get(key)).as("live").isEqualTo(Option.none());
+
         changeLeader(() -> {});
         assertThat(h.store.get(key)).as("after a leader change").isEqualTo(Option.none());
     }
@@ -511,12 +493,9 @@ class CrossBlueprintDependencyTest {
         nodesFollowTheirGoals();
         publish(newer, ORDERS_V2);
         nodesFollowTheirGoals();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(older)))).as("control: older apply closed")
-                  .isEqualTo(Option.none());
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(newer)))).as("control: newer apply closed")
-                  .isEqualTo(Option.none());
-        assertThat(ownerOf(ORDERS)).as("control: the target names the newer version")
-                  .isEqualTo(Option.some(blueprintId(newer)));
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(older)))).as("control: older apply closed").isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(newer)))).as("control: newer apply closed").isEqualTo(Option.none());
+        assertThat(ownerOf(ORDERS)).as("control: the target names the newer version").isEqualTo(Option.some(blueprintId(newer)));
         assertThat(running(ORDERS_V2)).as("control: the newer version runs").isNotEmpty();
     }
 
@@ -566,21 +545,14 @@ class CrossBlueprintDependencyTest {
 
         emptyCluster();
         changeLeader(() -> {
-            h.seed(new SliceTargetKey(ORDERS.base()),
-                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
-            h.seed(new SliceTargetKey(stock.base()),
-                   SliceTargetValue.sliceTargetValue(stock.version(), 3, blueprintId(SHOP)));
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
+            h.seed(new SliceTargetKey(stock.base()), SliceTargetValue.sliceTargetValue(stock.version(), 3, blueprintId(SHOP)));
             h.seed(new AppBlueprintKey(blueprintId(SHOP)),
                    blueprint(SHOP, false, "attempt-s", slice(stock, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of())));
-            h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)),
-                   DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
+            h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
             h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), publishedAt(payments("attempt-p"), 2L));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()),
-                                                 "apply-deadline-exceeded",
-                                                 h.wallMs,
-                                                 2L,
-                                                 "attempt-p"));
+                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()), "apply-deadline-exceeded", h.wallMs, 2L, "attempt-p"));
         });
     }
 
@@ -608,14 +580,14 @@ class CrossBlueprintDependencyTest {
     private void refusedOpenApply(boolean shopTarget, boolean paymentsApply) {
         h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
         h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
+
         if (shopTarget) {
             h.seed(new SliceTargetKey(ORDERS.base()),
                    SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
         }
 
         if (paymentsApply) {
-            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-                   DeploymentOutcomeValue.inProgress(h.wallMs, 1L, "attempt-p"));
+            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, "attempt-p"));
             h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)),
                    new DeploymentApplyValue("attempt-p", Option.some(paymentsBefore()), h.wallMs));
         }
@@ -623,10 +595,7 @@ class CrossBlueprintDependencyTest {
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
     }
 
-    private void leaderWithout(Set<ClusterModel.SubmitKind> lost,
-                               Set<ClusterModel.SubmitKind> heldKinds,
-                               Runnable records,
-                               long seconds) {
+    private void leaderWithout(Set<ClusterModel.SubmitKind> lost, Set<ClusterModel.SubmitKind> heldKinds, Runnable records, long seconds) {
         h.deliver(new ClusterInput.Deactivate());
         records.run();
         h.loseKinds = lost;
@@ -638,21 +607,18 @@ class CrossBlueprintDependencyTest {
     }
 
     private String causeOfPayments() {
-        return outcomeOf(PAYMENTS).map(value -> value.status() + "/" + value.cause())
-                        .or("none");
+        return outcomeOf(PAYMENTS).map(value -> value.status() + "/" + value.cause()).or("none");
     }
 
     private void assertClosedAsRejected() {
         assertThat(causeOfPayments()).as("outcome of payments").isEqualTo("FAILED/blueprint-rejected");
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record")
-                  .isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
         assertNothingOfPaymentsRuns();
     }
 
     private void assertStillOpen() {
         assertThat(causeOfPayments()).as("control: the outcome did not land").startsWith("IN_PROGRESS");
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS))).isPresent()).as("control: apply open")
-                  .isTrue();
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS))).isPresent()).as("control: apply open").isTrue();
     }
 
     @Test
@@ -661,11 +627,9 @@ class CrossBlueprintDependencyTest {
         h.clearLog();
         leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 120);
         assertStillOpen();
-        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome submissions while lost")
-                  .isGreaterThan(1);
-        assertThat(h.metricTotal("aether_deployment_fsm_submissions_total",
-                                 tags -> tags.containsValue("lost"))).as("lost metric")
-                  .isPositive();
+        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome submissions while lost").isGreaterThan(1);
+        assertThat(h.metricTotal("aether_deployment_fsm_submissions_total", tags -> tags.containsValue("lost"))).as("lost metric")
+                                                                                                               .isPositive();
         h.loseKinds = Set.of();
         h.advanceBySeconds(120);
         assertClosedAsRejected();
@@ -688,8 +652,7 @@ class CrossBlueprintDependencyTest {
         assertStillOpen();
         assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME)).as("control: one held outcome write").hasSize(1);
         h.holdKinds = Set.of();
-        h.settleHeld(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst(),
-                     settlement.apply(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst()));
+        h.settleHeld(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst(), settlement.apply(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst()));
         h.advanceBySeconds(33);
         assertClosedAsRejected();
     }
@@ -700,10 +663,7 @@ class CrossBlueprintDependencyTest {
         leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 60);
         assertStillOpen();
         h.clearLog();
-        leaderWithout(Set.of(),
-                      Set.of(),
-                      () -> {},
-                      120);
+        leaderWithout(Set.of(), Set.of(), () -> {}, 120);
         assertClosedAsRejected();
         assertThat(h.warns("blueprint-rejected")).as("warned by the new leader").isNotEmpty();
     }
@@ -740,6 +700,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void lostTargetPut_isSentAgain_overAnotherTargetOfItsBlueprint() throws IOException {
         losePut(shop("attempt-s", Set.of()), Option.none(), blueprintId(SHOP));
+
         assertThat(ownerOf(ORDERS)).as("the owner of the target").isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(targetOf(ORDERS)).as("the version of the target").isEqualTo(Option.some(ORDERS.version()));
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("the put is still watched").isFalse();
@@ -748,9 +709,7 @@ class CrossBlueprintDependencyTest {
     /// Red when: a target put that was lost is sent again over the target of another blueprint that committed meanwhile.
     @Test
     void lostTargetPut_isNotSentAgain_overTheTargetOfAnotherBlueprint() throws IOException {
-        assertPutIsDropped(losePut(shop("attempt-s", Set.of()),
-                                   Option.some(payments("attempt-p")),
-                                   blueprintId(PAYMENTS)));
+        assertPutIsDropped(losePut(shop("attempt-s", Set.of()), Option.some(payments("attempt-p")), blueprintId(PAYMENTS)));
     }
 
     /// The shop has no open apply, so nothing but the awaited-target watch sends its put again. The other blueprint is published: the target of
@@ -762,11 +721,11 @@ class CrossBlueprintDependencyTest {
         h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
         h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop);
         h.drain();
+
         var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
 
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is watched").isTrue();
-        other.onPresent(value -> h.seed(new AppBlueprintKey(value.blueprint().id()),
-                                        value));
+        other.onPresent(value -> h.seed(new AppBlueprintKey(value.blueprint().id()), value));
         h.seed(new SliceTargetKey(ORDERS.base()), committed);
         h.drain();
         h.holdKinds = Set.of();
@@ -795,7 +754,7 @@ class CrossBlueprintDependencyTest {
         emptyCluster();
         leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 1_000);
         assertThat(targetOf(ORDERS)).as("the shop's target; payments closed as " + causeOfPayments())
-                  .isEqualTo(Option.some(ORDERS.version()));
+                                    .isEqualTo(Option.some(ORDERS.version()));
     }
 
     /// The removal of the shop is in flight while the payments blueprint takes the slice, so the store refuses it. Red when: the removal is sent
@@ -819,6 +778,7 @@ class CrossBlueprintDependencyTest {
         h.settle(removal, refused);
         h.drain();
         h.advanceBySeconds(30);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
@@ -831,6 +791,7 @@ class CrossBlueprintDependencyTest {
         h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
         h.drain();
         var removal = h.submits(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL).getFirst();
+
         var removed = target(ORDERS);
 
         h.advanceBySeconds(1);
@@ -844,6 +805,7 @@ class CrossBlueprintDependencyTest {
         h.settle(removal, refused);
         h.drain();
         h.advanceBySeconds(30);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
@@ -851,12 +813,7 @@ class CrossBlueprintDependencyTest {
     /// slice nothing declares any more.
     @Test
     void refusedRemoval_ofABlueprintPublishedAgainWithFewerSlices_removesOnlyTheDroppedSlice() {
-        LcSupport.publish(h,
-                          blueprint(SHOP,
-                                    false,
-                                    "attempt-two",
-                                    slice(ORDERS, 3, 2, Set.of()),
-                                    slice(BILLING, 3, 2, Set.of())));
+        LcSupport.publish(h, blueprint(SHOP, false, "attempt-two", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of())));
         h.drain();
         assertThat(ownerOf(BILLING)).as("control: the shop runs both slices").isEqualTo(Option.some(blueprintId(SHOP)));
         h.holdKinds = Set.of(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL);
@@ -875,6 +832,7 @@ class CrossBlueprintDependencyTest {
         h.settle(removal, refused);
         h.drain();
         h.advanceBySeconds(30);
+
         assertThat(ownerOf(ORDERS)).as("the slice declared again").isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(target(BILLING)).as("the slice no blueprint declares").isEqualTo(Option.none());
     }
@@ -885,12 +843,12 @@ class CrossBlueprintDependencyTest {
     void rolloutActive_theDeleteOfABlueprintThatOnlyDeclaresTheSlice_isAccepted() {
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
         h.drain();
-        h.seed(new VersionRoutingKey(ORDERS.base()),
-               new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 1, 1, h.wallMs));
+        h.seed(new VersionRoutingKey(ORDERS.base()), new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 1, 1, h.wallMs));
         h.drain();
         h.clearLog();
         h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
         h.drain();
+
         assertThat(h.warns("blueprint-delete-refused")).isEmpty();
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
@@ -907,11 +865,10 @@ class CrossBlueprintDependencyTest {
         h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
         h.drain();
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
-        h.settle(targets,
-                 h.applyHeld(targets.correlationId()));
+
+        h.settle(targets, h.applyHeld(targets.correlationId()));
         h.drain();
-        assertThat(ownerOf(ORDERS)).as("control: the next version takes the slice over")
-                  .isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(ownerOf(ORDERS)).as("control: the next version takes the slice over").isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
     /// The delete of the next version makes the store refuse its target. Red when: the delete removes the target of the version that runs.
@@ -925,10 +882,10 @@ class CrossBlueprintDependencyTest {
         h.seedRemove(new AppBlueprintKey(blueprintId(SHOP_V2)));
         h.drain();
         h.holdKinds = Set.of();
-        h.settle(targets,
-                 h.applyHeld(targets.correlationId()));
+        h.settle(targets, h.applyHeld(targets.correlationId()));
         h.drain();
         h.advanceBySeconds(30);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
     }
@@ -959,6 +916,7 @@ class CrossBlueprintDependencyTest {
         h.settleHeld(put, settlement);
         nodesFollowTheirGoals();
         h.advanceBySeconds(120);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(target(ORDERS).map(SliceTargetValue::minInstances)).as("declared minimum").isEqualTo(Option.some(1));
         assertThat(goals(ORDERS)).as("goals").isEqualTo(loaded);
@@ -975,8 +933,7 @@ class CrossBlueprintDependencyTest {
         LcSupport.publish(h, blueprint(SHOP_V2, false, "attempt-v2", slice(ORDERS, 3, 1, Set.of())));
         var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
 
-        h.seed(new SliceTargetKey(ORDERS.base()),
-               target(ORDERS).unwrap().withInstances(2));
+        h.seed(new SliceTargetKey(ORDERS.base()), target(ORDERS).unwrap().withInstances(2));
         h.drain();
         h.holdKinds = Set.of();
         var settlement = h.applyHeld(put.correlationId());
@@ -985,6 +942,7 @@ class CrossBlueprintDependencyTest {
         h.settleHeld(put, settlement);
         nodesFollowTheirGoals();
         h.advanceBySeconds(120);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(target(ORDERS).map(SliceTargetValue::targetInstances)).as("scaled count").isEqualTo(Option.some(2));
     }
@@ -998,6 +956,7 @@ class CrossBlueprintDependencyTest {
         assertThat(loaded).as("control: the slice is loaded").hasSize(3);
         publish(SHOP, ORDERS);
         nodesFollowTheirGoals();
+
         assertThat(goals(ORDERS)).isEqualTo(loaded);
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
@@ -1012,8 +971,8 @@ class CrossBlueprintDependencyTest {
 
         publish(SHOP, slice);
         h.holdKinds = Set.of();
-        h.settleHeld(put,
-                     h.applyHeld(put.correlationId()));
+        h.settleHeld(put, h.applyHeld(put.correlationId()));
+
         assertThat(ownerOf(slice)).as("control: owner of the slice").isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(h.warns("blueprint-rejected")).as("control: refused by the engine").isNotEmpty();
     }
@@ -1021,8 +980,7 @@ class CrossBlueprintDependencyTest {
     private void assertTheShopIsClosedAsRejected(Artifact slice) {
         var outcome = outcomeOf(SHOP).unwrap();
 
-        assertThat(outcome.status() + "/" + outcome.cause()).as("outcome of the shop")
-                  .isEqualTo("FAILED/blueprint-rejected");
+        assertThat(outcome.status() + "/" + outcome.cause()).as("outcome of the shop").isEqualTo("FAILED/blueprint-rejected");
         assertThat(outcome.failingSlices()).as("refused slices").containsExactly(slice.base().asString());
         assertThat(applyOf(SHOP)).as("apply record").isEqualTo(Option.none());
         assertThat(OpenApply.openApplyOf(h.store, blueprintId(SHOP).base())).as("open apply").isEqualTo(Option.none());
@@ -1037,6 +995,7 @@ class CrossBlueprintDependencyTest {
 
         publishTheShopRefusedByTheEngine(ORDERS);
         h.advanceBySeconds(5);
+
         assertTheShopIsClosedAsRejected(ORDERS);
         assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("registered blueprint").isEqualTo(registered);
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
@@ -1045,9 +1004,7 @@ class CrossBlueprintDependencyTest {
     private List<AetherKey> keysTheEngineWrote() {
         return h.submits()
                 .stream()
-                .flatMap(submit -> submit.transaction()
-                                         .mutations()
-                                         .stream())
+                .flatMap(submit -> submit.transaction().mutations().stream())
                 .map(mutation -> (AetherKey) mutation.key())
                 .toList();
     }
@@ -1063,11 +1020,12 @@ class CrossBlueprintDependencyTest {
 
         publishTheShopRefusedByTheEngine(STOCK);
         h.advanceBySeconds(5);
+
         assertTheShopIsClosedAsRejected(STOCK);
         assertThat(target(ORDERS).unwrap()).as("target of the running slice")
-                  .usingRecursiveComparison()
-                  .ignoringFields("updatedAt")
-                  .isEqualTo(before);
+                                           .usingRecursiveComparison()
+                                           .ignoringFields("updatedAt")
+                                           .isEqualTo(before);
         assertThat(keysTheEngineWrote()).as("engine writes").doesNotContain(new SliceTargetKey(ORDERS.base()));
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
         assertThat(rolloutActive(startAccepted(SHOP_V2))).as("rollout").isTrue();
@@ -1083,8 +1041,10 @@ class CrossBlueprintDependencyTest {
         h.advanceBySeconds(120);
         assertThat(applyOf(SHOP).isPresent()).as("control: apply open while the write is lost").isTrue();
         assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome writes").isGreaterThan(1);
+
         h.loseKinds = Set.of();
         h.advanceBySeconds(120);
+
         assertTheShopIsClosedAsRejected(ORDERS);
     }
 
@@ -1095,6 +1055,7 @@ class CrossBlueprintDependencyTest {
         publishTheShopRefusedByTheEngine(STOCK);
         publish(SHOP, ORDERS);
         nodesFollowTheirGoals();
+
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         assertThat(applyOf(SHOP)).as("apply record").isEqualTo(Option.none());
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
@@ -1123,6 +1084,7 @@ class CrossBlueprintDependencyTest {
 
         h.settleHeld(put, new Settlement.Failed("injected"));
         h.advanceBySeconds(120);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
@@ -1130,10 +1092,8 @@ class CrossBlueprintDependencyTest {
     @Test
     void lostTargetPut_thatChangesTheOwnerOnly_isSentByTheNextLeader() {
         heldPutOfTheNextOwner();
-        leaderWithout(Set.of(),
-                      Set.of(),
-                      () -> {},
-                      120);
+        leaderWithout(Set.of(), Set.of(), () -> {}, 120);
+
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
@@ -1143,17 +1103,12 @@ class CrossBlueprintDependencyTest {
     void rolloutStart_ofASliceAnotherBlueprintTookAfterTheCheck_isRefused() {
         nodesFollowTheirGoals();
         h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
-               blueprint(SHOP_V2,
-                         true,
-                         "attempt-v2",
-                         slice(ORDERS_V2, 3, 2, Set.of()),
-                         slice(BILLING, 5, 2, Set.of(ORDERS_V2))));
+               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of()), slice(BILLING, 5, 2, Set.of(ORDERS_V2))));
         h.drain();
         var manager = manager();
 
         beforeTheNextWrite = () -> {
-            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)),
-                   blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 2, 1, Set.of())));
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 2, 1, Set.of())));
             h.seed(new SliceTargetKey(BILLING.base()),
                    SliceTargetValue.sliceTargetValue(BILLING.version(), 2, 1, blueprintId(PAYMENTS)));
         };
@@ -1163,8 +1118,7 @@ class CrossBlueprintDependencyTest {
                .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(SliceOwnershipConflict.class,
                                                                             conflict -> assertThat(conflict.owners()).isEqualTo(Map.of(BILLING.base(),
                                                                                                                                        blueprintId(PAYMENTS)))));
-        assertThat(target(BILLING).map(SliceTargetValue::targetInstances)).as("the payments blueprint's target")
-                  .isEqualTo(Option.some(2));
+        assertThat(target(BILLING).map(SliceTargetValue::targetInstances)).as("the payments blueprint's target").isEqualTo(Option.some(2));
         assertThat(targetOf(ORDERS)).as("nothing of the rollout is written").isEqualTo(Option.some(ORDERS.version()));
     }
 
@@ -1176,21 +1130,14 @@ class CrossBlueprintDependencyTest {
 
         emptyCluster();
         changeLeader(() -> {
-            h.seed(new SliceTargetKey(ORDERS.base()),
-                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(next)));
-            h.seed(new AppBlueprintKey(blueprintId(next)),
-                   blueprint(next, false, "attempt-n", slice(ORDERS, 3, 2, Set.of())));
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(next)));
+            h.seed(new AppBlueprintKey(blueprintId(next)), blueprint(next, false, "attempt-n", slice(ORDERS, 3, 2, Set.of())));
             h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()),
-                                                 "blueprint-rejected",
-                                                 h.wallMs,
-                                                 2L,
-                                                 "attempt-p"));
+                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()), "blueprint-rejected", h.wallMs, 2L, "attempt-p"));
         });
-        assertThat(Blueprints.isRefused(h.model(),
-                                        blueprintId(next))).as("control: the version the target names")
-                  .isFalse();
+
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(next))).as("control: the version the target names").isFalse();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).isTrue();
     }
 
@@ -1200,8 +1147,7 @@ class CrossBlueprintDependencyTest {
                blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
         h.drain();
 
-        return start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message()))
-                    .unwrap();
+        return start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
     }
 
     /// The delete request, which must be accepted, and what the cluster does about it.
@@ -1211,8 +1157,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private Result<Unit> requestDelete(String id) {
-        return service.delete(blueprintId(id))
-                      .await();
+        return service.delete(blueprintId(id)).await();
     }
 
     /// The removal of the record alone, past the check of the delete request.
@@ -1231,6 +1176,7 @@ class CrossBlueprintDependencyTest {
     void rolloutCompleted_thenTheReplacedVersionIsDeleted_theRunningVersionStays() {
         finish(startOfTheNextShop());
         delete(SHOP);
+
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(running(ORDERS_V2)).containsExactlyInAnyOrderElementsOf(CORES);
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
@@ -1241,6 +1187,7 @@ class CrossBlueprintDependencyTest {
     void rolloutCompleted_thenItsVersionIsDeleted_theSliceIsRemoved() {
         finish(startOfTheNextShop());
         delete(SHOP_V2);
+
         assertThat(targetOf(ORDERS)).isEqualTo(Option.none());
         assertThat(running(ORDERS_V2)).isEmpty();
     }
@@ -1251,10 +1198,9 @@ class CrossBlueprintDependencyTest {
         var started = startOfTheNextShop();
         var owners = new HashMap<Boolean, List<Option<BlueprintId>>>();
 
-        afterEveryWrite = () -> owners.computeIfAbsent(rolloutActive(started),
-                                                       _ -> new ArrayList<>())
-                                      .add(ownerOf(ORDERS));
+        afterEveryWrite = () -> owners.computeIfAbsent(rolloutActive(started), _ -> new ArrayList<>()).add(ownerOf(ORDERS));
         finish(started);
+
         assertThat(owners.get(true)).as("while the rollout is active").containsOnly(Option.some(blueprintId(SHOP)));
         assertThat(owners.get(false)).as("once it is not").containsOnly(Option.some(blueprintId(SHOP_V2)));
     }
@@ -1269,6 +1215,7 @@ class CrossBlueprintDependencyTest {
         changeLeader(() -> {});
         nodesFollowTheirGoals();
         delete(SHOP);
+
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(running(ORDERS_V2)).containsExactlyInAnyOrderElementsOf(CORES);
@@ -1278,17 +1225,12 @@ class CrossBlueprintDependencyTest {
     /// and goes with it. Red when: the completion gives it to a blueprint that does not declare it, or the delete leaves it behind.
     @Test
     void rolloutCompleted_aSliceTheNewVersionDoesNotDeclare_goesWithTheReplacedVersion() {
-        LcSupport.publish(h,
-                          blueprint(SHOP,
-                                    false,
-                                    "attempt-1b",
-                                    slice(ORDERS, 3, 2, Set.of()),
-                                    slice(BILLING, 3, 2, Set.of())));
+        LcSupport.publish(h, blueprint(SHOP, false, "attempt-1b", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of())));
         finish(startOfTheNextShop());
-        assertThat(targetOf(ORDERS)).as("control: the rollout moved the orders")
-                  .isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(targetOf(ORDERS)).as("control: the rollout moved the orders").isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(ownerOf(BILLING)).as("the owner after the completion").isEqualTo(Option.some(blueprintId(SHOP)));
         delete(SHOP);
+
         assertThat(targetOf(BILLING)).isEqualTo(Option.none());
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
@@ -1300,13 +1242,14 @@ class CrossBlueprintDependencyTest {
         var started = startOfTheNextShopOverTheLostPutOfV3();
 
         assertThat(h.warns("rollout-dropped-target")).as("at the start").hasSize(1);
+
         var warning = h.warns("rollout-dropped-target").getFirst();
 
         assertThat(warning.subject()).isEqualTo(ORDERS.base().asString());
         assertThat(warning.message()).contains("from " + ORDERS.asString() + " to " + ORDERS_V2.asString(),
                                                "drops " + ORDERS_V3.asString() + " with 3 instances",
                                                "org.example:shop published in version 3.0.0")
-                  .endsWith("If version 3.0.0 of org.example:shop is still wanted, publish it again after the rolling update.");
+                                     .endsWith("If version 3.0.0 of org.example:shop is still wanted, publish it again after the rolling update.");
         h.loseKinds = Set.of();
         h.advanceBySeconds(180);
         assertThat(targetOf(ORDERS)).as("the dropped put is not sent again").isEqualTo(Option.some(ORDERS_V2.version()));
@@ -1321,8 +1264,8 @@ class CrossBlueprintDependencyTest {
     void rolloutStarted_overThePendingPutOfItsOwnVersion_reportsNoDrop() throws IOException {
         loseTheTargetPutOf(SHOP_V2, ORDERS_V2);
         start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message()));
-        assertThat(targetOf(ORDERS)).as("control: the rollout deploys the version")
-                  .isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(targetOf(ORDERS)).as("control: the rollout deploys the version").isEqualTo(Option.some(ORDERS_V2.version()));
+
         assertThat(h.warns("rollout-dropped-target")).isEmpty();
     }
 
@@ -1333,19 +1276,17 @@ class CrossBlueprintDependencyTest {
         var started = startOfTheNextShopOverTheLostPutOfV3();
 
         nodesFollowTheirGoals();
-        assertThat(targetOf(ORDERS)).as("control: the rollout moved the slice")
-                  .isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(targetOf(ORDERS)).as("control: the rollout moved the slice").isEqualTo(Option.some(ORDERS_V2.version()));
         h.loseKinds = Set.of();
-        h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS_V3.version(), 3, blueprintId(SHOP_V3)));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS_V3.version(), 3, blueprintId(SHOP_V3)));
         h.drain();
         assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
-        assertThat(targetOf(ORDERS)).as("control: the publish moved the slice")
-                  .isEqualTo(Option.some(ORDERS_V3.version()));
+        assertThat(targetOf(ORDERS)).as("control: the publish moved the slice").isEqualTo(Option.some(ORDERS_V3.version()));
         manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
         assertThat(targetOf(ORDERS)).as("as the rollback committed it").isEqualTo(Option.some(ORDERS_V3.version()));
         h.drain();
         nodesFollowTheirGoals();
+
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V3.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V3)));
         assertThat(running(ORDERS)).as("instances of the version from before the rollout").isEmpty();
@@ -1380,6 +1321,7 @@ class CrossBlueprintDependencyTest {
         h.drain();
         nodesFollowTheirGoals();
         delete(SHOP_V2);
+
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
@@ -1406,8 +1348,7 @@ class CrossBlueprintDependencyTest {
         emptyCluster();
         h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
         h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
-        h.seed(new SliceTargetKey(ORDERS.base()),
-               SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(SHOP)));
         h.drain();
         nodesFollowTheirGoals();
         publishArtifact(SHOP_V2, true).onFailure(cause -> Assertions.fail(cause.message()));
@@ -1419,9 +1360,7 @@ class CrossBlueprintDependencyTest {
             default -> dsl(SHOP_V3, ORDERS_V3, STOCK);
         };
 
-        beforeTheNextWrite = () -> service.publish(next)
-                                          .await()
-                                          .onFailure(cause -> Assertions.fail(cause.message()));
+        beforeTheNextWrite = () -> service.publish(next).await().onFailure(cause -> Assertions.fail(cause.message()));
         var started = startWithoutDraining(manager, SHOP_V2);
 
         assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
@@ -1436,6 +1375,7 @@ class CrossBlueprintDependencyTest {
 
         h.seedRemove(new SliceTargetKey(STOCK.base()));
         h.advanceBySeconds(300);
+
         assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
         assertThat(targetOf(ORDERS)).as("the rollout's target").isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(ownerOf(STOCK)).as("the slice without a target").isEqualTo(Option.some(blueprintId(SHOP)));
@@ -1461,6 +1401,7 @@ class CrossBlueprintDependencyTest {
     void rolloutStart_whileAnotherVersionHasAnOpenApply_isRefused(String applying) {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
         storeOpen(blueprint(applying, false, "attempt-open", slice(ORDERS_V2, 3, 2, Set.of())), h.wallMs);
+
         assertRefusedForTheApplyOf(applying, startWithoutDraining(manager(), SHOP_V2));
     }
 
@@ -1637,6 +1578,7 @@ class CrossBlueprintDependencyTest {
     void registerOnlyPublish_opensNoApply() {
         nodesFollowTheirGoals();
         register(SHOP_V2);
+
         assertThat(storedSlices(SHOP_V2)).as("control: the version is registered").containsExactly(ORDERS_V2);
         assertThat(applyOf(SHOP_V2)).isEqualTo(Option.none());
     }
@@ -1647,6 +1589,7 @@ class CrossBlueprintDependencyTest {
         nodesFollowTheirGoals();
         register(SHOP_V2);
         h.advanceBySeconds(16 * 60);
+
         assertThat(storedSlices(SHOP_V2)).as("control: the version is registered").containsExactly(ORDERS_V2);
         assertThat(outcomeOf(SHOP_V2)).isEqualTo(Option.none());
     }
@@ -1656,12 +1599,13 @@ class CrossBlueprintDependencyTest {
     @Test
     void registerOnlyPublish_overAnEndedDeployment_removesItsOutcome() {
         nodesFollowTheirGoals();
-        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply ended")
-                  .isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply ended").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         publish(SHOP_V2, ORDERS_V2);
         assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
         assertThat(outcomeOf(SHOP).isPresent()).as("control: its outcome is stored").isTrue();
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
+
         assertThat(outcomeOf(SHOP)).isEqualTo(Option.none());
     }
 
@@ -1674,6 +1618,7 @@ class CrossBlueprintDependencyTest {
         register(SHOP_V3);
         finish(startAccepted(SHOP_V3));
         h.advanceBySeconds(16 * 60);
+
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V3.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V3)));
     }
@@ -1708,6 +1653,7 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).as("the rolled-out version").isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         register(SHOP_V3);
+
         assertThat(rolloutActive(startAccepted(SHOP_V3))).isTrue();
     }
 
@@ -1719,11 +1665,10 @@ class CrossBlueprintDependencyTest {
         publish(SHOP, ORDERS);
         assertThat(ownerOf(ORDERS)).as("control: the publish deploys").isEqualTo(Option.some(blueprintId(SHOP)));
         h.advanceBySeconds(16 * 60);
+
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
-        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP)),
-                                    AppBlueprintValue.class)
-                          .map(AppBlueprintValue::registerOnly)).as("the registered version is restored")
-                  .isEqualTo(Option.some(true));
+        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP)), AppBlueprintValue.class).map(AppBlueprintValue::registerOnly))
+            .as("the registered version is restored").isEqualTo(Option.some(true));
         assertThat(target(ORDERS)).as("target of ORDERS").isEqualTo(Option.none());
     }
 
@@ -1742,6 +1687,7 @@ class CrossBlueprintDependencyTest {
         assertThat(applyOf(SHOP_V3).isPresent()).as("control: the apply of 3.0.0 is open").isTrue();
         assertThat(targetOf(STOCK)).as("after the bound of the re-send").isEqualTo(Option.some(STOCK_V2.version()));
         h.advanceBySeconds(16 * 60);
+
         var state = "target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status);
 
         assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
@@ -1761,16 +1707,15 @@ class CrossBlueprintDependencyTest {
         finish(started);
         h.advanceBySeconds(16 * 60);
         nodesFollowTheirGoals();
+
         var state = "3.0.0 is " + outcomeOf(SHOP_V3) + ", ORDERS " + target(ORDERS) + ", STOCK " + target(STOCK);
 
         assertThat(applyOf(SHOP_V3)).as("control: the publish ended, " + state).isEqualTo(Option.none());
         assertThat(ownerOf(ORDERS)).as(state).isEqualTo(Option.some(blueprintId(SHOP_WITH_STOCK)));
         assertThat(ownerOf(STOCK)).as(state).isEqualTo(Option.some(blueprintId(SHOP_WITH_STOCK)));
         assertThat(targetOf(STOCK)).as(state).isEqualTo(Option.some(STOCK_V2.version()));
-        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP_WITH_STOCK)),
-                                    AppBlueprintValue.class)
-                          .map(AppBlueprintValue::registerOnly)).as(state)
-                  .isEqualTo(Option.some(false));
+        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP_WITH_STOCK)), AppBlueprintValue.class).map(AppBlueprintValue::registerOnly))
+            .as(state).isEqualTo(Option.some(false));
     }
 
     /// `publishStampedLast`: 2.1.0 is registered before 3.0.0 is published, so 3.0.0 carries the later publish stamp.
@@ -1780,7 +1725,7 @@ class CrossBlueprintDependencyTest {
             register(SHOP_WITH_STOCK);
         }
 
-        var write = Promise.<Runnable> promise();
+        var write = Promise.<Runnable>promise();
 
         nextWriteInFlight = Option.some(write);
         var published = service.publish(dsl(SHOP_V3, STOCK));
@@ -1795,8 +1740,7 @@ class CrossBlueprintDependencyTest {
         var manager = manager();
 
         beforeTheNextWrite = commit;
-        var started = startWithoutDraining(manager, SHOP_WITH_STOCK).onFailure(cause -> Assertions.fail("start: " + cause.message()))
-                                          .unwrap();
+        var started = startWithoutDraining(manager, SHOP_WITH_STOCK).onFailure(cause -> Assertions.fail("start: " + cause.message())).unwrap();
 
         published.await().onFailure(cause -> Assertions.fail("publish: " + cause.message()));
         assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
@@ -1805,9 +1749,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private void registerWithAnApplyRecord() {
-        LcSupport.publish(h,
-                          blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())),
-                          Option.some(shop("attempt-1", Set.of())));
+        LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())), Option.some(shop("attempt-1", Set.of())));
     }
 
     private void assertAPermanentFailureAfterTheRolloutRestoresNothing() {
@@ -1815,6 +1757,7 @@ class CrossBlueprintDependencyTest {
         LcSupport.node(h, goalHolderOf(ORDERS_V2), 11).fails(ORDERS_V2, true);
         h.drain();
         h.advanceBySeconds(60);
+
         assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("rollbacks").isEmpty();
         assertThat(storedSlices(SHOP_V2)).as("the running version is still stored").containsExactly(ORDERS_V2);
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
@@ -1824,19 +1767,18 @@ class CrossBlueprintDependencyTest {
     @Test
     void registerOnlyPublish_overAnOpenApplyOfTheSameVersion_isRefused() {
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply is open")
-                  .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
+                                                                      .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         assertThat(applyOf(SHOP).isPresent()).as("control: its record").isTrue();
         var before = recordsOf(SHOP);
         var openedAt = applyOf(SHOP).map(DeploymentApplyValue::openedAt).unwrap();
         var published = publishArtifact(SHOP, true);
 
         assertRefusedAndUnchanged(published, SHOP, before);
-        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationInApply.class,
-                                                                              refusal -> {
-                                                                                  assertThat(refusal.blueprint()).isEqualTo(blueprintId(SHOP));
-                                                                                  assertThat(refusal.openedAt()).isEqualTo(openedAt);
-                                                                                  assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
-                                                                              }));
+        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationInApply.class, refusal -> {
+            assertThat(refusal.blueprint()).isEqualTo(blueprintId(SHOP));
+            assertThat(refusal.openedAt()).isEqualTo(openedAt);
+            assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        }));
     }
 
     /// Red when: a publish that deploys is refused over the open apply of the same version, as a register-only one is.
@@ -1845,6 +1787,7 @@ class CrossBlueprintDependencyTest {
         var first = applyOf(SHOP).map(DeploymentApplyValue::attemptId).unwrap();
 
         publishArtifact(SHOP, false).onFailure(cause -> Assertions.fail(cause.message()));
+
         assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId).unwrap()).isNotEqualTo(first);
     }
 
@@ -1855,6 +1798,7 @@ class CrossBlueprintDependencyTest {
         var before = recordsOf(SHOP);
 
         publishArtifact(SHOP_V2, true).onFailure(cause -> Assertions.fail(cause.message()));
+
         assertThat(recordsOf(SHOP)).as("records of the open apply").isEqualTo(before);
         assertThat(applyOf(SHOP_V2)).isEqualTo(Option.none());
     }
@@ -1881,8 +1825,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutCompleted_betweenTheReadAndTheWriteOfARegisterOnlyPublish_thePublishIsRefused() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        assertThat(ownerOf(ORDERS)).as("control: the version owns no target before")
-                  .isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(ownerOf(ORDERS)).as("control: the version owns no target before").isEqualTo(Option.some(blueprintId(SHOP)));
         var stored = new ArrayList<Option<AetherValue>>();
 
         beforeTheNextWrite = () -> {
@@ -1891,8 +1834,7 @@ class CrossBlueprintDependencyTest {
         };
         var published = publishArtifact(SHOP_V2, true);
 
-        assertThat(ownerOf(ORDERS)).as("control: the version owns the target")
-                  .isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(ownerOf(ORDERS)).as("control: the version owns the target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
         published.onFailure(cause -> assertThat(cause).isInstanceOf(BlueprintRegistrationWhileRunning.class));
         assertRefusedAndUnchanged(published, SHOP_V2, stored);
     }
@@ -1903,6 +1845,7 @@ class CrossBlueprintDependencyTest {
     void sliceTaken_betweenTheReadAndTheWriteOfAPublish_thePublishIsRefused() {
         nodesFollowTheirGoals();
         assertThat(targetOf(STOCK)).as("control: the slice has no target before").isEqualTo(Option.none());
+
         beforeTheNextWrite = () -> h.seed(new SliceTargetKey(STOCK.base()),
                                           SliceTargetValue.sliceTargetValue(STOCK.version(), 2, 1, blueprintId(PAYMENTS)));
         var before = recordsOf(SHOP);
@@ -1921,9 +1864,9 @@ class CrossBlueprintDependencyTest {
         assertThat(ended.status()).as("control: the apply ended").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         publish(SHOP_V2, ORDERS_V2);
         assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
-        h.seed(new DeploymentApplyKey(blueprintId(SHOP)),
-               new DeploymentApplyValue(ended.attemptId(), Option.none(), h.wallMs));
+        h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue(ended.attemptId(), Option.none(), h.wallMs));
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
+
         assertThat(applyOf(SHOP)).isEqualTo(Option.none());
     }
 
@@ -1941,10 +1884,8 @@ class CrossBlueprintDependencyTest {
             storeOpen(newer, h.wallMs);
         };
         publishWithoutDraining(SHOP, ORDERS);
-        assertThat(writes).as("control: the publish wrote once, and its own record")
-                  .hasSize(1)
-                  .doesNotContain("none",
-                                  newer.attemptId());
+
+        assertThat(writes).as("control: the publish wrote once, and its own record").hasSize(1).doesNotContain("none", newer.attemptId());
         assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(newer.attemptId()));
     }
 
@@ -1952,8 +1893,8 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStart_overAnApplyRecordOfAnOlderAttempt_isAllowed() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        h.seed(new DeploymentApplyKey(blueprintId(SHOP)),
-               new DeploymentApplyValue("attempt-older", Option.none(), h.wallMs));
+        h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue("attempt-older", Option.none(), h.wallMs));
+
         assertThat(rolloutActive(startAccepted(SHOP_V2))).isTrue();
     }
 
@@ -1982,21 +1923,17 @@ class CrossBlueprintDependencyTest {
         LcSupport.publish(h, previous);
         nodesFollowTheirGoals();
         LcSupport.publish(h,
-                          blueprint(SHOP,
-                                    false,
-                                    "attempt-2",
-                                    slice(ORDERS, 3, 2, Set.of()),
-                                    slice(STOCK, 3, 2, Set.of())),
+                          blueprint(SHOP, false, "attempt-2", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of())),
                           Option.some(previous));
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId)).as("control: the apply is open")
-                  .isEqualTo(Option.some("attempt-2"));
+        assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId)).as("control: the apply is open").isEqualTo(Option.some("attempt-2"));
         var started = start(SHOP_V2);
 
         started.onSuccess(this::finish);
         endOfTheApply.run();
+
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("outcome of the apply")
-                  .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+                                                                      .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
         assertThat(storedSlices(SHOP)).as("slices of the restored blueprint").containsExactly(ORDERS);
         assertThat(target(STOCK)).as("target of the slice the apply added").isEqualTo(Option.none());
         assertThat(targetOf(ORDERS)).as("target of the slice both declare").isEqualTo(Option.some(ORDERS.version()));
@@ -2009,18 +1946,15 @@ class CrossBlueprintDependencyTest {
     }
 
     private Deployment startAccepted(String id) {
-        return start(id).onFailure(cause -> Assertions.fail(cause.message()))
-                    .unwrap();
+        return start(id).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
     }
 
     private Result<?> publishText(String id, Artifact slice) {
-        return service.publish(dsl(id, slice))
-                      .await();
+        return service.publish(dsl(id, slice)).await();
     }
 
     private Result<?> publishArtifact(String id, boolean registerOnly) {
-        return service.publishFromArtifact(id, registerOnly)
-                      .await();
+        return service.publishFromArtifact(id, registerOnly).await();
     }
 
     private Result<?> publishAny(String id, Artifact slice, boolean fromArtifact) {
@@ -2063,9 +1997,7 @@ class CrossBlueprintDependencyTest {
 
     private void assertNoRolloutOfTheNextShop() {
         assertThat(targetOf(ORDERS)).as("target of the slice").isNotEqualTo(Option.some(ORDERS_V2.version()));
-        h.store.forEach(DeploymentKey.class,
-                        DeploymentValue.class,
-                        (key, _) -> Assertions.fail("a rollout is recorded: " + key));
+        h.store.forEach(DeploymentKey.class, DeploymentValue.class, (key, _) -> Assertions.fail("a rollout is recorded: " + key));
     }
 
     /// No node reports STOCK, so the apply of the shop stays open. A start over it is refused now, but a store can hold both from an earlier
@@ -2087,16 +2019,11 @@ class CrossBlueprintDependencyTest {
         h.seedQuietly(key, open);
         h.drain();
 
-        return started.onFailure(cause -> Assertions.fail(cause.message()))
-                      .unwrap();
+        return started.onFailure(cause -> Assertions.fail(cause.message())).unwrap();
     }
 
     private NodeId goalHolderOf(Artifact artifact) {
-        return CORES.stream()
-                    .filter(core -> h.store.get(new SliceDesiredKey(core, artifact))
-                                           .isPresent())
-                    .findFirst()
-                    .orElseThrow();
+        return CORES.stream().filter(core -> h.store.get(new SliceDesiredKey(core, artifact)).isPresent()).findFirst().orElseThrow();
     }
 
     /// Red when: a delete request during a rollout commits the removal of the replaced or of the new version.
@@ -2106,9 +2033,8 @@ class CrossBlueprintDependencyTest {
 
         assertInRollout(requestDelete(SHOP), SHOP, started);
         assertInRollout(requestDelete(SHOP_V2), SHOP_V2, started);
-        var promoted = manager().promote(started.deploymentId())
-                              .onFailure(cause -> Assertions.fail(cause.message()))
-                              .unwrap();
+
+        var promoted = manager().promote(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
 
         assertInRollout(requestDelete(SHOP), SHOP, promoted);
         assertInRollout(requestDelete(SHOP_V2), SHOP_V2, promoted);
@@ -2120,6 +2046,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutActive_theDeleteRequestOfAnotherVersionIsRefused() {
         registerAVersionWithOtherSlices();
+
         var started = startOfTheNextShop();
 
         assertInRollout(requestDelete(SHOP_V3), SHOP_V3, started);
@@ -2130,27 +2057,17 @@ class CrossBlueprintDependencyTest {
     void rolloutStarted_betweenTheReadAndTheWriteOfADelete_theDeleteOfAnotherVersionIsRefused() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
         registerAVersionWithOtherSlices();
-        assertRefusedByTheStartBeforeItsWrite(SHOP_V3,
-                                              () -> {});
+        assertRefusedByTheStartBeforeItsWrite(SHOP_V3, () -> {});
     }
 
     /// Red when: the refusal does not tell the operator which rollout holds the blueprint and how to end it.
     @Test
     void rolloutActive_theRefusalNamesTheRolloutAndTheWaysOut() {
         var started = startOfTheNextShop();
-        var refusal = blueprintInRollout(blueprintId(SHOP),
-                                         "deleted",
-                                         started.deploymentId(),
-                                         SHOP_V2,
-                                         started.state().name());
+        var refusal = blueprintInRollout(blueprintId(SHOP), "deleted", started.deploymentId(), SHOP_V2, started.state().name());
 
         assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(refusal.message()).contains(SHOP,
-                                               started.deploymentId(),
-                                               SHOP_V2,
-                                               started.state().name(),
-                                               "Complete",
-                                               "roll it back");
+        assertThat(refusal.message()).contains(SHOP, started.deploymentId(), SHOP_V2, started.state().name(), "Complete", "roll it back");
         assertInRollout(requestDelete(SHOP), SHOP, started);
     }
 
@@ -2158,26 +2075,22 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStarted_betweenTheReadAndTheWriteOfADelete_theDeleteOfTheReplacedVersionIsRefused() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        assertRefusedByTheStartBeforeItsWrite(SHOP,
-                                              () -> {});
+        assertRefusedByTheStartBeforeItsWrite(SHOP, () -> {});
     }
 
     @Test
     void rolloutStarted_betweenTheReadAndTheWriteOfADelete_theDeleteOfTheNewVersionIsRefused() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        assertRefusedByTheStartBeforeItsWrite(SHOP_V2,
-                                              () -> {});
+        assertRefusedByTheStartBeforeItsWrite(SHOP_V2, () -> {});
     }
 
     /// The shop, published again without the orders slice, still owns its target. Red when: the delete watches only the declared slices.
     @Test
     void rolloutStarted_ofASliceTheReplacedVersionOwnsAndNoLongerDeclares_theDeleteIsRefused() {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        h.seed(new AppBlueprintKey(blueprintId(SHOP)),
-               blueprint(SHOP, true, "attempt-2", slice(BILLING, 3, 2, Set.of())));
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), blueprint(SHOP, true, "attempt-2", slice(BILLING, 3, 2, Set.of())));
         assertThat(ownerOf(ORDERS)).as("control: the owner of the slice").isEqualTo(Option.some(blueprintId(SHOP)));
-        assertRefusedByTheStartBeforeItsWrite(SHOP,
-                                              () -> {});
+        assertRefusedByTheStartBeforeItsWrite(SHOP, () -> {});
     }
 
     /// The delete read a blueprint that declares another slice than the one published again and rolled out. Red when: it removes the blueprint
@@ -2185,12 +2098,8 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutStarted_ofABlueprintPublishedAgainSinceTheDeleteReadIt_theDeleteIsRefused() {
         registerTheNextShop(slice(BILLING, 3, 2, Set.of()));
-        assertRefusedByTheStartBeforeItsWrite(SHOP_V2,
-                                              () -> h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
-                                                           blueprint(SHOP_V2,
-                                                                     true,
-                                                                     "attempt-v2b",
-                                                                     slice(ORDERS_V2, 3, 2, Set.of()))));
+        assertRefusedByTheStartBeforeItsWrite(SHOP_V2, () -> h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
+                                                                   blueprint(SHOP_V2, true, "attempt-v2b", slice(ORDERS_V2, 3, 2, Set.of()))));
     }
 
     /// The delete commits after the start read the committed state and before it writes. Red when: both commit.
@@ -2209,9 +2118,11 @@ class CrossBlueprintDependencyTest {
     void rolloutActive_theDeleteRequestOfABlueprintThatOnlyDeclaresTheSlice_isAccepted() {
         h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
         h.drain();
+
         var started = startOfTheNextShop();
 
         delete(PAYMENTS);
+
         assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).isEqualTo(Option.none());
         assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
     }
@@ -2222,6 +2133,7 @@ class CrossBlueprintDependencyTest {
         var started = startOfTheNextShop();
 
         delete("org.example:shop:9.0.0");
+
         assertThat(rolloutActive(started)).isTrue();
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
@@ -2230,19 +2142,16 @@ class CrossBlueprintDependencyTest {
     @Test
     void noCommittedLeader_theDeleteIsUnavailableAndDeletesNothing() {
         h = FsmHarness.harness();
-        service = BlueprintService.blueprintService(cluster,
-                                                    h.store,
-                                                    _ -> Causes.cause("no artifacts").promise(),
-                                                    true);
+        service = BlueprintService.blueprintService(cluster, h.store, _ -> Causes.cause("no artifacts").promise(), true);
         h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-1", Set.of()));
+
         requestDelete(SHOP).onSuccess(_ -> Assertions.fail("deleted without a leader"))
-                     .onFailure(cause -> assertThat(cause).isEqualTo(NoCommittedLeader.INSTANCE));
+                           .onFailure(cause -> assertThat(cause).isEqualTo(NoCommittedLeader.INSTANCE));
         assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP)))).isNotEqualTo(Option.none());
     }
 
     private void registerAVersionWithOtherSlices() {
-        h.seed(new AppBlueprintKey(blueprintId(SHOP_V3)),
-               blueprint(SHOP_V3, true, "attempt-v3", slice(BILLING, 3, 2, Set.of())));
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V3)), blueprint(SHOP_V3, true, "attempt-v3", slice(BILLING, 3, 2, Set.of())));
         h.drain();
     }
 
@@ -2268,6 +2177,7 @@ class CrossBlueprintDependencyTest {
 
     private void assertStartRefusedByTheDeleteBeforeItsWrite(String deleted) {
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+
         var manager = manager();
         var accepted = new ArrayList<Unit>();
 
@@ -2278,20 +2188,17 @@ class CrossBlueprintDependencyTest {
         started.onSuccess(deployment -> Assertions.fail("started: " + deployment));
         assertThat(h.store.get(new AppBlueprintKey(blueprintId(deleted)))).isEqualTo(Option.none());
         assertThat(targetOf(ORDERS)).isNotEqualTo(Option.some(ORDERS_V2.version()));
-        h.store.forEach(DeploymentKey.class,
-                        DeploymentValue.class,
-                        (key, _) -> Assertions.fail("a rollout is recorded: " + key));
+        h.store.forEach(DeploymentKey.class, DeploymentValue.class, (key, _) -> Assertions.fail("a rollout is recorded: " + key));
     }
 
     private void assertInRollout(Result<Unit> deleted, String id, Deployment rollout) {
         deleted.onSuccess(_ -> Assertions.fail("deleted: " + id))
                .onFailure(cause -> assertThat(cause).isEqualTo(blueprintInRollout(blueprintId(id),
-                                                                                  "deleted",
-                                                                                  rollout.deploymentId(),
-                                                                                  SHOP_V2,
-                                                                                  rollout.state().name())));
-        assertThat(h.store.get(new AppBlueprintKey(blueprintId(id)))).as("still stored: " + id)
-                  .isNotEqualTo(Option.none());
+                                                                                 "deleted",
+                                                                                 rollout.deploymentId(),
+                                                                                 SHOP_V2,
+                                                                                 rollout.state().name())));
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(id)))).as("still stored: " + id).isNotEqualTo(Option.none());
         assertThat(rolloutActive(rollout)).as("the rollout is active").isTrue();
     }
 
@@ -2314,19 +2221,13 @@ class CrossBlueprintDependencyTest {
     private void storeOpen(AppBlueprintValue value, long openedAt) {
         var id = value.blueprint().id();
 
-        h.seed(new DeploymentOutcomeKey(id),
-               DeploymentOutcomeValue.inProgress(openedAt, 1L, value.attemptId()));
-        h.seed(new DeploymentApplyKey(id),
-               new DeploymentApplyValue(value.attemptId(), Option.none(), openedAt));
+        h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(openedAt, 1L, value.attemptId()));
+        h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(value.attemptId(), Option.none(), openedAt));
         h.seed(new AppBlueprintKey(id), value);
     }
 
     private static AppBlueprintValue publishedAt(AppBlueprintValue value, long publishedAt) {
-        return AppBlueprintValue.appBlueprintValue(value.blueprint(),
-                                                   false,
-                                                   value.attemptId(),
-                                                   value.declaredRoutes(),
-                                                   publishedAt);
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(), false, value.attemptId(), value.declaredRoutes(), publishedAt);
     }
 
     private static AppBlueprintValue payments(String attempt) {
@@ -2342,9 +2243,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private List<Artifact> dependenciesOf(Artifact artifact) {
-        return Idx.members(h.model().dependencies,
-                           artifact)
-                  .toList();
+        return Idx.members(h.model().dependencies, artifact).toList();
     }
 
     private void assertNothingOfPaymentsRuns() {
@@ -2356,27 +2255,21 @@ class CrossBlueprintDependencyTest {
     private void assertRefusedAndNotStored(Result<?> published) {
         h.drain();
         assertConflict(published);
-        assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).as("blueprint record")
-                  .isEqualTo(Option.none());
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record")
-                  .isEqualTo(Option.none());
-        assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId(PAYMENTS)))).as("outcome record")
-                  .isEqualTo(Option.none());
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).as("blueprint record").isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId(PAYMENTS)))).as("outcome record").isEqualTo(Option.none());
         assertNothingOfPaymentsRuns();
     }
 
     private void assertConflict(Result<?> refused) {
         refused.onSuccess(_ -> Assertions.fail("not refused; goals: " + goals()))
-               .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(SliceOwnershipConflict.class,
-                                                                            this::assertNamesOrdersAndTheShop));
+               .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(SliceOwnershipConflict.class, this::assertNamesOrdersAndTheShop));
     }
 
     private void assertNamesOrdersAndTheShop(SliceOwnershipConflict conflict) {
         assertThat(conflict.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(conflict.owners()).isEqualTo(Map.of(ORDERS.base(), blueprintId(SHOP)));
-        assertThat(conflict.message()).contains(PAYMENTS,
-                                                ORDERS.base().asString(),
-                                                SHOP);
+        assertThat(conflict.message()).contains(PAYMENTS, ORDERS.base().asString(), SHOP);
     }
 
     /// The payments records as a publish wrote them before publishes were refused: a cluster can hold them after an upgrade.
@@ -2386,13 +2279,8 @@ class CrossBlueprintDependencyTest {
 
     private void storePaymentsAsBeforeTheRule(boolean registerOnly) {
         LcSupport.publish(h,
-                          blueprint(PAYMENTS,
-                                    registerOnly,
-                                    "attempt-p",
-                                    slice(ORDERS, 3, 2, Set.of()),
-                                    slice(BILLING, 3, 2, Set.of(ORDERS))));
-        assertThat(storedSlices(PAYMENTS)).as("control: the payments blueprint is stored")
-                  .containsExactly(ORDERS, BILLING);
+                          blueprint(PAYMENTS, registerOnly, "attempt-p", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS))));
+        assertThat(storedSlices(PAYMENTS)).as("control: the payments blueprint is stored").containsExactly(ORDERS, BILLING);
     }
 
     private void publish(String id, Artifact slice) {
@@ -2405,10 +2293,9 @@ class CrossBlueprintDependencyTest {
     }
 
     private static String dsl(String id, Artifact... slices) {
-        return "id = \"" + id
-             + "\"\n" + Stream.of(slices)
-                              .map(slice -> "\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
-                              .collect(Collectors.joining());
+        return "id = \"" + id + "\"\n" + Stream.of(slices)
+                                               .map(slice -> "\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
+                                               .collect(Collectors.joining());
     }
 
     private DeploymentManager manager() {
@@ -2461,8 +2348,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private boolean rolloutActive(Deployment started) {
-        return h.store.getTyped(new DeploymentKey(started.deploymentId()),
-                                DeploymentValue.class)
+        return h.store.getTyped(new DeploymentKey(started.deploymentId()), DeploymentValue.class)
                       .map(value -> DeploymentState.valueOf(value.state()).isActive())
                       .or(false);
     }
@@ -2492,25 +2378,16 @@ class CrossBlueprintDependencyTest {
     }
 
     private List<NodeId> running(Artifact artifact) {
-        return CORES.stream()
-                    .filter(core -> observed(core, artifact).equals(Option.some(SliceObservedState.ACTIVE)))
-                    .toList();
+        return CORES.stream().filter(core -> observed(core, artifact).equals(Option.some(SliceObservedState.ACTIVE))).toList();
     }
 
     private Option<SliceObservedState> observed(NodeId core, Artifact artifact) {
-        return h.store.getTyped(new SliceObservedKey(core, artifact),
-                                SliceObservedValue.class)
-                      .map(SliceObservedValue::state);
+        return h.store.getTyped(new SliceObservedKey(core, artifact), SliceObservedValue.class).map(SliceObservedValue::state);
     }
 
     private List<Artifact> storedSlices(String blueprint) {
-        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)),
-                                AppBlueprintValue.class)
-                      .map(value -> value.blueprint()
-                                         .loadOrder()
-                                         .stream()
-                                         .map(ResolvedSlice::artifact)
-                                         .toList())
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)), AppBlueprintValue.class)
+                      .map(value -> value.blueprint().loadOrder().stream().map(ResolvedSlice::artifact).toList())
                       .or(List.of());
     }
 
@@ -2528,18 +2405,13 @@ class CrossBlueprintDependencyTest {
 
     private List<SliceGoal> goals(Artifact artifact) {
         return CORES.stream()
-                    .flatMap(core -> h.store.getTyped(new SliceDesiredKey(core, artifact),
-                                                      SliceDesiredValue.class)
-                                            .stream())
+                    .flatMap(core -> h.store.getTyped(new SliceDesiredKey(core, artifact), SliceDesiredValue.class).stream())
                     .map(SliceDesiredValue::goal)
                     .toList();
     }
 
     private String goals() {
-        return SLICES.stream()
-                     .map(artifact -> artifact.asString() + "=" + goals(artifact))
-                     .toList()
-                     .toString();
+        return SLICES.stream().map(artifact -> artifact.asString() + "=" + goals(artifact)).toList().toString();
     }
 
     private Path jar(Artifact artifact, String dependencies) throws IOException {
@@ -2552,6 +2424,7 @@ class CrossBlueprintDependencyTest {
         attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, artifact.asString());
         attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, sliceClass);
         attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
+
         var target = tempDir.resolve(name + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
@@ -2564,9 +2437,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private Path blueprintJar(String id, Artifact... slices) throws IOException {
-        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id()
-                                    + "-" + artifact(id).version()
-                                    + ".jar");
+        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + "-" + artifact(id).version() + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target))) {
             out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
@@ -2605,6 +2476,7 @@ class CrossBlueprintDependencyTest {
 
             beforeTheNextWrite = () -> {};
             before.run();
+
             var inFlight = nextWriteInFlight;
 
             nextWriteInFlight = Option.none();
@@ -2613,7 +2485,7 @@ class CrossBlueprintDependencyTest {
         }
 
         private <R> Promise<List<R>> held(List<KVCommand<AetherKey>> batch, Promise<Runnable> held) {
-            var committed = Promise.<List<R>> promise();
+            var committed = Promise.<List<R>>promise();
 
             held.succeed(() -> committed.succeed(commit(batch)));
 
