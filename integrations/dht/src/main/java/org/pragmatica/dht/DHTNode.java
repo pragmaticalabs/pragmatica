@@ -68,7 +68,7 @@ public final class DHTNode {
     /// Whether [#config] holds the committed factors yet. Until it does, every partition answers
     /// [Readiness#CATCHING_UP] and clients refuse quorum operations ([DHTError#REPLICATION_UNRESOLVED]).
     private final AtomicBoolean replicationResolved;
-    /// Set while a ring change is applied and the partitions it gives this node are not marked catching up yet (#4457).
+    /// Set while a ring change or a change of the factors is applied and the partitions it gives this node are not marked catching up yet (#4457).
     private final AtomicBoolean placementChanging = new AtomicBoolean();
     /// The quorum floor of the replication changes not yet settled (#1777, CTO rulings R1, R1b): the strictest old write
     /// and read quorums, which this node keeps using — each raised to at least the new one — until the cluster COMMITS
@@ -542,6 +542,13 @@ public final class DHTNode {
                 var changed = replicationResolved.get() && factorsDiffer(config.get(), resolved);
                 var before = replicaSets();
 
+                if (changed) {
+                    // `previous` is the transitional view, so a change made while an earlier one is still settling keeps
+                    // the strictest quorums of all of them. Held before the factors change: no read sees the new ones alone
+                    quorumFloor.set(Option.some(floorOf(previous, version)));
+                }
+
+                placementChanging.set(true);
                 config.set(resolved);
                 var after = replicaSets();
 
@@ -549,13 +556,11 @@ public final class DHTNode {
                     replicationFence.set(version);
                     clearStaleRefusalBelow(version);
                     reopenEveryOwnedPartition(before, after);
-                    // `previous` is the transitional view, so a change made while an earlier one is still settling keeps
-                    // the strictest quorums of all of them
-                    quorumFloor.set(Option.some(floorOf(previous, version)));
                 } else {
                     markGained(before, after);
                 }
 
+                placementChanging.set(false);
                 forgetLost(after);
                 recordPlacementChange(before, after);
             }
@@ -671,7 +676,7 @@ public final class DHTNode {
     /// Whether this node's answers to a get or an exists of `key` are authoritative. A node that does not own the partition by its
     /// own ring is not: writes no longer reach it, while a reader with an older ring still asks it as a replica (#4457).
     ///
-    /// The order of the three checks is what closes the window of [#changeRing]: a node that sees itself an owner by a change
+    /// The order of the three checks is what closes the window of [#changeRing] and [#resolveReplication]: a node that sees itself an owner by a change
     /// still being applied finds the flag set, and one that finds it cleared finds the gained partition marked. Unlike
     /// [#readiness], which catch-up rounds ask of previous holders too, this is for reads only.
     public Readiness readinessFor(byte[] key) {
