@@ -21,6 +21,17 @@ sh bin/terra --check
 sh bin/terra
 ```
 
+`terra:assemble` refuses code generated from other contents of `routes.toml`, `routes-base.toml`, a subscriber's `resources.toml` or a checked migration than the project has now, also in the other modules of the project it depends on, and names the file. After a change of such a file run `mvn clean package`: Maven alone does not compile again for it. The finding `no record of the files <slice> was generated from` means that an earlier `slice-processor` compiled the slice: run `mvn clean package` once after an upgrade, and give `slice-processor` and `terra-maven-plugin` the same version.
+
+With `-pl` or `-rf` the check also covers the modules you left out; if it names one, build that module again too. It does not see:
+
+- the other modules, when the build starts inside a module directory: start builds in the root directory of the project;
+- a left-out module whose `target` directory is missing or newer than its installed jar, because the check reads `target/classes`, not the jar;
+- which of two resource directories a file comes from: the copy in `target/classes` has to match one of them;
+- an old copy of a file that contains `${` or `@`, in a directory that is declared twice, once with `<filtering>`: only the copy is compared.
+
+A build plugin that changes the copy in `target/classes` makes it differ from the project file, and the check refuses it in every build, also after `mvn clean`. So does filtering with other delimiters than `${...}` and `@...@`. Use resource filtering with these delimiters instead, or let the plugin write into a directory declared as a `<resource>`.
+
 On Windows use `bin\terra.cmd`. Run from any directory. Termination closes admission, drains accepted HTTP work and pub-sub, and releases resources; a handler that never finishes prevents graceful shutdown.
 
 ## Configuration

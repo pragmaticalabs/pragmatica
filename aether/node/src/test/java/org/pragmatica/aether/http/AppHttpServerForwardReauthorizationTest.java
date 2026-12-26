@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
@@ -47,6 +48,7 @@ import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.net.tcp.Server;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
 
@@ -437,6 +439,22 @@ class AppHttpServerForwardReauthorizationTest {
 
         assertThat(relayedResponse().statusCode()).isEqualTo(401);
         assertThat(router.handleCount()).isZero();
+    }
+
+    /// The refusal of a forwarded request builds its own problem answer and WARN line: neither prints the key a path names.
+    @Test
+    void forwardedRequest_refusedOnAPathNamingAnApiKey_printsTheKeyNeitherInTheAnswerNorInTheLog() {
+        var path = "/api/admin/app-http.api-keys.planted-secret";
+        var host = hostServing("/api/admin/", SecurityPolicy.roleRequired("admin"), withApiKey(path));
+
+        try (var log = LogCapture.capture(AppHttpServerAdapter.class, Level.WARN, false)) {
+            host.onHttpForwardRequest(forwardRequest("corr-key-path"));
+
+            assertThat(body(relayedResponse())).contains("app-http.api-keys.<redacted>").doesNotContain("planted-secret");
+            assertThat(log.messages()).anySatisfy(message -> assertThat(message).contains("refused by this host's own authorization",
+                                                                                          "app-http.api-keys.<redacted>"))
+                                      .noneSatisfy(message -> assertThat(message).contains("planted-secret"));
+        }
     }
 
     /// CONTROL: a forwarded request the host's own policy admits is served exactly as before.

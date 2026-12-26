@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.backup;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -19,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.Level;
+import org.pragmatica.aether.api.routes.ProblemResponses;
 import org.pragmatica.aether.node.ClusterIncarnation;
 import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.backup.BackupWarning.Code;
@@ -46,6 +48,8 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
+import org.pragmatica.http.HttpError;
+import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -67,6 +71,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.backup.GitFixtures.bareRemote;
+import static org.pragmatica.aether.node.backup.GitFixtures.damagedDocument;
 import static org.pragmatica.aether.node.backup.GitFixtures.git;
 
 /// The change-triggered backup against a real KV applier, real git and bare remotes in temp
@@ -792,6 +797,41 @@ class KvBackupServiceTest {
 
         /// B1: a cluster already past the head's incarnation moves further forward, never back to
         /// head + 1 — that would reuse an incarnation this lineage already ran.
+        /// The entry line of the head is damaged: the answer, the log and the warnings name the line, not its content.
+        @Test
+        void declareGenesis_overADamagedHead_namesTheLine_notItsContent() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedDamagedRemote(remote, "planted-content");
+
+            try (var log = LogCapture.capture("org.pragmatica.aether.node.backup", Level.DEBUG, false)) {
+                var declared = settle(BackupGenesis.backupGenesis(leaderService(Option.some(remote)), LEADER_NODE)
+                                                   .declare(_ -> Promise.success(List.of())));
+                var cause = declared.fold(failure -> failure, _ -> Causes.cause("declared"));
+                var answer = new String(ProblemResponses.renderProblemBytes(HttpStatus.CONFLICT, HttpError.clientMessage(cause), "/", "req-1"),
+                                        StandardCharsets.UTF_8);
+
+                warnings.forEach(BackupWarning.Sink.logging()::emit);
+
+                assertThat(cause.message()).contains("Line 8: malformed entry").doesNotContain("planted-content");
+                assertThat(answer).contains("Line 8: malformed entry").doesNotContain("planted-content");
+                assertThat(log.messages()).anyMatch(line -> line.contains("BACKUP_REMOTE_UNREADABLE"))
+                                          .noneMatch(line -> line.contains("planted-content"));
+            }
+        }
+
+        /// A sealed document whose only entry line is `line`.
+        private void seedDamagedRemote(String remote, String line) {
+            var clone = temp.resolve("damaged-seeder");
+
+            git(temp, "clone", "--quiet", remote, clone.toString());
+            git(clone, "checkout", "--quiet", "-B", "backup");
+            writeFile(clone.resolve(GitBackupRepository.FILE), damagedDocument(line));
+            git(clone, "add", GitBackupRepository.FILE);
+            git(clone, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "seed");
+            git(clone, "push", "--quiet", "origin", "backup");
+        }
+
         @Test
         void declareGenesis_neverMovesThisClustersIncarnationBackwards() {
             var remote = bareRemote(temp.resolve("remote.git"));

@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -165,7 +166,7 @@ class DHTNodeTest {
         @Test
         void handlePutRequest_validData_storesAndSendsSuccessResponse() {
             var captured = new AtomicReference<PutResponse>();
-            var request = new PutRequest("req-2", NODE_ID, key("k1"), value("v1"), 0L, 0L, 0L, 0L, DHTNode.NO_CHANGE);
+            var request = new PutRequest("req-2", NODE_ID, key("k1"), value("v1"), writeVersionAt(0L), 0L, 0L, 0L, DHTNode.NO_CHANGE);
 
             node.handlePutRequest(request, captured::set);
 
@@ -182,7 +183,7 @@ class DHTNodeTest {
         @Test
         void handlePutRequest_versionedWrite_supersededFalseWhenWritten() {
             var captured = new AtomicReference<PutResponse>();
-            var request = new PutRequest("req-v1", NODE_ID, key("vk1"), value("vv1"), 100L, 0L, 0L, 0L, DHTNode.NO_CHANGE);
+            var request = new PutRequest("req-v1", NODE_ID, key("vk1"), value("vv1"), writeVersionAt(100L), 0L, 0L, 0L, DHTNode.NO_CHANGE);
 
             node.handlePutRequest(request, captured::set);
 
@@ -194,10 +195,10 @@ class DHTNodeTest {
         @Test
         void handlePutRequest_staleVersion_supersededTrueWhenRejected() {
             var first = new AtomicReference<PutResponse>();
-            node.handlePutRequest(new PutRequest("req-v2a", NODE_ID, key("vk2"), value("vv2a"), 200L, 0L, 0L, 0L, DHTNode.NO_CHANGE), first::set);
+            node.handlePutRequest(new PutRequest("req-v2a", NODE_ID, key("vk2"), value("vv2a"), writeVersionAt(200L), 0L, 0L, 0L, DHTNode.NO_CHANGE), first::set);
 
             var second = new AtomicReference<PutResponse>();
-            node.handlePutRequest(new PutRequest("req-v2b", NODE_ID, key("vk2"), value("vv2b"), 100L, 0L, 0L, 0L, DHTNode.NO_CHANGE), second::set);
+            node.handlePutRequest(new PutRequest("req-v2b", NODE_ID, key("vk2"), value("vv2b"), writeVersionAt(100L), 0L, 0L, 0L, DHTNode.NO_CHANGE), second::set);
 
             assertThat(second.get()).isNotNull();
             assertThat(second.get().success()).isTrue();
@@ -206,10 +207,10 @@ class DHTNodeTest {
 
         @Test
         void applyMigrationData_usesVersionedPut_doesNotPoisonStorage() {
-            node.applyMigrationData(List.of(new KeyValue(key("mk1"), value("migrated"), 50L, 0L, 0L, 0L))).await();
+            node.applyMigrationData(List.of(new KeyValue(key("mk1"), value("migrated"), writeVersionAt(50L), 0L, 0L, 0L))).await();
 
             var captured = new AtomicReference<PutResponse>();
-            node.handlePutRequest(new PutRequest("req-m1", NODE_ID, key("mk1"), value("updated"), 100L, 0L, 0L, 0L, DHTNode.NO_CHANGE), captured::set);
+            node.handlePutRequest(new PutRequest("req-m1", NODE_ID, key("mk1"), value("updated"), writeVersionAt(100L), 0L, 0L, 0L, DHTNode.NO_CHANGE), captured::set);
 
             assertThat(captured.get()).isNotNull();
             assertThat(captured.get().success()).isTrue();
@@ -227,7 +228,7 @@ class DHTNodeTest {
     class MigrationDataHandling {
         @Test
         void handleMigrationDataRequest_includesVersionInEntries() {
-            node.putLocalVersioned(key("mdk1"), value("mdv1"), 42L).await();
+            node.putLocalVersioned(key("mdk1"), value("mdv1"), writeVersionAt(42L)).await();
 
             var partition = node.partitionFor(key("mdk1"));
             var captured = new AtomicReference<MigrationDataResponse>();
@@ -237,14 +238,14 @@ class DHTNodeTest {
 
             assertThat(captured.get()).isNotNull();
             assertThat(captured.get().entries()).isNotEmpty();
-            assertThat(captured.get().entries().getFirst().version()).isEqualTo(42L);
+            assertThat(captured.get().entries().getFirst().version()).isEqualTo(writeVersionAt(42L));
         }
 
         @Test
         void applyMigrationData_olderVersion_doesNotOverwrite() {
-            node.putLocalVersioned(key("mdk2"), value("original"), 200L).await();
+            node.putLocalVersioned(key("mdk2"), value("original"), writeVersionAt(200L)).await();
 
-            node.applyMigrationData(List.of(new KeyValue(key("mdk2"), value("stale"), 100L, 0L, 0L, 0L))).await();
+            node.applyMigrationData(List.of(new KeyValue(key("mdk2"), value("stale"), writeVersionAt(100L), 0L, 0L, 0L))).await();
 
             node.getLocal(key("mdk2"))
                 .await()

@@ -7,9 +7,13 @@ package org.pragmatica.aether.config.cluster;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.config.toml.TomlDocument;
+import org.pragmatica.config.toml.TomlParser;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -164,5 +168,27 @@ class TemplateInheritanceResolverTest {
                     assertThat(result.getString("runtime.prod", "type").or("")).isEqualTo("jvm");
                 });
         }
+    }
+
+    /// The name of an API key section is the key itself, in every spelling of `api-keys`: neither text prints it.
+    @ParameterizedTest
+    @ValueSource(strings = {"api-keys", "api_keys", "apikeys"})
+    void resolve_refusedApiKeySection_printsTheKeyNeitherInTheLogNorForTheClient(String spelling) {
+        var keySection = "app-http." + spelling + ".planted-secret";
+
+        assertKeyMasked("[source.local.node_config." + keySection + "]\ninherit = \"missing\"\n", spelling);
+        assertKeyMasked("[source.local]\ninherit = \"" + keySection + "\"\n\n[template." + keySection + "]\ninherit = \"missing\"\n",
+                        spelling);
+    }
+
+    private static void assertKeyMasked(String toml, String spelling) {
+        TomlParser.parse(toml)
+                  .onFailure(cause -> Assertions.fail(cause.message()))
+                  .onSuccess(doc -> TemplateInheritanceResolver.resolve(doc)
+                                                               .onSuccessRun(Assertions::fail)
+                                                               .onFailure(cause -> assertThat(List.of(cause.message(),
+                                                                                                      cause.clientMessage()))
+                                                                   .allSatisfy(text -> assertThat(text).contains(spelling + ".<redacted>")
+                                                                                                       .doesNotContain("planted-secret"))));
     }
 }
