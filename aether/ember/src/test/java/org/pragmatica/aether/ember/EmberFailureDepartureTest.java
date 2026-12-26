@@ -45,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// Failure departures on real nodes: the committed membership record of a core changes only when a majority of the committed voters
 /// holds that core failed. One cut link departs nobody, a killed core reaches `DEPARTED`, and so does a core that exits by a planned
-/// drain today, with the outcome of a failure. Every claim is read from the committed records, on every live node.
+/// drain today, with the outcome of a failure. A core that departs while it is cut off exits once its links are back. Every claim is read from the committed records, on every live node.
 ///
 /// **How the link is cut.** `AetherNode.partitionFrom` on both ends drops the traffic between the two, and each end refuses a connection with
 /// the other: it neither dials the peer nor admits its Hello ([CutEnd]). A connection that is already open stays open, so that alone makes
@@ -78,6 +78,8 @@ class EmberFailureDepartureTest {
 
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
+    private static final TimeSpan TOGGLE_BOUND = TimeSpan.timeSpan(20).seconds();
+    private static final long TOGGLE_BUDGET_MS = 30_000L;
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     private static final Duration FORMED_DEADLINE = Duration.ofSeconds(120);
     /// The eviction backstop (15 s) with margin for a loaded host.
@@ -151,6 +153,38 @@ class EmberFailureDepartureTest {
         assertThat(running.getNode(victim.id()).isEmpty()).as("the killed core is gone from the cluster").isTrue();
         awaitDeparted(survivors, victim);
         System.out.println("failure-departure kill: DEPARTED on every survivor after " + elapsedMs(killed) + " ms");
+        assertFailedAlone(survivors, victim);
+    }
+
+    /// #4757: a core that departed while it was cut off cannot read that in the log, because the others replay no slot to it. Once the links
+    /// are back they tell it, and it exits by itself. Auto-heal is off, so no replacement joins; the exit code tells this exit from a drain's.
+    @Test
+    @Timeout(480)
+    void coreDepartedWhileCutOff_isToldOnceTheLinksAreBack_andExits() {
+        var running = formedCluster("fdsplit");
+
+        disableAutoHeal(running);
+        var cutOff = followers(running).getFirst();
+        var victim = cutOff.self();
+        var survivors = others(running, victim);
+        var survivorIds = survivors.stream().map(AetherNode::self).collect(Collectors.toSet());
+
+        cutOff.partitionFrom(survivorIds);
+        survivors.forEach(node -> node.partitionFrom(Set.of(victim)));
+        awaitDeparted(survivors, victim);
+        assertThat(running.getNode(victim.id()).isPresent()).as("precondition: the core still runs when the links come back").isTrue();
+        assertThat(phaseOf(cutOff, victim)).as("precondition: the core does not know that it departed")
+                  .isEqualTo(some(NodePhase.ACTIVE));
+
+        var healed = System.nanoTime();
+
+        running.allNodes().forEach(node -> node.partitionFrom(Set.of()));
+        awaitTrue("the departed core exited by itself",
+                  EXIT_DEADLINE,
+                  () -> running.exitCodeOf(victim.id())
+                               .isPresent());
+        System.out.println("failure-departure split: exited " + elapsedMs(healed) + " ms after the links came back");
+        assertThat(running.exitCodeOf(victim.id())).isEqualTo(some(AetherNode.EXIT_IDENTITY_REFUSED));
         assertFailedAlone(survivors, victim);
     }
 
@@ -311,6 +345,12 @@ class EmberFailureDepartureTest {
                   () -> isFormed(running));
 
         return running;
+    }
+
+    private static void disableAutoHeal(EmberCluster running) {
+        assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(running.allNodes(), "no replacement in this test"),
+                                          TOGGLE_BOUND,
+                                          TOGGLE_BUDGET_MS)).isEqualTo(AutoHealToggle.DISABLED);
     }
 
     private static boolean isFormed(EmberCluster running) {
