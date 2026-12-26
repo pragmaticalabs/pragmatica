@@ -286,7 +286,7 @@ public sealed interface DrainAssembly {
         // #2315: the registry pins each drain to the target's boot token and incarnation, and compares an FSM edge against them.
         drainCommandRegistry.bindSubject(drainSubject(membershipFsm));
         metricsCollector.setDrainCommandHandler(() -> commandedDrain(drainProcedure, nodeReportedStateHolder));
-        // #4715: a drained node halts only once a ping has had its SETTLED report, or after two ping intervals.
+        // #4715: a drained node halts only once a leader ping has had its SETTLED report, or after two ping intervals.
         drainProcedure.awaitSettledReport(TimeSpan.timeSpan(config.timeouts()
                                                                   .cluster()
                                                                   .pingInterval()
