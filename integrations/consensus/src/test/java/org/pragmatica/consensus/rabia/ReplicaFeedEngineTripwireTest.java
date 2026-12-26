@@ -20,7 +20,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -139,7 +138,7 @@ class ReplicaFeedEngineTripwireTest {
     }
 
     private static SyncResponse<TestCommand> response(NodeId sender) {
-        return new SyncResponse<>(sender, SavedState.savedState(new byte[0], Phase.ZERO, List.of()), ResponderState.COLD);
+        return new SyncResponse<>(sender, SyncedState.syncedState(new byte[0], Phase.ZERO, List.of()), ResponderState.COLD);
     }
 
     private static Decision<TestCommand> committing(StateMachine<TestCommand> machine, long phase, String value) {
@@ -324,8 +323,8 @@ class ReplicaFeedEngineTripwireTest {
 
         active.clusterState(ClusterStateNotification.active());
         await(() -> network.getMessages().stream().anyMatch(SyncRequest.class::isInstance));
-        active.processSyncResponse(new SyncResponse<>(CORE_2, SavedState.savedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
-        active.processSyncResponse(new SyncResponse<>(CORE_3, SavedState.savedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
+        active.processSyncResponse(new SyncResponse<>(CORE_2, SyncedState.syncedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
+        active.processSyncResponse(new SyncResponse<>(CORE_3, SyncedState.syncedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
         await(active::isActive);
         await(() -> machine.phaseFrontiers.contains(5L));
 
@@ -344,8 +343,8 @@ class ReplicaFeedEngineTripwireTest {
         machine.failHook = true;
         active.clusterState(ClusterStateNotification.active());
         await(() -> network.getMessages().stream().anyMatch(SyncRequest.class::isInstance));
-        active.processSyncResponse(new SyncResponse<>(CORE_2, SavedState.savedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
-        active.processSyncResponse(new SyncResponse<>(CORE_3, SavedState.savedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
+        active.processSyncResponse(new SyncResponse<>(CORE_2, SyncedState.syncedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
+        active.processSyncResponse(new SyncResponse<>(CORE_3, SyncedState.syncedState(new byte[0], Phase.phase(5), List.of()), ResponderState.COLD));
         await(active::isActive);
         await(() -> machine.phaseFrontiers.contains(5L));
 
@@ -373,8 +372,8 @@ class ReplicaFeedEngineTripwireTest {
         assertThat(observer.initializeVoters(new VoterConfiguration(0, new ClusterConfig(List.of(nodeA, nodeB, nodeC)))).isSuccess()).isTrue();
         observer.authorizeObservation();
         observer.clusterState(ClusterStateNotification.active());
-        observer.processSyncResponse(new SyncResponse<>(nodeB, SavedState.empty(), ResponderState.COLD));
-        observer.processSyncResponse(new SyncResponse<>(nodeC, SavedState.empty(), ResponderState.COLD));
+        observer.processSyncResponse(new SyncResponse<>(nodeB, SyncedState.empty(), ResponderState.COLD));
+        observer.processSyncResponse(new SyncResponse<>(nodeC, SyncedState.empty(), ResponderState.COLD));
         await(observer::isObserving);
         observer.processDecision(new Decision<>(nodeB, Phase.ZERO, StateValue.V1, Batch.create(machine.serializer(), List.of(new TestCommand("observed")))));
         await(() -> observer.currentPhaseForTesting().equals(Phase.phase(1)));

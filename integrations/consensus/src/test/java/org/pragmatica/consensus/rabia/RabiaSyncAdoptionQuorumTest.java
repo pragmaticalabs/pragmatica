@@ -26,7 +26,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
@@ -100,8 +99,8 @@ class RabiaSyncAdoptionQuorumTest {
         void bareMajorityColdStart_activates_whenQuorumMinusOnePeersAnswer() {
             var engine = coldStarted(5);
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(awaitActive(engine))
                 .as("2 peer responses + self = 3 of 5 = a majority; requiring a 3rd response demanded 4 live nodes")
@@ -114,7 +113,7 @@ class RabiaSyncAdoptionQuorumTest {
         void threeNodeCluster_activates_onOnePeerResponse() {
             var engine = coldStarted(3);
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(awaitActive(engine))
                 .as("1 peer response + self = 2 of 3 = a majority")
@@ -140,8 +139,8 @@ class RabiaSyncAdoptionQuorumTest {
         void fourNodeCluster_activates_onTwoPeerResponses() {
             var engine = coldStarted(4);
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
-            engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(awaitActive(engine))
                 .as("2 responses + self = 3 of 4 = a majority")
@@ -154,7 +153,7 @@ class RabiaSyncAdoptionQuorumTest {
         void twoNodeCluster_activates_onOnePeerResponse() {
             var engine = coldStarted(2);
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(awaitActive(engine))
                 .as("1 response + self = 2 of 2 = a majority")
@@ -173,7 +172,7 @@ class RabiaSyncAdoptionQuorumTest {
         void oneResponse_isAMinorityOfFive_andMustNotActivate() throws InterruptedException {
             var engine = coldStarted(5);
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(staysInactive(engine))
                 .as("1 response + self = 2 of 5 is a minority — adopting state on it is the bug #660 must not introduce")
@@ -201,7 +200,7 @@ class RabiaSyncAdoptionQuorumTest {
         void ownMoreAdvancedState_isNotRegressed_byStalerResponses() {
             var stateMachine = new RecordingStateMachine();
             var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(42), SELF_SNAPSHOT));
-            var stale = SavedState.<TestCommand>savedState(PEER_SNAPSHOT, Phase.phase(10), List.of());
+            var stale = SyncedState.<TestCommand>syncedState(PEER_SNAPSHOT, Phase.phase(10), List.of());
 
             engine.processSyncResponse(new SyncResponse<>(NODE_2, stale, ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3, stale, ResponderState.COLD));
@@ -223,9 +222,9 @@ class RabiaSyncAdoptionQuorumTest {
             var stateMachine = new RecordingStateMachine();
             var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(7), SELF_SNAPSHOT));
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3,
-                                                          SavedState.savedState(PEER_SNAPSHOT,
+                                                          SyncedState.syncedState(PEER_SNAPSHOT,
                                                                                 Phase.phase(99),
                                                                                 List.of()), ResponderState.COLD));
 
@@ -246,9 +245,9 @@ class RabiaSyncAdoptionQuorumTest {
             var stateMachine = new RecordingStateMachine();
             var engine = coldStarted(5, stateMachine, persistedAt(Phase.phase(5), SELF_SNAPSHOT));
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3,
-                                                          SavedState.savedState(PEER_SNAPSHOT,
+                                                          SyncedState.syncedState(PEER_SNAPSHOT,
                                                                                 Phase.phase(5),
                                                                                 List.of()), ResponderState.COLD));
 
@@ -292,7 +291,7 @@ class RabiaSyncAdoptionQuorumTest {
 
             engine.onBootFutureHistory((persisted, clusterReported) -> detected.set(persisted + "/" + clusterReported));
 
-            var stale = SavedState.<TestCommand>savedState(PEER_SNAPSHOT, Phase.phase(10), List.of());
+            var stale = SyncedState.<TestCommand>syncedState(PEER_SNAPSHOT, Phase.phase(10), List.of());
 
             engine.processSyncResponse(new SyncResponse<>(NODE_2, stale, ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3, stale, ResponderState.COLD));
@@ -322,7 +321,7 @@ class RabiaSyncAdoptionQuorumTest {
     private static final byte[] PEER_SNAPSHOT = "peer-state".getBytes(StandardCharsets.UTF_8);
 
     private RabiaEngine<TestCommand> coldStarted(int clusterSize) {
-        return coldStarted(clusterSize, new TestStateMachine(), RabiaPersistence.inMemory());
+        return coldStarted(clusterSize, new TestStateMachine());
     }
 
     /// Cold-starts an engine and waits until its sync round is actually in flight. Responses delivered
@@ -373,8 +372,8 @@ class RabiaSyncAdoptionQuorumTest {
             }
 
             @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.some(SavedState.savedState(snapshot, phase, List.of()));
+            public Option<SyncedState<TestCommand>> load() {
+                return Option.some(SyncedState.syncedState(snapshot, phase, List.of()));
             }
         }
 

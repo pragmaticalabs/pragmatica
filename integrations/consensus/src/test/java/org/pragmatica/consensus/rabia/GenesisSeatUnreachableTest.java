@@ -373,7 +373,7 @@ class GenesisSeatUnreachableTest {
 
         for (var responder : List.of(X, Z)) {
             engine.processSyncResponse(new SyncResponse<>(responder,
-                                                          new RabiaPersistence.SavedState<>(new byte[0],
+                                                          new SyncedState<>(new byte[0],
                                                                                             Phase.phase(7),
                                                                                             List.of(),
                                                                                             Option.some(replaced)),
@@ -471,8 +471,7 @@ class GenesisSeatUnreachableTest {
                                         new TestStateMachine(),
                                         ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                         ConsensusMetrics.noop(),
-                                        false,
-                                        RabiaPersistence.<TestCommand>inMemory());
+                                        false);
 
         created.useOperatorWarningSink(sink);
         assertThat(created.deferGenesis(() -> discovered, 3, fixedView, Set.of(B, X, Y)).isSuccess()).isTrue();

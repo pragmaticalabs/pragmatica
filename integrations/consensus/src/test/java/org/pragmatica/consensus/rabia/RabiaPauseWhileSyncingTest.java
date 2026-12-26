@@ -97,8 +97,8 @@ class RabiaPauseWhileSyncingTest {
 
         assertThat(marker.records.get()).as("control: nothing activated yet, so no participation record").isZero();
 
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle(engine);
 
         assertThat(engine.isActive()).as("the fresh sync round completes and activates the engine").isTrue();
@@ -175,8 +175,8 @@ class RabiaPauseWhileSyncingTest {
         var network = new TestClusterNetwork();
         var engine = syncingEngine(network, new CountingMarker());
 
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle(engine);
         assertThat(engine.isActive()).as("control: activated").isTrue();
         engine.clusterState(ClusterStateNotification.passive());
@@ -216,11 +216,11 @@ class RabiaPauseWhileSyncingTest {
         pauseAndResume(engine, network);
 
         assertThat(durable.saves.get()).as("F1: a node that never activated has nothing authoritative to persist").isZero();
-        assertThat(durable.load().map(RabiaPersistence.SavedState::lastCommittedPhase).or(Phase.ZERO))
+        assertThat(durable.load().map(SyncedState::lastCommittedPhase).or(Phase.ZERO))
             .as("F1: the durable phase survives the pause").isEqualTo(Phase.phase(9));
 
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle(engine);
 
         assertThat(engine.isActive()).as("the fresh round activates").isTrue();
@@ -230,11 +230,11 @@ class RabiaPauseWhileSyncingTest {
 
     /// Durable stand-in: preloaded with a state at `phase`, counts saves, and keeps what a save writes.
     private static final class DurablePersistence implements RabiaPersistence<TestCommand> {
-        private final java.util.concurrent.atomic.AtomicReference<Option<SavedState<TestCommand>>> state;
+        private final java.util.concurrent.atomic.AtomicReference<Option<SyncedState<TestCommand>>> state;
         private final AtomicInteger saves = new AtomicInteger();
 
         DurablePersistence(Phase phase) {
-            state = new java.util.concurrent.atomic.AtomicReference<>(Option.some(SavedState.savedState(new byte[]{1}, phase, List.of())));
+            state = new java.util.concurrent.atomic.AtomicReference<>(Option.some(SyncedState.syncedState(new byte[]{1}, phase, List.of())));
         }
 
         @Override
@@ -242,13 +242,13 @@ class RabiaPauseWhileSyncingTest {
                                  Phase lastCommittedPhase,
                                  java.util.Collection<Batch<TestCommand>> pendingBatches) {
             saves.incrementAndGet();
-            state.set(Option.some(SavedState.savedState(new byte[]{1}, lastCommittedPhase, List.copyOf(pendingBatches))));
+            state.set(Option.some(SyncedState.syncedState(new byte[]{1}, lastCommittedPhase, List.copyOf(pendingBatches))));
 
             return Result.unitResult();
         }
 
         @Override
-        public Option<SavedState<TestCommand>> load() {
+        public Option<SyncedState<TestCommand>> load() {
             return state.get();
         }
     }

@@ -16,7 +16,6 @@
 package org.pragmatica.consensus.rabia;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,18 +24,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.StateMachine;
-import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -334,7 +329,7 @@ class RabiaRestoreRefusalTest {
     }
 
     private static SyncResponse<TestCommand> response(NodeId sender, Phase phase, byte[] snapshot) {
-        return new SyncResponse<>(sender, SavedState.savedState(snapshot, phase, List.of()), ResponderState.COLD);
+        return new SyncResponse<>(sender, SyncedState.syncedState(snapshot, phase, List.of()), ResponderState.COLD);
     }
 
     private RabiaEngine<TestCommand> coldStarted() {
@@ -345,7 +340,6 @@ class RabiaRestoreRefusalTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       noOwnHistory(),
                                        timeSpan(50).millis());
 
         engines.add(engine);
@@ -407,24 +401,6 @@ class RabiaRestoreRefusalTest {
         List<byte[]> restored() {
             return restored;
         }
-    }
-
-    private static RabiaPersistence<TestCommand> noOwnHistory() {
-        record noOwnHistory() implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<Batch<TestCommand>> pendingBatches) {
-                return Result.success(Unit.unit());
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new noOwnHistory();
     }
 
     private static boolean awaitCondition(BooleanSupplier condition) {

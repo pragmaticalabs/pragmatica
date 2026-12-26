@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -41,7 +40,6 @@ import org.pragmatica.consensus.net.quic.QuicTlsProvider;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.RabiaEngine;
-import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.BatchCommitted;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
@@ -131,15 +129,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
     /// Check if the consensus engine is in observer mode.
     boolean isObserving();
 
-    /// Wave-1 §6.4 detect-only boot future-history listener pass-through
-    /// (cluster-topology-overhaul spec): installs the listener on the wrapped
-    /// [RabiaEngine] (`RabiaEngine#onBootFutureHistory`), invoked with
-    /// `(persistedPhaseValue, clusterReportedPhaseValue)` when the node's persisted
-    /// Rabia phase exceeds what the joined cluster reports at first sync restore.
-    /// Diagnostic-only; default no-op for implementations without a Rabia engine.
-    @Contract
-    default void onBootFutureHistory(BiConsumer<Long, Long> listener) {}
-
     /// Post-restore listener pass-through: installs the listener on the wrapped [RabiaEngine]
     /// (`RabiaEngine#onStateRestored`), invoked after every successful sync restore once the
     /// restored state has been applied and is queryable. Late-joiner seam for state derived
@@ -228,18 +217,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
         return org.pragmatica.consensus.rabia.VoterReconfigurationStatus.unavailable();
     }
 
-    /// Why this node's own persisted consensus history could not be restored, while that keeps it from
-    /// activating (#1468). Empty for a node that restored, never needed to, or whose engine is a test double.
-    default Option<org.pragmatica.lang.Cause> ownRestoreFailure() {
-        return Option.none();
-    }
-
-    /// Why the re-persist of a restored or adopted state failed, while that keeps the node from activating (#1516).
-    /// Empty for a node whose restore was persisted, never needed to, or whose engine is a test double.
-    default Option<org.pragmatica.lang.Cause> restoredStateSaveFailure() {
-        return Option.none();
-    }
-
     default Option<VoterConfiguration> voterConfiguration() {
         return Option.none();
     }
@@ -289,7 +266,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
     /// @param deserializer               Message deserializer
     /// @param metrics                    Consensus metrics collector
     /// @param useConsensusLeaderElection Whether to use consensus-based leader election
-    /// @param persistence                Persistence implementation for consensus state
     /// @param tlsConfig                  TLS configuration for QUIC cluster transport (required — no plaintext mode)
     /// @return Result containing RabiaNode instance, or failure if topology/TLS creation fails
     static <C extends Command> Result<RabiaNode<C>> rabiaNode(NodeConfig config,
@@ -299,7 +275,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                               Deserializer deserializer,
                                                               ConsensusMetrics metrics,
                                                               boolean useConsensusLeaderElection,
-                                                              RabiaPersistence<C> persistence,
                                                               TlsConfig tlsConfig) {
         return rabiaNode(config,
                          delegateRouter,
@@ -308,7 +283,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                          deserializer,
                          metrics,
                          useConsensusLeaderElection,
-                         persistence,
                          tlsConfig,
                          () -> 0L,
                          TopologyObserver.NEVER_DECOMMISSIONED);
@@ -324,7 +298,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                               Deserializer deserializer,
                                                               ConsensusMetrics metrics,
                                                               boolean useConsensusLeaderElection,
-                                                              RabiaPersistence<C> persistence,
                                                               TlsConfig tlsConfig,
                                                               Supplier<Long> rabiaTermSupplier) {
         return rabiaNode(config,
@@ -334,7 +307,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                          deserializer,
                          metrics,
                          useConsensusLeaderElection,
-                         persistence,
                          tlsConfig,
                          rabiaTermSupplier,
                          TopologyObserver.NEVER_DECOMMISSIONED);
@@ -353,7 +325,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                               Deserializer deserializer,
                                                               ConsensusMetrics metrics,
                                                               boolean useConsensusLeaderElection,
-                                                              RabiaPersistence<C> persistence,
                                                               TlsConfig tlsConfig,
                                                               Supplier<Long> rabiaTermSupplier,
                                                               Predicate<NodeId> isDecommissioned) {
@@ -364,7 +335,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                          deserializer,
                          metrics,
                          useConsensusLeaderElection,
-                         persistence,
                          tlsConfig,
                          rabiaTermSupplier,
                          isDecommissioned,
@@ -389,7 +359,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                               Deserializer deserializer,
                                                               ConsensusMetrics metrics,
                                                               boolean useConsensusLeaderElection,
-                                                              RabiaPersistence<C> persistence,
                                                               TlsConfig tlsConfig,
                                                               Supplier<Long> rabiaTermSupplier,
                                                               Predicate<NodeId> isDecommissioned,
@@ -403,7 +372,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                          deserializer,
                          metrics,
                          useConsensusLeaderElection,
-                         persistence,
                          tlsConfig,
                          rabiaTermSupplier,
                          isDecommissioned,
@@ -429,7 +397,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                               Deserializer deserializer,
                                                               ConsensusMetrics metrics,
                                                               boolean useConsensusLeaderElection,
-                                                              RabiaPersistence<C> persistence,
                                                               TlsConfig tlsConfig,
                                                               Supplier<Long> rabiaTermSupplier,
                                                               Predicate<NodeId> isDecommissioned,
@@ -446,7 +413,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                          deserializer,
                          metrics,
                          useConsensusLeaderElection,
-                         persistence,
                          tlsConfig,
                          rabiaTermSupplier,
                          isDecommissioned,
@@ -472,7 +438,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                               Deserializer deserializer,
                                                               ConsensusMetrics metrics,
                                                               boolean useConsensusLeaderElection,
-                                                              RabiaPersistence<C> persistence,
                                                               TlsConfig tlsConfig,
                                                               Supplier<Long> rabiaTermSupplier,
                                                               Predicate<NodeId> isDecommissioned,
@@ -508,7 +473,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                                                   serverSsl,
                                                                                   clientSsl,
                                                                                   useConsensusLeaderElection,
-                                                                                  persistence,
                                                                                   rabiaTermSupplier,
                                                                                   currentLeaderFromKvSupplier,
                                                                                   leaderPingFreshFn,
@@ -529,7 +493,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                                                  QuicSslContext serverSsl,
                                                                  QuicSslContext clientSsl,
                                                                  boolean useConsensusLeaderElection,
-                                                                 RabiaPersistence<C> persistence,
                                                                  Supplier<Long> rabiaTermSupplier,
                                                                  Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
                                                                  Predicate<NodeId> leaderPingFreshFn,
@@ -550,7 +513,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
                                           config.protocol(),
                                           metrics,
                                           activationGated,
-                                          persistence,
                                           RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
                                           consensusBridge);
 
@@ -743,12 +705,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
 
             @Override
             @Contract
-            public void onBootFutureHistory(BiConsumer<Long, Long> listener) {
-                consensus().onBootFutureHistory(listener);
-            }
-
-            @Override
-            @Contract
             public void onStateRestored(Runnable listener) {
                 consensus().onStateRestored(listener);
             }
@@ -836,16 +792,6 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
             @Override
             public org.pragmatica.consensus.rabia.VoterReconfigurationStatus voterReconfigurationStatus() {
                 return consensus().voterReconfigurationStatus();
-            }
-
-            @Override
-            public Option<org.pragmatica.lang.Cause> ownRestoreFailure() {
-                return consensus().ownRestoreFailure();
-            }
-
-            @Override
-            public Option<org.pragmatica.lang.Cause> restoredStateSaveFailure() {
-                return consensus().restoredStateSaveFailure();
             }
 
             @Override

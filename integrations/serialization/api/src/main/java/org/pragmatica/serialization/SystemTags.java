@@ -118,6 +118,8 @@ public interface SystemTags {
         pin(table, 24, "org.pragmatica.consensus.rabia.ClusterConfig");
         pin(table, 25, "org.pragmatica.consensus.rabia.CorrelationId");
         pin(table, 26, "org.pragmatica.consensus.rabia.Phase");
+        // RETIRED 2026-12-26 (#4810): `RabiaPersistence.SavedState` went with the persistence interface; a sync answer
+        // carries `SyncedState` (3310) instead. The pin STAYS so the tag is never reused.
         pin(table, 27, "org.pragmatica.consensus.rabia.RabiaPersistence.SavedState");
         pin(table, 28, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch");
         pin(table, 29, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest");
@@ -1050,6 +1052,8 @@ public interface SystemTags {
         pin(table, 3303, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq");
         pin(table, 3304, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
         pin(table, 3305, "org.pragmatica.consensus.rabia.CommittedOutcome");
+        // #4810: the payload of a sync answer, in place of the retired 27.
+        pin(table, 3310, "org.pragmatica.consensus.rabia.SyncedState");
         // #4226 P2a (I-EPOCH, I-ID): the admission epoch high-water key and value and the incarnation pair, inside the 3340..3343 reservation of
         // wire-tag-ranges.txt; 3343 is held for P3's ReapObservationKey.
         pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");

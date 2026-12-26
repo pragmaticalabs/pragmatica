@@ -25,7 +25,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
@@ -90,7 +89,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         @Test
         void n3_oneLivePeerAndOneColdPeer_everyPeerAnswered_activates() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(3, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(3, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(cold(NODE_3, Phase.phase(4), COLD_SNAPSHOT));
@@ -107,7 +106,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         @Test
         void n5_oneLivePeerAndThreeColdPeers_everyPeerAnswered_activates() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(cold(NODE_3, Phase.phase(4), COLD_SNAPSHOT));
@@ -122,7 +121,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// than on a timer: two responses are not enough, the third is.
         @Test
         void n5_theThirdResponseCompletesTheQuorum() throws InterruptedException {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(cold(NODE_3, Phase.phase(4), COLD_SNAPSHOT));
@@ -142,7 +141,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         @Test
         void n5_aLoneStaleLiveResponder_isNotAQuorum_andWaits() throws InterruptedException {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
 
@@ -155,7 +154,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// Two responders out of five are still a minority, LIVE or not.
         @Test
         void n5_twoResponders_isStillAMinority_andWaits() throws InterruptedException {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(10), LIVE_SNAPSHOT));
@@ -170,7 +169,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// self completes the majority as the floor.
         @Test
         void n5_allColdBareMajority_stillActivates() {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
             engine.processSyncResponse(cold(NODE_2, Phase.phase(4), COLD_SNAPSHOT));
             engine.processSyncResponse(cold(NODE_3, Phase.phase(4), COLD_SNAPSHOT));
@@ -181,7 +180,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// All responders UNKNOWN is the cold path, not a blocked one: UNKNOWN is COLD.
         @Test
         void n5_allUnknownResponders_takeTheColdRule() {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
             engine.processSyncResponse(unknown(NODE_2, Phase.phase(4)));
             engine.processSyncResponse(unknown(NODE_3, Phase.phase(4)));
@@ -192,7 +191,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// Mixed UNKNOWN and COLD is still the cold path.
         @Test
         void n5_mixedUnknownAndCold_takeTheColdRule() {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
             engine.processSyncResponse(unknown(NODE_2, Phase.phase(4)));
             engine.processSyncResponse(cold(NODE_3, Phase.phase(4), COLD_SNAPSHOT));
@@ -219,11 +218,11 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// n=3, one LIVE peer at phase 10 and a second responder ahead at 500 carrying `flag`.
         private byte[] adoptedWithSecondResponder(ResponderState flag) {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(3, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(3, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(new SyncResponse<>(NODE_3,
-                                                         SavedState.savedState(COLD_SNAPSHOT, Phase.phase(500), List.of()),
+                                                         SyncedState.syncedState(COLD_SNAPSHOT, Phase.phase(500), List.of()),
                                                          flag));
 
             assertThat(awaitActive(engine)).isTrue();
@@ -240,7 +239,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// perfectly healthy engine.
         @Test
         void n1_activatesWithNoPeers() {
-            var engine = coldStarted(1, new RecordingStateMachine(), RabiaPersistence.inMemory(), timeSpan(50).millis());
+            var engine = coldStarted(1, new RecordingStateMachine(), timeSpan(50).millis());
 
             assertThat(awaitActive(engine)).as("a single-node cluster has no peer to adopt from").isTrue();
         }
@@ -248,7 +247,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// n=2 with the one peer COLD: `clusterSize / 2` is 1, the cold rule activates.
         @Test
         void n2_theOneColdPeer_activatesUnderTheColdRule() {
-            var engine = coldStarted(2, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(2, new RecordingStateMachine());
 
             engine.processSyncResponse(cold(NODE_2, Phase.phase(4), COLD_SNAPSHOT));
 
@@ -260,7 +259,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// endorsing it.
         @Test
         void n2_theOneLivePeer_cannotFormAResponseQuorum_andWaits() throws InterruptedException {
-            var engine = coldStarted(2, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(2, new RecordingStateMachine());
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
 
@@ -275,7 +274,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         @Test
         void aResponderFlippingLiveToCold_doesNotDoubleCount_andDropsTheLiveSource() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(3, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(3, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(cold(NODE_2, Phase.phase(4), COLD_SNAPSHOT));
@@ -315,7 +314,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         @Test
         void n3_oneLiveSurvivor_selfAmnesiac_stillWaits() throws InterruptedException {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(3, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(3, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
 
@@ -339,7 +338,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         /// … and an amnesiac self still needs three. This is the #667 residual, preserved verbatim.
         @Test
         void n5_selfAmnesiac_twoResponsesAreStillAMinority() throws InterruptedException {
-            var engine = coldStarted(5, new RecordingStateMachine(), RabiaPersistence.inMemory());
+            var engine = coldStarted(5, new RecordingStateMachine());
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(cold(NODE_3, Phase.phase(4), COLD_SNAPSHOT));
@@ -363,7 +362,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         void desiredCapacityShrinkingMidRound_doesNotChangeElectorate() {
             var stateMachine = new RecordingStateMachine();
             var topology = new ShrinkingTopology(NODE_1, 5);
-            var engine = coldStarted(topology, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(topology, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(20), LIVE_AHEAD_SNAPSHOT));
@@ -384,7 +383,7 @@ class RabiaSyncAdoptionResponseQuorumTest {
         @Test
         void withoutTheShrink_theSameThreeResponsesAdoptTheColdOne() {
             var stateMachine = new RecordingStateMachine();
-            var engine = coldStarted(5, stateMachine, RabiaPersistence.inMemory());
+            var engine = coldStarted(5, stateMachine);
 
             engine.processSyncResponse(live(NODE_2, Phase.phase(10), LIVE_SNAPSHOT));
             engine.processSyncResponse(live(NODE_3, Phase.phase(20), LIVE_AHEAD_SNAPSHOT));
@@ -408,8 +407,8 @@ class RabiaSyncAdoptionResponseQuorumTest {
             }
 
             @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.some(SavedState.savedState(COLD_SNAPSHOT, phase, List.of()));
+            public Option<SyncedState<TestCommand>> load() {
+                return Option.some(SyncedState.syncedState(COLD_SNAPSHOT, phase, List.of()));
             }
         }
 
@@ -437,16 +436,16 @@ class RabiaSyncAdoptionResponseQuorumTest {
     }
 
     private static SyncResponse<TestCommand> live(NodeId sender, Phase phase, byte[] snapshot) {
-        return new SyncResponse<>(sender, SavedState.savedState(snapshot, phase, List.of()), ResponderState.LIVE);
+        return new SyncResponse<>(sender, SyncedState.syncedState(snapshot, phase, List.of()), ResponderState.LIVE);
     }
 
     private static SyncResponse<TestCommand> cold(NodeId sender, Phase phase, byte[] snapshot) {
-        return new SyncResponse<>(sender, SavedState.savedState(snapshot, phase, List.of()), ResponderState.COLD);
+        return new SyncResponse<>(sender, SyncedState.syncedState(snapshot, phase, List.of()), ResponderState.COLD);
     }
 
     private static SyncResponse<TestCommand> unknown(NodeId sender, Phase phase) {
         return new SyncResponse<>(sender,
-                                  SavedState.savedState(COLD_SNAPSHOT, phase, List.of()),
+                                  SyncedState.syncedState(COLD_SNAPSHOT, phase, List.of()),
                                   ResponderState.UNKNOWN);
     }
 

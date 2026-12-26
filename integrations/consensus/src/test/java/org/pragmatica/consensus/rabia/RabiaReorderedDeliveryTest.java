@@ -410,9 +410,9 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var snapshot = cluster.machines.get(1).makeSnapshot().unwrap();
         recovering.processSyncResponse(new SyncResponse<>(cluster.members.get(1),
-            RabiaPersistence.SavedState.savedState(snapshot, Phase.phase(1), List.of()), ResponderState.LIVE));
+            SyncedState.syncedState(snapshot, Phase.phase(1), List.of()), ResponderState.LIVE));
         recovering.processSyncResponse(new SyncResponse<>(cluster.members.get(2),
-            RabiaPersistence.SavedState.savedState(snapshot, Phase.phase(1), List.of()), ResponderState.LIVE));
+            SyncedState.syncedState(snapshot, Phase.phase(1), List.of()), ResponderState.LIVE));
         cluster.settle();
         cluster.settle();
         assertThat(recovering.currentPhaseForTesting()).isEqualTo(Phase.phase(1));
@@ -554,9 +554,9 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var snapshot = cluster.machines.get(1).makeSnapshot().unwrap();
         recovering.processSyncResponse(new SyncResponse<>(cluster.members.get(1),
-            RabiaPersistence.SavedState.savedState(snapshot, Phase.phase(1), List.of(pending)), ResponderState.LIVE));
+            SyncedState.syncedState(snapshot, Phase.phase(1), List.of(pending)), ResponderState.LIVE));
         recovering.processSyncResponse(new SyncResponse<>(cluster.members.get(2),
-            RabiaPersistence.SavedState.savedState(snapshot, Phase.phase(1), List.of(pending)), ResponderState.LIVE));
+            SyncedState.syncedState(snapshot, Phase.phase(1), List.of(pending)), ResponderState.LIVE));
         cluster.settle();
         cluster.settle();
         assertThat(recovering.currentPhaseForTesting()).isEqualTo(Phase.phase(1));
@@ -586,9 +586,9 @@ class RabiaReorderedDeliveryTest {
         recovering.processPropose(new Propose<>(cluster.members.get(1), Phase.phase(101), Batch.emptyBatch()));
         cluster.settle();
         recovering.processSyncResponse(new SyncResponse<>(cluster.members.get(1),
-            RabiaPersistence.SavedState.savedState(new byte[0], Phase.ZERO, List.of()), ResponderState.LIVE));
+            SyncedState.syncedState(new byte[0], Phase.ZERO, List.of()), ResponderState.LIVE));
         recovering.processSyncResponse(new SyncResponse<>(cluster.members.get(2),
-            RabiaPersistence.SavedState.savedState(new byte[0], Phase.ZERO, List.of()), ResponderState.LIVE));
+            SyncedState.syncedState(new byte[0], Phase.ZERO, List.of()), ResponderState.LIVE));
         cluster.settle();
         cluster.settle();
         assertThat(recovering.pendingBatchCountForTesting()).isEqualTo(1);

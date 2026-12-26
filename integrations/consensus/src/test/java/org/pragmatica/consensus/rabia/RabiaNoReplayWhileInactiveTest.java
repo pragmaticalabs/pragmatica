@@ -4,7 +4,6 @@
 package org.pragmatica.consensus.rabia;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,7 +16,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -39,22 +37,17 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// #1516 — a notification implies ACTIVE. While the engine cannot activate, a sync restore installs the state
 /// silently and marks it unannounced: the synthetic notification replay and the `onStateRestored` hooks must not run,
 /// however many sync rounds retry, and they run exactly once, on the latest state, at the first transition into a
-/// serving state however that happens (here: a resume from `Paused`). The fixture is the one that fences a node permanently: the re-persist after the restore fails, so
-/// `activate()` is refused on every round (the replay used to run on each of them: 4 rounds, 4 restores, 4 replays).
-/// The control runs the identical restore with a succeeding save and sees exactly one replay and one hook call, so
+/// serving state however that happens (here: a resume from `Paused`). The fixture refuses activation through a participation record that
+/// cannot be written. The control runs the identical restore with a writable record and sees exactly one replay and one hook call, so
 /// the guard is not a mute.
 class RabiaNoReplayWhileInactiveTest {
     private static final NodeId NODE_1 = nodeId("node-1").unwrap();
     private static final NodeId NODE_2 = nodeId("node-2").unwrap();
     private static final NodeId NODE_3 = nodeId("node-3").unwrap();
     private static final Phase PEER_PHASE = Phase.phase(10);
-    private static final Phase OWN_PHASE = Phase.phase(5);
     private static final byte[] PEER_SNAPSHOT = "peer".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] OWN_SNAPSHOT = "own".getBytes(StandardCharsets.UTF_8);
-    private static final Cause DISK_FULL = Causes.cause("no space left on device");
     private static final Cause MARKER_REFUSED = Causes.cause("participation record not writable");
     private static final long TIMEOUT_MILLIS = 5_000;
-    private static final int ROUNDS = 4;
     private static final long SETTLE_MILLIS = 300;
 
     private final List<RabiaEngine<TestCommand>> engines = new CopyOnWriteArrayList<>();
@@ -65,60 +58,11 @@ class RabiaNoReplayWhileInactiveTest {
     }
 
     @Test
-    void failedRepersist_repeatedSyncRounds_replayNothingAndRunNoHook() {
-        var machine = new CountingStateMachine();
-        var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(true), hooks);
-
-        for (var round = 1; round <= ROUNDS; round++) {
-            engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
-            var expected = round;
-
-            assertThat(awaitCondition(() -> machine.restores.get() >= expected)).as("precondition: round %d restored the snapshot", round).isTrue();
-        }
-
-        assertThat(failureRecorded(engine)).as("precondition: the re-persist failed, so activation is refused").isTrue();
-        assertThat(engine.isActive()).isFalse();
-        assertThat(effectsWithin(machine, hooks)).as("no notification replay and no post-restore hook from a node that is not ACTIVE").isFalse();
-        assertThat(machine.replays.get()).isZero();
-        assertThat(hooks.get()).isZero();
-    }
-
-    @Test
-    void failedRepersist_emptySnapshotAnswer_replaysNothingAndRunsNoHook() {
-        var machine = new CountingStateMachine();
-        var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(true), hooks);
-
-        engine.processSyncResponse(cold(PEER_PHASE, new byte[0]));
-
-        assertThat(awaitCondition(() -> failureRecorded(engine))).as("precondition: the empty-snapshot branch re-persisted and failed").isTrue();
-        assertThat(engine.isActive()).isFalse();
-        assertThat(effectsWithin(machine, hooks)).as("no replay and no hook, however long the tail of the restore takes").isFalse();
-    }
-
-    @Test
-    void failedRepersist_ownSnapshotRestore_replaysNothingAndRunsNoHook() {
-        var machine = new CountingStateMachine();
-        var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, failingSaveAt(OWN_PHASE, OWN_SNAPSHOT), hooks);
-
-        engine.processSyncResponse(cold(Phase.phase(4), PEER_SNAPSHOT));
-
-        assertThat(awaitCondition(() -> failureRecorded(engine))).as("precondition: the own restore ran and its re-persist failed").isTrue();
-        // The second round finds the phase already at the persisted one, so it takes the "activate on live state" arm,
-        // which activation also refuses.
-        engine.processSyncResponse(cold(Phase.phase(4), PEER_SNAPSHOT));
-        assertThat(engine.isActive()).isFalse();
-        assertThat(effectsWithin(machine, hooks)).isFalse();
-    }
-
-    @Test
     void successfulRestore_replaysOnceAndRunsTheHookOnce_afterActivating() {
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
         var activeAtHook = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks);
+        var engine = coldStarted(machine, hooks);
 
         engine.onStateRestored(() -> machine.order.add("hook"));
         engine.onStateRestored(() -> activeAtHook.addAndGet(engine.isActive() ? 1 : 0));
@@ -139,19 +83,20 @@ class RabiaNoReplayWhileInactiveTest {
     /// node-replacement and upgrade-run restores, the worker metadata channel). None may run on a node that never
     /// activated, and every one runs exactly once when the same restore does activate.
     @Test
-    void everyRegisteredListener_staysSilentOnAFencedNode_andRunsOnceOnAnActivatedOne() {
-        var fencedCalls = new AtomicInteger[] {new AtomicInteger(), new AtomicInteger(), new AtomicInteger()};
-        var fenced = coldStarted(new CountingStateMachine(), emptyDisk(true), new AtomicInteger());
+    void everyRegisteredListener_staysSilentOnARefusedNode_andRunsOnceOnAnActivatedOne() {
+        var refusedMachine = new CountingStateMachine();
+        var refusedCalls = new AtomicInteger[] {new AtomicInteger(), new AtomicInteger(), new AtomicInteger()};
+        var refused = coldStarted(refusedMachine, new AtomicInteger(), false, refusingConfig(new GateMarker()));
 
-        for (var calls : fencedCalls) {
-            fenced.onStateRestored(calls::incrementAndGet);
+        for (var calls : refusedCalls) {
+            refused.onStateRestored(calls::incrementAndGet);
         }
-        fenced.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
-        assertThat(awaitCondition(() -> failureRecorded(fenced))).as("precondition: the re-persist failed").isTrue();
-        assertThat(awaitCondition(() -> fencedCalls[0].get() + fencedCalls[1].get() + fencedCalls[2].get() > 0, SETTLE_MILLIS)).isFalse();
+        refused.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
+        assertThat(awaitCondition(() -> refusedMachine.restores.get() >= 1)).as("precondition: the snapshot was restored").isTrue();
+        assertThat(awaitCondition(() -> refusedCalls[0].get() + refusedCalls[1].get() + refusedCalls[2].get() > 0, SETTLE_MILLIS)).isFalse();
 
         var activeCalls = new AtomicInteger[] {new AtomicInteger(), new AtomicInteger(), new AtomicInteger()};
-        var active = coldStarted(new CountingStateMachine(), emptyDisk(false), new AtomicInteger());
+        var active = coldStarted(new CountingStateMachine(), new AtomicInteger());
 
         for (var calls : activeCalls) {
             active.onStateRestored(calls::incrementAndGet);
@@ -171,7 +116,7 @@ class RabiaNoReplayWhileInactiveTest {
         var marker = new GateMarker();
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks, false, refusingConfig(marker));
+        var engine = coldStarted(machine, hooks, false, refusingConfig(marker));
 
         engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
         assertThat(awaitCondition(() -> machine.restores.get() >= 1)).as("precondition: the snapshot was restored").isTrue();
@@ -208,7 +153,7 @@ class RabiaNoReplayWhileInactiveTest {
         var marker = new GateMarker();
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks, false, refusingConfig(marker));
+        var engine = coldStarted(machine, hooks, false, refusingConfig(marker));
 
         engine.processSyncResponse(cold(PEER_PHASE, new byte[0]));
         assertThat(awaitCondition(() -> marker.attempts.get() >= 1)).as("precondition: the empty answer was applied and activation attempted").isTrue();
@@ -228,7 +173,7 @@ class RabiaNoReplayWhileInactiveTest {
         var marker = new GateMarker();
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks, false, refusingConfig(marker));
+        var engine = coldStarted(machine, hooks, false, refusingConfig(marker));
 
         engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
         assertThat(awaitCondition(() -> machine.restores.get() >= 1)).isTrue();
@@ -253,7 +198,7 @@ class RabiaNoReplayWhileInactiveTest {
         var marker = new GateMarker();
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks, false, refusingConfig(marker));
+        var engine = coldStarted(machine, hooks, false, refusingConfig(marker));
 
         engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
         assertThat(awaitCondition(() -> machine.restores.get() >= 1)).isTrue();
@@ -272,7 +217,7 @@ class RabiaNoReplayWhileInactiveTest {
         var marker = new GateMarker();
         var machine = new CountingStateMachine();
         var view = new DerivedView();
-        var engine = coldStarted(machine, emptyDisk(false), new AtomicInteger(), false, refusingConfig(marker));
+        var engine = coldStarted(machine, new AtomicInteger(), false, refusingConfig(marker));
 
         engine.onStateRestored(view::onStateRestored);
         view.capture();
@@ -314,10 +259,10 @@ class RabiaNoReplayWhileInactiveTest {
         var marker = new GateMarker();
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks, true, refusingConfig(marker));
+        var engine = coldStarted(machine, hooks, true, refusingConfig(marker));
 
         engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.savedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.syncedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD));
         assertThat(awaitCondition(() -> machine.restores.get() >= 1)).as("precondition: the observer restored").isTrue();
         assertThat(effectsWithin(machine, hooks)).as("refused: nothing announced").isFalse();
 
@@ -335,7 +280,7 @@ class RabiaNoReplayWhileInactiveTest {
 
         assertThat(engine.isObserving()).as("#3211: the quorum ACTIVE resumes the observer into a fresh sync round, not Observing").isFalse();
         engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.savedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.syncedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD));
 
         assertThat(awaitCondition(engine::isObserving)).as("the fresh round activates the observer").isTrue();
         assertThat(awaitCondition(() -> machine.replays.get() >= 1 && hooks.get() >= 1)).as("reaching Observing announced the restore").isTrue();
@@ -374,7 +319,7 @@ class RabiaNoReplayWhileInactiveTest {
     void aThrowingListener_doesNotWedgeStart_andTheOtherListenersStillRun() {
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks);
+        var engine = coldStarted(machine, hooks);
         var startPromise = engine.start();
         var after = new AtomicInteger();
 
@@ -396,7 +341,7 @@ class RabiaNoReplayWhileInactiveTest {
     void aThrowingReplay_doesNotWedgeStart_andTheListenersStillRun() {
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks);
+        var engine = coldStarted(machine, hooks);
         var startPromise = engine.start();
 
         machine.failReplay = true;
@@ -420,7 +365,6 @@ class RabiaNoReplayWhileInactiveTest {
                                        ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       emptyDisk(false),
                                        timeSpan(50).millis(),
                                        event -> sequence.add(event.getClass().getSimpleName()));
 
@@ -442,11 +386,11 @@ class RabiaNoReplayWhileInactiveTest {
     void successfulRestore_onAnObserver_stillReplaysOnceAndRunsTheHookOnce() {
         var machine = new CountingStateMachine();
         var hooks = new AtomicInteger();
-        var engine = coldStarted(machine, emptyDisk(false), hooks, true);
+        var engine = coldStarted(machine, hooks, true);
 
         // An observer is not part of the majority it adopts from, so it needs a majority of the voters' answers.
         engine.processSyncResponse(cold(PEER_PHASE, PEER_SNAPSHOT));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.savedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.syncedState(PEER_SNAPSHOT, PEER_PHASE, List.of()), ResponderState.COLD));
 
         assertThat(awaitCondition(() -> machine.replays.get() >= 1)).as("the observer replays after it leaves Syncing").isTrue();
         assertThat(awaitCondition(() -> hooks.get() >= 1)).isTrue();
@@ -454,23 +398,20 @@ class RabiaNoReplayWhileInactiveTest {
         assertThat(hooks.get()).isEqualTo(1);
     }
 
-    private RabiaEngine<TestCommand> coldStarted(StateMachine<TestCommand> machine, RabiaPersistence<TestCommand> persistence, AtomicInteger hooks) {
-        return coldStarted(machine, persistence, hooks, false);
+    private RabiaEngine<TestCommand> coldStarted(StateMachine<TestCommand> machine, AtomicInteger hooks) {
+        return coldStarted(machine, hooks, false);
     }
 
     private RabiaEngine<TestCommand> coldStarted(StateMachine<TestCommand> machine,
-                                                 RabiaPersistence<TestCommand> persistence,
                                                  AtomicInteger hooks,
                                                  boolean gatedObserver) {
         return coldStarted(machine,
-                           persistence,
                            hooks,
                            gatedObserver,
                            ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()));
     }
 
     private RabiaEngine<TestCommand> coldStarted(StateMachine<TestCommand> machine,
-                                                 RabiaPersistence<TestCommand> persistence,
                                                  AtomicInteger hooks,
                                                  boolean gatedObserver,
                                                  ProtocolConfig config) {
@@ -481,7 +422,6 @@ class RabiaNoReplayWhileInactiveTest {
                                        config,
                                        ConsensusMetrics.noop(),
                                        gatedObserver,
-                                       persistence,
                                        timeSpan(50).millis());
 
         engines.add(engine);
@@ -498,11 +438,7 @@ class RabiaNoReplayWhileInactiveTest {
     }
 
     private static SyncResponse<TestCommand> cold(Phase phase, byte[] snapshot) {
-        return new SyncResponse<>(NODE_2, SavedState.savedState(snapshot, phase, List.of()), ResponderState.COLD);
-    }
-
-    private static boolean failureRecorded(RabiaEngine<TestCommand> engine) {
-        return engine.voterReconfigurationStatus().failure().contains(DISK_FULL.message());
+        return new SyncResponse<>(NODE_2, SyncedState.syncedState(snapshot, phase, List.of()), ResponderState.COLD);
     }
 
     /// True if a replay or a hook shows up within the settle window. A bounded negative wait: on the unfixed engine the
@@ -563,45 +499,5 @@ class RabiaNoReplayWhileInactiveTest {
 
             return Unit.unit();
         }
-    }
-
-    /// No own history; `save` fails when `failSave` is set, so the first save is the re-persist of the restore.
-    private static RabiaPersistence<TestCommand> emptyDisk(boolean failSave) {
-        record emptyDisk(boolean failSave) implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<StateMachine.Batch<TestCommand>> pendingBatches) {
-                return failSave
-                       ? DISK_FULL.result()
-                       : Result.success(Unit.unit());
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.none();
-            }
-        }
-
-        return new emptyDisk(failSave);
-    }
-
-    /// A durable snapshot whose every `save` fails: a node restarted from disk onto a backup path it cannot write.
-    private static RabiaPersistence<TestCommand> failingSaveAt(Phase phase, byte[] snapshot) {
-        record failingSave(Phase phase, byte[] snapshot) implements RabiaPersistence<TestCommand> {
-            @Override
-            public Result<Unit> save(StateMachine<TestCommand> stateMachine,
-                                     Phase lastCommittedPhase,
-                                     Collection<StateMachine.Batch<TestCommand>> pendingBatches) {
-                return DISK_FULL.result();
-            }
-
-            @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.some(SavedState.savedState(snapshot, phase, List.of()));
-            }
-        }
-
-        return new failingSave(phase, snapshot);
     }
 }

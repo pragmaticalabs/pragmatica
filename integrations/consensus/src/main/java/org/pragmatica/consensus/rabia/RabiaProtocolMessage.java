@@ -24,7 +24,6 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.StateMachine.Batch;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.engine.EngineIncarnationId;
 import org.pragmatica.consensus.rabia.engine.Roster;
 import org.pragmatica.consensus.rabia.engine.VoterId;
@@ -102,7 +101,7 @@ public sealed interface RabiaProtocolMessage extends ProtocolMessage {
         /// it is not head-of-line-blocked by consensus round traffic during a joiner's catch-up.
         /// `responder` says whether `state` came from a live engine or a stopped/syncing one (#667);
         /// the adoption rule in `RabiaEngine` weighs the two differently.
-        record SyncResponse<C extends Command>(NodeId sender, SavedState<C> state, ResponderState responder) implements Synchronous {
+        record SyncResponse<C extends Command>(NodeId sender, SyncedState<C> state, ResponderState responder) implements Synchronous {
             @Override
             public StreamType streamType() {
                 return StreamType.SYNC;

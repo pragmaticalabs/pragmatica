@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
@@ -65,7 +64,7 @@ class SyncResponseResponderStateCodecTest {
     @Test
     void responderState_roundTrips_throughTheGeneratedCodec() {
         for (var responder : List.of(ResponderState.LIVE, ResponderState.COLD)) {
-            var original = new SyncResponse<TestCommand>(SENDER, SavedState.savedState(SNAPSHOT, Phase.phase(42), List.of()), responder);
+            var original = new SyncResponse<TestCommand>(SENDER, SyncedState.syncedState(SNAPSHOT, Phase.phase(42), List.of()), responder);
             var buf = Unpooled.buffer();
 
             CODEC.write(buf, original);
@@ -91,7 +90,7 @@ class SyncResponseResponderStateCodecTest {
         SliceCodec.writeCompact(buf, RabiaProtocolMessage_Synchronous_SyncResponseCodec.TAG);
         SliceCodec.writeCompact(buf, org.pragmatica.consensus.NodeIdCodec.TAG);
         org.pragmatica.consensus.NodeIdCodec.writeBody(CODEC, buf, SENDER);
-        CODEC.write(buf, SavedState.<TestCommand>savedState(SNAPSHOT, Phase.phase(42), List.of()));
+        CODEC.write(buf, SyncedState.<TestCommand>syncedState(SNAPSHOT, Phase.phase(42), List.of()));
         SliceCodec.writeCompact(buf, ResponderStateCodec.TAG);
         SliceCodec.writeCompact(buf, ResponderState.values().length);
 

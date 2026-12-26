@@ -33,7 +33,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CauseClientTextGuardTest {
     private static final Path REPOSITORY_ROOT = Path.of("..");
 
-    private static final String FROZEN_RABIA = "FROZEN: Rabia persistence type; its message() embeds a cause, and the consensus code is frozen until its redesign converges";
     private static final String CLI = "OPERATOR-LOCAL: aether CLI failure; the command that read the local file prints the text on the operator's own terminal, no server returns it";
     private static final String CODEGEN = "OPERATOR-LOCAL: pg-codegen build-time tool; the text reaches the build log of the developer who ran it, no server returns it";
     private static final String JBCT = "OPERATOR-LOCAL: jbct build tooling (CLI, Maven plugin); the text reaches the developer's console or build log, no server returns it";
@@ -44,8 +43,6 @@ class CauseClientTextGuardTest {
     private static Map<String, String> allowed() {
         var allowed = new TreeMap<String, String>();
 
-        List.of("PersistenceError.IoFailure", "PersistenceError.DeserializationFailed")
-            .forEach(name -> allowed.put(name, FROZEN_RABIA));
         List.of("AetherCli.ArtifactCommand.PushArtifactCommand.ReadBlueprintFailed",
                 "ClusterRegistry.RegistryError.WriteError",
                 "ClusterTargetMixin.ClusterTargetError.ApiKeyReadFailed").forEach(name -> allowed.put(name, CLI));

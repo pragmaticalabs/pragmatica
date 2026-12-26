@@ -15,7 +15,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -196,7 +195,7 @@ class RabiaEnginePassiveVotersTest {
         worker.clusterState(ClusterStateNotification.active());
         worker.authorizeActivation();
         List.of(CORE_1, CORE_4, CORE_5).forEach(core -> {
-            worker.processSyncResponse(new SyncResponse<>(core, SavedState.savedState(new byte[0], Phase.ZERO, List.of()), ResponderState.COLD));
+            worker.processSyncResponse(new SyncResponse<>(core, SyncedState.syncedState(new byte[0], Phase.ZERO, List.of()), ResponderState.COLD));
             worker.processPropose(new Propose<>(core, Phase.ZERO, batch));
             worker.processVoteRound1(new VoteRound1(core, Phase.ZERO, StateValue.V1));
             worker.processVoteRound2(new VoteRound2(core, Phase.ZERO, StateValue.V1));

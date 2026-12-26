@@ -32,7 +32,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -248,7 +247,6 @@ class RabiaSyncAdoptionFirstBootMarkerTest {
                                                                       Option.some(marker)),
                                        ConsensusMetrics.noop(),
                                        false,
-                                       RabiaPersistence.inMemory(),
                                        timeSpan(50).millis());
 
         engines.add(engine);
@@ -266,7 +264,7 @@ class RabiaSyncAdoptionFirstBootMarkerTest {
     }
 
     private static SyncResponse<TestCommand> live(NodeId sender, Phase phase, byte[] snapshot) {
-        return new SyncResponse<>(sender, SavedState.savedState(snapshot, phase, List.of()), ResponderState.LIVE);
+        return new SyncResponse<>(sender, SyncedState.syncedState(snapshot, phase, List.of()), ResponderState.LIVE);
     }
 
     private static boolean awaitActive(RabiaEngine<TestCommand> engine) {

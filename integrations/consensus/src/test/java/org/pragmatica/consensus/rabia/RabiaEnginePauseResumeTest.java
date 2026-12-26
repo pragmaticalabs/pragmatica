@@ -100,8 +100,8 @@ class RabiaEnginePauseResumeTest {
     private void activateEngine() {
         engine.clusterState(ClusterStateNotification.active());
         PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
         settle();
     }
@@ -389,8 +389,8 @@ class RabiaEnginePauseResumeTest {
     private void startActiveVoter(List<ClusterStateNotification> routed) {
         newEngine(routed, List.of(NODE_1, NODE_2, NODE_3));
         engine.clusterState(ClusterStateNotification.active());
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle();
         assertThat(engine.isActive()).as("control: voter is active").isTrue();
     }
@@ -402,7 +402,7 @@ class RabiaEnginePauseResumeTest {
         engine.stop().await();
         engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 5), network, stateMachine,
                                    ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-                                   ConsensusMetrics.noop(), false, RabiaPersistence.inMemory(),
+                                   ConsensusMetrics.noop(), false,
                                    RabiaEngine.DEFAULT_PHASE_STALL_CHECK, ConsensusBridge.consensusBridge(router));
         engine.initializeVoters(new VoterConfiguration(0, new ClusterConfig(roster)));
     }

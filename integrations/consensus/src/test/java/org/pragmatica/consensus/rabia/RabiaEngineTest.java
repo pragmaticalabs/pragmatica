@@ -110,8 +110,8 @@ class RabiaEngineTest {
         // `doClusterConnected` clears syncResponses before it broadcasts, so a response delivered before
         // the request would be dropped: wait for the request the engine actually sent.
         awaitSent("its SyncRequest", net, syncRequest());
-        target.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        target.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        target.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        target.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         awaitActivation(target);
         drain(target);
     }
@@ -362,7 +362,7 @@ class RabiaEngineTest {
             engine.clusterState(ClusterStateNotification.active());
             awaitSyncRequestBroadcast();
 
-            engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
 
             assertThat(awaitActive())
                 .as("1 response + self = 2 of %d = a majority; demanding a 2nd response demanded the whole cluster",
@@ -552,7 +552,6 @@ class RabiaEngineTest {
                                             ProtocolConfig.testConfig(),
                                             ConsensusMetrics.noop(),
                                             false,
-                                            RabiaPersistence.inMemory(),
                                             timeSpan(50).millis());
             stallEngine.clusterState(ClusterStateNotification.active());
             awaitSent("its SyncRequest", stallNetwork, syncRequest());
@@ -562,9 +561,9 @@ class RabiaEngineTest {
             // test network, which collapsed the gate to 1 and let a minority activate the engine).
             // Two responses plus self is already the majority of five that #660 settled on; the third is
             // harmless surplus, ignored once the engine is active.
-            stallEngine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            stallEngine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            stallEngine.processSyncResponse(new SyncResponse<>(NODE_4, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            stallEngine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+            stallEngine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
+            stallEngine.processSyncResponse(new SyncResponse<>(NODE_4, SyncedState.empty(), ResponderState.COLD));
             awaitActivation(stallEngine);
             drain(stallEngine);
         }
@@ -900,7 +899,7 @@ class RabiaEngineTest {
 
             engine.clusterState(ClusterStateNotification.active());
             awaitSent("its SyncRequest", network, syncRequest());
-            var state = RabiaPersistence.SavedState.<TestCommand>savedState(new byte[]{42}, Phase.ZERO, List.of());
+            var state = SyncedState.<TestCommand>syncedState(new byte[]{42}, Phase.ZERO, List.of());
             engine.processSyncResponse(new SyncResponse<>(NODE_2, state, ResponderState.COLD));
             engine.processSyncResponse(new SyncResponse<>(NODE_3, state, ResponderState.COLD));
 
@@ -1156,8 +1155,8 @@ class RabiaEngineTest {
             awaitSent("its SyncRequest after authorization", network, syncRequest());
 
             // Send sync responses to complete activation
-            gatedEngine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            gatedEngine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            gatedEngine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+            gatedEngine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
             awaitActivation(gatedEngine);
 
             assertThat(gatedEngine.isActive()).as("Gated engine should activate after authorization").isTrue();
@@ -1171,8 +1170,8 @@ class RabiaEngineTest {
             ungatedEngine.clusterState(ClusterStateNotification.active());
             awaitSent("its SyncRequest", network, syncRequest());
 
-            ungatedEngine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-            ungatedEngine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+            ungatedEngine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+            ungatedEngine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
             awaitActivation(ungatedEngine);
 
             assertThat(ungatedEngine.isActive()).as("Ungated engine should activate on quorum").isTrue();

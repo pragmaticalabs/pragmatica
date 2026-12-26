@@ -85,7 +85,7 @@ class GenesisJoinRuleTest {
     void genesisRound_liveSyncResponseWithNewerConfiguration_beatsALaterOlderFormedAnswer() {
         engine = pendingB(Set.of(B));
         engine.processSyncResponse(new SyncResponse<>(A,
-                                                      new RabiaPersistence.SavedState<>(new byte[0],
+                                                      new SyncedState<>(new byte[0],
                                                                                         Phase.phase(7),
                                                                                         List.of(),
                                                                                         Option.some(FORMED)),
@@ -136,8 +136,7 @@ class GenesisJoinRuleTest {
                                         new TestStateMachine(),
                                         ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
                                         ConsensusMetrics.noop(),
-                                        false,
-                                        RabiaPersistence.<TestCommand>inMemory());
+                                        false);
 
         assertThat(created.deferGenesis(() -> discovered, 3, Option.none(), Set.of(A, B, C)).isSuccess()).isTrue();
         created.clusterState(ClusterStateNotification.active());

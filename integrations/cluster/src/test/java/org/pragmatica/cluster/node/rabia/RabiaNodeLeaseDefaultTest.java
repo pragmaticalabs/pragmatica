@@ -29,7 +29,6 @@ import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
-import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.MessageRouter.DelegateRouter;
@@ -91,7 +90,6 @@ class RabiaNodeLeaseDefaultTest {
                                    deserializer,
                                    ConsensusMetrics.noop(),
                                    true,
-                                   RabiaPersistence.<KVCommand<StructuredKey>> inMemory(),
                                    tls())
                         .unwrap();
     }

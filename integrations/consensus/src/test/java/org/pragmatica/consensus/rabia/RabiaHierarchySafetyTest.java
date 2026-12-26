@@ -8,7 +8,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -378,7 +377,7 @@ class RabiaHierarchySafetyTest {
     }
 
     private void respond(NodeId sender, Phase phase) {
-        engine.processSyncResponse(new SyncResponse<>(sender, SavedState.savedState(new byte[0], phase, List.of()), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(sender, SyncedState.syncedState(new byte[0], phase, List.of()), ResponderState.COLD));
     }
 
     private Decision<TestCommand> decision(NodeId sender, long phase, String value) {

@@ -72,7 +72,7 @@ class RabiaStaleSyncInputTest {
         engine = newEngine(true);
         adoptFromPeers();
         var settledPhase = engine.currentPhaseForTesting();
-        var ahead = RabiaPersistence.SavedState.<TestCommand>savedState(new byte[]{1}, Phase.phase(7), List.of());
+        var ahead = SyncedState.<TestCommand>syncedState(new byte[]{1}, Phase.phase(7), List.of());
 
         engine.processSyncResponse(new SyncResponse<>(B, ahead, ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(C, ahead, ResponderState.COLD));
@@ -129,7 +129,7 @@ class RabiaStaleSyncInputTest {
         adoptFromPeers();
         assertThat(engine.isActive()).as("control: the voter activated").isTrue();
         var settledPhase = engine.currentPhaseForTesting();
-        var ahead = RabiaPersistence.SavedState.<TestCommand>savedState(new byte[]{1}, Phase.phase(7), List.of());
+        var ahead = SyncedState.<TestCommand>syncedState(new byte[]{1}, Phase.phase(7), List.of());
 
         engine.processSyncResponse(new SyncResponse<>(B, ahead, ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(C, ahead, ResponderState.COLD));
@@ -177,7 +177,7 @@ class RabiaStaleSyncInputTest {
     }
 
     private void respond(NodeId peer) {
-        engine.processSyncResponse(new SyncResponse<>(peer, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(peer, SyncedState.empty(), ResponderState.COLD));
     }
 
     private void adoptFromPeers() {
@@ -193,7 +193,7 @@ class RabiaStaleSyncInputTest {
         router.addRoute(ClusterStateNotification.class, routed::add);
         var created = new RabiaEngine<>(new TestTopologyManager(A, 5), network, machine,
             ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds()),
-            ConsensusMetrics.noop(), false, RabiaPersistence.inMemory(), RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
+            ConsensusMetrics.noop(), false, RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
             ConsensusBridge.consensusBridge(router));
         assertThat(created.initializeVoters(new VoterConfiguration(0, ROSTER)).isSuccess()).isTrue();
         if (observer) {

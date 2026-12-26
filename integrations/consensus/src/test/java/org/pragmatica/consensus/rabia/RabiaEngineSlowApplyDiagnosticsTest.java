@@ -74,7 +74,7 @@ class RabiaEngineSlowApplyDiagnosticsTest {
     }
 
     private void engine(ProtocolConfig config) {
-        engine = new RabiaEngine<>(topologyManager, network, new PoisonStateMachine(), config, metrics, false, RabiaPersistence.inMemory());
+        engine = new RabiaEngine<>(topologyManager, network, new PoisonStateMachine(), config, metrics, false);
     }
 
     @Test
@@ -456,8 +456,8 @@ class RabiaEngineSlowApplyDiagnosticsTest {
     private void activate() throws InterruptedException {
         engine.clusterState(ClusterStateNotification.active());
         PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
-        engine.processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
         awaitIdle();
     }

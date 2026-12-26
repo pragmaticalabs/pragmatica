@@ -135,7 +135,6 @@ class GenesisSeatDecisionWithoutActivationTest {
                                         ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(50).millis()),
                                         ConsensusMetrics.noop(),
                                         false,
-                                        RabiaPersistence.<TestCommand> inMemory(),
                                         timeSpan(50).millis());
 
         created.useOperatorWarningSink(sink);

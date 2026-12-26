@@ -151,7 +151,7 @@ class RabiaColdSyncEpochTest {
     /// fails (so B never activates): its COLD answer must still be stripped (#1526), whatever the failed save did.
     @Test void coldAnswer_isStripped_whenTheEnginesOwnSaveFailed() {
         var failing = new FailingSave();
-        ALL.forEach(id -> disks.put(id, RabiaPersistence.inMemory()));
+        ALL.forEach(id -> disks.put(id));
         disks.put(B, failing);
         failing.backup.save(new SnapshotMachine(), Phase.phase(2), List.of(), new VoterConfiguration(1, REPLACED)).unwrap();
         start(A); start(B); start(C);
@@ -191,13 +191,13 @@ class RabiaColdSyncEpochTest {
             return save(machine, phase, pending);
         }
 
-        @Override public Option<SavedState<TestCommand>> load() { return backup.load(); }
+        @Override public Option<SyncedState<TestCommand>> load() { return backup.load(); }
     }
 
     /// A and C lag at epoch 0; B decided the roster change and a batch, D joined epoch 1 from B's LIVE answer, and B
     /// persisted phase 2 under epoch 1 by pausing and resuming.
     private void persistedEpochOneOnB() {
-        ALL.forEach(id -> disks.put(id, RabiaPersistence.inMemory()));
+        ALL.forEach(id -> disks.put(id));
         start(A); start(B); start(C);
         deliverAllWhile(() -> !(engine(A).isActive() && engine(B).isActive() && engine(C).isActive()));
         queue.clear();

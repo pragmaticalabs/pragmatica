@@ -83,8 +83,8 @@ class ApplyThrowableTripwireTest {
         engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 3), new TestClusterNetwork(), stateMachine, ProtocolConfig.testConfig());
         engine.clusterState(ClusterStateNotification.active());
         settle();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle();
         assertThat(engine.isActive()).as("control: the engine settled active before the poison batch").isTrue();
     }

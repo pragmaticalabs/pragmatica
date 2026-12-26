@@ -28,7 +28,6 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
-import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.consensus.topology.TransportObservation.ObservationSource;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
@@ -119,7 +118,6 @@ class RabiaNodeTransportViewWiringTest {
                                    deserializer,
                                    ConsensusMetrics.noop(),
                                    useConsensusLeaderElection,
-                                   RabiaPersistence.<KVCommand<StructuredKey>> inMemory(),
                                    tls())
                         .unwrap();
     }

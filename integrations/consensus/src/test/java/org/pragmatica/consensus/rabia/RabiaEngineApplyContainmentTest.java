@@ -153,9 +153,8 @@ class RabiaEngineApplyContainmentTest {
     }
 
     @Test
-    void stop_waits_for_apply_before_saving_matching_snapshot_and_phase() throws InterruptedException {
+    void stop_waits_for_apply_before_resetting_the_state_machine() throws InterruptedException {
         engine.stop().await();
-        var persistence = RabiaPersistence.<TestCommand>inMemory();
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         var snapshots = new AtomicInteger();
@@ -175,7 +174,7 @@ class RabiaEngineApplyContainmentTest {
             }
         };
         engine = new RabiaEngine<>(topologyManager, network, stateMachine, ProtocolConfig.testConfig(),
-                                   ConsensusMetrics.noop(), false, persistence);
+                                   ConsensusMetrics.noop(), false);
         activateEngine();
         driveCommandToV1Decision(Phase.ZERO, new TestCommand("held-apply"));
         assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
@@ -195,10 +194,7 @@ class RabiaEngineApplyContainmentTest {
         }
         stop.await().unwrap();
         assertThat(admitted.await().isFailure()).isTrue();
-        var saved = persistence.load().unwrap();
-        assertThat(saved.lastCommittedPhase()).isEqualTo(new Phase(1));
-        assertThat(saved.snapshot()).containsExactly((byte) 1);
-        assertThat(snapshots.get()).isEqualTo(beforeStop + 1);
+        assertThat(snapshots.get()).isEqualTo(beforeStop);
         assertThat(stateMachine.appliedCommands).isEmpty();
     }
 
@@ -263,7 +259,7 @@ class RabiaEngineApplyContainmentTest {
             }
         };
         engine = new RabiaEngine<>(topologyManager, network, stateMachine, ProtocolConfig.testConfig(),
-                                   ConsensusMetrics.noop(), false, RabiaPersistence.inMemory());
+                                   ConsensusMetrics.noop(), false);
         activateEngine();
         driveCommandToV1Decision(Phase.ZERO, new TestCommand("held-apply"));
         assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
@@ -298,8 +294,8 @@ class RabiaEngineApplyContainmentTest {
     private void activateEngine() throws InterruptedException {
         engine.clusterState(ClusterStateNotification.active());
         PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
         settle();
     }

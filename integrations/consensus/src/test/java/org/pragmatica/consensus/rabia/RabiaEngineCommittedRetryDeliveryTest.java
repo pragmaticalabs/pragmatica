@@ -58,8 +58,8 @@ class RabiaEngineCommittedRetryDeliveryTest {
         engine = new RabiaEngine<>(new ElectorateTopology(), network, stateMachine, config);
         engine.clusterState(ClusterStateNotification.active());
         settle();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         settle();
     }
 

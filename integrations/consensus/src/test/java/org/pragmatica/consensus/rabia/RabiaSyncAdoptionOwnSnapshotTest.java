@@ -28,7 +28,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -218,7 +217,7 @@ class RabiaSyncAdoptionOwnSnapshotTest {
     @Test
     void amnesiacSelf_adoptsTheResponder() {
         var stateMachine = new RecordingStateMachine();
-        var engine = coldStarted(3, stateMachine, RabiaPersistence.inMemory());
+        var engine = coldStarted(3, stateMachine);
 
         engine.processSyncResponse(cold(NODE_2, Phase.phase(4), PEER_SNAPSHOT));
         assertThat(awaitActive(engine)).isTrue();
@@ -236,8 +235,8 @@ class RabiaSyncAdoptionOwnSnapshotTest {
             }
 
             @Override
-            public Option<SavedState<TestCommand>> load() {
-                return Option.some(SavedState.savedState(snapshot, phase, List.of()));
+            public Option<SyncedState<TestCommand>> load() {
+                return Option.some(SyncedState.syncedState(snapshot, phase, List.of()));
             }
         }
 
@@ -246,7 +245,7 @@ class RabiaSyncAdoptionOwnSnapshotTest {
 
     private static SyncResponse<TestCommand> live(NodeId sender, Phase phase, byte[] snapshot) {
         return new SyncResponse<>(sender,
-                                  SavedState.savedState(snapshot, phase, List.of()),
+                                  SyncedState.syncedState(snapshot, phase, List.of()),
                                   ResponderState.LIVE);
     }
 
@@ -259,7 +258,7 @@ class RabiaSyncAdoptionOwnSnapshotTest {
 
     private static SyncResponse<TestCommand> cold(NodeId sender, Phase phase, byte[] snapshot) {
         return new SyncResponse<>(sender,
-                                  SavedState.savedState(snapshot, phase, List.of()),
+                                  SyncedState.syncedState(snapshot, phase, List.of()),
                                   ResponderState.COLD);
     }
 

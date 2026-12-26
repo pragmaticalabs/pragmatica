@@ -33,7 +33,7 @@ import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.rabia.RabiaCodecs;
 import org.pragmatica.consensus.rabia.RabiaEngine;
 import org.pragmatica.consensus.rabia.RabiaPersistence;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
+import org.pragmatica.consensus.rabia.SyncedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.rabia.infrastructure.TestCluster.StringKey;
@@ -118,9 +118,9 @@ public final class OlderCheckpointCluster {
 
     /// Persistence that starts from a given saved state (the older checkpoint) and keeps whatever the engine saves afterwards.
     public static final class SeededPersistence implements RabiaPersistence<KVCommand<StringKey>> {
-        private final AtomicReference<Option<SavedState<KVCommand<StringKey>>>> state;
+        private final AtomicReference<Option<SyncedState<KVCommand<StringKey>>>> state;
 
-        SeededPersistence(Option<SavedState<KVCommand<StringKey>>> seed) {
+        SeededPersistence(Option<SyncedState<KVCommand<StringKey>>> seed) {
             state = new AtomicReference<>(seed);
         }
 
@@ -129,7 +129,7 @@ public final class OlderCheckpointCluster {
                                  Phase lastCommittedPhase,
                                  Collection<Batch<KVCommand<StringKey>>> pending) {
             return machine.makeSnapshot()
-                          .map(snapshot -> SavedState.savedState(snapshot, lastCommittedPhase, List.copyOf(pending)))
+                          .map(snapshot -> SyncedState.syncedState(snapshot, lastCommittedPhase, List.copyOf(pending)))
                           .onSuccess(saved -> state.set(Option.some(saved)))
                           .mapToUnit();
         }
@@ -140,13 +140,13 @@ public final class OlderCheckpointCluster {
                                  Collection<Batch<KVCommand<StringKey>>> pending,
                                  VoterConfiguration configuration) {
             return machine.makeSnapshot()
-                          .map(snapshot -> new SavedState<>(snapshot, nextSlot, List.copyOf(pending), Option.some(configuration)))
+                          .map(snapshot -> new SyncedState<>(snapshot, nextSlot, List.copyOf(pending), Option.some(configuration)))
                           .onSuccess(saved -> state.set(Option.some(saved)))
                           .mapToUnit();
         }
 
         @Override
-        public Option<SavedState<KVCommand<StringKey>>> load() {
+        public Option<SyncedState<KVCommand<StringKey>>> load() {
             return state.get();
         }
     }
@@ -155,7 +155,7 @@ public final class OlderCheckpointCluster {
     private final Map<NodeId, Node> nodes = new LinkedHashMap<>();
     private final Map<NodeId, MessageRouter.MutableRouter> routers = new LinkedHashMap<>();
 
-    private OlderCheckpointCluster(Map<NodeId, Option<SavedState<KVCommand<StringKey>>>> seeds) {
+    private OlderCheckpointCluster(Map<NodeId, Option<SyncedState<KVCommand<StringKey>>>> seeds) {
         network = new LocalNetwork(topology(NodeInfo.nodeInfo(NodeId.randomNodeId(), nodeAddress("localhost", 8090).unwrap())),
                                    routers,
                                    new FaultInjector());
@@ -173,8 +173,8 @@ public final class OlderCheckpointCluster {
     }
 
     /// A restarted generation: every node starts from the given checkpoint (its own persisted state at the crash).
-    public static OlderCheckpointCluster restartedFrom(Map<NodeId, SavedState<KVCommand<StringKey>>> checkpoints) {
-        var seeds = new LinkedHashMap<NodeId, Option<SavedState<KVCommand<StringKey>>>>();
+    public static OlderCheckpointCluster restartedFrom(Map<NodeId, SyncedState<KVCommand<StringKey>>> checkpoints) {
+        var seeds = new LinkedHashMap<NodeId, Option<SyncedState<KVCommand<StringKey>>>>();
 
         checkpoints.forEach((id, checkpoint) -> seeds.put(id, Option.some(checkpoint)));
 
@@ -239,7 +239,7 @@ public final class OlderCheckpointCluster {
         };
     }
 
-    private void addNode(NodeId id, Option<SavedState<KVCommand<StringKey>>> seed) {
+    private void addNode(NodeId id, Option<SyncedState<KVCommand<StringKey>>> seed) {
         var router = MessageRouter.mutable();
         var codec = codec();
         var store = new RecordingStore(router, codec);
@@ -352,12 +352,12 @@ public final class OlderCheckpointCluster {
 
     /// Pauses every node (quorum loss: each engine saves its state), reads back each node's checkpoint, and resumes.
     /// The checkpoints are the states a crash at this moment would restart from.
-    public Map<NodeId, SavedState<KVCommand<StringKey>>> pauseAndCheckpoint() {
+    public Map<NodeId, SyncedState<KVCommand<StringKey>>> pauseAndCheckpoint() {
         routers.values().forEach(router -> router.route(ClusterStateNotification.passive()));
         awaitCondition("every node paused", () -> nodes.values().stream().allMatch(node -> node.engine().isPaused()));
         // The engine flips to Paused BEFORE it persists, so paused is not "saved": wait for the checkpoint to describe the applied frontier.
         awaitCondition(() -> "every node persisted its pause-time checkpoint; frontiers " + frontiers(), this::checkpointsDescribeTheFrontier);
-        var checkpoints = new LinkedHashMap<NodeId, SavedState<KVCommand<StringKey>>>();
+        var checkpoints = new LinkedHashMap<NodeId, SyncedState<KVCommand<StringKey>>>();
 
         nodes.forEach((id, node) -> checkpoints.put(id, node.persistence().load().unwrap()));
         routers.values().forEach(router -> router.route(ClusterStateNotification.active()));

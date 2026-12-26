@@ -175,8 +175,8 @@ class RabiaVoterReconfigurationTest {
         assertThat(engine.deferGenesis().isSuccess()).isTrue();
         assertThat(engine.voterReconfigurationStatus().stage()).isEqualTo("GENESIS_PENDING");
         engine.clusterState(ClusterStateNotification.active());
-        engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         engine.processPropose(new Propose<>(B, 0, Phase.ZERO, batch("early")));
         settle();
         assertThat(engine.isActive()).isFalse();
@@ -185,8 +185,8 @@ class RabiaVoterReconfigurationTest {
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isSuccess()).isTrue();
         assertThat(engine.initializeVoters(new VoterConfiguration(0, GENESIS_ROSTER)).isFailure())
             .as("genesis resolves once").isTrue();
-        engine.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         settle();
 
         assertThat(engine.isActive()).isTrue();
@@ -197,16 +197,16 @@ class RabiaVoterReconfigurationTest {
         engine = create(A);
         engine.clusterState(ClusterStateNotification.active());
         var otherRoster = Option.some(new VoterConfiguration(0, new ClusterConfig(List.of(A, B, D))));
-        engine.processSyncResponse(new SyncResponse<>(B, new RabiaPersistence.SavedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
+        engine.processSyncResponse(new SyncResponse<>(B, new SyncedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
                                                       ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(D, new RabiaPersistence.SavedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
+        engine.processSyncResponse(new SyncResponse<>(D, new SyncedState<>(new byte[0], Phase.ZERO, List.of(), otherRoster),
                                                       ResponderState.COLD));
         settle();
         assertThat(engine.isActive()).as("a disagreeing genesis roster must not satisfy adoption").isFalse();
 
         // Positive control: the agreeing roster adopts.
         var ownRoster = Option.some(new VoterConfiguration(0, GENESIS_ROSTER));
-        engine.processSyncResponse(new SyncResponse<>(B, new RabiaPersistence.SavedState<>(new byte[0], Phase.ZERO, List.of(), ownRoster),
+        engine.processSyncResponse(new SyncResponse<>(B, new SyncedState<>(new byte[0], Phase.ZERO, List.of(), ownRoster),
                                                       ResponderState.COLD));
         settle();
         assertThat(engine.isActive()).isTrue();
@@ -280,8 +280,8 @@ class RabiaVoterReconfigurationTest {
     private RabiaEngine<TestCommand> activeVoter(NodeId self) {
         var created = create(self);
         created.clusterState(ClusterStateNotification.active());
-        created.processSyncResponse(new SyncResponse<>(B, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        created.processSyncResponse(new SyncResponse<>(C, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        created.processSyncResponse(new SyncResponse<>(B, SyncedState.empty(), ResponderState.COLD));
+        created.processSyncResponse(new SyncResponse<>(C, SyncedState.empty(), ResponderState.COLD));
         created.settleForTesting().await();
         created.settleForTesting().await();
         assertThat(created.isActive()).isTrue();

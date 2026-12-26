@@ -29,7 +29,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
@@ -78,7 +77,7 @@ class RabiaElectorateRefusalLogTest {
                 if (message instanceof SyncRequest) {
                     requests.incrementAndGet();
                     target.get().processSyncResponse(new SyncResponse<>(peer,
-                                                                        SavedState.savedState(new byte[0], Phase.phase(3), List.of()),
+                                                                        SyncedState.syncedState(new byte[0], Phase.phase(3), List.of()),
                                                                         ResponderState.LIVE));
                 }
                 return Promise.success(new WriteOutcome.Sent(peer));

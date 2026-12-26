@@ -272,8 +272,7 @@ class LinearizableBarrierSlotBoundTest {
             };
             var config = ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds())
                                        .withDecisionGapTimeout(ProtocolConfig.DEFAULT_DECISION_GAP_TIMEOUT);
-            var engine = new RabiaEngine<KVCommand<AetherKey>>(topology, network, store, config, ConsensusMetrics.noop(), false,
-                                                               RabiaPersistence.inMemory(), RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
+            var engine = new RabiaEngine<KVCommand<AetherKey>>(topology, network, store, config, ConsensusMetrics.noop(), false, RabiaEngine.DEFAULT_PHASE_STALL_CHECK,
                                                                _ -> {});
 
             assertThat(engine.initializeVoters(new VoterConfiguration(0, new ClusterConfig(members))).isSuccess()).isTrue();

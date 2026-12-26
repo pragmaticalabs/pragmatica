@@ -28,7 +28,6 @@ import org.pragmatica.consensus.rabia.RabiaEngineTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestTopologyManager;
-import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
@@ -99,8 +98,7 @@ class RabiaRestorePendingMergeTest {
 
                                        @Override public void updatePendingBatches(NodeId nodeId, int count) {}
                                    },
-                                   false,
-                                   RabiaPersistence.inMemory());
+                                   false);
     }
 
     @AfterEach
@@ -185,7 +183,7 @@ class RabiaRestorePendingMergeTest {
                                        mine.commands());
             case EMPTY -> mine;
         };
-        var state = SavedState.savedState(new byte[0], FAR_FUTURE, mode == SourceCopy.EMPTY ? List.of() : List.of(copy));
+        var state = SyncedState.syncedState(new byte[0], FAR_FUTURE, mode == SourceCopy.EMPTY ? List.of() : List.of(copy));
 
         engine.processSyncResponse(new SyncResponse<>(NODE_2, state, ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(NODE_3, state, ResponderState.COLD));
@@ -207,8 +205,8 @@ class RabiaRestorePendingMergeTest {
                                       .anyMatch(RabiaProtocolMessage.Asynchronous.SyncRequest.class::isInstance)))
             .as("the engine started its sync round")
             .isTrue();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, SavedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_2, SyncedState.empty(), ResponderState.COLD));
+        engine.processSyncResponse(new SyncResponse<>(NODE_3, SyncedState.empty(), ResponderState.COLD));
         assertThat(await(engine::isActive)).as("the engine activated").isTrue();
     }
 
