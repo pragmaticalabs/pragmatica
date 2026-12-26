@@ -155,6 +155,9 @@
 /// \*               checks one without them drops it too
 /// \*   writeleaving - a put counts a departing ring member as a target until it refuses (#4457); without it, the writer leaves out
 /// \*               every node it knows to be departing, and a put is refused while enough replicas would take it (`writeskips`, red)
+/// \*   pinned    - a departure push is accepted from a node whose drain was commanded also after its record was withdrawn: the leader
+/// \*               asks the command it still sends, not only its membership (#4457); without it such a node outside the key's
+/// \*               replica set is refused until its deadline (`withdrawstuck`, red). Read only by the `withdraw*` rows
 /// \* A known-bad models the code its defect lived in, so a fix named after it stays off there: every fail row that drops a
 /// \* fix, and `waves`, omits replan, exit and revoke (#3580: with exit on, emptyset, nocodrain and waves find no violation
 /// \* in 900 s, measured when the exit re-read could still add a key; with replan or revoke alone on, each still fails).
@@ -162,7 +165,8 @@
 ///
 /// AllFixes == {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
 ///              "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses",
-///              "probefirst", "former", "writeleaving"}
+///              "probefirst", "former", "writeleaving",
+///              "pinned"}
 /// ASSUME Fixed \subseteq AllFixes /\ Flap \in {"none", "peer", "self", "settle"}
 /// Fix(f) == f \in Fixed
 ///
@@ -172,7 +176,7 @@
 /// \* over an older copy differs from this only in the older copy, which no `write*` invariant counts.
 /// WQ == 0
 /// Two == 2
-/// \* Withdraws: the leader may stop naming a drainer that goes on draining (its record of the drain was withdrawn).
+/// \* Withdraws: the record of a commanded drain may be withdrawn while the drainer goes on draining.
 /// Withdraws == FALSE
 /// On == TRUE
 /// Nodes == 1..N
@@ -217,7 +221,9 @@
 /// RFOf(ring) == Min(RF, Cardinality(ring))
 /// \* n's current responsible set for the key (replicaOfEntry)
 /// Cur(n) == Walk(Ring(n), RFOf(Ring(n)))
-/// \* DhtDeparturePush.departingSenders on n: named by the drain set n received, or seen entering DEPARTING
+/// \* DhtDeparturePush.departingSenders on n: named by the drain set n received, or seen entering DEPARTING. Its third
+/// \* source, the drain n itself commands as the leader (DrainCommandRegistry.drainTargets), is StillCommanded: it matters only after the
+/// \* record of a commanded drain was withdrawn, because until then n's membership holds the drainer as DEPARTING.
 /// \* DHTTopologyListener.departing is read as pruned[n]: they differ only on a drainer n learned of by NodeRemoved alone, which
 /// \* has halted (it sends nothing) and is outside n's ring (no walk meets it), so no judgement can tell them apart.
 /// Departing(n, x) == x \in known[n] \/ x \in pruned[n]
@@ -296,7 +302,8 @@
 /// ExitSafe(d) == Reread(d) => SafeAt(d, Ring(d), ExitL(d))
 ///
 /// \* DHTAntiEntropy.acceptDeparturePush: the sender is departing in t's view, or a current replica of the key in t's ring.
-/// Accepted(t, d) == ~Fix("accept") \/ Departing(t, d) \/ d \in Cur(t)
+/// StillCommanded(d) == Withdraws /\ Fix("pinned") /\ d \notin drainSet /\ phase[d] \notin {"member", "halted"}
+/// Accepted(t, d) == ~Fix("accept") \/ Departing(t, d) \/ d \in Cur(t) \/ StillCommanded(d)
 /// \* DHTAntiEntropy.replicaHereAroundDeparture: t is a current replica, or within rf of t's ring restricted to the pusher's
 /// \* view (the V the page carries) without the pusher, its carried leaving set and every node t knows to be departing.
 /// \* A receiver the pusher names keeps itself (DHTAntiEntropy.namedSelf, #3208).
@@ -334,8 +341,10 @@
 ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, pruned, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
 ///                strayNack, deliverers, lost, acked, delivered>>
 ///
-/// \* The leader's record of d's drain is withdrawn while d goes on draining (a refutation that was on its way when the command was
-/// \* delivered): the next pings name d no more. Nothing was pruned for a commanded drain, so no ring changes.
+/// \* The record of d's drain is withdrawn while d goes on draining (its acknowledgement did not reach the leader in time). In the code
+/// \* only the leader's membership forgets d: the command stays, and the pings still name d to every other node. Here every node
+/// \* forgets d, which is worse, for its plans and its view; what each still does is accept d's push (`pinned`). Nothing was pruned for
+/// \* a commanded drain, so no ring changes.
 /// Withdraw(d) ==
 ///     /\ Withdraws
 ///     /\ d \in drainers \cap drainSet
@@ -1010,12 +1019,23 @@
 /// INVARIANT ReceiverAgrees
 /// ```
 ///
-/// ```tlacfg DHTDepartureDrain:withdrawstuck
+/// ```tlacfg DHTDepartureDrain:withdrawlive
 /// CONSTANTS Waves = FALSE
 ///           Deadline = FALSE
 ///           HaltFair = TRUE
 ///           Flap = "none"
 ///           Fixed <- AllFixes
+///           Withdraws <- On
+/// PROPERTY DrainCompletes
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:withdrawstuck
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer",
+///                    "namedself", "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former", "writeleaving"}
 ///           Withdraws <- On
 /// PROPERTY DrainCompletes
 /// ```
