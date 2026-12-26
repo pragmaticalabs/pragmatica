@@ -517,6 +517,16 @@ public final class Fsm2System {
         guard.whenOpen(NODE_ENTRY, () -> node.requestEntry(false));
     }
 
+    /// An observer is applying committed decisions (#2221): the same entry request as a quorum edge, on the readiness condition of the
+    /// level-heal and behind the same guard. A node that is already active skips it, and a signal that finds the condition false, or arrives
+    /// before the system is attached, is left to the level-heal.
+    @Contract
+    public void onObserverResumed(BooleanSupplier consensusReady) {
+        if (consensusReady.getAsBoolean()) {
+            guard.whenOpen(NODE_ENTRY, () -> node.requestEntry(false));
+        }
+    }
+
     // -- B12: the drain report ----------------------------------------------------------------------------------------
     /// CI-10: a node reported itself DRAINING (a metrics pong). The cluster FSM acts on it only while it is the leader's, Dormant it drops the input.
     @Contract
