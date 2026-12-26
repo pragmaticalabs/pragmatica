@@ -109,7 +109,7 @@ import static org.pragmatica.lang.Unit.unit;
 /// Phases: `INIT → CONNECTING → CONNECTED ⇄ EVICTED → REMOVED`. Transitions are driven by:
 ///
 ///   - `connect(ConnectNode)` / `connectPeer(NodeInfo)` → `beginConnecting`
-///   - `onPeerConnected(...)` → `attach`, and drains the peer's offline buffer
+///   - `onPeerConnected(...)` → `attach`, and drains the peer's offline buffer (an accepted link: at the dialer's first frame)
 ///   - `sendToConnection(...)` discovers a dead channel → `evict`
 ///   - `disconnect(DisconnectNode)` → `evict` (soft; terminal removal is `departurePermanent`)
 ///   - `stop()` / `closePeerConnections()` → `authoritativeRemove` on all
@@ -987,7 +987,10 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var keepalive = new NetworkMessage.KeepAlive(self.id());
 
         for (var state : peers.values()) {
-            state.activeConnection().onPresent(conn -> sendKeepaliveTo(state.peerId(), keepalive, conn));
+            // #4801: a dialer that has not taken the link yet would drop it.
+            state.activeConnection()
+                 .filter(conn -> !conn.awaitsPeerFrame())
+                 .onPresent(conn -> sendKeepaliveTo(state.peerId(), keepalive, conn));
         }
 
         return unit();
@@ -2122,9 +2125,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var phaseBefore = state.phase();
 
         installActivityKick(connection);
+        reply.onPresent(_ -> holdUntilPeerFrame(state, connection));
         var outcome = state.attach(connection,
                                    System.nanoTime(),
-                                   () -> reply.onPresent(QuicClusterServer.HelloReply::accept));
+                                   () -> reply.onPresent(QuicClusterServer.HelloReply::accept),
+                                   reply.isPresent()
+                                   ? PeerState.LinkUse.AWAITS_DIALER
+                                   : PeerState.LinkUse.AFTER_BUFFER);
 
         journalAttach(peerId, origin, phaseBefore, outcome);
         // Adopt-newer: a still-active but aged incumbent was displaced by this fresh handshake.
@@ -2198,7 +2205,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
         // attach (ACCEPTED + RECONNECTED — DUPLICATE/REJECTED returned early above) on the
         // just-bound `connection`.
         registerCloseListener(peerId, connection);
-        drainOfflineBufferInto(state, connection);
+        reply.onEmpty(() -> confirmAndDrain(state, connection));
         if (isReconnect) {
             finalizeReconnect(peerId, announcedNodeInfo);
 
@@ -2275,33 +2282,77 @@ public class QuicClusterNetwork implements ClusterNetwork {
                   unknownNodeInfo);
     }
 
-    /// Drain the per-peer offline buffer into a freshly-attached connection. Called from
-    /// [onPeerConnected] right after `attach` returns ACCEPTED. The offline buffer holds
-    /// messages that were offered while the peer was in CONNECTING/EVICTED phase (e.g. during
-    /// a QUIC handshake storm after a mass restart). Without this drain those messages would
-    /// be lost and Rabia consensus would stall until the stall detector re-broadcasts.
-    @SuppressWarnings("JBCT-PAT-01")  // Best-effort drain loop
+    /// #4801, acceptor side: the Hello answer does not prove that the dialer takes the link (it can still refuse it, or be slow to
+    /// admit this node), so nothing leaves the offline buffer until a frame of the dialer arrives on this same connection. The
+    /// drain is queued on the event loop: the lanes whose preambles came in the same read are registered before it runs.
+    @Contract
+    private void holdUntilPeerFrame(PeerState state, QuicPeerConnection connection) {
+        var heldSince = System.nanoTime();
+
+        connection.onFirstPeerFrame(() -> onPeerFrame(state, connection, heldSince));
+    }
+
+    @Contract
+    private void onPeerFrame(PeerState state, QuicPeerConnection connection, long heldSince) {
+        log.debug("Peer {} took the link {} us after it was bound",
+                  state.peerId(),
+                  (System.nanoTime() - heldSince) / 1_000);
+        drainOnEventLoop(state, connection);
+    }
+
+    /// The drain runs on the connection's event loop, where every lane event runs too: a lane cannot become ready between the
+    /// drain finding it blocked and asking for its next event. A connection without an event loop (unit fixtures) drains here.
+    @Contract
+    private void drainOnEventLoop(PeerState state, QuicPeerConnection connection) {
+        Option.option(connection.connection().eventLoop())
+              .onPresent(loop -> loop.execute(() -> drainOfflineBufferInto(state, connection)))
+              .onEmpty(() -> drainOfflineBufferInto(state, connection));
+    }
+
+    /// #4801, dialer side: this node has attached the link, so it tells the acceptor at once instead of at the next keepalive
+    /// tick. Silent while blackholed, like the tick.
+    @Contract
+    private void confirmAndDrain(PeerState state, QuicPeerConnection connection) {
+        if (!blackholed) {
+            sendKeepaliveTo(state.peerId(), new NetworkMessage.KeepAlive(self.id()), connection);
+        }
+
+        drainOnEventLoop(state, connection);
+    }
+
+    /// Write the offline buffer of the peer to `connection`, oldest frame first. The buffer holds the messages offered while the
+    /// peer had no link, or a link the dialer had not taken yet. A frame leaves the buffer only when its lane takes it now;
+    /// otherwise the drain stops, keeps the rest in order, and goes on when a lane is ready again (#4801). One drain runs
+    /// per connection: it is started once, and [QuicPeerConnection#laneReady] hands a stopped one to a single caller.
+    @Contract
     private void drainOfflineBufferInto(PeerState state, QuicPeerConnection connection) {
-        var drained = state.drainOfflineBuffer(System.nanoTime());
+        reportExpiredFrames(state.peerId(), state.removeExpired(System.nanoTime()));
 
-        reportExpiredFrames(state.peerId(), drained.expired());
-        if (drained.live().isEmpty()) {
-            return;
+        // A dead link takes nothing: its close listener evicts it and the frames wait for the next one.
+        while (connection.isActive()) {
+            switch (state.pollHeld(connection, connection::takesFrame)) {
+                case PeerState.HeldFrame.Next(PeerState.Buffered frame) -> writeHeldFrame(state.peerId(), frame, connection);
+                case PeerState.HeldFrame.Blocked _ -> {
+                    connection.onNextLaneReady(() -> drainOfflineBufferInto(state, connection));
+
+                    return;
+                }
+                case PeerState.HeldFrame.Finished _ -> {
+                    return;
+                }
+            }
         }
+    }
 
-        for (var entry : drained.live()) {
-            countLostAfterSent(entry.message().streamType(),
-                               DropSite.DRAIN,
-                               writeToStream(state.peerId(),
-                                             entry.message(),
-                                             connection,
-                                             entry.expiry(),
-                                             Option.some(DropSite.DRAIN)));
-        }
-
-        log.debug("Drained {} offline messages to newly-connected peer {}",
-                  drained.live().size(),
-                  state.peerId());
+    @Contract
+    private void writeHeldFrame(NodeId peerId, PeerState.Buffered frame, QuicPeerConnection connection) {
+        countLostAfterSent(frame.message().streamType(),
+                           DropSite.DRAIN,
+                           writeToStream(peerId,
+                                         frame.message(),
+                                         connection,
+                                         frame.expiry(),
+                                         Option.some(DropSite.DRAIN)));
     }
 
     /// Request frames that were still buffered when their caller gave up are DROPPED at the flush, never delivered
@@ -2757,6 +2808,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
 
         opened.onPresent(stream -> writeLaneOpened(stream, pending, peerId, lane))
               .onEmpty(() -> laneOpenFailed(peerId, lane, connection, pending));
+        connection.laneReady();
     }
 
     /// #1578 — a lane open fails when its connection is dead. If that connection is still the bound
@@ -4477,11 +4529,23 @@ public class QuicClusterNetwork implements ClusterNetwork {
         abandonPendingDial(peerId);
     }
 
-    /// Package-private test seam — runs the reattach flush (`drainOfflineBufferInto`) against `connection` without a
-    /// QUIC handshake, so the #1996 tests can assert which buffered frames are delivered and which are dropped.
+    /// Package-private test seam — binds `connection` to a `state` that has none and runs the reattach flush
+    /// (`drainOfflineBufferInto`) without a QUIC handshake, so the #1996 tests can assert which buffered frames are delivered and
+    /// which are dropped.
     @Contract
     void drainOfflineBufferForTests(PeerState state, QuicPeerConnection connection) {
+        if (state.activeConnection().isEmpty()) {
+            var _ = state.attach(connection, System.nanoTime(), () -> {}, PeerState.LinkUse.AFTER_BUFFER);
+        }
+
         drainOfflineBufferInto(state, connection);
+    }
+
+    /// Package-private test seam — the write of a frame the drain has already taken out of the buffer, for a connection that
+    /// died in between.
+    @Contract
+    void writeHeldFrameForTests(NodeId peerId, Message.Wired message, QuicPeerConnection connection) {
+        writeHeldFrame(peerId, new PeerState.Buffered(message, capExpiry()), connection);
     }
 
     /// Package-private test seam — the offline-buffer occupancy of a peer's PeerState (0 when the peer has

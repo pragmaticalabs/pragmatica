@@ -19,6 +19,7 @@ import org.pragmatica.consensus.net.quic.PeerState.Phase;
 import org.pragmatica.messaging.Message;
 import org.pragmatica.messaging.StreamType;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -478,14 +479,33 @@ class PeerStateTest {
         assertThat(s.offlineBufferSize()).isEqualTo(PeerState.OFFLINE_BUFFER_MAX);
     }
 
+    private record DrainResult(List<PeerState.Buffered> live, List<Message.Wired> expired) {}
+
+    /// What the network does at a reattach: report the expired frames, then take the others one by one.
+    private DrainResult drain(PeerState state, long nowNanos) {
+        if (state.activeConnection().isEmpty()) {
+            state.attach(liveConnection(), nowNanos);
+        }
+
+        var link = state.activeConnection().unwrap();
+        var expired = state.removeExpired(nowNanos);
+        var live = new ArrayList<PeerState.Buffered>();
+
+        while (state.pollHeld(link, _ -> true) instanceof PeerState.HeldFrame.Next(PeerState.Buffered frame)) {
+            live.add(frame);
+        }
+
+        return new DrainResult(live, expired);
+    }
+
     @Test
-    void drainOfflineBuffer_returns_queued_messages_in_fifo_order_and_empties() {
+    void drain_returns_queued_messages_in_fifo_order_and_empties() {
         var s = state();
         s.beginConnecting(T0 + 1);
         s.offerOutbound(out((byte) 1));
         s.offerOutbound(out((byte) 2));
         s.offerOutbound(out((byte) 3));
-        var drained = s.drainOfflineBuffer(T0 + 10).live();
+        var drained = drain(s, T0 + 10).live();
         assertThat(drained).hasSize(3);
         assertThat(((TestMsg) drained.get(0).message()).tag()).isEqualTo((byte) 1);
         assertThat(((TestMsg) drained.get(1).message()).tag()).isEqualTo((byte) 2);
@@ -497,7 +517,7 @@ class PeerStateTest {
     /// caller's own timer has fired at the same instant, so the frame is dropped. The pair pins `>=` against both `>` and
     /// an off-by-one in the other direction.
     @Test
-    void drainOfflineBuffer_expiryBoundary_deliversBeforeTheInstant_dropsAtIt() {
+    void drain_expiryBoundary_deliversBeforeTheInstant_dropsAtIt() {
         var life = org.pragmatica.lang.io.TimeSpan.timeSpan(500).nanos();
         var before = state();
         var at = state();
@@ -507,8 +527,8 @@ class PeerStateTest {
         before.offerOutbound(out((byte) 1), PeerState.Expiry.after(life, T0));
         at.offerOutbound(out((byte) 1), PeerState.Expiry.after(life, T0));
 
-        var beforeInstant = before.drainOfflineBuffer(T0 + 499);
-        var atInstant = at.drainOfflineBuffer(T0 + 500);
+        var beforeInstant = drain(before, T0 + 499);
+        var atInstant = drain(at, T0 + 500);
 
         assertThat(beforeInstant.live()).as("one nanosecond before the instant, still deliverable").hasSize(1);
         assertThat(beforeInstant.expired()).isEmpty();
@@ -517,19 +537,19 @@ class PeerStateTest {
     }
 
     @Test
-    void drainOfflineBuffer_neverExpiry_isDeliveredHoweverLateTheFlush() {
+    void drain_neverExpiry_isDeliveredHoweverLateTheFlush() {
         var s = state();
 
         s.beginConnecting(T0 + 1);
         s.offerOutbound(out((byte) 1));
-        var drained = s.drainOfflineBuffer(T0 + Long.MAX_VALUE / 2);
+        var drained = drain(s, T0 + Long.MAX_VALUE / 2);
 
         assertThat(drained.live()).hasSize(1);
         assertThat(drained.expired()).isEmpty();
     }
 
     @Test
-    void drainOfflineBuffer_splitsLiveFromExpired_keepingFifoOrderOfTheLive() {
+    void drain_splitsLiveFromExpired_keepingFifoOrderOfTheLive() {
         var s = state();
 
         s.beginConnecting(T0 + 1);
@@ -537,7 +557,7 @@ class PeerStateTest {
         s.offerOutbound(out((byte) 2), PeerState.Expiry.after(org.pragmatica.lang.io.TimeSpan.timeSpan(1000).nanos(), T0));
         s.offerOutbound(out((byte) 3), PeerState.Expiry.NEVER);
 
-        var drained = s.drainOfflineBuffer(T0 + 200);
+        var drained = drain(s, T0 + 200);
 
         assertThat(drained.expired()).hasSize(1);
         assertThat(((TestMsg) drained.expired().getFirst()).tag()).isEqualTo((byte) 1);
@@ -555,7 +575,7 @@ class PeerStateTest {
         s.beginConnecting(T0 + 4);      // EVICTED → CONNECTING
         assertThat(s.offlineBufferSize()).isEqualTo(1);
         s.attach(liveConnection(), T0 + 5); // CONNECTING → CONNECTED
-        assertThat(s.drainOfflineBuffer(T0 + 10).live()).hasSize(1);
+        assertThat(drain(s, T0 + 10).live()).hasSize(1);
     }
 
     @Test
@@ -883,17 +903,17 @@ class PeerStateTest {
         var steps = new CopyOnWriteArrayList<String>();
         var s = PeerState.peerState(PEER, T0, transition -> steps.add(transition.cause()));
 
-        s.attach(liveConnection(), T0 + 1, () -> steps.add("bound"));
+        s.attach(liveConnection(), T0 + 1, () -> steps.add("bound"), PeerState.LinkUse.OPEN);
         assertThat(steps).as("accepted").containsExactly("bound", "attach-accepted");
 
         s.evict(T0 + 2);
         steps.clear();
-        s.attach(liveConnection(), T0 + 3, () -> steps.add("bound"));
+        s.attach(liveConnection(), T0 + 3, () -> steps.add("bound"), PeerState.LinkUse.OPEN);
         assertThat(steps).as("reconnected").containsExactly("bound", "attach-reconnected");
 
         s.authoritativeRemove(T0 + 4);
         steps.clear();
-        s.attach(liveConnection(), T0 + 5, () -> steps.add("bound"));
+        s.attach(liveConnection(), T0 + 5, () -> steps.add("bound"), PeerState.LinkUse.OPEN);
         assertThat(steps).as("refused by the tombstone").isEmpty();
     }
 

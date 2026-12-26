@@ -16,12 +16,12 @@
 package org.pragmatica.consensus.net.quic;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
+import java.util.function.Predicate;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NoOfflineBuffering;
@@ -95,7 +95,9 @@ import static org.pragmatica.lang.Option.option;
 /// (consensus messages are idempotent — the stall detector re-broadcasts stuck rounds). Also bounded in TIME: every
 /// entry carries an [Expiry] (the caller's deadline, or the cluster-wide cap) and a drain drops what has passed it (#1996).
 ///
-/// Drained by [drainOfflineBuffer] right after `attach` completes. Cleared by `authoritativeRemove`.
+/// Emptied one frame at a time by [#pollHeld] once the bound link may take frames: on a dialed link right after `attach`, on an
+/// accepted link when the dialer's first frame shows that it took the link (#4801). Until the buffer is empty the link is held:
+/// a new send joins the buffer behind the older frames. Cleared by `authoritativeRemove`.
 public final class PeerState {
     public static final int OFFLINE_BUFFER_MAX = 10_000;
 
@@ -119,12 +121,6 @@ public final class PeerState {
 
     /// One buffered frame and the instant its caller stops waiting for it.
     public record Buffered(Message.Wired message, Expiry expiry) {}
-
-    /// What [#drainOfflineBuffer] found at flush time: frames still worth delivering, and frames whose caller had
-    /// already given up, which the caller of the drain must report rather than deliver (#1996).
-    public record Drained(List<Buffered> live, List<Message.Wired> expired) {
-        public static final Drained EMPTY = new Drained(List.of(), List.of());
-    }
 
     /// Transition-record cause constants. Stable machine-readable identifiers consumed by the
     /// Wave-1 journal AND matched by `QuicClusterNetwork.emitPeerTransition` to map each
@@ -156,6 +152,31 @@ public final class PeerState {
         CONNECTED,
         EVICTED,
         REMOVED
+    }
+
+    /// What a freshly bound link may do with new sends (#4801).
+    enum LinkUse {
+        /// New sends go to the link at once.
+        OPEN,
+        /// New sends wait behind the frames already buffered; with none buffered they go to the link at once.
+        AFTER_BUFFER,
+        /// Every frame waits until the dialer has shown that it took the link.
+        AWAITS_DIALER;
+
+        private boolean holds(boolean bufferEmpty) {
+            return this == AWAITS_DIALER || (this == AFTER_BUFFER && !bufferEmpty);
+        }
+    }
+
+    /// Answer of [#pollHeld].
+    sealed interface HeldFrame {
+        record Next(Buffered frame) implements HeldFrame {}
+
+        /// The lane of the oldest frame does not take it now; the frame stays the oldest one in the buffer.
+        record Blocked() implements HeldFrame {}
+
+        /// The buffer is empty and the hold is over, or the link is no longer the bound one.
+        record Finished() implements HeldFrame {}
     }
 
     /// Outcome of [offerOutbound]. Captured atomically inside the per-peer monitor so the
@@ -224,6 +245,9 @@ public final class PeerState {
     /// told about it via ADD/RECONNECT); reset by [#readmit] (upstream saw the REMOVE). Guarded by `this`.
     private boolean announcedUpstream;
     private final Deque<Buffered> offlineBuffer = new ArrayDeque<>();
+    /// #4801: the bound link takes no new send yet: the dialer has not confirmed it, or older frames are still buffered. Set by
+    /// every bind, cleared by [#pollHeld] when it finds the buffer empty. Guarded by `this`.
+    private boolean held;
     /// Wall-clock-free (`System.nanoTime`) instant of the most recent inbound frame observed on
     /// this peer's link, across ALL lanes (transport keepalives, ClusterSync pongs, consensus).
     /// RECEIPT EVIDENCE ONLY (Wave 5): refreshed EXCLUSIVELY by [#markInbound] — the single
@@ -387,15 +411,17 @@ public final class PeerState {
     public AttachOutcome attach(QuicPeerConnection newConnection, long nowNanos) {
         return attach(newConnection,
                       nowNanos,
-                      () -> {});
+                      () -> {},
+                      LinkUse.OPEN);
     }
 
     /// As [#attach(QuicPeerConnection, long)], with `onBound` run once the connection is bound (ACCEPTED or RECONNECTED) and
     /// before the transition is announced. #4716: the acceptor writes its Hello there, so nothing the announcement sends on the
-    /// link precedes the Hello, and a link that is not kept gets none. `onBound` runs outside the per-peer monitor and must
-    /// not wait.
-    AttachOutcome attach(QuicPeerConnection newConnection, long nowNanos, Runnable onBound) {
-        var outcome = attachInternal(newConnection, nowNanos);
+    /// link precedes the Hello, and a link that is not kept gets none. A concurrent sender that sees the bound link before the
+    /// Hello is written cannot overtake it either: `onBound` runs on the link's event loop, so the sender's write is queued behind
+    /// it. `onBound` runs outside the per-peer monitor and must not wait. `use` says whether the link may take new sends (#4801).
+    AttachOutcome attach(QuicPeerConnection newConnection, long nowNanos, Runnable onBound, LinkUse use) {
+        var outcome = attachInternal(newConnection, nowNanos, use);
 
         if (outcome.result() == AttachResult.ACCEPTED || outcome.result() == AttachResult.RECONNECTED) {
             onBound.run();
@@ -406,7 +432,17 @@ public final class PeerState {
         return outcome;
     }
 
-    private synchronized AttachOutcome attachInternal(QuicPeerConnection newConnection, long nowNanos) {
+    private synchronized AttachOutcome attachInternal(QuicPeerConnection newConnection, long nowNanos, LinkUse use) {
+        var outcome = bind(newConnection, nowNanos);
+
+        if (connection == newConnection) {
+            held = use.holds(offlineBuffer.isEmpty());
+        }
+
+        return outcome;
+    }
+
+    private AttachOutcome bind(QuicPeerConnection newConnection, long nowNanos) {
         newConnection.linkRank().onPresent(rank -> raiseHighestGeneration(rank.generation()));
 
         return switch (phase) {
@@ -676,18 +712,25 @@ public final class PeerState {
     }
 
     /// As [#offerOutbound(Message.Wired)], for a request frame whose caller stops waiting at `expiry`: a frame held
-    /// past that instant is dropped by [#drainOfflineBuffer] instead of delivered (#1996).
+    /// past that instant is dropped by [#removeExpired] instead of delivered (#1996).
     public synchronized OfferOutcome offerOutbound(Message.Wired message, Expiry expiry) {
         return switch (phase) {
-            case CONNECTED -> new OfferOutcome.SendNow(connection);
+            case CONNECTED -> held
+                              ? bufferedIfAllowed(message, expiry)
+                              : new OfferOutcome.SendNow(connection);
             case REMOVED -> new OfferOutcome.Dropped();
-            case INIT, CONNECTING, EVICTED -> message instanceof NoOfflineBuffering
-                                              ? new OfferOutcome.NotBuffered()
-                                              : buffered(message, expiry);
+            case INIT, CONNECTING, EVICTED -> bufferedIfAllowed(message, expiry);
         };
     }
 
     /// Called only from [#offerOutbound], under the per-peer monitor.
+    private OfferOutcome bufferedIfAllowed(Message.Wired message, Expiry expiry) {
+        return message instanceof NoOfflineBuffering
+               ? new OfferOutcome.NotBuffered()
+               : buffered(message, expiry);
+    }
+
+    /// Called only from [#bufferedIfAllowed], under the per-peer monitor.
     private OfferOutcome buffered(Message.Wired message, Expiry expiry) {
         var evictedLane = evictOldestIfFull();
 
@@ -703,29 +746,35 @@ public final class PeerState {
                : Option.none();
     }
 
-    /// Drain the offline buffer. Intended to be called right after `attach` returns ACCEPTED.
-    /// `live` is a snapshot of the frames to re-send (each on its own lane at drain time); `expired` holds the frames
-    /// whose caller had given up by `nowNanos` — never delivered, so the caller of the drain can report them (#1996).
-    /// The internal deque is left empty.
-    public synchronized Drained drainOfflineBuffer(long nowNanos) {
+    /// #4801: the next buffered frame for `link`, taken out only when `link` is still the bound one and `takes` accepts the
+    /// frame's lane, so a frame leaves the buffer only to be written at once. An empty buffer ends the hold in the same monitor
+    /// section: a send either joins the buffer before that or goes to the link after every older frame.
+    synchronized HeldFrame pollHeld(QuicPeerConnection link, Predicate<StreamType> takes) {
+        if (connection != link) {
+            return new HeldFrame.Finished();
+        }
+
         if (offlineBuffer.isEmpty()) {
-            return Drained.EMPTY;
+            held = false;
+
+            return new HeldFrame.Finished();
         }
 
-        var live = new ArrayList<Buffered>(offlineBuffer.size());
-        var expired = new ArrayList<Message.Wired>();
+        return takes.test(offlineBuffer.peekFirst().message().streamType())
+               ? new HeldFrame.Next(offlineBuffer.pollFirst())
+               : new HeldFrame.Blocked();
+    }
 
-        for (var entry : offlineBuffer) {
-            if (entry.expiry().passed(nowNanos)) {
-                expired.add(entry.message());
-            } else {
-                live.add(entry);
-            }
-        }
+    /// Removes the buffered frames whose callers had given up by `nowNanos` and returns them, so the caller can report them.
+    synchronized List<Message.Wired> removeExpired(long nowNanos) {
+        var expired = offlineBuffer.stream()
+                                   .filter(entry -> entry.expiry().passed(nowNanos))
+                                   .map(Buffered::message)
+                                   .toList();
 
-        offlineBuffer.clear();
+        offlineBuffer.removeIf(entry -> entry.expiry().passed(nowNanos));
 
-        return new Drained(live, expired);
+        return expired;
     }
 
     /// Size of the offline buffer. Used for diagnostics and metrics.

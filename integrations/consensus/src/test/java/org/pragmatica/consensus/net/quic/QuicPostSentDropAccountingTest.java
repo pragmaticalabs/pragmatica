@@ -88,8 +88,9 @@ class QuicPostSentDropAccountingTest {
         assertThat(network.quicMetrics().droppedAfterSentSnapshot()).isEmpty();
     }
 
+    /// #4801: a lane that does not take the frame now is not a loss. It used to be counted at DRAIN and dropped.
     @Test
-    void d1_drain_refusedFrameOnReattach_isCountedOnItsLane() {
+    void drain_unwritableLane_keepsTheFrameBuffered_andLosesNothing() {
         var network = network(SHORT);
         var connection = connection(PEER, QuicPeerConnection.LaneOpener.noop());
         var state = PeerState.peerState(PEER, System.nanoTime());
@@ -98,23 +99,20 @@ class QuicPostSentDropAccountingTest {
         var _ = state.offerOutbound(probe(StreamType.FORWARD));
         network.drainOfflineBufferForTests(state, connection);
 
-        assertOnly(network, StreamType.FORWARD, DropSite.DRAIN, 1);
-        assertThat(network.quicMetrics().refusedCount(StreamType.FORWARD))
-            .as("the drained frame's caller was told Sent, never refused")
-            .isZero();
+        assertThat(state.offlineBufferSize()).as("the frame waits for its lane").isEqualTo(1);
+        assertThat(network.quicMetrics().droppedAfterSentSnapshot()).isEmpty();
+        assertThat(network.quicMetrics().refusedCount(StreamType.FORWARD)).isZero();
     }
 
     @Test
     void d1_drain_dhtFrameOnInactiveStream_isALoss_notARefusal() {
         var network = network(SHORT);
         var connection = connection(PEER, QuicPeerConnection.LaneOpener.noop());
-        var state = PeerState.peerState(PEER, System.nanoTime());
         var inactive = stream(false);
 
         when(inactive.isActive()).thenReturn(false);
         connection.registerStream(StreamType.DHT, inactive);
-        var _ = state.offerOutbound(probe(StreamType.DHT));
-        network.drainOfflineBufferForTests(state, connection);
+        network.writeHeldFrameForTests(PEER, probe(StreamType.DHT), connection);
 
         assertOnly(network, StreamType.DHT, DropSite.DRAIN, 1);
         assertThat(network.quicMetrics().refusedCount(StreamType.DHT)).isZero();
@@ -171,10 +169,8 @@ class QuicPostSentDropAccountingTest {
     @Test
     void d1_drain_connectionDeadWithNoPeerState_isCountedOnItsLane() {
         var network = network(SHORT);
-        var state = PeerState.peerState(PEER, System.nanoTime());
 
-        var _ = state.offerOutbound(probe(StreamType.FORWARD));
-        network.drainOfflineBufferForTests(state, deadConnection());
+        network.writeHeldFrameForTests(PEER, probe(StreamType.FORWARD), deadConnection());
 
         assertOnly(network, StreamType.FORWARD, DropSite.DRAIN, 1);
     }
@@ -182,13 +178,11 @@ class QuicPostSentDropAccountingTest {
     @Test
     void d1_drain_connectionDeadOnRemovedPeer_isCountedOnItsLane() {
         var network = network(SHORT);
-        var state = PeerState.peerState(PEER, System.nanoTime());
         var removed = PeerState.peerState(PEER, System.nanoTime());
         var _ = removed.authoritativeRemove(System.nanoTime());
 
         network.seedPeerForTests(PEER, removed);
-        var _ = state.offerOutbound(probe(StreamType.KV));
-        network.drainOfflineBufferForTests(state, deadConnection());
+        network.writeHeldFrameForTests(PEER, probe(StreamType.KV), deadConnection());
 
         assertOnly(network, StreamType.KV, DropSite.DRAIN, 1);
     }
@@ -196,10 +190,8 @@ class QuicPostSentDropAccountingTest {
     @Test
     void d1_drain_connectionDeadAndRebuffered_isNotALoss_control() {
         var network = network(SHORT);
-        var state = PeerState.peerState(PEER, System.nanoTime());
         network.seedPeerForTests(PEER, PeerState.peerState(PEER, System.nanoTime()));
-        var _ = state.offerOutbound(probe(StreamType.KV));
-        network.drainOfflineBufferForTests(state, deadConnection());
+        network.writeHeldFrameForTests(PEER, probe(StreamType.KV), deadConnection());
 
         assertThat(network.offlineBufferSizeForTests(PEER)).as("the frame went back into the offline buffer").isEqualTo(1);
         assertThat(network.quicMetrics().droppedAfterSentSnapshot()).isEmpty();
@@ -209,15 +201,13 @@ class QuicPostSentDropAccountingTest {
     void d1_drain_connectionDeadAndRebufferedIntoAFullBuffer_countsTheEvictedFrameOnItsLane() {
         var network = network(SHORT);
         var seeded = PeerState.peerState(PEER, System.nanoTime());
-        var drained = PeerState.peerState(PEER, System.nanoTime());
 
         network.seedPeerForTests(PEER, seeded);
         var _ = seeded.offerOutbound(probe(StreamType.METRICS));
         for (var i = 1; i < PeerState.OFFLINE_BUFFER_MAX; i++) {
             var _ = seeded.offerOutbound(probe(StreamType.CONSENSUS));
         }
-        var _ = drained.offerOutbound(probe(StreamType.KV));
-        network.drainOfflineBufferForTests(drained, deadConnection());
+        network.writeHeldFrameForTests(PEER, probe(StreamType.KV), deadConnection());
 
         assertOnly(network, StreamType.METRICS, DropSite.OFFLINE_OLDEST, 1);
         assertThat(network.quicMetrics().backpressureDropCount()).as("the re-buffer evicted one frame").isEqualTo(1L);
@@ -231,8 +221,7 @@ class QuicPostSentDropAccountingTest {
 
         live.registerStream(StreamType.FORWARD, stream(false));
         network.seedPeerForTests(PEER, connectedState(PEER, live));
-        var _ = drained.offerOutbound(probe(StreamType.FORWARD));
-        network.drainOfflineBufferForTests(drained, deadConnection());
+        network.writeHeldFrameForTests(PEER, probe(StreamType.FORWARD), deadConnection());
 
         assertOnly(network, StreamType.FORWARD, DropSite.DRAIN, 1);
         assertThat(network.quicMetrics().refusedCount(StreamType.FORWARD))

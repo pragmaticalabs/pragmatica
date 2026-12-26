@@ -855,6 +855,8 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         private final long generation;
         private final Promise<QuicPeerConnection> promise;
         private volatile boolean helloReceived;
+        /// Read and written on the stream's event loop only.
+        private boolean admissionDropLogged;
 
         ClientHelloHandler(NodeId peerId,
                            QuicChannel quicChannel,
@@ -870,6 +872,8 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         @Contract
         protected void channelRead0(ChannelHandlerContext ctx, ByteBuf buf) {
             if (helloReceived) {
+                dropDuringAdmission();
+
                 return;
             }
 
@@ -879,6 +883,19 @@ final class QuicClusterClientInstance implements QuicClusterClient {
             // Read before processHelloResponse touches the buffer, so it reflects the full frame.
             quicMetrics.onBytesReceived(buf.readableBytes());
             processHelloResponse(ctx, buf);
+        }
+
+        /// #4801: a frame that follows the Hello before this side has decided about the link. An acceptor sends none: it holds
+        /// its frames until this side's first frame. One WARN per connection; the counter carries the volume.
+        @Contract
+        private void dropDuringAdmission() {
+            quicMetrics.onFrameDuringAdmission();
+
+            if (!admissionDropLogged) {
+                admissionDropLogged = true;
+                log.warn("Dropped a frame from {} that arrived before its Hello was admitted. Counter: quic_frames_during_admission_total.",
+                         peerId);
+            }
         }
 
         @Override

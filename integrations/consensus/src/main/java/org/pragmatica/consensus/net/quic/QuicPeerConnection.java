@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -128,6 +129,11 @@ public final class QuicPeerConnection {
     /// response; empty on a link built without one (the acceptor passes inbound labels to the attach path itself).
     private volatile Map<String, String> helloLabels = Map.of();
     private volatile QuicActivityKick activityKick;
+    /// #4801: run once, by the first message frame that arrives on this connection. Present only on an accepted link whose
+    /// dialer has not sent one yet.
+    private final AtomicReference<Option<Runnable>> onPeerFrame = new AtomicReference<>(Option.none());
+    /// #4801: run once, when a lane may take frames again. Present only while the drain of the offline buffer is stopped.
+    private final AtomicReference<Option<Runnable>> onLaneReady = new AtomicReference<>(Option.none());
     /// #1727 — per lane: writes handed to the stream and not yet accepted by quiche, and when the lane was
     /// last written. Read at supersede time to count what the immediate close would discard.
     private final AtomicIntegerArray pendingLaneWrites = new AtomicIntegerArray(StreamType.values().length);
@@ -238,6 +244,50 @@ public final class QuicPeerConnection {
         this.laneOpener = opener == null
                           ? LaneOpener.noop()
                           : opener;
+    }
+
+    /// #4801: `action` runs when the first message frame arrives on this connection. Installed before the link is bound.
+    @Contract
+    void onFirstPeerFrame(Runnable action) {
+        onPeerFrame.set(Option.some(action));
+    }
+
+    /// A message frame arrived on this connection, so the peer took the link. Called before the frame is decoded.
+    @Contract
+    void peerFrameArrived() {
+        runOnce(onPeerFrame);
+    }
+
+    boolean awaitsPeerFrame() {
+        return onPeerFrame.get().isPresent();
+    }
+
+    /// #4801: `action` runs when a lane becomes writable, opens or ends.
+    @Contract
+    void onNextLaneReady(Runnable action) {
+        onLaneReady.set(Option.some(action));
+    }
+
+    @Contract
+    void laneReady() {
+        runOnce(onLaneReady);
+    }
+
+    /// The emptiness check keeps the per-frame path free of an atomic write.
+    @Contract
+    private static void runOnce(AtomicReference<Option<Runnable>> slot) {
+        if (slot.get().isPresent()) {
+            slot.getAndSet(Option.none()).onPresent(Runnable::run);
+        }
+    }
+
+    /// #4801: whether a write to `lane` is taken now rather than refused or queued. A lane that is missing takes the one frame
+    /// that opens it; the next frame waits until that open has completed.
+    synchronized boolean takesFrame(StreamType lane) {
+        return !inFlightLaneOpens.containsKey(lane)
+               && stream(lane).fold(() -> stream(StreamType.CONSENSUS), Option::some)
+                              .map(QuicStreamChannel::isWritable)
+                              .or(true);
     }
 
     /// #1727 (M2) — install the activity kick: after a lane data write ([#noteLaneWrite]) a CONTROL-lane

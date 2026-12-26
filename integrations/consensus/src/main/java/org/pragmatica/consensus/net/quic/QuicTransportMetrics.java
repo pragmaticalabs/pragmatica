@@ -46,6 +46,8 @@ public final class QuicTransportMetrics {
     private final LongAdder dialFailures = new LongAdder();
     /// #1578: dials abandoned before their QUIC handshake because the peer went CONNECTED over another link.
     private final LongAdder dialsAbandoned = new LongAdder();
+    /// #4801: frames that reached the dialer's CONTROL lane before it had admitted the acceptor, and were dropped.
+    private final LongAdder framesDuringAdmission = new LongAdder();
     private final LongAdder messagesSent = new LongAdder();
     private final LongAdder messagesReceived = new LongAdder();
     private final LongAdder writeFailures = new LongAdder();
@@ -190,6 +192,11 @@ public final class QuicTransportMetrics {
     @Contract
     public void onDialFailure() {
         dialFailures.increment();
+    }
+
+    @Contract
+    public void onFrameDuringAdmission() {
+        framesDuringAdmission.increment();
     }
 
     @Contract
@@ -385,6 +392,7 @@ public final class QuicTransportMetrics {
         metrics.put("quic_handshake_failures_total", handshakeFailures.sum());
         metrics.put("quic_dial_failures_total", dialFailures.sum());
         metrics.put("quic_dial_abandoned_total", dialsAbandoned.sum());
+        metrics.put("quic_frames_during_admission_total", framesDuringAdmission.sum());
         metrics.put("quic_messages_sent_total", messagesSent.sum());
         metrics.put("quic_messages_received_total", messagesReceived.sum());
         metrics.put("quic_write_failures_total", writeFailures.sum());
@@ -464,6 +472,10 @@ public final class QuicTransportMetrics {
 
     public long dialFailureCount() {
         return dialFailures.sum();
+    }
+
+    public long framesDuringAdmissionCount() {
+        return framesDuringAdmission.sum();
     }
 
     public long dialAbandonedCount() {

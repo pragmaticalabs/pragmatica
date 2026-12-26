@@ -15,6 +15,8 @@
  */
 package org.pragmatica.consensus.net.quic;
 
+import java.util.function.Consumer;
+
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.quic.QuicClusterServer.MessageReceiver;
 import org.pragmatica.lang.Contract;
@@ -89,6 +91,9 @@ final class QuicLaneDataHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         }
 
+        // #4801: before the decode, so a frame this node cannot decode still shows that the dialer took the link.
+        onConnection(ctx, QuicPeerConnection::peerFrameArrived);
+
         var bytes = new byte[buf.readableBytes()];
 
         buf.readBytes(bytes);
@@ -125,9 +130,18 @@ final class QuicLaneDataHandler extends SimpleChannelInboundHandler<ByteBuf> {
     public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
         if (ctx.channel().isWritable() && ctx.channel() instanceof QuicStreamChannel stream) {
             settler.settleEpisodes(peerId, stream);
+            onConnection(ctx, QuicPeerConnection::laneReady);
         }
 
         super.channelWritabilityChanged(ctx);
+    }
+
+    @Contract
+    private static void onConnection(ChannelHandlerContext ctx, Consumer<QuicPeerConnection> action) {
+        Option.option(ctx.channel().parent())
+              .flatMap(parent -> Option.option(parent.attr(PeerOpenedLaneRouter.PEER_CONNECTION)))
+              .flatMap(attribute -> Option.option(attribute.get()))
+              .onPresent(action);
     }
 
     /// #1578 — the other side finished this stream (its FIN arrived, after every frame it wrote). Under
@@ -156,14 +170,14 @@ final class QuicLaneDataHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
         streamEnded(ctx);
+        onConnection(ctx, QuicPeerConnection::laneReady);
         super.channelInactive(ctx);
     }
 
     @Contract
     private void streamEnded(ChannelHandlerContext ctx) {
         if (ctx.channel() instanceof QuicStreamChannel stream) {
-            Option.option(stream.parent().attr(PeerOpenedLaneRouter.PEER_CONNECTION).get()).onPresent(connection -> connection.streamEnded(lane,
-                                                                                                                                           stream));
+            onConnection(ctx, connection -> connection.streamEnded(lane, stream));
         }
     }
 

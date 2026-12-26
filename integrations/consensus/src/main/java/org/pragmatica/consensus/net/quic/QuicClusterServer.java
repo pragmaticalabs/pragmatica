@@ -601,9 +601,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     ///       * CONTROL → transition to AWAITING_HELLO (the handshake rides CONTROL).
     ///       * any data lane → resolve the per-peer connection from the parent QuicChannel
     ///         attribute, register this stream under the lane, swap to the shared data handler.
-    ///   - AWAITING_HELLO: decode the Hello, send the Hello response, build + register the
-    ///       peer connection, stamp the parent-channel attribute, swap to the shared data
-    ///       handler (CONTROL lane), then notify the connection handler.
+    ///   - AWAITING_HELLO: decode the Hello, build + register the peer connection, stamp the
+    ///       parent-channel attribute, swap to the shared data handler (CONTROL lane), then
+    ///       notify the connection handler. It answers the Hello once it has bound the link, and
+    ///       a link it does not keep gets no answer (#4716).
     ///
     /// Installed at stream init so it receives `channelActive` for the handshake/preamble timeout.
     private class ServerStreamHandler extends SimpleChannelInboundHandler<ByteBuf> {
