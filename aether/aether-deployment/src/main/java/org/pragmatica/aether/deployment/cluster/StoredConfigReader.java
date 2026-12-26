@@ -23,8 +23,9 @@ import org.slf4j.LoggerFactory;
 
 /// What a leader-side component acts on when the stored cluster configuration text cannot be read (#4398): the last readable configuration
 /// this leadership has seen, else nothing ([#inForce], the topology manager), or nothing at once ([#exact], the community placement). The
-/// operator is told once per unreadable text, whichever component reads it first (both share one instance), and told when a readable one (or none) follows. Only a leader remembers and
-/// warns: a follower reads too rarely for its last readable text to be a recent one.
+/// operator is told once per unreadable text, whichever component reads it first (both share one instance), and told when a readable one (or
+/// none) follows under the same leader: a warning is closed only by the leader that raised it. Only a leader remembers and warns: a follower
+/// reads too rarely for its last readable text to be a recent one.
 record StoredConfigReader(AtomicReference<Memory> memory) {
     private static final Logger log = LoggerFactory.getLogger(StoredConfigReader.class);
     private static final String SUBJECT = "cluster-config";
@@ -86,7 +87,8 @@ record StoredConfigReader(AtomicReference<Memory> memory) {
         return stored.readable();
     }
 
-    /// The leadership ended: the next one warns again, and does not act on a configuration it has not read itself.
+    /// A leadership begins or ended: the next one warns again, and does not act on a configuration it has not read itself. Called at both ends,
+    /// because a read of the earlier leadership can finish after that one ended.
     @Contract
     void clear() {
         memory.set(Memory.EMPTY);

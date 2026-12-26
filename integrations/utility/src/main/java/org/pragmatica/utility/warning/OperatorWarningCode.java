@@ -1222,7 +1222,7 @@ public enum OperatorWarningCode {
     /// best-effort once the node halts.
     KV_DISPATCHER_FAILED("kv-dispatcher-failed", "kv-store", WarningLevel.CRITICAL),
     /// A core auto-heal replacement was refused because the source of the departed node could not be resolved (#2115): the node has no
-    /// committed placement, and the committed configuration does not name exactly one source declaring the role (or does not parse), so
+    /// committed placement, and the committed configuration does not name exactly one source declaring the role, so
     /// any pick would be a guess at which provider to bill. Nothing was provisioned; the reconciler retries on its next pass. Raised on the
     /// first refusal of a run, not on every tick; the subject is `core-replacement`. Closed by [#CORE_REPLACEMENT_SOURCE_RESOLVED]. A
     /// permanent refusal never closes, which is what makes it visible. The operator names the source by declaring the role in one source only.
@@ -1234,10 +1234,12 @@ public enum OperatorWarningCode {
                                      CORE_REPLACEMENT_SOURCE_UNRESOLVED),
     /// The stored cluster configuration text cannot be parsed (#4398). Nothing is provisioned from it; workers and communities are kept to
     /// the last readable configuration the leader has seen, and nothing is retired or resized when it has seen none. Raised by the leader
-    /// once per unreadable text, again after a leadership change; the subject is `cluster-config`. Closed by
-    /// [#STORED_CLUSTER_CONFIG_READABLE].
+    /// once per unreadable text, again by a new leader that cannot read it either; the subject is `cluster-config`. Closed by
+    /// [#STORED_CLUSTER_CONFIG_READABLE] of the leader that raised it. When the text is repaired and a new leader reads it first, nothing
+    /// closes the warning: that the new leader does not raise it again is the sign of the repair.
     STORED_CLUSTER_CONFIG_UNREADABLE("stored-cluster-config-unreadable", "deployment", WarningLevel.WARNING),
     /// The recovery of [#STORED_CLUSTER_CONFIG_UNREADABLE], same subject (#4398): the stored cluster configuration can be read again.
+    /// Raised only by the leader that raised the warning.
     STORED_CLUSTER_CONFIG_READABLE("stored-cluster-config-readable",
                                    "deployment",
                                    WarningLevel.INFO,
