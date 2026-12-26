@@ -1312,7 +1312,8 @@ public sealed interface MembershipAssembly {
     @Contract
     static void bindQuorumPresence(CoreSwimHealthDetector swimHealthDetector, TopologyObserver quorumPresence) {
         quorumPresence.setUnreachableForMe(swimHealthDetector::isUnreachableForMe);
-        swimHealthDetector.addObservationListener(observation -> reevaluateOnUnreachableChange(observation, quorumPresence));
+        swimHealthDetector.addObservationListener(observation -> reevaluateOnUnreachableChange(observation,
+                                                                                               quorumPresence));
     }
 
     @Contract
