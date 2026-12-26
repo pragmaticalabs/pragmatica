@@ -6,6 +6,7 @@ package org.pragmatica.aether.stream.segment;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
+
 /// Test support: the production sealer with the default thresholds but for the run age. The last, partial run of a stream
 /// seals by age only, so a test that waits for it waits the whole age. Not for a test that counts runs or segments, or that
 /// asserts something is not sealed yet: there the age is part of what is tested.
