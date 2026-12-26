@@ -4,10 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.loadbalancer;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +35,7 @@ import org.pragmatica.consensus.topology.MembershipDecision.NodeRemoved;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageReceiver;
@@ -80,30 +79,56 @@ public interface LoadBalancerManager {
 
         default void onNodeRoutesRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove) {}
 
-        /// The state is replaced: its open removals end with it.
+        /// The state is replaced: its calls to the balancer end with it.
         default Unit close() {
             return Unit.unit();
         }
 
         record Dormant() implements LoadBalancerManagerState {}
 
-        record Active(LoadBalancerProvider provider,
-                      TopologyManager topologyManager,
+        /// `sender` calls the provider; everything here only keeps the state it sends (#4548).
+        record Active(TopologyManager topologyManager,
                       KVStore<AetherKey, AetherValue> kvStore,
-                      int appHttpPort,
                       Set<String> trackedNodeIps,
                       Map<NodeId, String> nodeAddresses,
                       Map<NodeRoutesKey, Set<String>> contributions,
                       AtomicBoolean activated,
                       ConcurrentLinkedDeque<PendingRouteEvent> pendingEvents,
                       ReentrantLock activationLock,
-                      ReactExecutor react,
-                      OpenRemovals openRemovals) implements LoadBalancerManagerState {
+                      BalancerStateSender sender) implements LoadBalancerManagerState {
             private static final Logger log = LoggerFactory.getLogger(Active.class);
+
+            static Active active(LoadBalancerProvider provider,
+                                 TopologyManager topologyManager,
+                                 KVStore<AetherKey, AetherValue> kvStore,
+                                 ReactExecutor react,
+                                 OwnerLifetime lifetime,
+                                 Supplier<OperatorWarningSink> warnings) {
+                var trackedNodeIps = ConcurrentHashMap.<String> newKeySet();
+                var nodeAddresses = new ConcurrentHashMap<NodeId, String>();
+                var contributions = new ConcurrentHashMap<NodeRoutesKey, Set<String>>();
+                var sender = BalancerStateSender.balancerStateSender(react,
+                                                                     lifetime,
+                                                                     warnings,
+                                                                     () -> sendWantedState(provider,
+                                                                                           trackedNodeIps,
+                                                                                           nodeAddresses,
+                                                                                           contributions));
+
+                return new Active(topologyManager,
+                                  kvStore,
+                                  trackedNodeIps,
+                                  nodeAddresses,
+                                  contributions,
+                                  new AtomicBoolean(false),
+                                  new ConcurrentLinkedDeque<>(),
+                                  new ReentrantLock(),
+                                  sender);
+            }
 
             @Override
             public Unit close() {
-                return openRemovals.close();
+                return sender.close();
             }
 
             @Override
@@ -117,16 +142,12 @@ public interface LoadBalancerManager {
 
             @Override
             public void onNodeRoutesPut(ValuePut<NodeRoutesKey, NodeRoutesValue> valuePut) {
-                if (activated.get()) {
-                    applyPut(valuePut);
-
-                    return;
-                }
-
                 activationLock.lock();
                 try {
                     if (activated.get()) {
-                        applyPut(valuePut);
+                        if (applyPut(valuePut)) {
+                            sender.stateChanged();
+                        }
                     } else {
                         pendingEvents.add(new PendingRouteEvent.Put(valuePut));
                     }
@@ -137,16 +158,12 @@ public interface LoadBalancerManager {
 
             @Override
             public void onNodeRoutesRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove) {
-                if (activated.get()) {
-                    applyRemove(valueRemove);
-
-                    return;
-                }
-
                 activationLock.lock();
                 try {
                     if (activated.get()) {
-                        applyRemove(valueRemove);
+                        if (applyRemove(valueRemove)) {
+                            sender.stateChanged();
+                        }
                     } else {
                         pendingEvents.add(new PendingRouteEvent.Remove(valueRemove));
                     }
@@ -155,50 +172,25 @@ public interface LoadBalancerManager {
                 }
             }
 
-            /// #1314: a put REPLACES its key's contribution, so a route the new value omits is subtracted, and every
-            /// route either value names is re-announced from the aggregate.
-            private void applyPut(ValuePut<NodeRoutesKey, NodeRoutesValue> valuePut) {
-                var key = valuePut.cause().key();
-                var routeIdentities = routeIdentitiesOf(valuePut.cause().value());
-                var affected = new LinkedHashSet<>(routeIdentities);
+            /// #1314: a put REPLACES its key's contribution, so a route the new value omits is subtracted. `true` when either value
+            /// names a route: a repeated put counts, a node whose address was unknown may resolve now.
+            private boolean applyPut(ValuePut<NodeRoutesKey, NodeRoutesValue> valuePut) {
+                var identities = routeIdentitiesOf(valuePut.cause().value());
+                var prior = Option.option(contributions.put(valuePut.cause().key(),
+                                                            identities));
 
-                Option.option(contributions.put(key, routeIdentities)).onPresent(affected::addAll);
-                affected.forEach(this::announceRoute);
+                trackServingNodes();
+
+                return ! identities.isEmpty() || prior.filter(Active::namesRoutes)
+                                                      .isPresent();
             }
 
             /// #1314: only the removed key's contribution goes. The node keeps every route it still serves from
-            /// another artifact.
-            private void applyRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove) {
-                Option.option(contributions.remove(valueRemove.cause().key())).onPresent(removed -> removed.forEach(this::announceRoute));
-            }
-
-            private void announceRoute(String routeIdentity) {
-                var nodes = nodesServing(routeIdentity);
-                var parts = routeIdentity.split(":", 2);
-
-                if (nodes.isEmpty()) {
-                    handleRouteRemoval(parts[0], parts[1]);
-                } else {
-                    handleRouteChange(parts[0], parts[1], nodes);
-                }
-            }
-
-            private Set<NodeId> nodesServing(String routeIdentity) {
-                return contributions.entrySet()
-                                    .stream()
-                                    .filter(entry -> entry.getValue()
-                                                          .contains(routeIdentity))
-                                    .map(entry -> entry.getKey()
-                                                       .nodeId())
-                                    .collect(Collectors.toSet());
-            }
-
-            private Map<String, Set<NodeId>> routeNodes() {
-                return contributions.values()
-                                    .stream()
-                                    .flatMap(Set::stream)
-                                    .distinct()
-                                    .collect(Collectors.toMap(identity -> identity, this::nodesServing));
+            /// another artifact, and stays in the balancer until it departs. `true` when the key named a route.
+            private boolean applyRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove) {
+                return Option.option(contributions.remove(valueRemove.cause().key()))
+                             .filter(Active::namesRoutes)
+                             .isPresent();
             }
 
             void reconcile() {
@@ -212,21 +204,10 @@ public interface LoadBalancerManager {
                     contributions.clear();
                     contributions.putAll(snapshot);
                     replayPendingEvents();
+                    trackServingNodes();
                     activated.set(true);
-                    var allNodeIps = new HashSet<String>();
-                    var routes = new ArrayList<RouteChange>();
-
-                    routeNodes().forEach((identity, nodeIds) -> collectRouteForReconciliation(identity,
-                                                                                              nodeIds,
-                                                                                              allNodeIps,
-                                                                                              routes));
-                    replaceTrackedIps(allNodeIps);
-                    log.info("Reconciling load balancer: {} routes, {} node IPs", routes.size(), allNodeIps.size());
-                    loadBalancerState(allNodeIps, routes).onSuccess(state -> provider.reconcile(state)
-                                                                                     .onFailure(cause -> log.error("Load balancer reconciliation failed: {}",
-                                                                                                                   cause.message())))
-                                     .onFailure(cause -> log.error("Failed to build load balancer state: {}",
-                                                                   cause.message()));
+                    log.info("Reconciling load balancer: {} node IPs", trackedNodeIps.size());
+                    sender.stateChanged();
                 } finally {
                     activationLock.unlock();
                 }
@@ -247,91 +228,87 @@ public interface LoadBalancerManager {
                 }
             }
 
-            private void replaceTrackedIps(Set<String> newIps) {
-                trackedNodeIps.retainAll(newIps);
-                trackedNodeIps.addAll(newIps);
+            /// Under `activationLock`, as the departure is: a departed node is not tracked again from an older look at `contributions`.
+            private void trackServingNodes() {
+                contributions.entrySet()
+                             .stream()
+                             .filter(entry -> namesRoutes(entry.getValue()))
+                             .map(entry -> entry.getKey()
+                                                .nodeId())
+                             .distinct()
+                             .forEach(this::trackNode);
             }
 
-            private void collectRouteForReconciliation(String routeIdentity,
-                                                       Set<NodeId> nodeIds,
-                                                       Set<String> allNodeIps,
-                                                       List<RouteChange> routes) {
+            private static boolean namesRoutes(Set<String> identities) {
+                return ! identities.isEmpty();
+            }
+
+            private void trackNode(NodeId nodeId) {
+                topologyManager.get(nodeId)
+                               .map(NodeInfo::address)
+                               .map(address -> address.host())
+                               .onPresent(ip -> trackAddress(nodeId, ip));
+            }
+
+            private void trackAddress(NodeId nodeId, String ip) {
+                nodeAddresses.put(nodeId, ip);
+                trackedNodeIps.add(ip);
+            }
+
+            /// The state wanted now: every node that served a route in this tenure and has not departed, so a publish that leaves no
+            /// instance for a moment does not empty the balancer. It reads without `activationLock`: a change that overlaps the read is
+            /// followed by its own [BalancerStateSender#stateChanged], which sends once more.
+            private static Promise<Unit> sendWantedState(LoadBalancerProvider provider,
+                                                         Set<String> trackedNodeIps,
+                                                         Map<NodeId, String> nodeAddresses,
+                                                         Map<NodeRoutesKey, Set<String>> contributions) {
+                return Result.allOf(wantedRoutes(nodeAddresses, contributions))
+                             .flatMap(routes -> loadBalancerState(trackedNodeIps, routes))
+                             .async()
+                             .flatMap(provider::reconcile);
+            }
+
+            private static List<Result<RouteChange>> wantedRoutes(Map<NodeId, String> nodeAddresses,
+                                                                  Map<NodeRoutesKey, Set<String>> contributions) {
+                var ipsByRoute = new HashMap<String, Set<String>>();
+
+                contributions.forEach((key, identities) -> Option.option(nodeAddresses.get(key.nodeId())).onPresent(ip -> addServing(ipsByRoute,
+                                                                                                                                     identities,
+                                                                                                                                     ip)));
+
+                return ipsByRoute.entrySet()
+                                 .stream()
+                                 .map(entry -> wantedRoute(entry.getKey(),
+                                                           entry.getValue()))
+                                 .toList();
+            }
+
+            private static void addServing(Map<String, Set<String>> ipsByRoute, Set<String> identities, String ip) {
+                identities.forEach(identity -> ipsByRoute.computeIfAbsent(identity,
+                                                                          _ -> new HashSet<>())
+                                                         .add(ip));
+            }
+
+            private static Result<RouteChange> wantedRoute(String routeIdentity, Set<String> nodeIps) {
                 var parts = routeIdentity.split(":", 2);
-                var nodeIps = resolveNodeIps(nodeIds);
 
-                allNodeIps.addAll(nodeIps);
-                if (!nodeIps.isEmpty()) {
-                    routeChange(parts[0], parts[1], nodeIps).onSuccess(routes::add)
-                               .onFailure(cause -> log.warn("Failed to create route change for {}: {}",
-                                                            routeIdentity,
-                                                            cause.message()));
-                }
+                return routeChange(parts[0], parts[1], nodeIps);
             }
 
-            /// D1-react (KVStore dispatcher design §3.5.1 row 54): the change is built here, in absorb, and only the cloud
-            /// call is a reaction behind the engine-alive gate, on the manager's one executor (FIFO keeps route order).
-            private void handleRouteRemoval(String httpMethod, String pathPrefix) {
-                log.info("Route removed: {} {}", httpMethod, pathPrefix);
-                // Before the new removal, so that its own refusal waits for the timer or the next change
-                openRemovals.retryAll();
-                routeChange(httpMethod,
-                            pathPrefix,
-                            Set.of()).onSuccess(change -> react.react("NodeRoutes route removal",
-                                                                      openRemovals.begin(routeSubject(httpMethod,
-                                                                                                      pathPrefix),
-                                                                                         () -> provider.onRouteChanged(change))))
-                           .onFailure(cause -> log.error("Failed to create route change for removal of {} {}: {}",
-                                                         httpMethod,
-                                                         pathPrefix,
-                                                         cause.message()));
-            }
-
-            private void handleRouteChange(String httpMethod, String pathPrefix, Set<NodeId> nodeIds) {
-                var nodeIps = resolveNodeIps(nodeIds);
-
-                trackedNodeIps.addAll(nodeIps);
-                openRemovals.served(routeSubject(httpMethod, pathPrefix));
-                nodeIps.forEach(ip -> openRemovals.served(nodeSubject(ip)));
-                log.debug("Route changed: {} {} -> {} nodes",
-                          httpMethod,
-                          pathPrefix,
-                          nodeIps.size());
-                routeChange(httpMethod, pathPrefix, nodeIps).onSuccess(change -> react.react("NodeRoutes route change",
-                                                                                             () -> announceChange(change,
-                                                                                                                  httpMethod,
-                                                                                                                  pathPrefix)))
-                           .onFailure(cause -> log.error("Failed to create route change for {} {}: {}",
-                                                         httpMethod,
-                                                         pathPrefix,
-                                                         cause.message()));
-                openRemovals.retryAll();
-            }
-
-            private static String routeSubject(String httpMethod, String pathPrefix) {
-                return "route " + httpMethod + " " + pathPrefix;
-            }
-
-            private static String nodeSubject(String ip) {
-                return "node " + ip;
-            }
-
-            /// The row-53 reaction: `change` (identities and resolved IPs) was captured at absorb (U3).
-            private void announceChange(RouteChange change, String httpMethod, String pathPrefix) {
-                provider.onRouteChanged(change)
-                        .onFailure(cause -> log.error("Failed to update load balancer route {} {}: {}",
-                                                      httpMethod,
-                                                      pathPrefix,
-                                                      cause.message()));
-            }
-
+            @Override
             public org.pragmatica.lang.Unit onNodeDeparture(NodeId departedNode) {
-                contributions.keySet().removeIf(key -> key.nodeId()
-                                                          .equals(departedNode));
-                org.pragmatica.lang.Option.option(nodeAddresses.remove(departedNode))
-                                          .orElse(() -> topologyManager.get(departedNode)
-                                                                       .map(NodeInfo::address)
-                                                                       .map(address -> address.host()))
-                                          .onPresent(this::removeNodeIp);
+                activationLock.lock();
+                try {
+                    contributions.keySet().removeIf(key -> key.nodeId()
+                                                              .equals(departedNode));
+                    org.pragmatica.lang.Option.option(nodeAddresses.remove(departedNode))
+                                              .orElse(() -> topologyManager.get(departedNode)
+                                                                           .map(NodeInfo::address)
+                                                                           .map(address -> address.host()))
+                                              .onPresent(this::removeNodeIp);
+                } finally {
+                    activationLock.unlock();
+                }
 
                 return org.pragmatica.lang.Unit.unit();
             }
@@ -339,20 +316,8 @@ public interface LoadBalancerManager {
             private void removeNodeIp(String ip) {
                 if (trackedNodeIps.remove(ip)) {
                     log.info("Node departed, removing IP {} from load balancer", ip);
-                    // Before the new removal, so that its own refusal waits for the timer or the next change
-                    openRemovals.retryAll();
-                    openRemovals.begin(nodeSubject(ip), () -> provider.onNodeRemoved(ip)).run();
+                    sender.stateChanged();
                 }
-            }
-
-            private Set<String> resolveNodeIps(Set<NodeId> nodeIds) {
-                return nodeIds.stream()
-                              .flatMap(nodeId -> topologyManager.get(nodeId)
-                                                                .map(NodeInfo::address)
-                                                                .map(addr -> addr.host())
-                                                                .onPresent(ip -> nodeAddresses.put(nodeId, ip))
-                                                                .stream())
-                              .collect(Collectors.toSet());
             }
 
             private static Set<String> routeIdentitiesOf(NodeRoutesValue value) {
@@ -401,7 +366,7 @@ public interface LoadBalancerManager {
                                    OwnerLifetime::ownerLifetime);
     }
 
-    /// `lifetimes` gives each activation the lifetime its removal retries are scheduled on; a test passes one over a fake seam.
+    /// `lifetimes` gives each activation the lifetime its call bounds and repeats are scheduled on; a test passes one over a fake seam.
     static LoadBalancerManager loadBalancerManager(NodeId self,
                                                    KVStore<AetherKey, AetherValue> kvStore,
                                                    TopologyManager topologyManager,
@@ -423,20 +388,12 @@ public interface LoadBalancerManager {
             @Override
             public Promise<Unit> activate() {
                 log.info("Node {} became leader, activating load balancer manager", self);
-                var activeState = new LoadBalancerManagerState.Active(provider,
-                                                                      topologyManager,
-                                                                      kvStore,
-                                                                      appHttpPort,
-                                                                      ConcurrentHashMap.newKeySet(),
-                                                                      new ConcurrentHashMap<>(),
-                                                                      new ConcurrentHashMap<>(),
-                                                                      new AtomicBoolean(false),
-                                                                      new ConcurrentLinkedDeque<>(),
-                                                                      new ReentrantLock(),
-                                                                      react,
-                                                                      OpenRemovals.openRemovals(react,
-                                                                                                lifetimes.get(),
-                                                                                                warnings::get));
+                var activeState = LoadBalancerManagerState.Active.active(provider,
+                                                                         topologyManager,
+                                                                         kvStore,
+                                                                         react,
+                                                                         lifetimes.get(),
+                                                                         warnings::get);
 
                 state.getAndSet(activeState).close();
                 activeState.reconcile();

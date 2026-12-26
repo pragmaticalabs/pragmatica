@@ -73,22 +73,21 @@ class LoadBalancerManagerTest {
         void dormantState_onNodeRoutesPut_doesNothing() {
             fireNodeRoutesPut("GET", "/api/test", node1);
 
-            assertThat(provider.routeChanges).isEmpty();
-            assertThat(provider.reconcileCalls).isEmpty();
+            assertNoCall();
         }
 
         @Test
         void dormantState_onNodeRoutesRemove_doesNothing() {
             fireNodeRoutesRemove(node1);
 
-            assertThat(provider.routeChanges).isEmpty();
+            assertNoCall();
         }
 
         @Test
         void dormantState_onMembershipDecision_doesNothing() {
             manager.onMembershipDecision(MembershipDecision.nodeRemoved(node1, List.of()));
 
-            assertThat(provider.nodeRemovals).isEmpty();
+            assertNoCall();
         }
     }
 
@@ -126,7 +125,7 @@ class LoadBalancerManagerTest {
             // Subsequent events should be no-ops
             fireNodeRoutesPut("GET", "/api/test", node1);
 
-            assertThat(provider.routeChanges).isEmpty();
+            assertNoCall();
         }
     }
 
@@ -141,28 +140,27 @@ class LoadBalancerManagerTest {
         }
 
         @Test
-        void activeState_onNodeRoutesPut_callsProviderRouteChanged() {
+        void activeState_onNodeRoutesPut_sendsTheStateWithEveryServingNode() {
             fireNodeRoutesPut("POST", "/api/orders/", node1);
             fireNodeRoutesPut("POST", "/api/orders/", node2);
 
-            // Should have 2 notifications (one per put)
-            assertThat(provider.routeChanges).hasSize(2);
-            var lastChange = provider.routeChanges.getLast();
-            assertThat(lastChange.httpMethod()).isEqualTo("POST");
-            assertThat(lastChange.pathPrefix()).isEqualTo("/api/orders/");
-            assertThat(lastChange.nodeIps()).containsExactlyInAnyOrder("10.0.0.1", "10.0.0.2");
+            assertThat(provider.reconcileCalls).as("one call per put").hasSize(2);
+            assertThat(lastState().activeNodeIps()).containsExactlyInAnyOrder("10.0.0.1", "10.0.0.2");
+            assertThat(lastState().routes()).hasSize(1);
+            assertThat(servingIps("POST", "/api/orders/")).containsExactlyInAnyOrder("10.0.0.1", "10.0.0.2");
         }
 
         @Test
-        void activeState_onNodeRemoved_callsProviderNodeRemoved() {
-            // First, trigger a route put so that node1's IP is tracked
+        void activeState_onNodeRemoved_sendsTheStateWithoutTheNode() {
             fireNodeRoutesPut("GET", "/api/test/", node1);
+            fireNodeRoutesPut("GET", "/api/test/", node2);
             provider.clear();
 
-            // Remove node1
             manager.onMembershipDecision(MembershipDecision.nodeRemoved(node1, List.of(node2)));
 
-            assertThat(provider.nodeRemovals).containsExactly("10.0.0.1");
+            assertThat(provider.reconcileCalls).hasSize(1);
+            assertThat(lastState().activeNodeIps()).containsExactly("10.0.0.2");
+            assertThat(servingIps("GET", "/api/test/")).containsExactly("10.0.0.2");
         }
 
         @Test
@@ -171,39 +169,32 @@ class LoadBalancerManagerTest {
             provider.clear();
             topologyManager.nodes.remove(node1);
             manager.onNodeDeparture(node1);
-            assertThat(provider.nodeRemovals).containsExactly("10.0.0.1");
+            assertThat(provider.reconcileCalls).hasSize(1);
+            assertThat(lastState().activeNodeIps()).isEmpty();
         }
 
         @Test
-        void activeState_onNodeRoutesRemove_callsProviderWithUpdatedNodeSet() {
-            // Add routes for two nodes
+        void activeState_onNodeRoutesRemove_sendsTheUpdatedNodeSetOfTheRoute() {
             fireNodeRoutesPut("DELETE", "/api/items/", node1);
             fireNodeRoutesPut("DELETE", "/api/items/", node2);
             provider.clear();
 
-            // Remove node1's routes
             fireNodeRoutesRemove(node1);
 
-            // Should still have node2
-            assertThat(provider.routeChanges).hasSize(1);
-            var change = provider.routeChanges.getFirst();
-            assertThat(change.httpMethod()).isEqualTo("DELETE");
-            assertThat(change.pathPrefix()).isEqualTo("/api/items/");
-            assertThat(change.nodeIps()).containsExactly("10.0.0.2");
+            assertThat(provider.reconcileCalls).hasSize(1);
+            assertThat(servingIps("DELETE", "/api/items/")).containsExactly("10.0.0.2");
         }
 
         @Test
-        void activeState_onNodeRoutesRemove_lastNode_callsProviderWithEmptyNodeIps() {
+        void activeState_onNodeRoutesRemove_lastNode_dropsTheRoute_andKeepsTheNode() {
             fireNodeRoutesPut("GET", "/api/gone/", node1);
             provider.clear();
 
             fireNodeRoutesRemove(node1);
 
-            assertThat(provider.routeChanges).hasSize(1);
-            var change = provider.routeChanges.getFirst();
-            assertThat(change.httpMethod()).isEqualTo("GET");
-            assertThat(change.pathPrefix()).isEqualTo("/api/gone/");
-            assertThat(change.nodeIps()).isEmpty();
+            assertThat(provider.reconcileCalls).hasSize(1);
+            assertThat(lastState().routes()).isEmpty();
+            assertThat(lastState().activeNodeIps()).containsExactly("10.0.0.1");
         }
     }
 
@@ -232,12 +223,9 @@ class LoadBalancerManagerTest {
 
             manager.onNodeRoutesRemove(remove(node1, ORDERS));
 
-            assertThat(provider.routeChanges)
-                    .as("only the removed artifact's route is announced")
-                    .extracting(RouteChange::pathPrefix)
-                    .containsExactly("/orders/");
-            assertThat(provider.routeChanges.getFirst().nodeIps()).isEmpty();
-            assertThat(reconciledNodeIps("GET", "/users/")).containsExactly("10.0.0.1");
+            assertThat(provider.reconcileCalls).hasSize(1);
+            assertThat(servingIps("GET", "/orders/")).as("the removed artifact's route is gone").isEmpty();
+            assertThat(servingIps("GET", "/users/")).containsExactly("10.0.0.1");
         }
 
         @Test
@@ -247,12 +235,11 @@ class LoadBalancerManagerTest {
 
             manager.onNodeRoutesPut(put(node1, ORDERS, route("GET", "/orders/"), route("GET", "/invoices/")));
 
-            assertThat(lastChange("POST", "/orders/").nodeIps())
+            assertThat(servingIps("POST", "/orders/"))
                     .as("a route the replacement omits must be withdrawn")
                     .isEmpty();
-            assertThat(lastChange("GET", "/invoices/").nodeIps()).containsExactly("10.0.0.1");
-            assertThat(reconciledNodeIps("POST", "/orders/")).isEmpty();
-            assertThat(reconciledNodeIps("GET", "/orders/")).containsExactly("10.0.0.1");
+            assertThat(servingIps("GET", "/invoices/")).containsExactly("10.0.0.1");
+            assertThat(servingIps("GET", "/orders/")).containsExactly("10.0.0.1");
         }
 
         @Test
@@ -263,10 +250,10 @@ class LoadBalancerManagerTest {
             provider.clear();
 
             manager.onNodeRoutesRemove(remove(node1, ORDERS));
-            assertThat(lastChange("GET", "/shared/").nodeIps()).containsExactlyInAnyOrder("10.0.0.1", "10.0.0.2");
+            assertThat(servingIps("GET", "/shared/")).containsExactlyInAnyOrder("10.0.0.1", "10.0.0.2");
 
             manager.onNodeRoutesRemove(remove(node1, USERS));
-            assertThat(lastChange("GET", "/shared/").nodeIps()).containsExactly("10.0.0.2");
+            assertThat(servingIps("GET", "/shared/")).containsExactly("10.0.0.2");
         }
 
         @Test
@@ -282,35 +269,10 @@ class LoadBalancerManagerTest {
             provider.clear();
             manager.onNodeRoutesRemove(remove(node1, USERS));
 
-            assertThat(provider.routeChanges).as("a repeated remove changes nothing").isEmpty();
-            assertThat(reconciledNodeIps("GET", "/orders/")).containsExactly("10.0.0.1");
-            assertThat(reconciledNodeIps("GET", "/users/")).isEmpty();
-        }
-
-        /// The nodes the manager currently holds for a route, read through its public surface: a probe node
-        /// contributes the route under its own key, the announced change lists every serving node, and the probe's
-        /// contribution is withdrawn again.
-        private Set<String> reconciledNodeIps(String method, String path) {
-            var probeNode = NodeId.randomNodeId();
-
-            topologyManager.register(probeNode, "10.0.0.99", 8080);
-            var before = provider.routeChanges.size();
-
-            manager.onNodeRoutesPut(put(probeNode, PROBE, route(method, path)));
-            var served = new java.util.HashSet<>(provider.routeChanges.get(provider.routeChanges.size() - 1).nodeIps());
-
-            manager.onNodeRoutesRemove(remove(probeNode, PROBE));
-            provider.routeChanges.subList(before, provider.routeChanges.size()).clear();
-            served.remove("10.0.0.99");
-
-            return served;
-        }
-
-        private RouteChange lastChange(String method, String path) {
-            return provider.routeChanges.stream()
-                                        .filter(change -> change.httpMethod().equals(method) && change.pathPrefix().equals(path))
-                                        .reduce((first, second) -> second)
-                                        .orElseThrow(() -> new AssertionError("no route change for " + method + " " + path));
+            assertThat(provider.reconcileCalls).as("a repeated remove changes nothing").isEmpty();
+            manager.onNodeRoutesPut(orders);
+            assertThat(servingIps("GET", "/orders/")).containsExactly("10.0.0.1");
+            assertThat(servingIps("GET", "/users/")).isEmpty();
         }
     }
 
@@ -423,12 +385,29 @@ class LoadBalancerManagerTest {
 
         manager.onNodeRoutesRemove(remove(node1, orders));
 
-        var shared = provider.routeChanges.stream().filter(c -> c.pathPrefix().equals("/shared/")).toList();
-        var ordersChanges = provider.routeChanges.stream().filter(c -> c.pathPrefix().equals("/orders/")).toList();
-        assertThat(ordersChanges).as("arming: the removed artifact's own route is announced").isNotEmpty();
-        assertThat(ordersChanges.getLast().nodeIps()).as("/orders/ is withdrawn").isEmpty();
-        assertThat(shared.stream().allMatch(c -> c.nodeIps().contains("10.0.0.1")))
-            .as("/shared/ is never announced without node1, which still serves it through USERS: " + shared).isTrue();
+        assertThat(provider.reconcileCalls).as("arming: the removal is sent").hasSize(1);
+        assertThat(servingIps("GET", "/orders/")).as("/orders/ is withdrawn").isEmpty();
+        assertThat(servingIps("GET", "/shared/")).as("node1 still serves /shared/ through USERS").containsExactly("10.0.0.1");
+    }
+
+    private void assertNoCall() {
+        assertThat(provider.reconcileCalls).isEmpty();
+        assertThat(provider.routeChanges).isEmpty();
+        assertThat(provider.nodeRemovals).isEmpty();
+    }
+
+    private LoadBalancerState lastState() {
+        return provider.reconcileCalls.getLast();
+    }
+
+    /// The addresses the last sent state names for a route; empty when it does not name the route.
+    private Set<String> servingIps(String method, String path) {
+        return lastState().routes()
+                          .stream()
+                          .filter(route -> route.httpMethod().equals(method) && route.pathPrefix().equals(path))
+                          .map(RouteChange::nodeIps)
+                          .findFirst()
+                          .orElse(Set.of());
     }
 
     private void activateAsLeader() {

@@ -27,16 +27,25 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.react.ReactExecutor;
+import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Delayed;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -49,12 +58,16 @@ class LoadBalancerStateSendTest {
     private static final Artifact ARTIFACT = Artifact.artifact("com.example:svc:1.0.0").unwrap();
     private static final String IP1 = "10.0.0.1";
     private static final String IP2 = "10.0.0.2";
+    private static final String FAILED = "[load-balancer-removal-failed]";
+    private static final String SETTLED = "[load-balancer-removal-settled]";
 
     private final NodeId node1 = NodeId.randomNodeId();
     private final NodeId node2 = NodeId.randomNodeId();
     private final TargetKeepingProvider provider = new TargetKeepingProvider();
     private final HandFiredSeam seam = new HandFiredSeam();
+    private final BlockingQueue<OperatorWarning> events = new LinkedBlockingQueue<>();
     private KVStore<AetherKey, AetherValue> kvStore;
+    private LogCapture capture;
     private LoadBalancerManager manager;
 
     @BeforeEach
@@ -73,6 +86,13 @@ class LoadBalancerStateSendTest {
                                                           8080,
                                                           ReactExecutor.inline("load-balancer-test"),
                                                           () -> OwnerLifetime.ownerLifetime(seam));
+        capture = LogCapture.capture(BalancerStateSender.class, Level.INFO, false);
+        manager.operatorWarnings(OperatorWarningSink.handingOffTo(events::add));
+    }
+
+    @AfterEach
+    void tearDown() {
+        capture.close();
     }
 
     @Test
@@ -168,6 +188,147 @@ class LoadBalancerStateSendTest {
         seam.fireLive();
 
         assertThat(provider.targets).containsExactly(IP1);
+    }
+
+    @Test
+    void aCallGivenUp_thatSucceedsLate_isFollowedByThePresentState() {
+        manager.activate().await();
+        provider.next(Answer.HOLD);
+        put(node1, "/a/");
+        seam.fireLive();
+        put(node2, "/b/");
+        assertThat(provider.targets).as("control: the newer state is in").containsExactlyInAnyOrder(IP1, IP2);
+        var before = provider.calls;
+
+        provider.land(0);
+
+        assertThat(provider.calls).isEqualTo(before + 1);
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
+    }
+
+    @Test
+    void theRepeat_sendsTheStateOfThatMoment() {
+        manager.activate().await();
+        provider.next(Answer.REFUSE);
+        put(node1, "/a/");
+        provider.next(Answer.REFUSE);
+        put(node2, "/b/");
+        assertThat(provider.targets).as("control: both calls were refused").isEmpty();
+        seam.fireLive();
+
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
+    }
+
+    @Test
+    void aChange_doesNotWaitForTheRepeat_andTheLateTimerSendsNothing() {
+        manager.activate().await();
+        provider.next(Answer.REFUSE);
+        put(node1, "/a/");
+        put(node2, "/b/");
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
+        assertThat(seam.live()).as("the success ends every timer").isZero();
+        var before = provider.calls;
+
+        seam.fireAll();
+
+        assertThat(provider.calls).isEqualTo(before);
+    }
+
+    @Test
+    void theRepeat_backsOffToFiveMinutes_andNeverEnds() {
+        manager.activate().await();
+        provider.next(Collections.nCopies(70, Answer.REFUSE).toArray(Answer[]::new));
+        put(node1, "/a/");
+
+        for (int i = 0; i < 69; i++) {
+            seam.fireLive();
+        }
+
+        var repeats = seam.delaysInSeconds().stream().filter(delay -> delay != 30L).toList();
+
+        assertThat(repeats).hasSize(70);
+        assertThat(repeats.subList(0, 7)).containsExactly(10L, 20L, 40L, 80L, 160L, 300L, 300L);
+        assertThat(repeats.subList(6, 70)).containsOnly(300L);
+        seam.fireLive();
+
+        assertThat(provider.targets).containsExactly(IP1);
+        assertThat(logged(SETTLED)).isEqualTo(1);
+    }
+
+    @Test
+    void oneWarning_atTheSecondFailureInARow_settledByTheNextSuccess() throws InterruptedException {
+        manager.activate().await();
+        provider.next(Answer.REFUSE, Answer.REFUSE, Answer.REFUSE);
+        put(node1, "/a/");
+        assertThat(logged(FAILED)).as("one failure is not a warning").isZero();
+
+        seam.fireLive();
+        assertThat(logged(FAILED)).isEqualTo(1);
+
+        seam.fireLive();
+        assertThat(logged(FAILED)).as("the third failure does not repeat it").isEqualTo(1);
+        assertThat(logged(SETTLED)).isZero();
+
+        seam.fireLive();
+        assertThat(logged(SETTLED)).isEqualTo(1);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_FAILED);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_SETTLED);
+    }
+
+    @Test
+    void failuresWithASuccessBetween_areNotInARow() {
+        manager.activate().await();
+        provider.next(Answer.REFUSE, Answer.ACCEPT, Answer.REFUSE);
+        put(node1, "/a/");
+        seam.fireLive();
+        put(node2, "/b/");
+
+        assertThat(seam.live()).as("control: the second refusal arms a repeat").isEqualTo(1);
+        assertThat(logged(FAILED)).isZero();
+    }
+
+    /// The change made during the refused call is sent at once and accepted, inside the handling of the refusal.
+    @Test
+    void theWarning_comesBeforeItsRecovery_whenTheNextCallSucceedsAtOnce() throws InterruptedException {
+        manager.activate().await();
+        provider.next(Answer.REFUSE, Answer.HOLD);
+        put(node1, "/a/");
+        seam.fireLive();
+        put(node2, "/b/");
+        provider.refuse(0);
+
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_FAILED);
+        assertEvent(OperatorWarningCode.LOAD_BALANCER_REMOVAL_SETTLED);
+    }
+
+    @Test
+    void lostLeadership_settlesTheWarning_andStartsNoRunningCallAgain() {
+        manager.activate().await();
+        provider.next(Answer.REFUSE, Answer.REFUSE, Answer.HOLD);
+        put(node1, "/a/");
+        seam.fireLive();
+        seam.fireLive();
+        var before = provider.calls;
+
+        manager.deactivate().await();
+        assertThat(logged(SETTLED)).isEqualTo(1);
+        provider.land(0);
+
+        assertThat(provider.calls).as("the late answer of the old tenure sends nothing").isEqualTo(before);
+        assertThat(logged(SETTLED)).isEqualTo(1);
+    }
+
+    private long logged(String code) {
+        return capture.messages().stream().filter(line -> line.contains(code)).count();
+    }
+
+    private void assertEvent(OperatorWarningCode code) throws InterruptedException {
+        var event = events.poll(10, TimeUnit.SECONDS);
+
+        assertThat(event).as("the bound sink got %s", code).isNotNull();
+        assertThat(event.code()).isEqualTo(code);
+        assertThat(event.subject()).isEqualTo("load-balancer");
     }
 
     private void put(NodeId node, String... paths) {
