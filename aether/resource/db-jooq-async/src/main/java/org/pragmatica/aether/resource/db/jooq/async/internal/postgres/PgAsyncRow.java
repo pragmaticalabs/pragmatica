@@ -57,7 +57,7 @@ public final class PgAsyncRow implements Row {
     public <T> T get(int index, Class<T> type) {
         try {
             return (T) getByIndex(index, type);
-        } catch (IllegalArgumentException | IllegalStateException e) {
+        } catch (RuntimeException e) {
             throw conversionFailed(metadata.getColumnMetadata(index), type, e);
         }
     }
@@ -70,7 +70,7 @@ public final class PgAsyncRow implements Row {
 
         try {
             return (T) getByName(name, type);
-        } catch (IllegalArgumentException | IllegalStateException e) {
+        } catch (RuntimeException e) {
             throw conversionFailed(column, type, e);
         }
     }

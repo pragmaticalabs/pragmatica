@@ -34,6 +34,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.QueryParams;
 import org.pragmatica.http.routing.RequestContext;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -151,16 +152,16 @@ class DeployUnreadableRecordRouteTest {
     }
 
     private static DeployRoutes.DeployRequest request(String blueprint, String strategy) {
-        var stages = List.of(new DeployRoutes.CanaryStageBody(5, null), new DeployRoutes.CanaryStageBody(50, null));
+        var stages = List.of(new DeployRoutes.CanaryStageBody(Option.some(5), Option.none()), new DeployRoutes.CanaryStageBody(Option.some(50), Option.none()));
 
         return new DeployRoutes.DeployRequest(blueprint,
                                               strategy,
-                                              null,
-                                              null,
-                                              null,
-                                              new DeployRoutes.CanaryBody(stages),
-                                              null,
-                                              null);
+                                              Option.none(),
+                                              Option.none(),
+                                              Option.none(),
+                                              Option.some(new DeployRoutes.CanaryBody(stages)),
+                                              Option.none(),
+                                              Option.none());
     }
 
     /// A leader that has just restored its deployments from the store.

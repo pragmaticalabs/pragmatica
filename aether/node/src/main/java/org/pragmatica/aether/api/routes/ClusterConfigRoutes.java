@@ -830,19 +830,18 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Promise<ScaleClusterResponse> noConfigForScale(ScaleRequest request) {
-        var role = effectiveRole(nonBlank(request.role()));
-        var source = nonBlank(request.source()).or("");
+        var role = effectiveRole(request.role().flatMap(ClusterConfigRoutes::nonBlank));
+        var source = request.source().flatMap(ClusterConfigRoutes::nonBlank).or("");
 
         return new ClusterConfigError.NoConfigToScale(source, role, request.count()).promise();
     }
 
-    /// `source` and `role` arrive from Jackson, where an omitted JSON field is `null`, and an operator
-    /// who did not name a source sends `""`. Both collapse to `Option` HERE, at the deserialization
-    /// boundary, so nothing downstream null-checks a `String`. Absent and blank mean the same thing to
-    /// this route — "I did not say" — and deciding that once keeps the judgement in one place.
+    /// `source` and `role` are optional, and an operator who did not name a source may also send `""`. Absent
+    /// and blank mean the same thing to this route — "I did not say" — and deciding that once, here, keeps the
+    /// judgement in one place.
     private Promise<ScaleClusterResponse> applyScale(ClusterConfigValue stored, ScaleRequest request) {
-        var role = effectiveRole(nonBlank(request.role()));
-        var source = nonBlank(request.source());
+        var role = effectiveRole(request.role().flatMap(ClusterConfigRoutes::nonBlank));
+        var source = request.source().flatMap(ClusterConfigRoutes::nonBlank);
 
         if (role.equals(org.pragmatica.aether.config.cluster.NodeRole.WORKER.value()) && stored.tomlContent()
                                                                                                .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
