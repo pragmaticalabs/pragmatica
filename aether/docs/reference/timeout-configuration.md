@@ -46,7 +46,7 @@ All configurable timeouts in a single table, grouped by TOML section.
 |----------|---------|-------------|
 | `retry_delay` | `200ms` | Delay between HTTP forwarding retries |
 | `max_retries` | `3` | Maximum number of forwarding retry attempts |
-| `app_timeout` | `60s` | Longest wait for the answer to a forwarded application request, capped by what remains of `request_budget`. The same as the HTTP server's response timeout, so a request may take as long forwarded as when it is served where it arrived. Another node is tried only when the first refused the request, its link ended or it left the cluster, never because it is slow |
+| `app_timeout` | `60s` | Longest wait for the answer to a forwarded application request, capped by what remains of `request_budget`. The same as the HTTP server's response timeout, so a request may take as long forwarded as when it is served where it arrived. Another node is tried only when the first refused the request, its link ended or it left the cluster, or the request was still unsent after 5 s, never because it is slow. A request waits at most 5 s unsent for the node's link; it then counts as not delivered, goes to another node whatever its method, and is never sent to the first one afterwards |
 | `management_timeout` | `5s` | Per-attempt timeout for management API request forwarding (task-group / any-core targets) |
 | `request_budget` | `60s` | Per-request deadline budget minted when a client request enters the app HTTP server. Every waiting layer under the request (forward hops, entity owner-forwards, remote stream reads) caps its own timeout by what remains of this budget, and the remaining budget travels with forwarded requests so a receiver drops work whose sender has already given up. Bounds the total server-side wait for one request. Work a slice does on other nodes for a forwarded request (entity owner-forwards, remote stream reads and publishes) is capped by it too. |
 | `management_request_budget` | `10s` | Same budget, minted when a management request is forwarded off-node (leader / task-group / per-node targets). Caps the whole forward chain including ownership-retry loops. |
@@ -235,9 +235,10 @@ minutes of server-side work for a client that gave up after 30 seconds. `request
 60s) is minted once when the request enters the app HTTP server, and the layers that consume it take
 `min(own timeout, remaining budget)`:
 
-- each forward hop gets `min(app_timeout, remaining)`, not divided by the number of candidate nodes; a
-  hop that times out is not followed by another one, and the hunt stops with a typed failure when less
-  than 200ms remains;
+- each application forward hop gets `min(app_timeout, remaining)`, not divided by the number of candidate
+  nodes; an application hop that times out is not followed by another one, and the hunt stops with a typed
+  failure when less than 200ms remains. Management hops keep a share of the remaining budget per
+  possible attempt;
 - the remaining budget rides on the forwarded message, so a receiving node refuses (rather than
   dispatches) a request whose sender has already timed out — under 50ms remaining, the answer
   cannot arrive before the sender's hop timer fires — and re-binds the budget for its local

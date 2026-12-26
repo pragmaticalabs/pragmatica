@@ -3,11 +3,21 @@
   as the HTTP server's response timeout. How long an application request may take no longer depends on which node the
   client reached. Values set in the configuration are kept: remove them to get the new defaults.
   [verified: ConfigLoaderSecurityTest, AppHttpServerForwardDurationTest]
-- **One attempt may use the whole remaining budget**; it is no longer divided by the number of candidate nodes.
-  [verified: HttpForwarderRetrySafetyTest]
-- **A slow node no longer causes a second send, for any method.** Another node is tried only when the first refused the
-  request, its link ended or it left the cluster, and then at once. This also holds for management forwards, whose
-  `management_timeout` (5 s) and `management_request_budget` (10 s) keep their defaults.
-  [verified: HttpForwarderRetrySafetyTest, HttpForwarderIdempotencyTest]
+- **One application attempt may use the whole remaining budget**; it is no longer divided by the number of candidate
+  nodes. [mechanism: an application hop waits the smaller of `app_timeout` and the remaining budget]
+- **A slow node no longer causes a second send of an application request, whatever the method.** Another node is tried
+  only when the first refused the request, its link ended, it left the cluster, or the request was still unsent after
+  5 s. [mechanism: an application hop's timeout is terminal]
+- **A forwarded application request waits at most 5 s unsent for its node's link.** It is then taken back and counts as
+  not delivered, so any method goes to the next node. A GET, HEAD, PUT, DELETE, OPTIONS or TRACE whose link is reported
+  dead goes on at once. A request that has moved on is never sent to the first node afterwards. A frame the transport
+  holds elsewhere (a lane still opening, back-pressure) counts as sent, and the request is not moved.
+  [mechanism: the forwarder moves on as "not delivered" only after removing the frame from the offline buffer]
+- **Management requests are unchanged**: `management_timeout` (5 s), `management_request_budget` (10 s), one share of
+  the budget per attempt and the retry rules. [mechanism: every new branch applies to application forwards only]
+- **One slow node can fill the 10,000 places for waiting forwards.** From one node it takes about 167 forwarded
+  requests/s to that receiver (10,000 / 60 s; with the earlier 5 s wait about 2,000/s). While the places are full,
+  further forwards are refused at once. They free as the waits end, or when the receiver leaves the cluster; a shorter
+  `app_timeout` raises the rate it takes. [mechanism: arithmetic on the limit and the default wait, not measured]
 - Calls a slice makes to entities and streams on other nodes while it serves a request may now also wait for up to the
   60 s budget. [mechanism: they are capped by what remains of `request_budget`]
