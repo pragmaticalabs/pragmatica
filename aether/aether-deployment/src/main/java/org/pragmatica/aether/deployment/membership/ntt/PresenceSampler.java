@@ -138,10 +138,12 @@ public final class PresenceSampler {
     private final Map<NodeId, SampleBias> biases = new ConcurrentHashMap<>();
     /// Stable member set (debounced). Always contains self.
     private final Set<NodeId> stableMembers = ConcurrentHashMap.newKeySet();
-    /// Every node that entered `stableMembers` and was not seen again after its removal from there; separates a
-    /// node whose absence has (or had) its own removal edge from one seen but not admitted since (see
-    /// [`#crossDownHysteresis`] and [`#markSeen`]).
+    /// Every node that has ever entered `stableMembers`; separates a node whose absence has its own
+    /// removal edge from one the sampler never admitted (see [`#crossDownHysteresis`]).
     private final Set<NodeId> everAdmitted = ConcurrentHashMap.newKeySet();
+    /// Nodes removed from `stableMembers`, seen again since and not admitted again yet (#4508). It only makes a
+    /// report possible; the count itself lives in `streaks`.
+    private final Set<NodeId> seenSinceDrop = ConcurrentHashMap.newKeySet();
     /// Last-emitted set — the delta baseline. Distinct from `stableMembers` so the
     /// reconcile trigger fires exactly once per transition.
     private final AtomicReference<Set<NodeId>> lastEmitted;
@@ -407,16 +409,21 @@ public final class PresenceSampler {
         removeUnlessSelf(live, peer);
     }
 
-    /// `node` was present at some moment since the last sample, so its absence counts from here on. Only the first
-    /// sight of a node, or the first after its removal from the stable set (#4508), starts a new count; otherwise a
-    /// running streak is left alone, so that a link that opens and closes within one sample neither hastens nor
-    /// delays a removal.
+    /// `node` was present at some moment since the last sample, so its absence can be reported. For a stable or
+    /// never admitted node a running streak is left alone: a link that opens and closes within one sample neither
+    /// hastens nor delays its report. The removal of a node dropped from the stable set is already reported, so
+    /// EVERY sight of it ends the running absence: it is reported again a full window after the last one (#4508).
     private void markSeen(NodeId node) {
-        if (!stableMembers.contains(node) && everAdmitted.remove(node)) {
-            streaks.put(node, 0);
+        if (isDropped(node)) {
+            seenSinceDrop.add(node);
+            streaks.merge(node, 0, Math::max);
         } else {
             streaks.putIfAbsent(node, 0);
         }
+    }
+
+    private boolean isDropped(NodeId node) {
+        return everAdmitted.contains(node) && !stableMembers.contains(node);
     }
 
     private void removeUnlessSelf(Set<NodeId> live, NodeId peer) {
@@ -447,6 +454,7 @@ public final class PresenceSampler {
         streaks.put(node, next);
         if (present && next >= upHysteresis) {
             everAdmitted.add(node);
+            seenSinceDrop.remove(node);
             stableMembers.add(node);
         } else if (!present && (-next) >= downHysteresis) {
             crossDownHysteresis(node, -next);
@@ -466,9 +474,13 @@ public final class PresenceSampler {
     private void crossDownHysteresis(NodeId node, int absentStreak) {
         if (stableMembers.remove(node)) {
             onDownHysteresisCrossing.accept(node);
-        } else if (!everAdmitted.contains(node) && absentStreak % downHysteresis == 0) {
+        } else if (isSeenButNotAdmitted(node) && absentStreak % downHysteresis == 0) {
             onDownHysteresisCrossing.accept(node);
         }
+    }
+
+    private boolean isSeenButNotAdmitted(NodeId node) {
+        return ! everAdmitted.contains(node) || seenSinceDrop.contains(node);
     }
 
     /// A present sample drives the streak non-negative then increments; an absent sample

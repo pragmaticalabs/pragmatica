@@ -532,6 +532,29 @@ class PresenceSamplerTest {
             assertThat(crossings).as("one sample after the last link").containsExactly(A);
         }
 
+        /// Admission ends the memory of the short link: a member admitted again and then lost is reported once, at its
+        /// removal, like any other member.
+        @Test
+        void onQuicDisconnect_droppedPeerSeenThenAdmittedAgain_firesOnlyAtTheNextRemovalEdge() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+            sampleTimes(sampler, K_DOWN);
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, 1);
+            healthy(A);
+            sampleTimes(sampler, K_UP);
+            absent(A);
+
+            sampleTimes(sampler, K_DOWN * 3);
+
+            assertThat(crossings).containsExactly(A, A);
+        }
+
         /// A stable member that is already absent keeps its removal time: such a link neither delays nor
         /// hastens it.
         @Test
