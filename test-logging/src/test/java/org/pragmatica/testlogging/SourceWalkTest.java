@@ -140,6 +140,45 @@ class SourceWalkTest {
             .isInstanceOf(NoSuchFileException.class);
     }
 
+    /// A JVM attach (`jstack`, `jcmd`) drops `.attach_pid<pid>` into the working directory, the module directory under
+    /// surefire, and removes it a moment later: a trigger that vanishes between the listing and its stat is tolerated.
+    /// Two triggers, so whichever is reached first leaves the other listed and not yet statted.
+    @Test
+    void files_toleratesAJvmAttachTriggerThatVanishesBeforeItsStat() throws IOException {
+        var module = Files.createDirectories(root.resolve("mod"));
+
+        write("mod/.attach_pid1");
+        write("mod/.attach_pid2");
+        write("src/Kept.java");
+
+        var found = SourceWalk.files(root, path -> deleteOtherChildren(path, module));
+
+        assertThat(relative(found)).containsExactly("src/Kept.java");
+    }
+
+    /// #4731: any file beside the sources that is gone by its stat is skipped, whatever it is called.
+    @Test
+    void files_skipsAVanishedFileThatIsNoJavaSource() throws IOException {
+        var module = Files.createDirectories(root.resolve("mod"));
+
+        write("mod/scratch1.tmp");
+        write("mod/scratch2.tmp");
+        write("src/Kept.java");
+
+        var found = SourceWalk.files(root, path -> deleteOtherChildren(path, module));
+
+        assertThat(relative(found)).contains("src/Kept.java").hasSize(2);
+    }
+
+    /// A trigger that outlives the walk is not returned either: it may be gone when a scan reads what was returned.
+    @Test
+    void files_neverReturnsAJvmAttachTrigger() throws IOException {
+        write("mod/.attach_pid4148871");
+        write("mod/.gitignore");
+
+        assertThat(relative(SourceWalk.files(root))).containsExactly("mod/.gitignore");
+    }
+
     @Test
     void files_failsWhenASourceDirectoryCannotBeRead() throws IOException {
         var locked = Files.createDirectories(root.resolve("src").resolve("locked"));

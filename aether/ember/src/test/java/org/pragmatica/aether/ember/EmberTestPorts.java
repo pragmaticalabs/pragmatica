@@ -8,8 +8,10 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.ServerSocket;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
@@ -18,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.ember.ports.BindProbe;
 import org.pragmatica.aether.ember.ports.EmberPortAllocator;
@@ -59,7 +62,9 @@ final class EmberTestPorts {
     static final int START_ATTEMPTS = 5;
     /// Longer than TCP TIME_WAIT (60 s) on Linux, so a pool whose every base is dirty becomes free again within it.
     static final long EXHAUSTION_WAIT_MS = 90_000L;
+
     static final long RESCAN_MS = 2_000L;
+
     /// The back-off is a budget per TEST, not per call: a test that probes several times (or retries) can wait
     /// EXHAUSTION_WAIT_MS in total, so it fails with "no free port block" at about (time before its last probe) + 90 s,
     /// inside every pool test's own `@Timeout` (the shortest that probes is 120 s), never as a JUnit timeout. Reset before
@@ -77,10 +82,11 @@ final class EmberTestPorts {
     /// bind. The tests of this module run one after another and share it; a block still held, or in TCP TIME_WAIT from
     /// the test before, is skipped by the probe. A few tests do run two clusters at once (EmberClusterForeignAdmissionTest):
     /// that is safe because the probe binds every port of a candidate, so a candidate that overlaps a live cluster's ports
-    /// fails the probe and is skipped, and one that passes shares no port with it. The step is a quarter of a block (50),
-    /// which gives 17 candidates. Registered as one scan row in TEST_PORT_ALLOCATION.md.
-    static final int POOL_FIRST = 1030;
-    static final int POOL_LAST = 1830;
+    /// fails the probe and is skipped, and one that passes shares no port with it. The step (50) gives 157 candidates: the
+    /// pool is shared by every run of the host, not by one run, and a claim is held until its test ends, so it is sized for
+    /// several runs of this module at once (#4727). Registered as one scan row in TEST_PORT_ALLOCATION.md.
+    static final int POOL_FIRST = 10_000;
+    static final int POOL_LAST = 17_800;
     static final int POOL_STEP = 50;
 
     /// `reservedOffsets`: further ports (TCP and UDP) the test uses at `base + offset`, e.g. a dead seed's address.
@@ -125,13 +131,24 @@ final class EmberTestPorts {
         }
     }
 
+    /// Why a scan passed a candidate over.
+    private enum Busy {
+        EXCLUDED("excluded after a lost bind"),
+        CLAIMED("held by a claim"),
+        BOUND("found busy by the bind probe");
+        private final String reason;
+        Busy(String reason) {
+            this.reason = reason;
+        }
+    }
+
     /// A claimed block: its base, and the claim that holds its ports.
     private record Selected(int base, PortSetClaim claim) {}
 
     private static Selected selectBudgeted(Block block, Set<Integer> excluded) {
         if (!armed) {
             return fail("EmberTestPorts probed outside a test whose class carries @PortBudget: the back-off budget would"
-                        + " be stale (shared with the test before). Add @PortBudget to the test class.");
+                       + " be stale (shared with the test before). Add @PortBudget to the test class.");
         }
 
         var allowed = backoffBudgetMs.get();
@@ -156,22 +173,27 @@ final class EmberTestPorts {
         var deadline = System.nanoTime() + waitMs * 1_000_000L;
 
         while (true) {
+            var passedOver = new EnumMap<Busy, List<Integer>>(Busy.class);
+
             for (int base = block.first(); base <= block.last(); base += block.step()) {
                 var claim = excluded.contains(base)
-                            ? Option.<PortSetClaim> none()
-                            : claimed(block, base);
+                            ? passOver(passedOver, Busy.EXCLUDED, base)
+                            : claimed(block, base, passedOver);
 
                 if (claim.isPresent()) {
                     var held = claim.unwrap();
 
                     testClaims.add(held);
+
                     return new Selected(base, held);
                 }
             }
 
             if (System.nanoTime() >= deadline) {
-                return fail("no free port block between " + block.first() + " and " + block.last() + " after " + waitMs
-                              + " ms of back-off (the per-test budget)");
+                return fail("no free port block between " + block.first()
+                           + " and " + block.last()
+                           + " after " + waitMs
+                           + " ms of back-off (the per-test budget)" + described(passedOver));
             }
 
             log.warn("Every port block between {} and {} is busy (held, or TCP TIME_WAIT); rescanning in {} ms",
@@ -183,20 +205,44 @@ final class EmberTestPorts {
     }
 
     /// The candidate's claim, when no claimant of the lock directory holds a port of it AND the bind probe finds every port
-    /// free; a claim whose probe finds a port busy is released at once.
-    private static Option<PortSetClaim> claimed(Block block, int base) {
-        return ALLOCATOR.tryClaim(portsOf(block, base))
-                        .fold(cause -> fail("port claim refused on base " + base + ": " + cause.message()),
-                              claim -> claim.flatMap(held -> probedFree(block, base, held)));
+    /// free; a claim whose probe finds a port busy is released at once. A candidate passed over is noted with the reason.
+    private static Option<PortSetClaim> claimed(Block block, int base, Map<Busy, List<Integer>> passedOver) {
+        return ALLOCATOR.tryClaim(portsOf(block, base)).fold(cause -> fail("port claim refused on base " + base
+                                                                          + ": " + cause.message()),
+                                                             claim -> claim.fold(() -> passOver(passedOver,
+                                                                                                Busy.CLAIMED,
+                                                                                                base),
+                                                                                 held -> probedFree(block,
+                                                                                                    base,
+                                                                                                    held,
+                                                                                                    passedOver)));
     }
 
-    private static Option<PortSetClaim> probedFree(Block block, int base, PortSetClaim claim) {
+    private static Option<PortSetClaim> probedFree(Block block,
+                                                   int base,
+                                                   PortSetClaim claim,
+                                                   Map<Busy, List<Integer>> passedOver) {
         if (isFree(block, base)) {
             return Option.some(claim);
         }
 
         claim.close();
+
+        return passOver(passedOver, Busy.BOUND, base);
+    }
+
+    private static Option<PortSetClaim> passOver(Map<Busy, List<Integer>> passedOver, Busy why, int base) {
+        passedOver.computeIfAbsent(why, _ -> new ArrayList<>()).add(base);
+
         return Option.none();
+    }
+
+    /// The bases of the last scan by reason, for the message of a scan that found none.
+    private static String described(Map<Busy, List<Integer>> passedOver) {
+        return passedOver.entrySet()
+                         .stream()
+                         .map(entry -> "; " + entry.getKey().reason + ": " + entry.getValue())
+                         .collect(Collectors.joining());
     }
 
     /// Every port a cluster on `base` binds, sorted: the probe's set in [#isFree].
@@ -211,7 +257,9 @@ final class EmberTestPorts {
             ports.add(base + block.mgmtOffset() + slot);
             ports.add(base + block.appOffset() + slot);
         }
+
         block.reservedOffsets().forEach(offset -> ports.add(base + offset));
+
         return List.copyOf(ports);
     }
 
@@ -255,11 +303,13 @@ final class EmberTestPorts {
             try {
                 for (var hold : holds) {
                     var port = base + hold.offset();
-
                     // The wildcard address and the JDK's default options, as the tests took these ports before: it
                     // collides with the node's bind on any interface.
-                    opened.add(hold.udp() ? new DatagramSocket(port) : new ServerSocket(port));
+                    opened.add(hold.udp()
+                               ? new DatagramSocket(port)
+                               : new ServerSocket(port));
                 }
+
                 return new Held(base, List.copyOf(opened), selected.claim());
             } catch (IOException e) {
                 new Held(base, opened, selected.claim()).close();
