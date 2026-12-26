@@ -657,7 +657,8 @@ public class AetherCli implements Runnable {
     /// For a route whose 2xx statuses mean different things: the status reaches the caller with the body.
     Result<HttpResult<String>> postForStatus(ManagementRoute route, List<String> params, String body) {
         return route.assemble(params)
-                    .flatMap(path -> buildPostRequest(resolveNodeUri(path), body))
+                    .flatMap(path -> buildPostRequest(resolveNodeUri(path),
+                                                      body))
                     .flatMap(request -> httpOps.sendString(request)
                                                .await());
     }
@@ -2428,17 +2429,13 @@ public class AetherCli implements Runnable {
             }
 
             private static String describe(JsonNode node) {
-                var subject = "attempt " + node.path("attempt")
-                                               .asText() + " of " + node.path("id")
-                                                                        .asText();
+                var subject = "attempt " + node.path("attempt").asText() + " of " + node.path("id").asText();
 
                 return switch (node.path("status")
                                    .asText()) {
-                    case "abort_pending" -> "Abort of " + subject + " is pending, not complete: waiting on " + node.path("waitingOn")
-                                                                                                                .asText();
+                    case "abort_pending" -> "Abort of " + subject + " is pending, not complete: waiting on " + node.path("waitingOn").asText();
                     case "already_aborted" -> "Already aborted: " + subject;
-                    default -> "Aborted " + subject + restoredSuffix(node.path("restored")
-                                                                        .asText(""));
+                    default -> "Aborted " + subject + restoredSuffix(node.path("restored").asText(""));
                 };
             }
 
