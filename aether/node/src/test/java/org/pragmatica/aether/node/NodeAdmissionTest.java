@@ -152,6 +152,29 @@ class NodeAdmissionTest {
         assertThat(rosters).containsExactly(Set.of(A, B, C, JOINER));
     }
 
+    /// A node whose drain completed reports ready again after a rejoin. Its record is final, so it gets no slices.
+    @ParameterizedTest
+    @EnumSource(value = AdmissionState.class, names = {"DRAINED", "KEPT"})
+    void aRejoinedNodeWhoseDrainCompleted_getsNoSlicePlacement(AdmissionState recorded) {
+        reserve(JOINER, recorded);
+
+        assertThat(placementReady()).isEqualTo(Option.some(Set.of(B)));
+    }
+
+    /// The same node gets no voter seat, and the leader does not admit it again.
+    @ParameterizedTest
+    @EnumSource(value = AdmissionState.class, names = {"DRAINED", "KEPT"})
+    void aRejoinedNodeWhoseDrainCompleted_getsNoVoterSeat(AdmissionState recorded) {
+        report(A, B, C, JOINER);
+        reserve(JOINER, recorded);
+
+        admission.admitReady().await().unwrap();
+        voterStep(admission).await().unwrap();
+
+        assertThat(asked).isEmpty();
+        assertThat(rosters).isEmpty();
+    }
+
     /// Slice placement reads its own view of readiness; the same admission applies to it.
     @Test
     void theReadinessThatSlicePlacementReads_leavesTheNodeOutUntilItIsAdmitted() {

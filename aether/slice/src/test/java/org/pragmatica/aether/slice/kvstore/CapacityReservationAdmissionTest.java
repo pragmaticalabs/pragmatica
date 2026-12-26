@@ -203,12 +203,12 @@ class CapacityReservationAdmissionTest {
     }
 
     @Test
-    void onlyANodeNeverAdmittedOrBeingDeleted_takesNoWork() {
+    void onlyAnAdmittedOrUnrecordedNode_takesWork() {
         var idle = Arrays.stream(AdmissionState.values())
                          .filter(state -> !state.takesWork())
                          .collect(Collectors.toSet());
 
-        assertThat(idle).isEqualTo(Set.of(NOT_ADMITTED, DELETING));
+        assertThat(idle).isEqualTo(Set.of(NOT_ADMITTED, DRAINED, KEPT, DELETING));
     }
 
     @Test
