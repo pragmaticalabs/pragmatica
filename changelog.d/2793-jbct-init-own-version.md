@@ -1,0 +1,3 @@
+### Fixed (2026-12-26 — #2793: a `jbct` built from source created projects for an older release)
+- **`jbct init` gives a new project the version of the running `jbct`.** A pre-release build (any version with a `-`) took the latest GitHub release instead, so a `jbct` built as 1.0.0-rc5 created projects for 1.0.0-rc4. `init` now makes no version lookup, so it also works offline. `--pragmatica-version`, `--aether-version` and `--jbct-version` still choose another version. [verified: `GitHubVersionResolverTest#platformVersions_areTheOwnBuilds_whenTheLatestReleaseIsAnother`]
+- `jbct migrate` without `--version` still moves to the newer of a stable own version and the latest release.
