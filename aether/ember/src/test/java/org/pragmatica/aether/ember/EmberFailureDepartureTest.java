@@ -31,7 +31,9 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.PollUntil;
+import org.pragmatica.testlogging.LogCapture;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -156,8 +158,9 @@ class EmberFailureDepartureTest {
         assertFailedAlone(survivors, victim);
     }
 
-    /// #4757: a core that departed while it was cut off cannot read that in the log, because the others replay no slot to it. Once the links
-    /// are back they tell it, and it exits by itself. Auto-heal is off, so no replacement joins; the exit code tells this exit from a drain's.
+    /// #4757: a core that departed while it was cut off is told so by the others once the links are back, and it exits by itself. Auto-heal is
+    /// off, so no replacement joins. The exit code does not tell who ended it: a lone core also exits with it about 33 s after the heal, when it
+    /// synchronizes its state and reads its own record. So the refusal it logged is asserted.
     @Test
     @Timeout(480)
     void coreDepartedWhileCutOff_isToldOnceTheLinksAreBack_andExits() {
@@ -176,14 +179,19 @@ class EmberFailureDepartureTest {
         assertThat(phaseOf(cutOff, victim)).as("precondition: the core does not know that it departed")
                   .isEqualTo(some(NodePhase.ACTIVE));
 
-        var healed = System.nanoTime();
+        try (var capture = LogCapture.capture("org.pragmatica.aether.node", Level.WARN, true)) {
+            var healed = System.nanoTime();
 
-        running.allNodes().forEach(node -> node.partitionFrom(Set.of()));
-        awaitTrue("the departed core exited by itself",
-                  EXIT_DEADLINE,
-                  () -> running.exitCodeOf(victim.id())
-                               .isPresent());
-        System.out.println("failure-departure split: exited " + elapsedMs(healed) + " ms after the links came back");
+            running.allNodes().forEach(node -> node.partitionFrom(Set.of()));
+            awaitTrue("the departed core exited by itself",
+                      EXIT_DEADLINE,
+                      () -> running.exitCodeOf(victim.id())
+                                   .isPresent());
+            System.out.println("failure-departure split: exited " + elapsedMs(healed) + " ms after the links came back");
+            assertThat(capture.messages()).as("the others told the core that it departed")
+                      .anyMatch(line -> line.contains("identity " + victim.id() + " was refused by the cluster"));
+        }
+
         assertThat(running.exitCodeOf(victim.id())).isEqualTo(some(AetherNode.EXIT_IDENTITY_REFUSED));
         assertFailedAlone(survivors, victim);
     }
