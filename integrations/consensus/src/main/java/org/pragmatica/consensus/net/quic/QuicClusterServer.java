@@ -422,7 +422,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             var bindFailed = QuicTransportError.BindFailed.FACTORY.apply(port,
                                                                          Causes.fromThrowable(future.cause()));
 
-            releaseOwnedGroupAfterFailedBind().onResultRun(() -> reportBindFailure(promise, bindFailed));
+            releaseOwnedGroup().onResultRun(() -> reportBindFailure(promise, bindFailed));
         }
     }
 
@@ -432,7 +432,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         promise.fail(bindFailed);
     }
 
-    private Promise<Unit> releaseOwnedGroupAfterFailedBind() {
+    private Promise<Unit> releaseOwnedGroup() {
         var group = eventLoopGroup;
 
         if (!ownsEventLoop || group == null) {
@@ -489,7 +489,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private void closeOrphanedChannel(Channel orphan, Promise<Unit> promise) {
         log.warn("QUIC cluster server bound on UDP port {} after stop() had already run — closing the orphan (#1456)",
                  ((InetSocketAddress) orphan.localAddress()).getPort());
-        orphan.close().addListener(_ -> promise.fail(QuicTransportError.General.STOPPED_DURING_START));
+        // #4705: a stop() that ran before this start created its group found none to release, so this side releases it, before the
+        // failure is reported. When stop() did find the group, this is a second shutdown request on it, which changes nothing.
+        orphan.close()
+              .addListener(_ -> releaseOwnedGroup().onResultRun(() -> promise.fail(QuicTransportError.General.STOPPED_DURING_START)));
     }
 
     private io.netty.channel.ChannelHandler buildQuicCodec() {
