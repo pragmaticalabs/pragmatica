@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.lang.module.ModuleFinder;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -29,6 +30,7 @@ import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.rules.CstDiscardedResultRule;
 import org.pragmatica.jbct.lint.cst.rules.CstDiscardedResultRule.Options;
 import org.pragmatica.jbct.lint.cst.rules.CstUnreadAllOfRule;
+import org.pragmatica.jbct.lint.cst.rules.Learned;
 import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.jbct.parser.RuleKind;
@@ -109,6 +111,55 @@ class DiscardedFailureCountTest {
         assertFalse(all.isEmpty());
         all.forEach(hit -> out("ROW\t" + String.join("\t", hit.ruleId(), probe(hit, visible), hit.module(), hit.file(),
                                                      String.valueOf(hit.line()), statement(hit))));
+    }
+
+    /// Counts against the judged table: how many wanted rows stay and how many false ones are left, one reason added at a
+    /// time. A hit without a row in the table is printed, so that the table cannot go stale unseen.
+    @Test
+    void learned() throws Exception {
+        var sources = sources();
+        var names = sources.parallelStream()
+                           .map(source -> names(source, ConcurrentHashMap.newKeySet(), new AtomicLong()))
+                           .toList();
+        var strict = minus(minus(union(names, Names::failing), union(names, Names::other)), jdkMethodNames());
+        var wanted = judged();
+        var enabled = new HashSet<Learned>();
+        var before = judge("nothing learned", sources, strict, enabled, wanted);
+
+        for (var reason : Learned.values()) {
+            enabled.add(reason);
+            var after = judge("+ " + reason, sources, strict, enabled, wanted);
+
+            before.stream().filter(row -> !after.contains(row) && !row.startsWith("no")).forEach(row -> out("GONE " + row));
+            before = after;
+        }
+
+        before.stream().filter(row -> row.startsWith("no")).forEach(row -> out("LEFT " + row));
+        assertTrue(before.size() < wanted.size());
+    }
+
+    private static List<String> judge(String title, List<Path> sources, Set<String> names, Set<Learned> learned, Map<String, String> wanted) {
+        var rule = new CstDiscardedResultRule(Options.options(true, names, true).withLearned(learned));
+        var rows = hits(sources, List.of(rule, new CstUnreadAllOfRule(true, learned))).stream()
+                                                                                     .map(hit -> hit.file() + "\t" + statement(hit))
+                                                                                     .map(key -> wanted.getOrDefault(key, "unlisted") + "\t" + key)
+                                                                                     .toList();
+
+        out("LEARNED " + title + ": " + rows.stream().collect(Collectors.groupingBy(row -> row.substring(0, row.indexOf('\t')),
+                                                                                    TreeMap::new,
+                                                                                    Collectors.counting())));
+        return rows;
+    }
+
+    private static Map<String, String> judged() throws IOException {
+        try (var table = DiscardedFailureCountTest.class.getResourceAsStream("/discarded-failures.tsv")) {
+            return new String(table.readAllBytes(), StandardCharsets.UTF_8).lines()
+                                                                         .skip(1)
+                                                                         .map(line -> line.split("\t"))
+                                                                         .collect(Collectors.toMap(row -> row[1] + "\t" + row[2],
+                                                                                                   row -> row[3],
+                                                                                                   (left, _) -> left));
+        }
     }
 
     private static String probe(Hit hit, Set<String> visible) {

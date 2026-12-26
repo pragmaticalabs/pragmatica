@@ -31,13 +31,19 @@ public class CstUnreadAllOfRule implements CstLintRule {
     private static final Set<String> MAPPERS = Set.of("map", "flatMap");
 
     private final boolean underContract;
+    private final Set<Learned> learned;
 
     public CstUnreadAllOfRule() {
         this(false);
     }
 
     public CstUnreadAllOfRule(boolean underContract) {
+        this(underContract, Set.of());
+    }
+
+    public CstUnreadAllOfRule(boolean underContract, Set<Learned> learned) {
         this.underContract = underContract;
+        this.learned = Set.copyOf(learned);
     }
 
     @Override
@@ -58,14 +64,22 @@ public class CstUnreadAllOfRule implements CstLintRule {
 
         var tokens = root.cst().tokens();
         var lines = new LineIndex(source);
+        var outcomes = KnownOutcomes.knownOutcomes(root, learned);
 
         return IntStream.range(0,
                                tokens.count())
                         .filter(i -> isUnreadAllOf(tokens, i))
                         .filter(i -> !hasReason(root, tokens, i))
+                        .filter(i -> !membersCannotFail(outcomes, tokens, i))
                         .mapToObj(i -> createDiagnostic(lines,
                                                         tokens.startAt(i),
                                                         ctx));
+    }
+
+    private static boolean membersCannotFail(KnownOutcomes outcomes, TokenArray tokens, int promise) {
+        var open = CallChains.next(tokens, CallChains.next(tokens, CallChains.next(tokens, promise)));
+
+        return outcomes.membersCannotFail(open, CallChains.closing(tokens, open, tokens.count() - 1));
     }
 
     private static boolean isUnreadAllOf(TokenArray tokens, int promise) {

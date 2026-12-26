@@ -93,12 +93,16 @@ public class CstDiscardedResultRule implements CstLintRule {
     /// Two measured extensions (#4548), both off for the registered rule.
     /// `byBracket` finds a dropped call by its brackets on the syntax tree: a name in `returningNames` (every overload
     /// returns Result or Promise; the caller knows the code base, one file does not show it), or a chain ending in
-    /// `onSuccess`. `underContract` keeps the rule active in `@Contract` scopes.
-    public record Options(boolean byBracket, Set<String> returningNames, boolean underContract) {
+    /// `onSuccess`. `underContract` keeps the rule active in `@Contract` scopes. `learned` names the reasons that clear a hit.
+    public record Options(boolean byBracket, Set<String> returningNames, boolean underContract, Set<Learned> learned) {
         public static final Options OFF = options(false, Set.of(), false);
 
         public static Options options(boolean byBracket, Set<String> returningNames, boolean underContract) {
-            return new Options(byBracket, Set.copyOf(returningNames), underContract);
+            return new Options(byBracket, Set.copyOf(returningNames), underContract, Set.of());
+        }
+
+        public Options withLearned(Set<Learned> reasons) {
+            return new Options(byBracket, returningNames, underContract, Set.copyOf(reasons));
         }
     }
 
@@ -123,8 +127,11 @@ public class CstDiscardedResultRule implements CstLintRule {
                                          .filter(this::isDiscardedResult)
                                          .toList();
 
+        var outcomes = KnownOutcomes.knownOutcomes(root, options.learned());
+
         return Stream.concat(byPattern.stream(),
                              byBracket(root, byPattern))
+                     .filter(stmt -> !outcomes.losesNothing(stmt))
                      .map(stmt -> createDiagnostic(root, stmt, ctx));
     }
 
@@ -161,7 +168,7 @@ public class CstDiscardedResultRule implements CstLintRule {
                                                   .contains(name);
     }
 
-    private static boolean isHandled(List<CallChains.Call> calls) {
+    static boolean isHandled(List<CallChains.Call> calls) {
         return calls.reversed()
                     .stream()
                     .map(CallChains.Call::name)

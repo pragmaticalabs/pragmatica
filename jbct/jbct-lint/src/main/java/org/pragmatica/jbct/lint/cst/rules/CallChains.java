@@ -174,7 +174,7 @@ final class CallChains {
         return Character.isJavaIdentifierStart(tokens.textAt(index).charAt(0));
     }
 
-    private static boolean isOpen(TokenArray tokens, int index) {
+    static boolean isOpen(TokenArray tokens, int index) {
         return is(tokens, index, "(") || is(tokens, index, "[") || is(tokens, index, "{");
     }
 
