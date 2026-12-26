@@ -93,6 +93,49 @@ class DiscardedFailureCountTest {
         timing(sources, strict);
     }
 
+    /// One tab-separated row per hit: rule, probe (`c` = found only under `@Contract`), module, file, line, statement.
+    @Test
+    void list() throws Exception {
+        var sources = sources();
+        var names = sources.parallelStream()
+                           .map(source -> names(source, ConcurrentHashMap.newKeySet(), new AtomicLong()))
+                           .toList();
+        var strict = minus(minus(union(names, Names::failing), union(names, Names::other)), jdkMethodNames());
+        var visible = hits(sources, List.of(rule(strict, false, true), new CstUnreadAllOfRule(false))).stream()
+                                                                                                      .map(Hit::key)
+                                                                                                      .collect(Collectors.toSet());
+        var all = hits(sources, List.of(rule(strict, true, true), new CstUnreadAllOfRule(true)));
+
+        assertFalse(all.isEmpty());
+        all.forEach(hit -> out("ROW\t" + String.join("\t", hit.ruleId(), probe(hit, visible), hit.module(), hit.file(),
+                                                     String.valueOf(hit.line()), statement(hit))));
+    }
+
+    private static String probe(Hit hit, Set<String> visible) {
+        if (!visible.contains(hit.key())) {
+            return "c";
+        }
+
+        return hit.ruleId().endsWith("09") ? "b" : "a";
+    }
+
+    /// The source from the hit's line to the `;` that ends its statement, on one line.
+    private static String statement(Hit hit) {
+        var lines = read(REPOSITORY.resolve(hit.file())).lines().toList();
+        var text = new StringBuilder();
+        var depth = 0L;
+
+        for (var line : lines.subList(hit.line() - 1, lines.size())) {
+            text.append(line.strip()).append(' ');
+            depth += line.chars().filter(c -> "([{".indexOf(c) >= 0).count() - line.chars().filter(c -> ")]}".indexOf(c) >= 0).count();
+            if (depth <= 0 && line.replaceFirst("//.*", "").strip().endsWith(";")) {
+                break;
+            }
+        }
+
+        return text.toString().strip().replaceAll("\\s+", " ");
+    }
+
     private static CstDiscardedResultRule rule(Set<String> names, boolean underContract, boolean byBracket) {
         return new CstDiscardedResultRule(Options.options(byBracket, names, underContract));
     }
