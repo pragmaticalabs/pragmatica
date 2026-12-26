@@ -35,6 +35,7 @@ import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushReport;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Time;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -80,13 +81,13 @@ class DrainAssemblyPushSettledWiringTest {
         infrastructure.drainProcedure().initiate(DrainReason.COMMANDED);
         Mockito.verify(rebalancer, Mockito.timeout(5000)).pushOnDeparture(any(), any(), any(), any());
         Mockito.verify(rebalancer, Mockito.times(1)).closeToReadsAt(deadlines.capture());
-        assertThat(deadlines.getValue()).as("the grace deadline is ahead").isGreaterThan(System.nanoTime());
+        assertThat(deadlines.getValue()).as("the grace deadline is ahead").isGreaterThan(Time.nanos());
 
         push.succeed(DeparturePushReport.COMPLETE);
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
         Mockito.verify(rebalancer, Mockito.atLeast(2)).closeToReadsAt(deadlines.capture());
-        assertThat(deadlines.getValue()).as("closed at once").isLessThanOrEqualTo(System.nanoTime());
+        assertThat(deadlines.getValue()).as("closed at once").isLessThanOrEqualTo(Time.nanos());
     }
 
     /// M-A: through the production wiring, a local halt reaches the exit and the `SETTLED` report without the DHT push ever starting:
