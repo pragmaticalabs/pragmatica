@@ -348,9 +348,8 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {}
 
-    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers]. A worker whose last report is `DRAINING`
-    /// is not one yet, whatever its record says: it ends by its own drain timer, and the leader learns the end of the drain only from its
-    /// answer to a ping (#4715). Its `SETTLED`, or any other report, ends the exception.
+    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers]. The cause in its record decides alone: a
+    /// last report of `DRAINING` is no exception, because the refill counts on the worker's fence, which may end before its drain timer.
     default boolean isDepartedWorker(NodeId peer) {
         return false;
     }
@@ -455,8 +454,6 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<Runnable> settledAnsweredListener = new AtomicReference<>(() -> {});
 
     private final Set<NodeId> settledSenders = ConcurrentHashMap.newKeySet();
-    /// The nodes whose last report is `DRAINING`: they have acknowledged their drain and have not ended it.
-    private final Set<NodeId> drainingSenders = ConcurrentHashMap.newKeySet();
 
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
     private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
@@ -784,16 +781,11 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         }
     }
 
-    private void recordDrainReport(ClusterSyncPong pong) {
-        recordReport(settledSenders, NodeReportedState.SETTLED, pong);
-        recordReport(drainingSenders, NodeReportedState.DRAINING, pong);
-    }
-
-    private static void recordReport(Set<NodeId> senders, NodeReportedState state, ClusterSyncPong pong) {
-        if (state.name().equals(pong.lifecycleState())) {
-            senders.add(pong.sender());
+    private void recordSettled(ClusterSyncPong pong) {
+        if (NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+            settledSenders.add(pong.sender());
         } else {
-            senders.remove(pong.sender());
+            settledSenders.remove(pong.sender());
         }
     }
 
@@ -1006,7 +998,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
                   pong.observedEpochTerm(),
                   pong.observedEpochCounter());
         acceptObservation(pong.sender(), pong.observation());
-        recordDrainReport(pong);
+        recordSettled(pong);
         if (coreSender.get().test(pong.sender())) {
             corePingObserver.get().run();
         }
@@ -1252,8 +1244,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     @Override
     public boolean isDepartedWorker(NodeId peer) {
-        return ! drainingSenders.contains(peer) && departedWorkers.get()
-                                                                  .test(peer);
+        return departedWorkers.get()
+                              .test(peer);
     }
 
     @Override
