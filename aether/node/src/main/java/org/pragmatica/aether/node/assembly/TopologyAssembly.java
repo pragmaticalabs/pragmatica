@@ -15,6 +15,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -323,7 +324,10 @@ public sealed interface TopologyAssembly {
                                                                                                   membershipFsmRef::get),
                                                                               node));
         clusterTopologyManager.setOrderedDrains(RegistryOrderedDrains.registryOrderedDrains(in.drainCommandRegistry(),
-                                                                                            in.metricsCollector()));
+                                                                                            in.metricsCollector()::reportedSettled,
+                                                                                            drainLedgerWriter::queuedTargets,
+                                                                                            ctmLiveness::demonstrablyLive,
+                                                                                            System::currentTimeMillis));
         wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
         // #1526: configured cores are bootstrap identities and keep core admission intent after a fresh
         // genesis that did not include them (a cold restart forms genesis from the cores present), so a
@@ -620,16 +624,35 @@ public sealed interface TopologyAssembly {
 
     /// #4761: the order alone, not the node's state at the leader: a node that lost the leader's view still finishes its
     /// drain. A crash after the order waits the bound out as well.
-    record RegistryOrderedDrains(DrainCommandRegistry registry, ClusterSyncCollector collector) implements ClusterTopologyManager.OrderedDrains {
-        static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry, ClusterSyncCollector collector) {
-            return new RegistryOrderedDrains(registry, collector);
+    record RegistryOrderedDrains(DrainCommandRegistry registry,
+                                 Predicate<NodeId> settled,
+                                 Supplier<Set<NodeId>> queued,
+                                 Predicate<NodeId> alive,
+                                 LongSupplier clock) implements ClusterTopologyManager.OrderedDrains {
+        static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry,
+                                                           Predicate<NodeId> settled,
+                                                           Supplier<Set<NodeId>> queued,
+                                                           Predicate<NodeId> alive,
+                                                           LongSupplier clock) {
+            return new RegistryOrderedDrains(registry, settled, queued, alive, clock);
         }
 
+        /// A commanded drain may run for the drain bound, counted from the command. A drain still waiting in the queue has no
+        /// command yet: it holds as long as its node is alive, and a node that dies in the queue is a crash.
         @Override
         public boolean mayStillRun(NodeId node) {
-            return !collector.reportedSettled(node) && registry.orderedAt(node)
-                                                               .filter(at -> System.currentTimeMillis() - at < NodeReplacementWiring.DRAIN_BOUND_MS)
-                                                               .isPresent();
+            return !settled.test(node) && registry.orderedAt(node)
+                                                  .map(this::isWithinBound)
+                                                  .or(() -> waitsAlive(node));
+        }
+
+        private boolean isWithinBound(long commandedAt) {
+            return clock.getAsLong() - commandedAt < NodeReplacementWiring.DRAIN_BOUND_MS;
+        }
+
+        private boolean waitsAlive(NodeId node) {
+            return queued.get()
+                         .contains(node) && alive.test(node);
         }
 
         @Override
