@@ -70,13 +70,14 @@ class ConfigRefusalTest {
     }
 
     @Test
-    void resolvePlan_failsNamingFileKeyAndValue_whenKeyHasWrongType() throws Exception {
+    void resolvePlan_failsNamingFileAndKey_whenKeyHasWrongType() throws Exception {
         var dir = project("[format]\nmaxLineLength = \"wide\"\n");
 
         assertThatThrownBy(() -> configOf(probeFor(dir))).isInstanceOf(MojoExecutionException.class)
                                                             .hasMessageContaining(dir.resolve("jbct.toml").toString())
                                                             .hasMessageContaining("format.maxLineLength")
-                                                            .hasMessageContaining("wide");
+                                                            .hasMessageContaining("expected integer, got a string")
+                                                            .hasMessageNotContaining("wide");
     }
 
     @Test
@@ -121,7 +122,8 @@ class ConfigRefusalTest {
                                                                                          .hasMessageContaining("Hello")
                                                                                          .hasMessageContaining(bad.toString())
                                                                                          .hasMessageContaining("blueprint.instances")
-                                                                                         .hasMessageContaining("3x");
+                                                                                         .hasMessageContaining("expected integer, got a string")
+                                                                                         .hasMessageNotContaining("3x");
         assertThat(GenerateBlueprintMojo.refusingSliceConfig("Hello", good)).isNotNull();
     }
 
@@ -141,7 +143,8 @@ class ConfigRefusalTest {
         assertThatThrownBy(() -> mojo.loadSliceConfig(manifest("Hello", "bad.toml"))).isInstanceOf(MojoExecutionException.class)
                                                                                     .hasMessageContaining("Hello")
                                                                                     .hasMessageContaining("blueprint.instances")
-                                                                                    .hasMessageContaining("3x");
+                                                                                    .hasMessageContaining("expected integer, got a string")
+                                                                                    .hasMessageNotContaining("3x");
         assertThat(mojo.loadSliceConfig(manifest("Hello", "good.toml"))).isNotNull();
         assertThat(mojo.loadSliceConfig(manifest("Hello", "absent.toml"))).isEqualTo(org.pragmatica.jbct.slice.SliceConfig.defaultConfig());
     }

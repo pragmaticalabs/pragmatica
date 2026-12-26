@@ -166,9 +166,7 @@ final class InMemoryConfigService implements ConfigService {
                                                            String expected) {
         return view.rawValue(section, key)
                    .fold(() -> Promise.success(Option.none()),
-                         raw -> new ConfigError.TypeMismatch(section + "." + key,
-                                                             expected,
-                                                             String.valueOf(raw)).promise());
+                         _ -> ConfigError.TypeMismatch.typeMismatch(section, key, expected).promise());
     }
 
     private static final List<ConfigScope> HIERARCHY = List.of(ConfigScope.SLICE, ConfigScope.NODE, ConfigScope.GLOBAL);

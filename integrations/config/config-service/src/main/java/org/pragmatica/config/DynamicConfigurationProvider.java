@@ -35,7 +35,7 @@ import static org.pragmatica.lang.Result.unitResult;
 /// [#asMap] and [#overlayMap] are consistent snapshots by the same rule.
 public final class DynamicConfigurationProvider implements ConfigurationProvider {
     /// [#atomically] gave up: the overlay changed under every attempt. The caller treats it as a failed read and
-    /// keeps what it had; the next change retries.
+    /// keeps what it had; the config watch tries the read again.
     public static final Cause OVERLAY_KEPT_CHANGING = Causes.cause("Config overlay kept changing during a consistent read");
 
     private static final int ATOMIC_ATTEMPTS = 8;

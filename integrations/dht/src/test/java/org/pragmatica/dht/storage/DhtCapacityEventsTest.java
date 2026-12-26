@@ -1,5 +1,6 @@
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -56,11 +57,11 @@ class DhtCapacityEventsTest {
     }
 
     private boolean put(String name, int size) {
-        return engine.putVersioned(key(name), new byte[size], ++version, 0L, 0L, 0L, false).await().isSuccess();
+        return engine.putVersioned(key(name), new byte[size], writeVersionAt(++version), 0L, 0L, 0L, false).await().isSuccess();
     }
 
     private void remove(String name) {
-        engine.removeVersioned(key(name), ++version, 0L, 0L, 0L).await();
+        engine.removeVersioned(key(name), writeVersionAt(++version), 0L, 0L, 0L).await();
     }
 
     private void collectTombstones() {
@@ -174,7 +175,7 @@ class DhtCapacityEventsTest {
         });
         var engine = memoryStorageEngine(OwnerEpochGate.noOp(), accounting);
 
-        engine.putVersioned("artifacts/a".getBytes(StandardCharsets.UTF_8), new byte[5_000], BASE, 0L, 0L, 0L, false).await();
+        engine.putVersioned("artifacts/a".getBytes(StandardCharsets.UTF_8), new byte[5_000], writeVersionAt(BASE), 0L, 0L, 0L, false).await();
 
         assertThat(other).isEmpty();
     }

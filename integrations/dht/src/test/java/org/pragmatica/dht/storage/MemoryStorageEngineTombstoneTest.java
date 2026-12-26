@@ -1,5 +1,6 @@
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.ConsistentHashRing;
@@ -26,9 +27,9 @@ class MemoryStorageEngineTombstoneTest {
     void removeVersioned_overAnOlderValue_readsAbsentAndHoldsATombstone() {
         var storage = memoryStorageEngine();
 
-        storage.putVersioned(KEY, VALUE, EARLIER).await();
+        storage.putVersioned(KEY, VALUE, writeVersionAt(EARLIER)).await();
 
-        assertThat(storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await().or(false)).as("a live value was superseded").isTrue();
+        assertThat(storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await().or(false)).as("a live value was superseded").isTrue();
         assertThat(storage.get(KEY).await().or(Option.none()).isPresent()).isFalse();
         assertThat(storage.exists(KEY).await().or(true)).isFalse();
         assertThat(storage.keys().await().or(java.util.List.of())).isEmpty();
@@ -40,10 +41,10 @@ class MemoryStorageEngineTombstoneTest {
     void olderValueCopy_losesToTheTombstone() {
         var storage = memoryStorageEngine();
 
-        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
+        storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await();
 
-        assertThat(storage.putReplica(KEY, VALUE, EARLIER, 0L, 0L, 0L).await().or(true)).isFalse();
-        assertThat(storage.putReplica(new KeyValue(KEY, VALUE, EARLIER, 0L, 0L, 0L), true).await().or(true)).isFalse();
+        assertThat(storage.putReplica(KEY, VALUE, writeVersionAt(EARLIER), 0L, 0L, 0L).await().or(true)).isFalse();
+        assertThat(storage.putReplica(new KeyValue(KEY, VALUE, writeVersionAt(EARLIER), 0L, 0L, 0L), true).await().or(true)).isFalse();
         assertThat(entry(storage).tombstone()).isTrue();
     }
 
@@ -51,9 +52,9 @@ class MemoryStorageEngineTombstoneTest {
     void liveCopyAtTheTombstoneVersion_losesToTheTombstone() {
         var storage = memoryStorageEngine();
 
-        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
+        storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await();
 
-        assertThat(storage.putReplica(KEY, VALUE, NOW, 0L, 0L, 0L).await().or(true)).isFalse();
+        assertThat(storage.putReplica(KEY, VALUE, writeVersionAt(NOW), 0L, 0L, 0L).await().or(true)).isFalse();
         assertThat(entry(storage).tombstone()).isTrue();
     }
 
@@ -61,8 +62,8 @@ class MemoryStorageEngineTombstoneTest {
     void newerPut_supersedesTheTombstone() {
         var storage = memoryStorageEngine();
 
-        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
-        storage.putVersioned(KEY, VALUE, LATER).await();
+        storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await();
+        storage.putVersioned(KEY, VALUE, writeVersionAt(LATER)).await();
 
         assertThat(storage.get(KEY).await().or(Option.none()).isPresent()).isTrue();
     }
@@ -71,7 +72,7 @@ class MemoryStorageEngineTombstoneTest {
     void tombstoneCopy_supersedesAnOlderValue() {
         var storage = memoryStorageEngine();
 
-        storage.putVersioned(KEY, VALUE, EARLIER).await();
+        storage.putVersioned(KEY, VALUE, writeVersionAt(EARLIER)).await();
 
         assertThat(storage.putReplica(tombstone(NOW), true).await().or(false)).isTrue();
         assertThat(storage.get(KEY).await().or(Option.none()).isPresent()).isFalse();
@@ -89,7 +90,7 @@ class MemoryStorageEngineTombstoneTest {
             public void advance(byte[] key, long incarnation, long term, long counter) {}
         });
 
-        var result = storage.removeVersioned(KEY, NOW, 0L, 1L, 1L).await();
+        var result = storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 1L, 1L).await();
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -106,7 +107,7 @@ class MemoryStorageEngineTombstoneTest {
 
         var stale = memoryStorageEngine();
 
-        stale.putVersioned(KEY, VALUE, EARLIER).await();
+        stale.putVersioned(KEY, VALUE, writeVersionAt(EARLIER)).await();
 
         assertThat(stale.putReplica(tombstone(NOW), false).await().or(false)).isTrue();
         assertThat(entry(stale).tombstone()).isTrue();
@@ -119,8 +120,8 @@ class MemoryStorageEngineTombstoneTest {
         var partition = ring.partitionFor(KEY);
         var value = keyInside(ring, partition);
 
-        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
-        storage.putVersioned(value, VALUE, EARLIER).await();
+        storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await();
+        storage.putVersioned(value, VALUE, writeVersionAt(EARLIER)).await();
 
         assertThat(storage.collectTombstones(ring, partition, HlcTimestamp.physicalMillis(NOW) - 1).await().or(-1)).isZero();
         assertThat(entry(storage).tombstone()).isTrue();
@@ -135,10 +136,10 @@ class MemoryStorageEngineTombstoneTest {
         var ring = ring();
         var partition = ring.partitionFor(KEY);
 
-        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
+        storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await();
         var elsewhere = keyOutside(ring, partition);
 
-        storage.putVersioned(elsewhere, VALUE, NOW).await();
+        storage.putVersioned(elsewhere, VALUE, writeVersionAt(NOW)).await();
 
         assertThat(storage.dropPartition(ring, partition).await().or(-1)).isEqualTo(1);
         assertThat(storage.getEntry(KEY).await().or(Option.none()).isPresent()).isFalse();
@@ -149,13 +150,13 @@ class MemoryStorageEngineTombstoneTest {
     void entries_carryTombstones() {
         var storage = memoryStorageEngine();
 
-        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
+        storage.removeVersioned(KEY, writeVersionAt(NOW), 0L, 0L, 0L).await();
 
         assertThat(storage.entries().await().or(java.util.List.of())).singleElement().matches(KeyValue::tombstone);
     }
 
     private static KeyValue tombstone(long version) {
-        return new KeyValue(KEY, new byte[0], version, 0L, 0L, 0L, true);
+        return new KeyValue(KEY, new byte[0], writeVersionAt(version), 0L, 0L, 0L, true);
     }
 
     private static KeyValue entry(MemoryStorageEngine storage) {

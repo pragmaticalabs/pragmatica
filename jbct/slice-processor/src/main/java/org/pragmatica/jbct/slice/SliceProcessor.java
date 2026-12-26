@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.jbct.inputs.InputRecord;
 import org.pragmatica.jbct.slice.generator.DependencyVersionResolver;
 import org.pragmatica.jbct.slice.generator.FactoryClassGenerator;
 import org.pragmatica.jbct.slice.generator.ManifestGenerator;
@@ -232,8 +233,24 @@ public class SliceProcessor extends AbstractProcessor {
                                                                                                                                                      sliceModel,
                                                                                                                                                      configOpt,
                                                                                                                                                      topicBindings.bindings())))
+                       .flatMap(_ -> recordInputs(sliceModel))
                        .onFailure(cause -> error(interfaceElement,
                                                  cause.message()));
+    }
+
+    /// Leaves the record that packaging compares with the project files. It names every file this processor reads for
+    /// the slice; `resources.toml` only when a subscriber's topic durability was looked up in it.
+    private Result<Unit> recordInputs(SliceModel sliceModel) {
+        var packagePath = sliceModel.packageName().replace('.', '/') + "/";
+        var inputs = new ArrayList<>(List.of(packagePath + RouteConfigLoader.CONFIG_FILE,
+                                             packagePath + RouteConfigLoader.BASE_CONFIG_FILE,
+                                             DependencyVersionResolver.SLICE_DEPS_FILE));
+
+        if (!contextSubscriptions(sliceModel).isEmpty()) {
+            inputs.add(TopicDurabilityLoader.CONFIG_FILE);
+        }
+
+        return InputRecord.write(processingEnv.getFiler(), sliceModel.qualifiedName(), inputs);
     }
 
     private Result<Unit> generateFactory(TypeElement interfaceElement,
@@ -287,21 +304,8 @@ public class SliceProcessor extends AbstractProcessor {
     /// subscriber, so slices using the 1-arg shape pay nothing.
     private List<String> messageContextViolations(SliceModel sliceModel,
                                                   Map<String, ResolvedTopicConstant> topicBindings) {
-        var sites = new ArrayList<SubscriptionSite>();
+        var sites = contextSubscriptions(sliceModel);
 
-        sliceModel.methods()
-                  .stream()
-                  .filter(MethodModel::hasMessageContext)
-                  .forEach(method -> sites.add(new SubscriptionSite(method.name(),
-                                                                    method,
-                                                                    true)));
-        sliceModel.transitiveReactiveMethods()
-                  .stream()
-                  .filter(transitive -> transitive.method()
-                                                  .hasMessageContext())
-                  .forEach(transitive -> sites.add(new SubscriptionSite(transitive.qualifiedMethodName(),
-                                                                        transitive.method(),
-                                                                        false)));
         if (sites.isEmpty()) {
             return List.of();
         }
@@ -330,6 +334,26 @@ public class SliceProcessor extends AbstractProcessor {
         }
 
         return List.copyOf(violations);
+    }
+
+    private static List<SubscriptionSite> contextSubscriptions(SliceModel sliceModel) {
+        var sites = new ArrayList<SubscriptionSite>();
+
+        sliceModel.methods()
+                  .stream()
+                  .filter(MethodModel::hasMessageContext)
+                  .forEach(method -> sites.add(new SubscriptionSite(method.name(),
+                                                                    method,
+                                                                    true)));
+        sliceModel.transitiveReactiveMethods()
+                  .stream()
+                  .filter(transitive -> transitive.method()
+                                                  .hasMessageContext())
+                  .forEach(transitive -> sites.add(new SubscriptionSite(transitive.qualifiedMethodName(),
+                                                                        transitive.method(),
+                                                                        false)));
+
+        return sites;
     }
 
     /// A subscription method paired with the name it is reported and dispatched under — its own name

@@ -22,7 +22,7 @@ import static org.pragmatica.lang.Result.success;
 /// Implementations may load from various sources: environment variables,
 /// system properties, TOML files, JSON files, or in-memory maps.
 public interface ConfigSource {
-    Fn1<Cause, String> NOT_A_BOOLEAN = Causes.forOneValue("Not a boolean: %s");
+    Cause NOT_A_BOOLEAN = Causes.cause("Not a boolean");
 
     /// Get a string value from the configuration.
     ///
@@ -65,13 +65,13 @@ public interface ConfigSource {
     }
 
     /// The one parse discipline every typed reader shares: the raw string is read, and its parse
-    /// failure is replaced by a cause that names the key and the value — `Number.parseX`'s own
-    /// cause is a wrapped `NumberFormatException` with the key nowhere in it.
+    /// failure is replaced by a cause that names the key, never the value — `Number.parseX`'s own
+    /// cause is a wrapped `NumberFormatException` that quotes the value, with the key nowhere in it.
     private <T> Result<Option<T>> parseOptional(String key, String expected, Fn1<Result<T>, String> parser) {
         return getString(key).fold(() -> success(none()),
                                    raw -> parser.apply(raw)
                                                 .map(Option::some)
-                                                .mapError(_ -> ConfigError.typeMismatch(key, expected, raw)));
+                                                .mapError(_ -> ConfigError.malformedText(key, expected, raw)));
     }
 
     /// Strict boolean parse: `Boolean.parseBoolean` reads every non-`true` string as `false`, which
@@ -85,7 +85,7 @@ public interface ConfigSource {
             return success(false);
         }
 
-        return NOT_A_BOOLEAN.apply(value).result();
+        return NOT_A_BOOLEAN.result();
     }
 
     /// Get all keys available in this source.
