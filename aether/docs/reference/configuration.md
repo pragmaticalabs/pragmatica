@@ -1012,6 +1012,8 @@ poll_interval_ms = "15000"
 
 **Supported providers:** Hetzner, AWS, GCP, Azure. Each provider module registers via ServiceLoader. Provider-specific credential and compute keys are documented in the [Cloud Integration](cloud-integration.md) reference.
 
+**Load balancer updates:** the leader sends the balancer the whole state wanted at that moment, one call at a time: every node that served a route since this leader took over and has not departed. A call that fails, or has no answer within 30 s, is repeated after 10 s, doubling to 5 min, until one succeeds. The second failure in a row raises `load-balancer-removal-failed`, the next success or the loss of leadership raises `load-balancer-removal-settled`. A leader that stops or crashes does not raise the second one; the next leader sends the whole state. These times are not configurable.
+
 ## Database Configuration & Schema Migration
 
 ### Multi-Datasource Convention
