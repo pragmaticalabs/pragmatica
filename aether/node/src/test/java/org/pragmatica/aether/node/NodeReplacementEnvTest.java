@@ -37,6 +37,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -74,6 +75,7 @@ class NodeReplacementEnvTest {
     private final AtomicBoolean oldDrainCommanded = new AtomicBoolean(false);
     private final AtomicBoolean oldDrainSettled = new AtomicBoolean(true);
     private volatile long now = 1_000L;
+    private volatile Option<VoterConfiguration> installed = Option.none();
     private volatile NodeReplacementWiring.DrainOutcome drainAnswer = NodeReplacementWiring.DrainOutcome.admitted();
     private NodeReplacementWiring.Wiring wiring;
 
@@ -119,7 +121,7 @@ class NodeReplacementEnvTest {
                                                 },
                                                 index,
                                                 () -> fsm,
-                                                Option::none,
+                                                () -> installed,
                                                 Option::none,
                                                 Set::of,
                                                 Set::of,
@@ -376,6 +378,30 @@ class NodeReplacementEnvTest {
 
     @Test
     void aReplacementThatNeverBecameAMember_isDeletedAtOnce() {
+        states.put(NEW, "Observed");
+        rollBackWithoutABootToken();
+
+        verify(ctm, atLeastOnce()).reapRetired(eq(NEW), any(), anyBoolean());
+    }
+
+    /// The roster seats the old node and has not settled. A replacement this leader saw as a member may have a drain to wait for, so the decision is
+    /// committed and nothing is asked of the replacement yet.
+    @Test
+    void aReplacementSeenAsAMember_lostOnAnUnsettledRoster_commitsTheRollbackFirst() {
+        installed = Option.some(VoterConfiguration.voterConfiguration(0L, List.of(OLD)).unwrap());
+        record(NodeReplacementPhase.JOINING, 999_999L);
+        states.put(NEW, "Member");
+        wiring.reconciler().reconcile().await();
+        states.put(NEW, "Departing");
+        wiring.reconciler().reconcile().await();
+
+        assertThat(committedRecord().phase()).isEqualTo(NodeReplacementPhase.REVERTING);
+        verify(ctm, never()).drainNode(eq(NEW), any());
+    }
+
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce_onAnUnsettledRosterToo() {
+        installed = Option.some(VoterConfiguration.voterConfiguration(0L, List.of(OLD)).unwrap());
         states.put(NEW, "Observed");
         rollBackWithoutABootToken();
 

@@ -304,6 +304,8 @@ another one has no command yet: its node is not deleted while it is alive. Destr
   that arrives more than 10 s late, or a node that stalls.
 - **A node that dies while its drain still waits in the queue** counts as crashed, and its machine is deleted without a wait.
 - **A replacement that never became a member** has nothing to drain: when the replacement is rolled back, its machine is deleted at once.
+- **A core replacement that is given up while the list of voting cores is still changing** stays, with its machine, until that change has
+  settled, if the leader has seen it as a member; one that never joined is deleted at once.
 - **A new leader that commands the drain again** starts the 40 s again. The deletion is later, not earlier. The same holds in a node
   replacement whose record says that the old node left with its drain unfinished.
 - **A leader that takes over, or takes over again, and no longer sees the node, outside a replacement,** does not know of the drain:

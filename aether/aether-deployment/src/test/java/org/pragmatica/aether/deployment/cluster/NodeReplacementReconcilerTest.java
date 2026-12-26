@@ -61,6 +61,7 @@ class NodeReplacementReconcilerTest {
         boolean handoffSettled = true;
         boolean oldInstanceGone;
         boolean drainMayStillRun = false;
+        boolean newWasMember;
         String reapFailure = "";
         EffectResult retireResult = new EffectResult.Done();
         EffectResult terminateResult = new EffectResult.Done();
@@ -137,7 +138,8 @@ class NodeReplacementReconcilerTest {
                                    oldInstanceGone,
                                    reapFailure,
                                    "",
-                                   drainMayStillRun);
+                                   drainMayStillRun,
+                                   newWasMember);
         }
 
         @Override
@@ -1351,6 +1353,54 @@ class NodeReplacementReconcilerTest {
         driver(model).reconcile().await();
 
         assertThat(model.announcements).containsExactly("REVERTING(swap deadline)", "ROLLED_BACK(swap deadline)");
+    }
+
+    /// am9, before the roster has settled: a replacement that left while it joined comes back while its termination waits for its drain. It never swaps in.
+    @Test
+    void aCoreJoinRollback_onAnUnsettledRoster_isCommitted_andAReplacementThatComesBackNeverSwapsIn() {
+        var model = knownOnAnUnsettledRoster(NodeReplacementPhase.JOINING, 10_000);
+
+        model.newAlive = false;
+        model.newWasMember = true;
+        model.terminateResult = new EffectResult.Deferred("termination waits for the drain");
+        driver(model).reconcile().await();
+        model.newCaughtUp = true;
+        waitingPasses(model, 3);
+        model.settled = true;
+        waitingPasses(model, 3);
+
+        assertThat(model.phases).as("%s", model.announcements).containsExactly(NodeReplacementPhase.REVERTING);
+        assertThat(model.effects).doesNotContain("DRAIN_OLD");
+
+        model.terminateResult = new EffectResult.Done();
+        driver(model).reconcile().await();
+
+        assertThat(model.announcements).containsExactly("REVERTING(replacement died while joining)", "ROLLED_BACK(replacement died while joining)");
+    }
+
+    /// am7 (3): a replacement that never became a member has no drain, so an unsettled roster does not hold its deletion.
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce_onAnUnsettledRosterToo() {
+        for (var phase : EnumSet.of(NodeReplacementPhase.PROVISIONING, NodeReplacementPhase.JOINING)) {
+            var model = knownOnAnUnsettledRoster(phase, -1);
+
+            driver(model).reconcile().await();
+
+            assertThat(model.phases).as("%s", phase).containsExactly(NodeReplacementPhase.ROLLED_BACK);
+            assertThat(model.effects).as("%s", phase).containsExactly("TERMINATE_REPLACEMENT");
+        }
+    }
+
+    /// A core replacement that membership knows, before the add, on a roster that has not settled.
+    private static Model knownOnAnUnsettledRoster(NodeReplacementPhase phase, long remainingMs) {
+        var model = new Model();
+
+        model.records.put(OLD,
+                          new NodeReplacementValue(NEW, "core", phase, model.clock.get() + remainingMs, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        model.newKnown = true;
+        model.settled = false;
+
+        return model;
     }
 
     /// Past the deadline of `phase` with a replacement that is up and not ready: the rollback is asked and deferred.

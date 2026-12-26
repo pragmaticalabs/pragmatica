@@ -479,7 +479,8 @@ public final class NodeReplacementWiring {
                                    reapFailure.getOrDefault(original,
                                                             reapFailure.getOrDefault(record.replacement(), "")),
                                    inventoryBlocker(in.kvStore()).or(provisionWait.getOrDefault(record.replacement(), "")),
-                                   in.orderedDrains().mayStillRun(original));
+                                   in.orderedDrains().mayStillRun(original),
+                                   memberSeen.contains(record.replacement()));
         }
 
         /// A node that is up under an id whose reap was confirmed is a new incarnation of the id (ruling e9959fa6d(2)): the confirmation described the

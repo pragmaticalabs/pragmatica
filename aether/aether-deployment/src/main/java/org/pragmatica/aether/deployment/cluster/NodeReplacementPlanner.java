@@ -76,7 +76,8 @@ public final class NodeReplacementPlanner {
                               boolean oldInstanceGone,
                               String reapFailure,
                               String provisionBlocker,
-                              boolean oldDrainMayStillRun) {}
+                              boolean oldDrainMayStillRun,
+                              boolean replacementWasMember) {}
 
     /// Phase budgets. Every phase is bounded, so every replacement ends in a terminal phase.
     public record Timings(long provisioningMs,
@@ -482,11 +483,21 @@ public final class NodeReplacementPlanner {
     /// am9: the termination of a replacement that was a member may wait for its drain, and the replacement may be up again meanwhile. So the decision is
     /// committed first: REVERTING leads only to ROLLED_BACK or FAILED_KEPT_BOTH, and authorizes no swap. One that was never a member has no drain.
     private static Plan rollBack(NodeReplacementValue r, Observation o, Timings t, String why) {
-        return o.replacementKnown() && revertible(r, o)
+        return o.replacementKnown() && revertible(r, o) || heldByAnUnsettledRoster(r, o)
                ? Plan.commit(r.advanced(NodeReplacementPhase.REVERTING,
                                         o.now() + t.swappingMs(),
                                         why))
                : terminateReplacement(r, o, why);
+    }
+
+    /// The same decision before the roster has settled: REVERTING then holds until it has. Only for a replacement this leader saw as a member: any other has
+    /// no drain and is deleted at once, settled roster or not (am7 (3)).
+    private static boolean heldByAnUnsettledRoster(NodeReplacementValue r, Observation o) {
+        return isCore(r)
+               && o.replacementWasMember()
+               && o.oldIsVoter()
+               && !o.replacementIsVoter()
+               && !o.rosterSettled();
     }
 
     /// Whether giving the replacement up leaves the original to carry on: a worker's is up; a core's holds its seat, the replacement none, and no swap is
