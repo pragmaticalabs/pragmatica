@@ -21,6 +21,7 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.JwtConfig;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
+import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardNotApplied;
 import org.pragmatica.aether.http.HttpRoutePublisher.LocalResolution;
 import org.pragmatica.aether.http.HttpRoutePublisher.LocalRouteInfo;
 import org.pragmatica.aether.http.adapter.RouteDecorator;
