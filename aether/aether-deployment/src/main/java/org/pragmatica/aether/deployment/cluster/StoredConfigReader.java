@@ -137,7 +137,7 @@ record StoredConfigReader(AtomicReference<Memory> memory) {
                                    SUBJECT,
                                    "The stored cluster configuration cannot be read: {}: {}",
                                    before.lastReadable().fold(() -> NOTHING_READABLE, _ -> KEPT),
-                                   cause.message());
+                                   cause);
         }
 
         return unreported;
