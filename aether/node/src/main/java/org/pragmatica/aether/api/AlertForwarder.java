@@ -11,6 +11,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.config.AlertConfig;
@@ -19,12 +21,14 @@ import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.AsyncCloseable;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.JitterUtil;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageReceiver;
@@ -43,13 +47,15 @@ import org.slf4j.LoggerFactory;
 /// resolves as success.
 ///
 /// A `forward` never dangles across a close: a retry the close cancelled has its promise resolved as
-/// [AlertForwarderError.Stopped] by [#close()], which `forward` reports as a failure naming the stop. A delivery given up
-/// after `retry_count` still resolves `forward` successfully (#3536).
+/// [AlertForwarderError.Stopped] by [#close()], which `forward` reports as a failure naming the stop. When every webhook
+/// was given up after `retry_count`, `forward` fails with [AlertForwarderError.AllWebhooksFailed]; when only some were, it succeeds and
+/// one WARN names them (#3678). No log line and no cause prints a webhook's path or query.
 @SuppressWarnings("JBCT-RET-01")
 public class AlertForwarder implements AsyncCloseable {
     private static final Logger log = LoggerFactory.getLogger(AlertForwarder.class);
     private static final long RETRY_BASE_MS = 200L;
     private static final long RETRY_CAP_MS = 30_000L;
+    private static final Cause UNUSABLE_WEBHOOK_URL = Causes.cause("no request can be built from the configured webhook URL");
 
     private final WebhookConfig config;
     private final Option<HttpOperations> httpOps;
@@ -57,6 +63,8 @@ public class AlertForwarder implements AsyncCloseable {
     private final OwnerLifetime lifetime;
     /// The promise of every retry armed and not yet resolved, with its webhook URL: what [#close()] resolves as stopped.
     private final Map<Promise<Unit>, String> pendingRetries = new ConcurrentHashMap<>();
+    /// Sends given up after the last retry, over all webhooks: the `aether.alerts.webhook.failed` gauge.
+    private final AtomicLong givenUp = new AtomicLong();
 
     private AlertForwarder(AlertConfig alertConfig, OwnerLifetime lifetime, Option<HttpOperations> httpOps) {
         this.config = alertConfig.webhook();
@@ -120,22 +128,58 @@ public class AlertForwarder implements AsyncCloseable {
                   config.urls().size(),
                   event.alertId());
 
-        return Promise.allOf(config.urls().stream().map(url -> sendToWebhook(url, payload)).toList()).flatMap(AlertForwarder::stoppedOrDone);
+        return Promise.allOf(config.urls().stream().map(url -> sendToWebhook(url, payload)).toList())
+                      .flatMap(results -> outcome(event, results));
     }
 
-    private static Promise<Unit> stoppedOrDone(List<Result<Unit>> results) {
-        return results.stream()
-                      .flatMap(result -> result.fold(AlertForwarder::stoppedCause,
-                                                     _ -> Stream.<Cause> empty()))
-                      .findFirst()
-                      .map(Cause::<Unit> promise)
-                      .orElseGet(Promise::unitPromise);
+    /// A stop is a failure whatever the other webhooks answered. Every webhook given up is a failure naming them; some given up
+    /// is a success, because the alert left the cluster, with one WARN naming the ones that did not get it (#3678).
+    private Promise<Unit> outcome(AlertEvent event, List<Result<Unit>> results) {
+        var stopped = Option.from(results.stream().flatMap(result -> result.fold(AlertForwarder::stoppedCause,
+                                                                                 _ -> Stream.<Cause> empty()))
+                                         .findFirst());
+
+        return stopped.fold(() -> givenUpOutcome(event, results.size(), failedHosts(results)),
+                            Cause::promise);
     }
 
     private static Stream<Cause> stoppedCause(Cause cause) {
         return cause instanceof AlertForwarderError.Stopped
                ? Stream.of(cause)
                : Stream.empty();
+    }
+
+    private static Promise<Unit> givenUpOutcome(AlertEvent event, int webhooks, List<String> hosts) {
+        if (hosts.isEmpty()) {
+            return Promise.unitPromise();
+        }
+
+        if (hosts.size() == webhooks) {
+            return AlertForwarderError.AllWebhooksFailed.allWebhooksFailed(hosts).promise();
+        }
+
+        log.warn("Alert {} was not delivered to {} of {} webhooks: {}",
+                 event.alertId(),
+                 hosts.size(),
+                 webhooks,
+                 String.join(", ", hosts));
+
+        return Promise.unitPromise();
+    }
+
+    /// `Promise.allOf` keeps the order of its inputs, so result `i` belongs to URL `i`.
+    private List<String> failedHosts(List<Result<Unit>> results) {
+        return IntStream.range(0, results.size())
+                        .filter(index -> results.get(index).isFailure())
+                        .mapToObj(index -> hostOf(config.urls().get(index)))
+                        .toList();
+    }
+
+    /// What a log line or a cause may say about a webhook: its path and query can hold a token.
+    private static String hostOf(String url) {
+        return Result.lift(() -> URI.create(url)).option()
+                     .flatMap(uri -> Option.option(uri.getHost()))
+                     .or("(URL without a readable host)");
     }
 
     @MessageReceiver
@@ -183,15 +227,15 @@ public class AlertForwarder implements AsyncCloseable {
                                                  String payload,
                                                  int attempt,
                                                  Cause cause) {
-        log.warn("Webhook {} unreachable: {}", url, cause.message());
+        log.warn("Webhook {} unreachable: {}", hostOf(url), cause.message());
 
         return retryOrFail(ops, url, payload, attempt, cause.message());
     }
 
     /// A URL that does not parse is a failed delivery, not a throw: `forward` runs on the membership DEAD edge, which
-    /// must go on to publish its event (#4061).
+    /// must go on to publish its event (#4061). The exception's text is left out on purpose: it repeats the whole URL.
     private Promise<Integer> doSend(HttpOperations ops, String url, String payload) {
-        return Result.lift(() -> webhookRequest(url, payload))
+        return Result.lift(UNUSABLE_WEBHOOK_URL, () -> webhookRequest(url, payload))
                      .fold(cause -> cause.<HttpResult<String>> promise(),
                            ops::sendString)
                      .map(HttpResult::statusCode);
@@ -212,12 +256,12 @@ public class AlertForwarder implements AsyncCloseable {
                                            int attempt,
                                            int statusCode) {
         if (isSuccessStatus(statusCode)) {
-            log.debug("Alert forwarded to {}", url);
+            log.debug("Alert forwarded to {}", hostOf(url));
 
             return Promise.success(Unit.unit());
         }
 
-        log.warn("Webhook {} returned status {}", url, statusCode);
+        log.warn("Webhook {} returned status {}", hostOf(url), statusCode);
 
         return retryOrFail(ops, url, payload, attempt, "HTTP " + statusCode);
     }
@@ -226,7 +270,11 @@ public class AlertForwarder implements AsyncCloseable {
         if (attempt < config.retryCount()) {
             var delayMs = jitteredBackoff(attempt);
 
-            log.debug("Retrying webhook {} (attempt {}/{}) after {}ms", url, attempt + 1, config.retryCount(), delayMs);
+            log.debug("Retrying webhook {} (attempt {}/{}) after {}ms",
+                      hostOf(url),
+                      attempt + 1,
+                      config.retryCount(),
+                      delayMs);
             var promise = Promise.<Unit> promise();
 
             pendingRetries.put(promise, url);
@@ -242,7 +290,8 @@ public class AlertForwarder implements AsyncCloseable {
             return promise;
         }
 
-        log.error("Failed to send to webhook {} after {} attempts: {}", url, config.retryCount(), error);
+        givenUp.incrementAndGet();
+        log.error("Failed to send to webhook {} after {} attempts: {}", hostOf(url), config.retryCount(), error);
 
         return AlertForwarderError.WebhookError.webhookError(url, error).promise();
     }
@@ -250,6 +299,11 @@ public class AlertForwarder implements AsyncCloseable {
     /// @return `true` when the forwarder owns a webhook client; for tests
     boolean hasWebhookClient() {
         return httpOps.isPresent();
+    }
+
+    /// @return the sends given up since this node started, over all webhooks; read by the metrics scrape
+    long givenUpCount() {
+        return givenUp.get();
     }
 
     /// @return the number of retries armed and not yet resolved; for tests
@@ -345,7 +399,7 @@ public class AlertForwarder implements AsyncCloseable {
 
             @Override
             public String message() {
-                return "Webhook " + url + " not sent: forwarder closed";
+                return "Webhook " + hostOf(url) + " not sent: forwarder closed";
             }
         }
 
@@ -356,7 +410,17 @@ public class AlertForwarder implements AsyncCloseable {
 
             @Override
             public String message() {
-                return "Webhook " + url + " failed: " + error;
+                return "Webhook " + hostOf(url) + " failed: " + error;
+            }
+        }
+
+        /// No webhook got the alert. `hosts` holds one entry per webhook, the host only.
+        record AllWebhooksFailed(List<String> hosts, String message) implements AlertForwarderError {
+            static final Fn1<AllWebhooksFailed, List<String>> FACTORY = Causes.forOneValue("Every webhook was given up: %s",
+                                                                                           AllWebhooksFailed::new);
+
+            public static AllWebhooksFailed allWebhooksFailed(List<String> hosts) {
+                return FACTORY.apply(hosts);
             }
         }
     }

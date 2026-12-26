@@ -172,6 +172,12 @@ public class AlertManager {
                              .or(Promise.unitPromise());
     }
 
+    /// Webhook sends given up since this node started; `0` with no forwarder bound.
+    long webhookSendsGivenUp() {
+        return alertForwarder.map(AlertForwarder::givenUpCount)
+                             .or(0L);
+    }
+
     /// Construct the forwarder from config and bind it, as ONE production expression.
     ///
     /// This exists so a test can call the same expression production calls instead of re-typing

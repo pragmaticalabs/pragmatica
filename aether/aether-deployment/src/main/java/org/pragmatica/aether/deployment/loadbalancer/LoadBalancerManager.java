@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.environment.LoadBalancerProvider;
@@ -37,8 +38,10 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.utility.react.ReactExecutor;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +55,9 @@ public interface LoadBalancerManager {
     Promise<Unit> activate();
     Promise<Unit> deactivate();
     boolean isActive();
+
+    /// Binds this node's warning sink, which is built after the manager. Until then a warning is only logged.
+    Unit operatorWarnings(OperatorWarningSink sink);
 
     @MessageReceiver
     void onMembershipDecision(MembershipDecision decision);
@@ -75,6 +81,11 @@ public interface LoadBalancerManager {
 
         default void onNodeRoutesRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove) {}
 
+        /// The state is replaced: its open removals end with it.
+        default Unit close() {
+            return Unit.unit();
+        }
+
         record Dormant() implements LoadBalancerManagerState {}
 
         record Active(LoadBalancerProvider provider,
@@ -87,8 +98,14 @@ public interface LoadBalancerManager {
                       AtomicBoolean activated,
                       ConcurrentLinkedDeque<PendingRouteEvent> pendingEvents,
                       ReentrantLock activationLock,
-                      ReactExecutor react) implements LoadBalancerManagerState {
+                      ReactExecutor react,
+                      OpenRemovals openRemovals) implements LoadBalancerManagerState {
             private static final Logger log = LoggerFactory.getLogger(Active.class);
+
+            @Override
+            public Unit close() {
+                return openRemovals.close();
+            }
 
             @Override
             public void onMembershipDecision(MembershipDecision decision) {
@@ -259,19 +276,22 @@ public interface LoadBalancerManager {
                 routeChange(httpMethod,
                             pathPrefix,
                             Set.of()).onSuccess(change -> react.react("NodeRoutes route removal",
-                                                                      () -> announceRemoval(change,
-                                                                                            httpMethod,
-                                                                                            pathPrefix)))
+                                                                      openRemovals.begin(routeSubject(httpMethod,
+                                                                                                      pathPrefix),
+                                                                                         () -> provider.onRouteChanged(change))))
                            .onFailure(cause -> log.error("Failed to create route change for removal of {} {}: {}",
                                                          httpMethod,
                                                          pathPrefix,
                                                          cause.message()));
+                openRemovals.retryAll();
             }
 
             private void handleRouteChange(String httpMethod, String pathPrefix, Set<NodeId> nodeIds) {
                 var nodeIps = resolveNodeIps(nodeIds);
 
                 trackedNodeIps.addAll(nodeIps);
+                openRemovals.served(routeSubject(httpMethod, pathPrefix));
+                nodeIps.forEach(ip -> openRemovals.served(nodeSubject(ip)));
                 log.debug("Route changed: {} {} -> {} nodes",
                           httpMethod,
                           pathPrefix,
@@ -284,15 +304,15 @@ public interface LoadBalancerManager {
                                                          httpMethod,
                                                          pathPrefix,
                                                          cause.message()));
+                openRemovals.retryAll();
             }
 
-            /// The row-54 reaction: `change` (identities and resolved IPs) was captured at absorb (U3).
-            private void announceRemoval(RouteChange change, String httpMethod, String pathPrefix) {
-                provider.onRouteChanged(change)
-                        .onFailure(cause -> log.error("Failed to remove load balancer route {} {}: {}",
-                                                      httpMethod,
-                                                      pathPrefix,
-                                                      cause.message()));
+            private static String routeSubject(String httpMethod, String pathPrefix) {
+                return "route " + httpMethod + " " + pathPrefix;
+            }
+
+            private static String nodeSubject(String ip) {
+                return "node " + ip;
             }
 
             /// The row-53 reaction: `change` (identities and resolved IPs) was captured at absorb (U3).
@@ -319,10 +339,8 @@ public interface LoadBalancerManager {
             private void removeNodeIp(String ip) {
                 if (trackedNodeIps.remove(ip)) {
                     log.info("Node departed, removing IP {} from load balancer", ip);
-                    provider.onNodeRemoved(ip)
-                            .onFailure(cause -> log.error("Failed to remove node {} from load balancer: {}",
-                                                          ip,
-                                                          cause.message()));
+                    openRemovals.begin(nodeSubject(ip), () -> provider.onNodeRemoved(ip)).run();
+                    openRemovals.retryAll();
                 }
             }
 
@@ -373,12 +391,31 @@ public interface LoadBalancerManager {
                                                    LoadBalancerProvider provider,
                                                    int appHttpPort,
                                                    ReactExecutor react) {
+        return loadBalancerManager(self,
+                                   kvStore,
+                                   topologyManager,
+                                   provider,
+                                   appHttpPort,
+                                   react,
+                                   OwnerLifetime::ownerLifetime);
+    }
+
+    /// `lifetimes` gives each activation the lifetime its removal retries are scheduled on; a test passes one over a fake seam.
+    static LoadBalancerManager loadBalancerManager(NodeId self,
+                                                   KVStore<AetherKey, AetherValue> kvStore,
+                                                   TopologyManager topologyManager,
+                                                   LoadBalancerProvider provider,
+                                                   int appHttpPort,
+                                                   ReactExecutor react,
+                                                   Supplier<OwnerLifetime> lifetimes) {
         record loadBalancerManager(NodeId self,
                                    KVStore<AetherKey, AetherValue> kvStore,
                                    TopologyManager topologyManager,
                                    LoadBalancerProvider provider,
                                    int appHttpPort,
                                    ReactExecutor react,
+                                   Supplier<OwnerLifetime> lifetimes,
+                                   AtomicReference<OperatorWarningSink> warnings,
                                    AtomicReference<LoadBalancerManagerState> state) implements LoadBalancerManager {
             private static final Logger log = LoggerFactory.getLogger(loadBalancerManager.class);
 
@@ -395,9 +432,12 @@ public interface LoadBalancerManager {
                                                                       new AtomicBoolean(false),
                                                                       new ConcurrentLinkedDeque<>(),
                                                                       new ReentrantLock(),
-                                                                      react);
+                                                                      react,
+                                                                      OpenRemovals.openRemovals(react,
+                                                                                                lifetimes.get(),
+                                                                                                warnings::get));
 
-                state.set(activeState);
+                state.getAndSet(activeState).close();
                 activeState.reconcile();
 
                 return Promise.unitPromise();
@@ -406,9 +446,16 @@ public interface LoadBalancerManager {
             @Override
             public Promise<Unit> deactivate() {
                 log.info("Node {} is not leader, deactivating load balancer manager", self);
-                state.set(new LoadBalancerManagerState.Dormant());
+                state.getAndSet(new LoadBalancerManagerState.Dormant()).close();
 
                 return Promise.unitPromise();
+            }
+
+            @Override
+            public Unit operatorWarnings(OperatorWarningSink sink) {
+                warnings.set(sink);
+
+                return Unit.unit();
             }
 
             @Override
@@ -445,6 +492,8 @@ public interface LoadBalancerManager {
                                        provider,
                                        appHttpPort,
                                        react,
+                                       lifetimes,
+                                       new AtomicReference<>(OperatorWarningSink.logOnly()),
                                        new AtomicReference<>(new LoadBalancerManagerState.Dormant()));
     }
 }

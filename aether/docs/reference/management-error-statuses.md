@@ -24,6 +24,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 
 | Cause | Before | After |
 |---|---|---|
+| `AlertForwarder$AlertForwarderError$AllWebhooksFailed` | n/a (new) | Bad Gateway |
 | `AlertForwarder$AlertForwarderError$WebhookError` | Internal Server Error | Bad Gateway |
 | `AlertManager$InjectionError#INVALID_SEVERITY` | Internal Server Error | Bad Request |
 | `AlertManager$InjectionError#MESSAGE_REQUIRED` | Internal Server Error | Bad Request |

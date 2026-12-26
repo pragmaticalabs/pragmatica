@@ -3412,6 +3412,8 @@ public interface AetherNode extends ManageableNode {
         StorageFactory.bindOperatorWarnings(storageSetups, operatorWarningSink);
         // D1 (KVStore dispatcher design §3.6): so was the node's store; its dispatcher events reach this node's sink from here on.
         kvDispatchEvents.operatorWarnings(operatorWarningSink);
+        // #4548: so was the load balancer manager; its unfinished removals become operator warnings
+        loadBalancerManager.onPresent(manager -> manager.operatorWarnings(operatorWarningSink));
         // #2258: the DHT engine's capacity transitions of this node become operator warnings (the engine knows no warning type)
         var dhtCapacityWarnings = DhtCapacityWarnings.dhtCapacityWarnings(config.self().id());
 

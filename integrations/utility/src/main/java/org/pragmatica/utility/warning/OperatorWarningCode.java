@@ -1425,6 +1425,15 @@ public enum OperatorWarningCode {
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// The removal of a route or a node from the cloud load balancer failed twice (#4548): the balancer still holds the target. The leader
+    /// retries it. Subject is the route or the node address. Closed by [#LOAD_BALANCER_REMOVAL_SETTLED].
+    LOAD_BALANCER_REMOVAL_FAILED("load-balancer-removal-failed", "load-balancer", WarningLevel.WARNING),
+    /// The recovery of [#LOAD_BALANCER_REMOVAL_FAILED], same subject (#4548): the target was removed, is in service again, or the leader that
+    /// raised the warning gave up its leadership (the next leader sends the balancer the whole state). The message says which.
+    LOAD_BALANCER_REMOVAL_SETTLED("load-balancer-removal-settled",
+                                  "load-balancer",
+                                  WarningLevel.INFO,
+                                  LOAD_BALANCER_REMOVAL_FAILED),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",
