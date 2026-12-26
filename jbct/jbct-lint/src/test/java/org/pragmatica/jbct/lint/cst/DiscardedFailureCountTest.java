@@ -2,9 +2,8 @@ package org.pragmatica.jbct.lint.cst;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.module.ModuleFinder;
 import java.lang.reflect.Method;
-import java.net.URI;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -33,6 +32,7 @@ import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.jbct.parser.RuleKind;
 import org.pragmatica.jbct.shared.SourceFile;
+import org.pragmatica.testlogging.SourceWalk;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.pragmatica.jbct.parser.CstNodes.*;
@@ -223,10 +223,10 @@ class DiscardedFailureCountTest {
     }
 
     private static Set<String> jdkMethodNames() throws IOException {
-        try (var classes = Files.walk(FileSystems.getFileSystem(URI.create("jrt:/")).getPath("/modules/java.base/java"))) {
-            return classes.map(Path::toString)
-                          .filter(path -> path.endsWith(".class"))
-                          .map(path -> path.substring("/modules/java.base/".length(), path.length() - 6).replace('/', '.'))
+        try (var module = ModuleFinder.ofSystem().find("java.base").orElseThrow().open();
+             var classes = module.list()) {
+            return classes.filter(path -> path.startsWith("java/") && path.endsWith(".class"))
+                          .map(path -> path.substring(0, path.length() - 6).replace('/', '.'))
                           .flatMap(DiscardedFailureCountTest::publicMethodNames)
                           .collect(Collectors.toSet());
         }
@@ -241,13 +241,11 @@ class DiscardedFailureCountTest {
     }
 
     private static List<Path> sources() throws IOException {
-        try (var files = Files.walk(REPOSITORY)) {
-            return files.filter(path -> path.toString().endsWith(".java"))
-                        .filter(path -> path.toString().contains("/src/main/java/"))
-                        .filter(path -> !REPOSITORY.relativize(path).toString().matches("(.*/)?(target|\\.m2-local|node_modules)/.*"))
-                        .sorted()
-                        .toList();
-        }
+        return SourceWalk.files(REPOSITORY)
+                         .stream()
+                         .filter(path -> path.toString().contains("/src/main/java/"))
+                         .sorted()
+                         .toList();
     }
 
     private static String read(Path source) {
