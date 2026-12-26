@@ -10,13 +10,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.NodeReplacementWiring;
 import org.pragmatica.consensus.NodeId;
 
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
-
 
 /// #4761: a drain waiting in the queue has no command yet. Its node is held while it is alive, and the drain bound counts from
 /// the command, never from the order.
