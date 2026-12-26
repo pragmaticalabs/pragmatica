@@ -413,7 +413,8 @@ class DepartureHoldTest {
     }
 
     // C-4678-J3: the leader keeps a join of unknown token during the hold, but the cleanup at the end of the hold takes it along with the record and the
-    // directive. A new process comes back by the admission probe (DepartedWorkerRejoinTest), not by this join.
+    // directive. A new process comes back by the admission probe, not by this join, and only while the leader's membership does not hold the id
+    // Dead: a Dead id is never admitted again (both in DepartedWorkerRejoinTest).
     // Red when: the join is admitted during the hold, or outlives the cleanup and directs the worker again.
     @Test
     void pendingJoinOfAnUnknownToken_isConsumedWhenTheHoldEnds() {

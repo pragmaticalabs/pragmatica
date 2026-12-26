@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.controller.ControlLoop;
+import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
@@ -81,7 +82,10 @@ import static org.mockito.Mockito.when;
 /// #4678 (C-4678-J3 am3): a new process under the id of a departed worker, whose token the leader does not know, is not admitted during the hold,
 /// and its join is not kept across the hold's end. The leader's admission probe joins it then: the real cluster FSM and store, the real probe as
 /// `WorkerHierarchyAssembly.workerMetadata` wires it, the real membership and the real ping and pong handling of both processes.
-/// Not covered: what releases a capacity reservation (the capacity lifecycle does not run here); the test checks that nothing in this path does.
+/// Scope: the re-join holds for an id the leader's membership does not hold Dead (here it never knew the worker) and whose capacity reservation
+/// is still held. An id it holds Dead is never admitted again, also after the hold: the new process needs a new id.
+/// Not covered: the boot-token check of the transport and of SWIM, which does not run here; what releases a capacity reservation (the
+/// capacity lifecycle does not run here); the tests check that nothing in this path does.
 class DepartedWorkerRejoinTest {
     private static final String COMMUNITY = "c1";
     private static final long STEP_MS = 100L;
@@ -95,6 +99,9 @@ class DepartedWorkerRejoinTest {
     private static final long PING_PHASE_MS = PING_MS / 2;
     private static final long GIVE_UP_MS = HOLD_MS + 20_000L;
     private static final long NEW_PROCESS_TOKEN = 0x4678L;
+    private static final long OLD_PROCESS_TOKEN = 0x1111L;
+    /// Healthy evidence enough to pass the membership's up hysteresis.
+    private static final int ADMISSION_EVIDENCE = 5;
     private static final long NEVER = -1L;
     private static final Set<Class<?>> STORE_NOTIFICATIONS = Set.of(ValuePut.class, ValueRemove.class);
 
@@ -141,6 +148,44 @@ class DepartedWorkerRejoinTest {
                   .isNotEqualTo(Option.some(DepartureState.DEPARTED));
         assertThat(w.stored(reservation)).as("the capacity reservation after the re-join")
                   .isEqualTo(Option.some(RESERVATION));
+    }
+
+    // Red when: a new process under an id the leader's own membership holds Dead is admitted again, during the hold or after it (#4678).
+    @Test
+    void newProcessUnderAnIdTheLeaderHoldsDead_isNotAdmitted_alsoAfterTheHold() {
+        declareDead();
+        runTo(PROCESS_START_MS);
+        startNewProcess();
+        w.h.deliver(new ClusterInput.WorkerJoin(restarted, Admission.UNKNOWN));
+        var releasedAt = runUntil(() -> w.recordOf(restarted)
+                                         .isEmpty());
+
+        assertThat(releasedAt).as("the record stands for the whole hold, then goes")
+                  .isBetween(HOLD_MS, HOLD_MS + PING_MS);
+        var refusedAtTheHoldsEnd = membership.refusedProcessEvidenceCount();
+        var admittedAt = runUntil(() -> w.present(directive) || w.counts(restarted));
+
+        assertThat(admittedAt).as("never admitted; the hold ended at %d ms, watched until %d ms", releasedAt, GIVE_UP_MS)
+                  .isEqualTo(NEVER);
+        assertThat(membership.refusedProcessEvidenceCount()).as("control: the process answered the probe after the hold and was refused")
+                  .isGreaterThan(refusedAtTheHoldsEnd);
+        assertThat(membership.memberStates()).as("the id stays Dead").containsEntry(restarted, "Dead");
+        assertThat(w.stored(reservation)).as("control: the capacity reservation is still held, so it is not what keeps the process out")
+                  .isEqualTo(Option.some(RESERVATION));
+    }
+
+    /// The leader's membership knew the worker, then took the departure: the member is Dead before the new process starts.
+    private void declareDead() {
+        var info = workerInfo();
+
+        membership.onMemberDescriptor(info);
+        for (var i = 0; i < ADMISSION_EVIDENCE; i++) {
+            membership.onWorkerAdmissionHealthy(restarted, OLD_PROCESS_TOKEN, MemberDescriptor.fromNodeInfo(info));
+        }
+
+        assertThat(membership.countedMembers()).as("control: the worker was a counted member").contains(restarted);
+        membership.onSwimDeparted(restarted, 1L);
+        assertThat(membership.memberStates()).as("control: the worker is Dead").containsEntry(restarted, "Dead");
     }
 
     private long runUntil(BooleanSupplier reached) {
@@ -301,9 +346,13 @@ class DepartedWorkerRejoinTest {
         process.setMembershipIncarnationSupplier(() -> NEW_PROCESS_TOKEN);
         process.setNodeReportedStateSupplier(() -> NodeReportedState.READY);
         newProcess = Option.some(process);
-        membership.onMemberDescriptor(NodeInfo.nodeInfo(restarted,
-                                                        NodeAddress.nodeAddress("localhost", 7001).unwrap(),
-                                                        Map.of(NodeInfo.LABEL_ROLE, "worker")));
+        membership.onMemberDescriptor(workerInfo());
+    }
+
+    private NodeInfo workerInfo() {
+        return NodeInfo.nodeInfo(restarted,
+                                 NodeAddress.nodeAddress("localhost", 7001).unwrap(),
+                                 Map.of(NodeInfo.LABEL_ROLE, "worker"));
     }
 
     /// A send reaches the addressed process before it returns; the survivor and a process not started yet answer nothing.
