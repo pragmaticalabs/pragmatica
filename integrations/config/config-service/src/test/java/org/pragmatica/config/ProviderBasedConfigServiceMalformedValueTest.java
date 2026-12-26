@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// component) or a `SectionNotFound`, and `SectionNotFound` is precisely what lets a record's
 /// `DEFAULT` instance stand in — so `port = "80x"` bound `DEFAULT.port()` and nothing said so.
 /// Every record here carries a `DEFAULT` so the silent path is the one under test; the assertions
-/// require a failure that names the key and the raw value.
+/// require a failure that names the key, never the value.
 class ProviderBasedConfigServiceMalformedValueTest {
     private static ConfigService serviceFrom(Map<String, String> values) {
         var source = MapConfigSource.mapConfigSource("test-source", values).unwrap();
@@ -64,12 +64,12 @@ class ProviderBasedConfigServiceMalformedValueTest {
                                                                   BackoffStrategy.fixed().interval(TimeSpan.timeSpan(1).seconds()));
     }
 
-    private static void assertRefusedNamingKeyAndValue(Result<?> result, String key, String raw) {
+    private static void assertRefusedNamingTheKeyOnly(Result<?> result, String key, String raw) {
         assertThat(result.isFailure()).describedAs("%s=\"%s\" must fail the bind, not bind %s", key, raw, result)
                   .isTrue();
-        result.onFailure(cause -> assertThat(cause.message()).describedAs("the refusal names the key and the raw value")
+        result.onFailure(cause -> assertThat(cause.message()).describedAs("the refusal names the key, never the value")
                                             .contains(key)
-                                            .contains(raw));
+                                            .doesNotContain(raw));
     }
 
     @Nested
@@ -78,7 +78,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
         void malformedInt_isRefused_notReplacedByDefault() {
             var result = serviceFrom(Map.of("test.name", "primary", "test.port", "80x")).config("test", PortConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.port", "80x");
+            assertRefusedNamingTheKeyOnly(result, "test.port", "80x");
         }
 
         @Test
@@ -86,7 +86,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
             var result = serviceFrom(Map.of("test.name", "primary", "test.mode", "TURBO")).config("test",
                                                                                                   ModeConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.mode", "TURBO");
+            assertRefusedNamingTheKeyOnly(result, "test.mode", "TURBO");
         }
 
         @Test
@@ -94,7 +94,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
             var result = serviceFrom(Map.of("test.name", "primary", "test.enabled", "yes")).config("test",
                                                                                                    FlagConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.enabled", "yes");
+            assertRefusedNamingTheKeyOnly(result, "test.enabled", "yes");
         }
 
         @Test
@@ -102,7 +102,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
             var result = serviceFrom(Map.of("test.name", "primary", "test.timeout", "soon")).config("test",
                                                                                                     TimeoutConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.timeout", "soon");
+            assertRefusedNamingTheKeyOnly(result, "test.timeout", "soon");
         }
 
         /// Control: absence still takes the DEFAULT instance — that path is what `DEFAULT` is for.
@@ -121,7 +121,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
             var result = serviceFrom(Map.of("test.name", "primary", "test.port", "80x")).config("test",
                                                                                                 OptionalPortConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.port", "80x");
+            assertRefusedNamingTheKeyOnly(result, "test.port", "80x");
         }
 
         @Test
@@ -129,7 +129,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
             var result = serviceFrom(Map.of("test.name", "primary", "test.enabled", "yes")).config("test",
                                                                                                    OptionalFlagConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.enabled", "yes");
+            assertRefusedNamingTheKeyOnly(result, "test.enabled", "yes");
         }
 
         /// Control: an absent optional component is `none()`, and a well-formed one binds.
@@ -152,6 +152,16 @@ class ProviderBasedConfigServiceMalformedValueTest {
     @Nested
     class BackoffStrategyComponents {
         @Test
+        void unknownKind_isRefused_withoutItsText() {
+            var result = serviceFrom(Map.of("test.max_attempts",
+                                            "3",
+                                            "test.backoff_strategy.type",
+                                            "MARK7")).config("test", RetryConfig.class);
+
+            assertRefusedNamingTheKeyOnly(result, "test.backoff_strategy.type", "MARK7");
+        }
+
+        @Test
         void exponential_malformedFactor_isRefused_notReplacedByFallback() {
             var result = serviceFrom(Map.of("test.max_attempts",
                                             "3",
@@ -160,7 +170,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
                                             "test.backoff_strategy.factor",
                                             "2x")).config("test", RetryConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.backoff_strategy.factor", "2x");
+            assertRefusedNamingTheKeyOnly(result, "test.backoff_strategy.factor", "2x");
         }
 
         @Test
@@ -172,7 +182,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
                                             "test.backoff_strategy.initial_delay",
                                             "soon")).config("test", RetryConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.backoff_strategy.initial_delay", "soon");
+            assertRefusedNamingTheKeyOnly(result, "test.backoff_strategy.initial_delay", "soon");
         }
 
         @Test
@@ -184,7 +194,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
                                             "test.backoff_strategy.with_jitter",
                                             "yes")).config("test", RetryConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.backoff_strategy.with_jitter", "yes");
+            assertRefusedNamingTheKeyOnly(result, "test.backoff_strategy.with_jitter", "yes");
         }
 
         @Test
@@ -196,7 +206,7 @@ class ProviderBasedConfigServiceMalformedValueTest {
                                             "test.backoff_strategy.interval",
                                             "soon")).config("test", RetryConfig.class);
 
-            assertRefusedNamingKeyAndValue(result, "test.backoff_strategy.interval", "soon");
+            assertRefusedNamingTheKeyOnly(result, "test.backoff_strategy.interval", "soon");
         }
     }
 }

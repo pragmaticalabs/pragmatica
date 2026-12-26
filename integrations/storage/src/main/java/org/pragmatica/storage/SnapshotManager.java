@@ -2,7 +2,9 @@ package org.pragmatica.storage;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 
 
 /// Manages automatic metadata snapshots to local disk.
@@ -21,6 +23,13 @@ public interface SnapshotManager {
     /// acts on "this state is now on disk" and must not act when the write failed.
     default Result<MetadataSnapshot> snapshotNow() {
         return SnapshotError.General.SNAPSHOT_NOW_UNSUPPORTED.result();
+    }
+
+    /// Ends the writing for good (#4735): no snapshot write starts after this call, whoever asks for one, and the returned promise
+    /// resolves when the write that is running, if any, has ended. The wait has no bound of its own; the caller sets one. An
+    /// implementation that writes nothing has nothing to wait for.
+    default Promise<Unit> stopWriting() {
+        return Promise.unitPromise();
     }
 
     /// Restore metadata from the latest local disk snapshot. Three outcomes, kept apart (#1013):

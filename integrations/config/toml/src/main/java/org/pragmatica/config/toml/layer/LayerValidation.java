@@ -9,7 +9,10 @@ import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.config.toml.TomlDocument;
+
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
 /// The single refusal rule: walk the document once and report every key, section or table array the
@@ -40,7 +43,9 @@ sealed interface LayerValidation {
     private static Stream<String> findingsOfSection(ConfigLayer layer, String section, Map<?, ?> values) {
         return layer.sectionRule(section)
                     .fold(Stream::empty,
-                          rule -> findingsOfEntry("[" + section + "]", values, rule));
+                          rule -> findingsOfEntry("[" + printedKey(section) + "]",
+                                                  values,
+                                                  rule));
     }
 
     private static Stream<String> unknownSections(ConfigLayer layer, TomlDocument document) {
@@ -49,12 +54,13 @@ sealed interface LayerValidation {
         return layer.admitsResourceBound()
                ? unregistered.stream()
                              .flatMap(section -> nearMissFinding(layer, section))
-               : unknownNames("unknown section(s) ", unregistered.stream());
+               : unknownNames("unknown section(s) ",
+                              unregistered.stream().map(PrintedKey::printedKey));
     }
 
     private static Stream<String> nearMissFinding(ConfigLayer layer, String section) {
         return NearMiss.suggestion(layer, section).fold(Stream::empty,
-                                                        registered -> Stream.of("[" + section
+                                                        registered -> Stream.of("[" + printedKey(section)
                                                                                + "]: did you mean [" + registered
                                                                                + "]" + acceptedUnderRoot(layer, section)));
     }
@@ -99,7 +105,10 @@ sealed interface LayerValidation {
 
     private static Stream<String> unknownTableArrays(ConfigLayer layer, TomlDocument document) {
         return unknownNames("unknown table array(s) ",
-                            document.tableArrayNames().stream().filter(layer::isUnregisteredTableArray));
+                            document.tableArrayNames()
+                                    .stream()
+                                    .filter(layer::isUnregisteredTableArray)
+                                    .map(PrintedKey::printedKey));
     }
 
     private static Stream<String> unknownNames(String prefix, Stream<String> names) {
@@ -119,10 +128,10 @@ sealed interface LayerValidation {
                ? IntStream.range(0,
                                  rows.size())
                           .boxed()
-                          .flatMap(index -> findingsOfTable("[[" + arrayName + "]] row " + (index + 1),
+                          .flatMap(index -> findingsOfTable("[[" + printedKey(arrayName) + "]] row " + (index + 1),
                                                             rows.get(index),
                                                             table.keys()))
-               : refusal("[[" + arrayName + "]]", rule);
+               : refusal("[[" + printedKey(arrayName) + "]]", rule);
     }
 
     private static Stream<String> findingsOfEntry(String label, Map<?, ?> values, Entry rule) {
@@ -154,7 +163,11 @@ sealed interface LayerValidation {
 
     private static Stream<String> unknownKeys(String label, Map<?, ?> values, Map<String, Entry> keys) {
         return unknownNames(label + " unknown key(s) ",
-                            values.keySet().stream().map(String::valueOf).filter(key -> !keys.containsKey(key)),
+                            values.keySet()
+                                  .stream()
+                                  .map(String::valueOf)
+                                  .filter(key -> !keys.containsKey(key))
+                                  .map(key -> printedKey(label, key)),
                             validKeysNote(keys));
     }
 

@@ -39,7 +39,7 @@ public record JsonBodyRejected(String type, Cause origin, String message) implem
         return message;
     }
 
-    private static String simpleName(Type type) {
+    static String simpleName(Type type) {
         return type instanceof ParameterizedType parameterized
                ? simpleName(parameterized.getRawType()) + typeArguments(parameterized)
                : lastSegment(type.getTypeName());

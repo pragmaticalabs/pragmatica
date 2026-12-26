@@ -33,6 +33,7 @@ import org.pragmatica.aether.stream.topic.DurableTopicSubstrate;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -107,7 +108,7 @@ class StreamRoutesReservedPrefixTest {
 
         try {
             catalogRoutes(manager, StreamNamespacesService.inMemory())
-                .publishEvent("topic", "foo", "1.0.0", new StreamApiRoutes.PublishRequest("payload", null))
+                .publishEvent("topic", "foo", "1.0.0", new StreamApiRoutes.PublishRequest("payload", Option.none()))
                 .await()
                 .onSuccess(_ -> fail("catalog publish auto-create must not mint 'topic:foo:1.0.0'"))
                 .onFailure(cause -> assertReserved(cause, "topic:foo:1.0.0", "topic:"));
@@ -151,8 +152,8 @@ class StreamRoutesReservedPrefixTest {
                               "foo",
                               "1.0.0",
                               "publish-batch",
-                              new StreamApiRoutes.PublishRequest[]{new StreamApiRoutes.PublishRequest("a", null),
-                                                                   new StreamApiRoutes.PublishRequest("b", null)})
+                              new StreamApiRoutes.PublishRequest[]{new StreamApiRoutes.PublishRequest("a", Option.none()),
+                                                                   new StreamApiRoutes.PublishRequest("b", Option.none())})
                 .await()
                 .onSuccess(_ -> fail("a batch publish must not mint 'topic:foo:1.0.0'"))
                 .onFailure(cause -> assertReserved(cause, "topic:foo:1.0.0", "topic:"));

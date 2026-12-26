@@ -56,7 +56,7 @@ import org.pragmatica.lang.Unit;
 /// `.or(default)` caller apply its default to a value the operator did write (#1455). The getters
 /// keep their shape (they have ~80 `.or(default)` call sites), and instead RECORD each such read on
 /// the document's [TypeMismatchLedger]; a parser checks [#requireNoTypeMismatches()] once after
-/// its reads and fails the load naming every offending key, value and expected type. The ledger is
+/// its reads and fails the load naming every offending key, its found type and the expected one. The ledger is
 /// read-side state, not content: it is fresh on every parsed, merged or [#with]-derived document and
 /// excluded from [#equals] / [#hashCode].
 ///
@@ -81,12 +81,21 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
         this(sections, tableArrays, new TypeMismatchLedger());
     }
 
-    /// One read that found `section.key` present but not of the type the reader asked for.
-    public record TypeMismatch(String section, String key, String expected, String raw) {
+    /// One read that found `section.key` present but not of the type the reader asked for. `found` names the type of
+    /// the value, never the value.
+    public record TypeMismatch(String section, String key, String expected, String found) {
         public String describe() {
-            return (section.isEmpty()
-                    ? key
-                    : section + "." + key) + ": expected " + expected + ", got \"" + raw + "\"";
+            return printedPath() + ": expected " + expected + ", got " + found;
+        }
+
+        /// Names the key in its printed form, as [#describe] does.
+        @Override
+        public String toString() {
+            return "TypeMismatch[" + describe() + "]";
+        }
+
+        private String printedPath() {
+            return PrintedKey.printedKey(UnreadNames.path(section, key));
         }
 
         /// The key the reader asked for and the type it expects, without the section and the value of the file.
@@ -104,7 +113,13 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
 
     /// A key or table of the document that no accessor asked for. `nearest` is the closest name that was asked
     /// for, written the same way as `name`.
-    public record Unread(String table, String name, Option<String> nearest) {}
+    public record Unread(String table, String name, Option<String> nearest) {
+        /// `table` is the table as written, so it is printed in its printed form; the other two already are.
+        @Override
+        public String toString() {
+            return "Unread[table=" + PrintedKey.printedKey(table) + ", name=" + name + ", nearest=" + nearest + "]";
+        }
+    }
 
     /// Append-only, thread-safe (a document may be read from several threads); equality is by the
     /// recorded mismatches so two untouched ledgers compare equal.
@@ -141,9 +156,21 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
         }
 
         Unit record(String section, String key, String expected, Object raw) {
-            mismatches.add(new TypeMismatch(section, key, expected, String.valueOf(raw)));
+            mismatches.add(new TypeMismatch(section, key, expected, typeName(raw)));
 
             return Unit.unit();
+        }
+
+        private static String typeName(Object value) {
+            return switch (value) {
+                case Boolean _ -> "a boolean";
+                case Long number when number != number.intValue() -> "an integer outside the 32-bit range";
+                case Long _, Integer _ -> "an integer";
+                case Number _ -> "a float";
+                case List<?>_ -> "an array";
+                case Map<?, ?>_ -> "a table";
+                default -> "a string";
+            };
         }
 
         public List<TypeMismatch> snapshot() {
@@ -268,7 +295,7 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     ///
     /// Absent is empty, silently. Present and accepted by `parser` is the parsed value. Present and
     /// rejected by `parser` is empty AND recorded as a mismatch (#1455), so the parser's
-    /// [#requireNoTypeMismatches()] gate refuses the load naming section, key, raw value and
+    /// [#requireNoTypeMismatches()] gate refuses the load naming section, key, found type and
     /// `expected` instead of letting the caller's default stand in for what was written.
     ///
     /// @param section  the section name (empty string for root)

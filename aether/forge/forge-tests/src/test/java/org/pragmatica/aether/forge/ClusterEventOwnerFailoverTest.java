@@ -9,8 +9,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.api.ClusterEvent;
@@ -19,7 +22,9 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
+import org.pragmatica.swim.SwimHealth;
 
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
@@ -49,11 +54,14 @@ class ClusterEventOwnerFailoverTest {
     private static final String TAG = "failover-probe-";
     private static final Duration SETTLE = Duration.ofSeconds(120);
     private static final Duration LANDING = Duration.ofSeconds(90);
-    private static final Duration COLD_BOOT_MARGIN = Duration.ofSeconds(45);
+    private static final int NODES = 5;
+    private static final Duration POLL = Duration.ofMillis(500);
+    private static final Duration LOAD_BEFORE_KILL = Duration.ofSeconds(1);
+    private static final Duration LOAD_AFTER_TAKEOVER = Duration.ofSeconds(2);
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(5,
+    private final EmberCluster cluster = EmberCluster.emberCluster(NODES,
                                                                    portBlock.cluster(),
                                                                    portBlock.mgmt(),
                                                                    portBlock.appHttp(),
@@ -83,12 +91,16 @@ class ClusterEventOwnerFailoverTest {
     /// source, and its behaviour by the Ember NO-DRAIN-ROUTE mutation arm on a head without #1555.
     @Test
     void eventsRaisedAcrossOwnerDeath_areLandedHeldOrCounted_neverSilentlyLost() {
-        startSettledCluster();
+        var retriedBefore = startSettledCluster();
         var ownerId = owner().unwrap();
         var phase = raiseWhileKilling(ownerId, "held");
         var producers = Set.copyOf(phase.producers());
+        var load = new Load(producers, phase.sent(), retriedBefore);
 
-        await().pollDelay(Duration.ofSeconds(10)).atMost(Duration.ofSeconds(15)).until(() -> true);
+        awaitCounted("every accepted event is delivered, dropped or held",
+                     load,
+                     () -> producers.stream()
+                                    .allMatch(this::everyOutcomeKnown));
         var landed = landedTags();
         var accepted = sum(producers, "accepted");
         // held BEFORE delivered: an event settling between the two reads then counts in both (an overcount, safe for
@@ -114,21 +126,22 @@ class ClusterEventOwnerFailoverTest {
         // events settle, not here.
         assertThat((long) landed.size()).as("the log holds no more than delivered + held")
                   .isLessThanOrEqualTo(delivered + held);
-        // #1653, the retry drivers. Since #1555 re-places the dead owner, a retry count above zero pins "held events
-        // are re-sent, by AetherNode's 1 s tick OR the new owner's ownership-put drain", not the tick alone. The tick
-        // and the drain are pinned separately in the assembly by ClusterEventRedeliveryWiringTest, and behaviourally
-        // by the Ember mutation arms (NO-TICK, NO-DRAIN-ROUTE) on a head without #1555.
-        assertThat(sum(producers, "retried")).as("held events were re-sent, by the 1 s tick or the new owner's drain")
-                  .isPositive();
         // The relaxed bound above must not hide a redelivery stall: held events are re-sent and SETTLE, and then every
         // tag sent is in the log exactly once (#1824).
-        await().atMost(LANDING).pollInterval(Duration.ofSeconds(2)).until(() -> sum(producers, "held") == 0L);
-        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up rather than read it once.
-        await().atMost(LANDING)
-             .pollInterval(Duration.ofSeconds(2))
-             .until(() -> landedTags().keySet()
-                                    .containsAll(phase.sent()));
-        var settled = landedTags();
+        awaitCounted("no event is held any more", load, () -> sum(producers, "held") == 0L);
+        // #1653, the retry drivers, read once nothing is held any more: an event held a moment ago waits 1 s for its
+        // first retry. It counts from the end of the start: every node also raises events before its publisher is bound,
+        // and only a retry delivers those, with or without a failover. Since #1555 re-places the dead owner, a retry
+        // count above zero pins "held events are re-sent, by AetherNode's 1 s tick OR the new owner's ownership-put
+        // drain", not the tick alone. The tick and the drain are pinned separately in the assembly by ClusterEventRedeliveryWiringTest, and behaviourally
+        // by the Ember mutation arms (NO-TICK, NO-DRAIN-ROUTE) on a head without #1555.
+        assertHeldEventsWereResent(load);
+        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up, and assert on the read that did.
+        var settled = awaitCounted("every sent tag is in the log",
+                                   load,
+                                   this::landedTags,
+                                   landedNow -> landedNow.keySet()
+                                                         .containsAll(phase.sent()));
 
         assertThat(settled.values()).as("after the held events settled, no tag landed twice as read")
                   .allMatch(count -> count == 1L);
@@ -140,7 +153,7 @@ class ClusterEventOwnerFailoverTest {
     /// the leader's each land exactly once or are counted as dropped.
     @Test
     void eventsRaisedAcrossOwnerAndLeaderDeaths_eachLandOnceOrAreCountedDropped() {
-        startSettledCluster();
+        var retriedBefore = startSettledCluster();
         var ownerId = owner().unwrap();
         var phase1 = raiseWhileKilling(ownerId, "phase1");
 
@@ -152,12 +165,22 @@ class ClusterEventOwnerFailoverTest {
         var phase2 = raiseWhileKilling(leaderId, "phase2");
         var sent = concat(phase1.sent(), phase2.sent());
         var producers = Set.copyOf(concat(phase1.producers(), phase2.producers()));
+        var load = new Load(producers, sent, retriedBefore);
 
-        await().atMost(LANDING).pollInterval(Duration.ofSeconds(2)).until(() -> allWaitingDrained(producers));
-        var landed = landedTags();
+        awaitCounted("every accepted event is delivered or dropped, none is held",
+                     load,
+                     () -> producers.stream()
+                                    .allMatch(this::nothingPending));
         var dropped = producers.stream().mapToLong(id -> droppedOn(id)).sum();
 
-        report(ownerId, leaderId, producers, sent, landed, dropped);
+        report(ownerId, leaderId, producers, sent, landedTags(), dropped);
+        assertHeldEventsWereResent(load);
+        // The reader is EVENTUAL (min-sync 1): wait for the log to catch up, and assert on the read that did.
+        var landed = awaitCounted("sent = landed + counted drops",
+                                  load,
+                                  this::landedTags,
+                                  landedNow -> landedNow.size() + dropped >= sent.size());
+
         assertThat(landed.values()).as("no tag landed twice as read").allMatch(count -> count == 1L);
         assertThat(landed.keySet()).as("every landed tag was sent").isSubsetOf(Set.copyOf(sent));
         assertThat((long) landed.size() + dropped).as("sent = landed + counted drops (sent %d, landed %d, dropped %d)",
@@ -167,21 +190,134 @@ class ClusterEventOwnerFailoverTest {
                   .isEqualTo(sent.size());
     }
 
-    private void startSettledCluster() {
+    /// Starts the cluster, waits until failures are detected as in a running one and nothing is left to deliver from the
+    /// start, and returns each node's retry count at that moment. That the log's replicas have caught up is not awaited: a
+    /// gap there would lose events and turn a test red, never falsely green.
+    private Map<String, Long> startSettledCluster() {
         LifecycleAwait.settled("start cluster-event failover cluster", cluster, cluster.start());
         await().atMost(SETTLE).until(() -> owner().isPresent() && cluster.currentLeader()
                                                                          .isPresent());
         await().atMost(SETTLE).until(this::clusterEventsReadable);
-        // Past SWIM's cold-boot phase, in which a never-HEALTHY peer's death is reported as UNKNOWN, not FAULTY.
-        await().pollDelay(COLD_BOOT_MARGIN).atMost(COLD_BOOT_MARGIN.plusSeconds(5)).until(() -> true);
+        // Past SWIM's cold-boot rule, under which a never-HEALTHY peer's death is reported as UNKNOWN, not FAULTY. It ends
+        // per observer and peer, when that observer first sees that peer HEALTHY (`SwimProtocol.recordHealthyAndEmit`).
+        var waitedFrom = System.nanoTime();
+
+        await().alias("every node has seen every peer SWIM-HEALTHY (cold-boot rule over)")
+             .atMost(SETTLE)
+             .until(this::everyNodeSeesEveryPeerHealthy);
+        log.info("FAILOVER-PROBE every node sees every peer healthy after {} ms", millisSince(waitedFrom));
+        var ids = cluster.allNodes().stream().map(node -> node.self()
+                                                              .id()).collect(Collectors.toSet());
+
+        awaitCounted("every event raised during the start is delivered",
+                     new Load(ids, List.of(), Map.of()),
+                     () -> ids.stream()
+                              .allMatch(this::nothingPending));
+        var retried = ids.stream().collect(Collectors.toMap(Function.identity(), id -> counterOn(id, "retried")));
+
+        log.info("FAILOVER-PROBE nothing left from the start after {} ms, retried so far: {}",
+                 millisSince(waitedFrom),
+                 retried);
+
+        return retried;
+    }
+
+    private boolean everyNodeSeesEveryPeerHealthy() {
+        var nodes = cluster.allNodes();
+
+        return nodes.size() == NODES && nodes.stream()
+                                             .allMatch(node -> seesHealthy(node, nodes));
+    }
+
+    private static boolean seesHealthy(AetherNode observer, List<AetherNode> nodes) {
+        return nodes.stream()
+                    .map(AetherNode::self)
+                    .filter(peer -> !peer.equals(observer.self()))
+                    .allMatch(peer -> swimHealthy(observer, peer));
+    }
+
+    private static boolean swimHealthy(AetherNode observer, NodeId peer) {
+        return observer.membershipView()
+                       .get(peer)
+                       .map(view -> view.swimHealth() == SwimHealth.HEALTHY)
+                       .or(false);
+    }
+
+    /// What the outcome waits and their numbers are about: the nodes that raised events, the tags they raised, and each
+    /// node's retry count before the load.
+    private record Load(Set<String> producers, List<String> sent, Map<String, Long> retriedBefore) {}
+
+    private void awaitCounted(String alias, Load load, BooleanSupplier condition) {
+        awaitCounted(alias, load, condition::getAsBoolean, holds -> holds);
+    }
+
+    /// Waits for a read that `accepted` takes and returns it. A timeout fails with the numbers, so a lost event shows as a
+    /// count and not only as a wait that ended.
+    private <T> T awaitCounted(String alias, Load load, Callable<T> read, Predicate<T> accepted) {
+        try {
+            return await().alias(alias)
+                        .atMost(LANDING)
+                        .pollInterval(POLL)
+                        .until(read, accepted::test);
+        } catch (ConditionTimeoutException e) {
+            throw new AssertionError("not reached in " + LANDING + ": " + alias + "; " + numbers(load), e);
+        }
+    }
+
+    /// `withoutOutcome` counts accepted events that are neither delivered, held nor dropped: lost, or a first publish still
+    /// in flight (`inFlight` of the producer; a retry in flight counts as held).
+    private String numbers(Load load) {
+        var producers = load.producers();
+        var dropped = producers.stream().mapToLong(this::droppedOn).sum();
+        var accepted = sum(producers, "accepted");
+        var known = sum(producers, "delivered") + sum(producers, "held") + dropped;
+
+        return "sent=" + load.sent()
+                             .size()
+             + " landed=" + landedTags().size()
+             + " held=" + sum(producers, "held")
+             + " dropped=" + dropped
+             + " retried=" + retriedInLoad(load)
+             + " accepted=" + accepted
+             + " withoutOutcome=" + (accepted - known)
+             + " perProducer=" + producers.stream()
+                                          .collect(Collectors.toMap(Function.identity(),
+                                                                    this::countersOn));
+    }
+
+    private void assertHeldEventsWereResent(Load load) {
+        assertThat(retriedInLoad(load)).as("events held during the failover were re-sent, by the 1 s tick or the new owner's drain")
+                  .isPositive();
+    }
+
+    /// Retries since the start ended, on the producers still alive (a killed node's counters are gone with it).
+    private long retriedInLoad(Load load) {
+        return load.producers()
+                   .stream()
+                   .filter(id -> cluster.getNode(id)
+                                        .isPresent())
+                   .mapToLong(id -> counterOn(id, "retried") - load.retriedBefore()
+                                                                   .getOrDefault(id, 0L))
+                   .sum();
+    }
+
+    /// Reads `accepted` last: an event accepted or settled between the reads then makes the sum too small, and the wait goes on.
+    private boolean everyOutcomeKnown(String id) {
+        var idle = counterOn(id, "inFlight") == 0L;
+        var known = droppedOn(id) + counterOn(id, "delivered") + counterOn(id, "held");
+
+        return idle && known == counterOn(id, "accepted");
     }
 
     private long counterOn(String id, String counter) {
+        return countersOn(id).getOrDefault(counter, 0L);
+    }
+
+    private Map<String, Long> countersOn(String id) {
         return cluster.getNode(id)
                       .map(node -> node.eventAggregator()
-                                       .redeliveryCounters()
-                                       .get(counter))
-                      .or(0L);
+                                       .redeliveryCounters())
+                      .or(Map.of());
     }
 
     private long sum(Set<String> producers, String counter) {
@@ -192,8 +328,9 @@ class ClusterEventOwnerFailoverTest {
 
     private record Phase(List<String> sent, List<String> producers) {}
 
-    /// Two nodes that are neither the victim nor the leader raise tagged events every 50 ms for 12 s; the victim
-    /// is killed 3 s in.
+    /// Two nodes that are neither the victim nor the leader raise tagged events every 50 ms: before the kill, from the
+    /// kill until the survivors have an owner and a leader other than the victim, and for a while after that takeover.
+    /// The takeover, not a fixed time, ends the middle part, so it always lies inside the load.
     private Phase raiseWhileKilling(String victim, String phase) {
         var leader = cluster.currentLeader().or("");
         var producers = cluster.allNodes()
@@ -207,8 +344,6 @@ class ClusterEventOwnerFailoverTest {
                               .collect(Collectors.toMap(Function.identity(),
                                                         id -> HlcClock.hlcClock(new NodeId("probe-" + phase + "-" + id))));
         var sent = new ArrayList<String>();
-        var start = System.nanoTime();
-        var killed = false;
 
         log.info("FAILOVER-PROBE {}: victim={} leader={} owner={} producers={}",
                  phase,
@@ -216,28 +351,73 @@ class ClusterEventOwnerFailoverTest {
                  leader,
                  owner().or("?"),
                  producers);
-        while (System.nanoTime() - start < Duration.ofSeconds(12).toNanos()) {
-            if (!killed && System.nanoTime() - start >= Duration.ofSeconds(3).toNanos()) {
-                LifecycleAwait.nodeSettled("kill " + victim, cluster, cluster.killNode(victim));
-                killed = true;
-            }
+        var start = System.nanoTime();
 
-            for (var producer : producers) {
-                var tag = TAG + phase + "-" + sequence.incrementAndGet();
+        raiseUntil(clocks, phase, sent, () -> hasPassed(LOAD_BEFORE_KILL, start));
+        var killedAt = millisSince(start);
+        var sentBeforeKill = sent.size();
 
-                cluster.getNode(producer)
-                       .onPresent(node -> node.eventAggregator()
-                                              .emitLocal(new ClusterEvent.AlertInjected(clocks.get(producer).now(),
-                                                                                        ClusterEvent.Severity.INFO,
-                                                                                        tag,
-                                                                                        Map.of("probe", tag))));
-                sent.add(tag);
-            }
+        LifecycleAwait.nodeSettled("kill " + victim, cluster, cluster.killNode(victim));
+        var stoppedAt = millisSince(start);
+        var stopped = System.nanoTime();
 
-            sleep(50);
-        }
+        raiseUntil(clocks, phase, sent, () -> takenOverFrom(victim) || hasPassed(SETTLE, stopped));
+        // Asks the time and not the takeover again: a second look could meet a change of owner or leader and fail falsely.
+        assertThat(hasPassed(SETTLE, stopped)).as("the survivors have no owner and leader other than %s in time", victim)
+                  .isFalse();
+        var takenOverAt = millisSince(start);
+        var sentBeforeTakeover = sent.size();
+        var takenOver = System.nanoTime();
+
+        raiseUntil(clocks, phase, sent, () -> hasPassed(LOAD_AFTER_TAKEOVER, takenOver));
+        log.info("FAILOVER-PROBE {} ORDER: kill at {} ms, victim stopped at {} ms, takeover seen at {} ms, load ended at {} ms; "
+                + "raised before the kill={}, until the takeover={}, after it={}",
+                 phase,
+                 killedAt,
+                 stoppedAt,
+                 takenOverAt,
+                 millisSince(start),
+                 sentBeforeKill,
+                 sentBeforeTakeover - sentBeforeKill,
+                 sent.size() - sentBeforeTakeover);
 
         return new Phase(sent, producers);
+    }
+
+    /// Raises one tagged event per producer every 50 ms, at least once, until `done`.
+    private void raiseUntil(Map<String, HlcClock> clocks, String phase, List<String> sent, BooleanSupplier done) {
+        do {
+            clocks.forEach((producer, clock) -> sent.add(raise(producer, clock, phase)));
+            sleep(50);
+        } while (!done.getAsBoolean());
+    }
+
+    private String raise(String producer, HlcClock clock, String phase) {
+        var tag = TAG + phase + "-" + sequence.incrementAndGet();
+
+        cluster.getNode(producer)
+               .onPresent(node -> node.eventAggregator()
+                                      .emitLocal(new ClusterEvent.AlertInjected(clock.now(),
+                                                                                ClusterEvent.Severity.INFO,
+                                                                                tag,
+                                                                                Map.of("probe", tag))));
+
+        return tag;
+    }
+
+    private boolean takenOverFrom(String victim) {
+        return owner().filter(id -> !id.equals(victim))
+                    .isPresent() && cluster.currentLeader()
+                                           .filter(id -> !id.equals(victim))
+                                           .isPresent();
+    }
+
+    private static boolean hasPassed(Duration duration, long sinceNanos) {
+        return System.nanoTime() - sinceNanos >= duration.toNanos();
+    }
+
+    private static long millisSince(long sinceNanos) {
+        return Duration.ofNanos(System.nanoTime() - sinceNanos).toMillis();
     }
 
     private Option<String> owner() {
@@ -261,12 +441,8 @@ class ClusterEventOwnerFailoverTest {
                       .orElse(false);
     }
 
-    private boolean allWaitingDrained(Set<String> producers) {
-        return producers.stream()
-                        .allMatch(id -> cluster.getNode(id)
-                                               .map(node -> node.eventAggregator()
-                                                                .redeliveryWaiting() == 0)
-                                               .or(true));
+    private boolean nothingPending(String id) {
+        return everyOutcomeKnown(id) && counterOn(id, "held") == 0L;
     }
 
     private long droppedOn(String id) {
@@ -280,13 +456,16 @@ class ClusterEventOwnerFailoverTest {
                       .or(0L);
     }
 
-    /// Tag → times it appears in the log as read (after `events()` removes duplicates by `at`).
+    /// Tag → times it appears in the log as read (after `events()` removes duplicates by `at`). A failed read counts as
+    /// empty and is logged, so a caller that needs the tags waits for them instead of reading once.
     private Map<String, Long> landedTags() {
         return cluster.allNodes()
                       .getFirst()
                       .eventAggregator()
                       .events()
                       .await()
+                      .onFailure(cause -> log.warn("FAILOVER-PROBE reading the event log failed: {}",
+                                                   cause.message()))
                       .map(events -> events.stream()
                                            .filter(event -> event.summary()
                                                                  .startsWith(TAG))

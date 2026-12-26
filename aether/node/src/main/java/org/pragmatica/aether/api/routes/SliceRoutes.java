@@ -85,7 +85,7 @@ public final class SliceRoutes implements RouteSource {
         return new SliceRoutes(nodeSupplier);
     }
 
-    record ScaleRequest(String artifact, Integer instances, String placement) {}
+    record ScaleRequest(String artifact, Integer instances, Option<String> placement) {}
 
     /// `force` (#834): accept a publish that re-applies schema versions an operator undid or baselined; absent means false.
     record BlueprintDeployRequest(String artifact, Option<Boolean> force) {}
@@ -154,7 +154,7 @@ public final class SliceRoutes implements RouteSource {
                                            .toResult(MISSING_INSTANCES)
                                            .map(inst -> new ScaleParams(art,
                                                                         inst,
-                                                                        Option.option(request.placement()))));
+                                                                        request.placement())));
     }
 
     private record ValidatedScale(ScaleParams params, Artifact artifact) {}

@@ -61,10 +61,11 @@ class R2dbcErrorSqlStateTest {
 
     @Test
     void fromException_driverExceptionBehindAWrapper_isClassifiedByTheDriverException() {
-        var wrapped = new IllegalStateException("jooq wrapper", new R2dbcDataIntegrityViolationException("duplicate key", "23505"));
+        var wrapped = new IllegalStateException("wrapper", new R2dbcDataIntegrityViolationException("duplicate key", "23505"));
 
         assertThat(R2dbcError.fromException(wrapped, "INSERT")).isInstanceOfSatisfying(R2dbcError.ConstraintViolation.class,
-                                                                                       violation -> assertThat(violation.sqlState()).isEqualTo(some("23505")));
+                                                                                       violation -> assertThat(violation).isEqualTo(new R2dbcError.ConstraintViolation("R2dbcDataIntegrityViolationException",
+                                                                                                                                                       some("23505"))));
     }
 
     @Test
@@ -95,10 +96,9 @@ class R2dbcErrorSqlStateTest {
     }
 
     @Test
-    void fromException_notADriverException_isDatabaseFailureCarryingTheThrowable() {
+    void fromException_notADriverException_keepsItsClassOnly() {
         var failure = new IllegalArgumentException("boom");
 
-        assertThat(R2dbcError.fromException(failure, "SELECT")).isInstanceOfSatisfying(R2dbcError.DatabaseFailure.class,
-                                                                                       f -> assertThat(f.cause()).isSameAs(failure));
+        assertThat(R2dbcError.fromException(failure, "SELECT")).isEqualTo(new R2dbcError.QueryFailed("IllegalArgumentException"));
     }
 }

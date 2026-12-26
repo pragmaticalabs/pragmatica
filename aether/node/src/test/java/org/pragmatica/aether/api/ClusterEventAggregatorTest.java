@@ -737,6 +737,26 @@ class ClusterEventAggregatorTest {
         assertThat(h.events()).hasSize(1);
     }
 
+    /// The request path may name a configuration key: the record, the summary and the details show its printed form.
+    @Test
+    void accessDenied_masksTheSecretSegmentOfThePath() {
+        var h = Harness.create();
+        var denied = OperationalEvent.AccessDenied.accessDenied("viewer",
+                                                                "DELETE",
+                                                                "/api/config/app-http.api-keys.planted-segment",
+                                                                "VIEWER",
+                                                                "ADMIN",
+                                                                "req-1");
+
+        h.aggregator().onAccessDenied(denied);
+
+        var event = h.events().getFirst();
+
+        assertThat(denied.toString() + event.summary() + event.details()).doesNotContain("planted-segment");
+        assertThat(event.summary()).contains("/api/config/app-http.api-keys.<redacted>");
+        assertThat(event.details()).containsEntry("path", "/api/config/app-http.api-keys.<redacted>");
+    }
+
     private static void assertReachesLogOnce(BooleanSupplier ownership,
                                              Consumer<Harness> raise,
                                              Class<? extends ClusterEvent> type) {

@@ -50,7 +50,7 @@ class ManagementMalformedVersionNoTraceTest {
     @Test
     void deployStart_malformedBlueprintVersion_isABadRequestWithNoTrace() {
         var routes = DeployRoutes.deployRoutes(() -> node(false));
-        var body = new DeployRoutes.DeployRequest(MALFORMED, "rolling", null, null, null, null, null, null);
+        var body = new DeployRoutes.DeployRequest(MALFORMED, "rolling", Option.none(), Option.none(), Option.none(), Option.none(), Option.none(), Option.none());
 
         assertCleanBadRequest(routes.routes(), ManagementRoute.DEPLOY_START, List.of(), body);
     }
