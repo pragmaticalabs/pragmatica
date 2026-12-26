@@ -100,7 +100,7 @@ public sealed interface OwnershipChangeLog {
                             StreamPartitionOwnershipValue next,
                             Option<LeaderView> view) {
         LOG.info("Stream ownership committed: stream={} partition={} owner={}->{} isr={}->{} fenced={}->{} isrVersion={} reason={} leaderView={}",
-                 key.streamName(),
+                 key.stream(),
                  key.partition(),
                  previous.map(value -> value.owner()
                                             .id()).or("none"),
