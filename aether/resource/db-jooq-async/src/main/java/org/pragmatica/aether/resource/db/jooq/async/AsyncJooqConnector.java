@@ -52,6 +52,13 @@ final class AsyncJooqConnector implements JooqConnector {
                                                  PgAsyncConnectionFactory connectionFactory) {
         var dialect = JooqConnector.mapDialect(config.effectiveType(DatabaseConnectorConfig.Transport.ASYNC));
 
+        return asyncJooqConnector(config, connectionFactory, dialect);
+    }
+
+    /// The connector over any R2DBC connection factory.
+    static AsyncJooqConnector asyncJooqConnector(DatabaseConnectorConfig config,
+                                                 ConnectionFactory connectionFactory,
+                                                 SQLDialect dialect) {
         return new AsyncJooqConnector(config, connectionFactory, dialect);
     }
 
