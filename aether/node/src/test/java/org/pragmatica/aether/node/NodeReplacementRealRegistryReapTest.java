@@ -7,6 +7,7 @@ package org.pragmatica.aether.node;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -41,6 +42,8 @@ import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.SourceName;
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.TopologyAssembly;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
@@ -554,6 +557,34 @@ class NodeReplacementRealRegistryReapTest {
                                                                                 List.of(),
                                                                                 List.of(new KVCommand.Mutation<>(key, existing.map(v -> (AetherValue) v), Option.some((AetherValue) next)))))));
         index.put(key, next);
+    }
+
+    // ---- #4761: the gate at the provider call -----------------------------------------------------------------------------
+
+    /// A worker scale-down deletes through the lifecycle directly, past the topology manager: the call is the one its actuator makes. An
+    /// operator's drain of the same worker is running.
+    @Test
+    void aWorkerScaleDown_doesNotDeleteANodeWhoseDrainRuns_andDeletesItOnceTheDrainEnded() {
+        var worker = new NodeId("worker-1");
+        var registry = DrainCommandRegistry.drainCommandRegistry();
+        var settled = new AtomicBoolean();
+
+        ctmUnderTest.setOrderedDrains(TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry,
+                                                                                                    _ -> settled.get(),
+                                                                                                    Set::of,
+                                                                                                    _ -> true,
+                                                                                                    System::currentTimeMillis));
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(4, 1, true));
+        put(new AetherKey.CapacityReservationKey(worker), new CapacityReservationValue("west", realBinding, "worker", CapacityReservationPhase.OBSERVED));
+        listing.set(Promise.success(List.of(instance(worker, "i-w", InstanceStatus.RUNNING))));
+        registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(worker, DrainCommandRegistry.Requester.OPERATOR, 0L, 0L)), 1L);
+
+        lifecycle.terminateNode(worker, WEST).await();
+        assertThat(terminates.get()).as("the drain runs").isZero();
+
+        settled.set(true);
+        lifecycle.terminateNode(worker, WEST).await();
+        assertThat(terminates.get()).as("the drain ended").isEqualTo(1);
     }
 
     // ---- #2062: every retirement reap is a confirmed reap -----------------------------------------------------------------

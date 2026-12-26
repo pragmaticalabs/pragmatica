@@ -15,6 +15,7 @@ import org.pragmatica.consensus.NodeId;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -53,6 +54,19 @@ class OrderedDrainsQueueTest {
         assertThat(drains.mayStillRun(NODE)).as("within the bound of the command").isTrue();
         elapsed.set(NodeReplacementWiring.DRAIN_BOUND_MS + 1_000L);
         assertThat(drains.mayStillRun(NODE)).as("past the bound of the command, queued entry still open").isFalse();
+    }
+
+    /// The first drain of the id was withdrawn long ago and its time is still there: it says nothing about the drain now in the queue.
+    @Test
+    void queuedAgainAfterAWithdrawnDrain_isHeldWhileAlive_whateverOldTimeIsLeft() {
+        command();
+        registry.projectExactly(none(), 1L);
+        elapsed.set(NodeReplacementWiring.DRAIN_BOUND_MS + 1_000L);
+        assertThat(drains.mayStillRun(NODE)).as("control: withdrawn, past the bound, not queued").isFalse();
+        queue.add(NODE);
+        assertThat(drains.mayStillRun(NODE)).as("queued again and alive").isTrue();
+        alive.set(false);
+        assertThat(drains.mayStillRun(NODE)).as("died in the queue: a crash").isFalse();
     }
 
     @Test
