@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import io.netty.buffer.ByteBuf;
 import java.lang.reflect.Proxy;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -255,6 +256,7 @@ class StatusRoutesOwnerEpochTest {
                                                            case "isReady" -> true;
                                                            case "quorumLossSnapshot" -> Option.some(new QuorumLossSnapshot(1, 1, false, false));
                                                            case "storageSetups" -> Map.of();
+                                                           case "resourceHealth" -> List.of();
                                                            case "dhtNode" -> dht;
                                                            case "kvStore" -> kv;
                                                            default -> throw new UnsupportedOperationException("Not stubbed in test proxy: "

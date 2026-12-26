@@ -71,11 +71,6 @@ record PgSqlConnectorScope(SqlConnector delegate) implements PgSqlConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return delegate.isHealthy();
-    }
-
-    @Override
     public Promise<Unit> stop() {
         return delegate.stop();
     }

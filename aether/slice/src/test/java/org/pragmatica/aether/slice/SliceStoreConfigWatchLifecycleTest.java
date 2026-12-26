@@ -220,12 +220,12 @@ class SliceStoreConfigWatchLifecycleTest {
         store.loadSlice(D).await();
         assertThat(registry.lookup(D).isPresent() && feed.count(D) == 1).as("precondition: D was registered and subscribed by its own earlier load").isTrue();
 
-        store.unwindFailedLoad(D, true).await();
+        store.unwindFailedLoad(D, true, Option.none()).await();
 
         assertThat(registry.lookup(D).isPresent()).as("this load did not register D: it must not unregister it").isTrue();
         assertThat(feed.count(D)).as("nor release the live instance's subscription").isEqualTo(1);
 
-        store.unwindFailedLoad(D, false).await();
+        store.unwindFailedLoad(D, false, Option.none()).await();
 
         assertThat(registry.lookup(D).isPresent()).as("a load that registered the slice unregisters it again").isFalse();
         assertThat(feed.count(D)).as("and releases what it subscribed").isZero();
@@ -393,13 +393,50 @@ class SliceStoreConfigWatchLifecycleTest {
     /// register the slice releases nothing: the live instance owns those resources.
     @Test
     void unwindingAFailedLoad_releasesTheResourcesItProvisioned_onlyWhenThisLoadRegisteredTheSlice() {
-        store.unwindFailedLoad(D, true).await();
+        store.unwindFailedLoad(D, true, Option.none()).await();
 
         assertThat(resources.released).as("an earlier load owns the instance and its resources").isEmpty();
 
-        store.unwindFailedLoad(D, false).await();
+        store.unwindFailedLoad(D, false, Option.none()).await();
 
         assertThat(resources.released).containsExactly(D.asString());
+    }
+
+    /// The slice's own provider releases the node's side itself. A second release of the scope would take what a retried
+    /// load has provisioned meanwhile, a hold on a shared pool included, so the node's provider is released exactly once.
+    @Test
+    void unwindingAFailedLoad_releasesThroughTheSlicesOwnProvider_andTheNodesProviderExactlyOnce() {
+        var ownProvider = new OwnProvider(resources, new java.util.concurrent.CopyOnWriteArrayList<>());
+
+        store.unwindFailedLoad(D, true, Option.some(ownProvider)).await();
+
+        assertThat(ownProvider.released()).as("an earlier load owns the instance and its resources").isEmpty();
+        assertThat(resources.released).as("on the node's side too").isEmpty();
+
+        store.unwindFailedLoad(D, false, Option.some(ownProvider)).await();
+
+        assertThat(ownProvider.released()).containsExactly(D.asString());
+        assertThat(resources.released).containsExactly(D.asString());
+    }
+
+    /// Releases both sides, as the node's slice-scoped provider does.
+    private record OwnProvider(ResourceProviderFacade node, List<String> released) implements ResourceProviderFacade {
+        @Override
+        public <T> Promise<T> provide(Class<T> resourceType, String configSection) {
+            return node.provide(resourceType, configSection);
+        }
+
+        @Override
+        public <T> Promise<T> provide(Class<T> resourceType, String configSection, ProvisioningContext context) {
+            return node.provide(resourceType, configSection, context);
+        }
+
+        @Override
+        public Promise<Unit> releaseAll(String sliceId) {
+            released.add(sliceId);
+
+            return node.releaseAll(sliceId);
+        }
     }
 
     /// T18 through a real failed load: the codec of the slice throws after the slice was created and registered.

@@ -34,6 +34,7 @@ import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.artifact.ArtifactMetricsCollector;
 import org.pragmatica.aether.metrics.deployment.DeploymentMetricsCollector;
 import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.MavenProtocolHandler;
 import org.pragmatica.aether.slice.SliceStore;
@@ -223,6 +224,12 @@ public interface ManageableNode {
     org.pragmatica.aether.slice.stream.StreamNamespacesService streamNamespacesService();
     Fn1<Result<NodeId>, TaskGroup> taskGroupOwnerResolver();
     Map<String, StorageFactory.StorageSetup> storageSetups();
+
+    /// The resources this node's slices have open and what the last checks found (#3943); empty for a node that checks none.
+    /// A status carries the cause of a failure, which can name hosts and users: nothing served without authentication shows it.
+    default List<ResourceHealthStatus> resourceHealth() {
+        return List.of();
+    }
 
     /// What the storage maintenance tick has done on this node (#800); never run for a node without the driver.
     default StorageMaintenanceProgress storageMaintenanceProgress() {
