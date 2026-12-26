@@ -49,11 +49,13 @@ import org.pragmatica.testing.Pause;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /// #1996: a request frame held in the offline buffer is dropped at the reattach flush once its caller has given up,
 /// and is still delivered when it is flushed before that moment.
@@ -124,6 +126,67 @@ class QuicClusterNetworkOfflineTtlTest {
 
         verify(stream).writeAndFlush(any());
         assertThat(network.withdraw(peerId, kept)).as("a flushed frame proves nothing").isFalse();
+    }
+
+    /// The flush writes frame by frame: one whose forward ends while an earlier one is written is still taken back.
+    @Test
+    void frameWithdrawnDuringTheFlush_beforeItsWrite_isNotWritten() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-late");
+        var state = connectingPeer(network, peerId);
+        var stream = writableStream();
+        var written = stream.writeAndFlush("probe");
+        var abandoned = request(peerId);
+        var takenBack = new CopyOnWriteArrayList<Boolean>();
+
+        clearInvocations(stream);
+        when(stream.writeAndFlush(any())).thenAnswer(_ -> {
+            takenBack.add(network.withdraw(peerId, abandoned));
+
+            return written;
+        });
+        network.send(peerId, request(peerId), LONG_WAIT);
+        network.send(peerId, abandoned, LONG_WAIT);
+        network.drainOfflineBufferForTests(state, connectionWith(peerId, stream));
+
+        verify(stream, times(1)).writeAndFlush(any());
+        assertThat(takenBack).as("the frame was still unsent").containsExactly(true);
+        assertThat(network.offlineBufferSizeForTests(peerId)).isZero();
+    }
+
+    /// A flush whose link is already dead puts the frame back into the buffer, but not once its forward has ended.
+    @Test
+    void frameWithdrawnWhileItsFlushFindsADeadLink_isNotBufferedAgain() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-late");
+        var state = connectingPeer(network, peerId);
+        var abandoned = request(peerId);
+        var channel = mock(QuicChannel.class);
+
+        when(channel.isActive()).thenAnswer(_ -> {
+            network.withdraw(peerId, abandoned);
+
+            return false;
+        });
+        network.send(peerId, abandoned, LONG_WAIT);
+        network.drainOfflineBufferForTests(state, QuicPeerConnection.quicPeerConnection(peerId, channel));
+
+        assertThat(network.offlineBufferSizeForTests(peerId)).as("the retry does not revive it").isZero();
+    }
+
+    /// Control for the test above, with one instance buffered twice: neither copy is lost to the dead link.
+    @Test
+    void framesFlushedOverADeadLink_areBufferedAgain() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-late");
+        var state = connectingPeer(network, peerId);
+        var repeated = request(peerId);
+
+        network.send(peerId, repeated, LONG_WAIT);
+        network.send(peerId, repeated, LONG_WAIT);
+        network.drainOfflineBufferForTests(state, deadConnection(peerId));
+
+        assertThat(network.offlineBufferSizeForTests(peerId)).isEqualTo(2);
     }
 
     @Test

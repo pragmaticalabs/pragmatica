@@ -243,6 +243,61 @@ class HttpForwarderRetrySafetyTest {
         assertThat(network.linkReturns()).isEmpty();
     }
 
+    /// The link is dead and the wait ends before the unsent window does: the frame ends with its forward.
+    @Test
+    void forward_putWhoseLinkIsDead_whenTheBudgetEnds_nothingGoesOutAfterTheNodeReturns() {
+        var network = linkEndsOnFirstSend(Set.of(A));
+        var forwarder = appForwarder(network, "PUT", LONG_HOP, Set.of(A));
+        var result = Deadline.runWith(Deadline.startingNow(timeSpan(300).millis()),
+                                      () -> forwarder.forward(context("PUT", PATH), "PUT", PREFIX, "put-dead"))
+                             .await(timeSpan(10).seconds());
+
+        assertThat(result.isFailure()).isTrue();
+        assertThat(network.linkReturns()).as("no late write").isEmpty();
+    }
+
+    @Test
+    void management_putWhoseLinkIsDead_whenTheHopEnds_nothingGoesOutAfterTheNodeReturns() {
+        var network = linkEndsOnFirstSend(Set.of(A, B));
+
+        assertSentOnceWithUnknownOutcome(network, managementForwarder(network), "PUT", PATH);
+        assertThat(network.linkReturns()).as("no late write").isEmpty();
+    }
+
+    @Test
+    void forward_whoseCallerIsGone_takesTheHeldFrameBack_andTriesNoOtherNode() {
+        List.of("PUT", "GET").forEach(HttpForwarderRetrySafetyTest::assertCallerGoneEndsTheForward);
+    }
+
+    @Test
+    void taskGroupForward_whoseCallerIsGone_takesTheHeldFrameBack_andStopsTheOuterLoop() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+
+        network.onSend = network::hold;
+        var forward = taskGroupForwarder(network, LONG_HOP, 3).forwardManagement(context("GET", taskGroupGetPath()),
+                                                                                "tg-gone");
+
+        assertNothingGoesOutOnceCancelled(network, forward);
+    }
+
+    private static void assertCallerGoneEndsTheForward(String method) {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+
+        network.onSend = network::hold;
+        var forward = appForwarder(network, method, LONG_HOP).forward(context(method, PATH), method, PREFIX, "gone");
+
+        assertNothingGoesOutOnceCancelled(network, forward);
+    }
+
+    private static void assertNothingGoesOutOnceCancelled(ScriptedClusterNetwork network,
+                                                          Promise<HttpResponseData> forward) {
+        assertThat(network.requests()).as("the frame is held").hasSize(1);
+        forward.cancel();
+        Promise.<Unit> promise().timeout(timeSpan(500).millis()).await();
+        assertThat(network.linkReturns()).as("the frame ended with its caller").isEmpty();
+        assertThat(network.requests()).as("nobody waits for another attempt").hasSize(1);
+    }
+
     /// Management keeps the earlier path (#4766): an ended link does not end the hop.
     @Test
     void management_getWhoseLinkEnds_doesNotMoveOnAtOnce() {
