@@ -268,7 +268,7 @@ class PresenceSamplerTest {
 
             healthy(A);
             sampleTimes(sampler, K_UP - 1);
-            assertThat(sampler.members()).as("seen again, not admitted again").doesNotContain(A);
+            assertThat(sampler.currentMembers()).as("seen again, not admitted again").doesNotContain(A);
             absent(A);
             sampleTimes(sampler, K_DOWN);
 

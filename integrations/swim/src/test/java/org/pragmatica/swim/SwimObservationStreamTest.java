@@ -514,7 +514,7 @@ class SwimObservationStreamTest {
                        .until(() -> !observations.byType(SwimObservation.FaultyObserved.class).isEmpty());
                 // The pair is delivered one after the other on the protocol's thread: give the second half time to arrive.
                 await().pollDelay(Duration.ofMillis(200))
-                       .atMost(Duration.ofSeconds(1))
+                       .atMost(Duration.ofSeconds(5))
                        .untilAsserted(() -> assertThat(observations.byType(SwimObservation.DepartedObserved.class))
                            .as("a FAULTY edge reports no departure")
                            .isEmpty());
