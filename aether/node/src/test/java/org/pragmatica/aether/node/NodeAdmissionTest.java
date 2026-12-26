@@ -42,6 +42,8 @@ class NodeAdmissionTest {
     private static final NodeId B = new NodeId("b");
     private static final NodeId C = new NodeId("c");
     private static final NodeId JOINER = new NodeId("joiner");
+    /// The second ready node outside the three voters: five voters are wanted, and the selection stays empty while fewer than five are at hand.
+    private static final NodeId SPARE = new NodeId("spare");
 
     private static final VoterConfiguration THREE = new VoterConfiguration(0, new ClusterConfig(List.of(A, B, C)));
 
@@ -126,7 +128,7 @@ class NodeAdmissionTest {
 
     @Test
     void theVoterStep_asksForTheNodeOnlyAfterItIsAdmitted() {
-        report(A, B, C, JOINER);
+        report(A, B, C, JOINER, SPARE);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
         voterStep(admission).await().unwrap();
         assertThat(rosters).as("no vote before ADMITTED").isEmpty();
@@ -139,7 +141,7 @@ class NodeAdmissionTest {
     /// admitting again.
     @Test
     void aLeaderChangeAfterAdmitted_theNextLeaderAddsTheVoter() {
-        report(A, B, C, JOINER);
+        report(A, B, C, JOINER, SPARE);
         reserve(JOINER, AdmissionState.NOT_ADMITTED);
         admission.admitSeen().await().unwrap();
         leading.set(false);
@@ -169,7 +171,7 @@ class NodeAdmissionTest {
     @ParameterizedTest
     @EnumSource(value = AdmissionState.class, names = {"DRAINED", "KEPT"})
     void aRejoinedNodeWhoseDrainCompleted_getsNoVoterSeat(AdmissionState recorded) {
-        report(A, B, C, JOINER);
+        report(A, B, C, JOINER, SPARE);
         reserve(JOINER, recorded);
 
         admission.admitSeen().await().unwrap();
