@@ -90,6 +90,7 @@ ENUM org.pragmatica.aether.stream.rpc.ForwardRefusal$Kind NOT_OWNER=0,RETRYABLE=
 ENUM org.pragmatica.aether.worker.metrics.CapacityQuality FULL=0,THROUGHPUT_ONLY=1,UNKNOWN=2
 ENUM org.pragmatica.cluster.metrics.ConnectivityState CONNECTED=0,DISCONNECTED=1,STALE=2,UNKNOWN=3
 ENUM org.pragmatica.cluster.metrics.HealthHintWire HEALTHY=0,SUSPECTED=1,FAULTY=2,UNKNOWN=3
+ENUM org.pragmatica.cluster.node.forward.ForwardOutcome APPLIED=0,NOT_APPLIED=1,UNKNOWN=2
 ENUM org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode LIVE_ONLY=0,FROM_ANCHOR=1,UNKNOWN=2
 ENUM org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason EVICTED=0,INCARNATION_MISMATCH=1,AHEAD=2,BUSY=3,NOT_SERVING=4,UNKNOWN=5
 ENUM org.pragmatica.cluster.state.kvstore.KVCommand$RefusalKind LEADER=0,WITNESS=1,EXPECTED=2,DISTINCT=3,ARM=4,UNIT=5,GUARD=6,EPOCH=7,SCOPE=8,SPECIAL=9,UNKNOWN=10
@@ -530,7 +531,7 @@ SHAPE org.pragmatica.cluster.metrics.MetricObservation (incarnation:long,sequenc
 SHAPE org.pragmatica.cluster.metrics.PeerConnectivityObservation (peerId:org.pragmatica.consensus.NodeId,state:org.pragmatica.cluster.metrics.ConnectivityState,observedEpochIncarnation:long,observedEpochTerm:long,observedEpochCounter:long,producedAtMs:long)
 SHAPE org.pragmatica.cluster.metrics.PeerHealthObservation (peerId:org.pragmatica.consensus.NodeId,hint:org.pragmatica.cluster.metrics.HealthHintWire,observedEpochIncarnation:long,observedEpochTerm:long,observedEpochCounter:long,producedAtMs:long)
 SHAPE org.pragmatica.cluster.node.forward.ForwardApplyRequest (sender:org.pragmatica.consensus.NodeId,correlationId:long,submissionId:org.pragmatica.consensus.rabia.CorrelationId,commands:java.util.List<C>)
-SHAPE org.pragmatica.cluster.node.forward.ForwardApplyResponse (sender:org.pragmatica.consensus.NodeId,correlationId:long,results:java.util.List<R>,error:org.pragmatica.lang.Option<java.lang.String>,outcome:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.CommittedOutcome>,batchId:org.pragmatica.lang.Option<java.lang.String>)
+SHAPE org.pragmatica.cluster.node.forward.ForwardApplyResponse (sender:org.pragmatica.consensus.NodeId,correlationId:long,results:java.util.List<R>,verdict:org.pragmatica.cluster.node.forward.ForwardOutcome,error:org.pragmatica.lang.Option<java.lang.String>,outcome:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.CommittedOutcome>,batchId:org.pragmatica.lang.Option<java.lang.String>)
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaEntries (sender:org.pragmatica.consensus.NodeId,requestId:long,subSeq:long,entries:java.util.List<org.pragmatica.cluster.state.kvstore.ReplicaEntry>,latest:long)
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaHeartbeat (sender:org.pragmatica.consensus.NodeId,requestId:long,subSeq:long,tag:org.pragmatica.cluster.state.kvstore.IncarnationTag,nextSlot:long,serving:boolean,appliedRevision:long)
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaRefused (sender:org.pragmatica.consensus.NodeId,requestId:long,reason:org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason,floor:long,tag:org.pragmatica.cluster.state.kvstore.IncarnationTag)
@@ -1169,6 +1170,7 @@ TAG  org.pragmatica.cluster.metrics.PeerConnectivityObservation 83
 TAG  org.pragmatica.cluster.metrics.PeerHealthObservation 84
 TAG  org.pragmatica.cluster.node.forward.ForwardApplyRequest 1664
 TAG  org.pragmatica.cluster.node.forward.ForwardApplyResponse 1665
+TAG  org.pragmatica.cluster.node.forward.ForwardOutcome 3309
 TAG  org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaEntries 2186
 TAG  org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaHeartbeat 2190
 TAG  org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaRefused 2187

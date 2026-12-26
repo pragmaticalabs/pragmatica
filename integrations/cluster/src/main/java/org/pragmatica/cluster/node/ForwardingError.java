@@ -27,7 +27,8 @@ public sealed interface ForwardingError extends Cause {
     }
 
     /// The commands were handed to the transport for `core` and no answer came before the wait ended (`origin` is the timeout) or before
-    /// this node stopped (`origin` is [General#NODE_STOPPED]). They may have been applied: never "not applied". Reconcile before retrying.
+    /// this node stopped (`origin` is [General#NODE_STOPPED]), or `core` answered with a failure that does not prove they were not applied
+    /// (`origin` carries its wording, which the message then repeats). They may have been applied: never "not applied". Reconcile before retrying.
     ///
     /// **Never re-sent automatically (ruling C-RHA2-L2 F), so the classification is fixed here whatever the origin says.** Terminal:
     /// [org.pragmatica.lang.utils.Retry] retries every cause that is not terminal, and so does the slice retry interceptor's
@@ -39,8 +40,20 @@ public sealed interface ForwardingError extends Cause {
         static final Fn2<OutcomeUnknown, NodeId, Cause> FACTORY = Causes.forTwoValues("Outcome of the commands forwarded to core %s is unknown: they may have been applied, reconcile before retrying",
                                                                                       OutcomeUnknown::new);
 
+        static final Fn2<OutcomeUnknown, NodeId, String> RELAYED = Causes.forTwoValues("Outcome of the commands forwarded to core %s is unknown: they may have been applied, reconcile before retrying. The core reported: %s",
+                                                                                       OutcomeUnknown::relayed);
+
         static OutcomeUnknown outcomeUnknown(NodeId core, Cause origin) {
             return FACTORY.apply(core, origin);
+        }
+
+        /// The core answered `reason`.
+        public static OutcomeUnknown outcomeUnknown(NodeId core, String reason) {
+            return RELAYED.apply(core, reason);
+        }
+
+        private static OutcomeUnknown relayed(NodeId core, String reason, String message) {
+            return new OutcomeUnknown(core, Causes.cause(reason), message);
         }
 
         @Override
@@ -51,6 +64,17 @@ public sealed interface ForwardingError extends Cause {
         @Override
         public boolean isTransient() {
             return false;
+        }
+    }
+
+    /// `core` refused the commands before proposing them; `reason` is its wording. Neither terminal nor transient: a repeat cannot apply them
+    /// twice. It speaks of this attempt only, not of an earlier one under the same submission id.
+    record NotApplied(NodeId core, String reason, String message) implements ForwardingError {
+        static final Fn2<NotApplied, NodeId, String> FACTORY = Causes.forTwoValues("Core %s did not apply the forwarded commands: %s",
+                                                                                   NotApplied::new);
+
+        public static NotApplied notApplied(NodeId core, String reason) {
+            return FACTORY.apply(core, reason);
         }
     }
 }

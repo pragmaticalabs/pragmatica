@@ -9,6 +9,7 @@ import java.util.stream.Stream;
 
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.cluster.node.ForwardingError;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
@@ -63,21 +64,51 @@ class ForwardApplyResponseTest {
     @Test
     void errorText_isNeverReadAsApplied() {
         var text = new ConsensusError.AlreadyCommitted(CORE, "batch-1", CommittedOutcome.APPLIED).message();
-        var answer = answerTo(Causes.cause(text));
 
-        assertThat(answer.message()).isEqualTo(text);
-        assertThat(ConsensusError.confirmsApplied(answer)).isFalse();
-        assertThat(ConsensusError.confirmsApplied(answerTo(new ConsensusError.ApplyTimeout(1)))).isFalse();
+        assertUnknown(Causes.cause(text));
     }
 
-    /// Invariant: a response that carries any outcome is never a success, whatever else it holds.
+    /// Invariant (C-RHA2-L2 am1): a failure that does not prove "never proposed" reaches the worker as unknown. NodeInactive is one: the
+    /// engine also fails batches that await a decision with it.
+    @Test
+    void failureAfterThePossibleProposal_arrivesAsUnknown() {
+        assertUnknown(new ConsensusError.ApplyTimeout(1));
+        assertUnknown(new ConsensusError.SnapshotOutcomeUnknown(CORE, 7));
+        assertUnknown(new ConsensusError.NodeInactive(CORE));
+    }
+
+    /// Invariant (C-RHA2-L2 am1): a refusal before the proposal reaches the worker as not applied, with the core's reason.
+    @Test
+    void refusalBeforeTheProposal_arrivesAsNotApplied() {
+        assertThat(List.of(new ConsensusError.QuorumPaused(CORE),
+                           new ConsensusError.BackpressureExceeded(2, 1),
+                           new ConsensusError.CommandBatchIsEmpty(),
+                           new ConsensusError.SubmissionIdUnsupported("node")))
+            .allSatisfy(refusal -> assertThat(answerTo(refusal)).isEqualTo(ForwardingError.NotApplied.notApplied(CORE, refusal.message())));
+    }
+
+    /// Invariant: a response that reports an earlier commit is never a success, whatever else it holds.
     @Test
     void anOutcomeWithoutAnErrorText_isNotASuccess() {
-        assertThat(CommittedOutcome.values()).allSatisfy(outcome -> assertThat(answerWithOnly(outcome).isFailure()).isTrue());
+        assertThat(CommittedOutcome.values()).allSatisfy(outcome -> assertThat(answerWithOnly(ForwardOutcome.APPLIED, Option.some(outcome)).isFailure()).isTrue());
     }
 
-    private static Result<List<String>> answerWithOnly(CommittedOutcome outcome) {
-        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(outcome), Option.none())).answer();
+    /// Invariant: without a reported commit only the APPLIED verdict is a success, even when the core gave no reason.
+    @Test
+    void onlyTheAppliedVerdict_isASuccess() {
+        assertThat(ForwardOutcome.values()).allSatisfy(verdict -> assertThat(answerWithOnly(verdict, Option.none()).isSuccess()).isEqualTo(verdict == ForwardOutcome.APPLIED));
+    }
+
+    private static void assertUnknown(Cause reported) {
+        var answer = answerTo(reported);
+
+        assertThat(answer).isInstanceOf(ForwardingError.OutcomeUnknown.class);
+        assertThat(answer.message()).contains(reported.message());
+        assertThat(ConsensusError.confirmsApplied(answer)).isFalse();
+    }
+
+    private static Result<List<String>> answerWithOnly(ForwardOutcome verdict, Option<CommittedOutcome> outcome) {
+        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), verdict, Option.none(), outcome, Option.none())).answer();
     }
 
     private static Cause answerTo(Cause cause) {

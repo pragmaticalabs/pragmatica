@@ -98,15 +98,15 @@ class ForwardingClusterNodeOutcomeTest {
     }
 
     @Test
-    void onForwardApplyResponse_coreRefusal_isRelayedAsTheCoreWordedIt() {
+    void onForwardApplyResponse_untypedCoreFailure_isUnknownAndKeepsTheCoreWording() {
         var node = node(Set.of(CORE), LONG);
         var pending = node.apply(commands());
 
         node.onForwardApplyResponse(ForwardApplyResponse.forwardApplyResponse(CORE, sent.getFirst().correlationId(), Causes.cause("refused by core")));
 
         var cause = failure(pending);
-        assertThat(cause.message()).isEqualTo("refused by core");
-        assertThat(cause).isNotInstanceOf(ForwardingError.class);
+        assertThat(cause).isInstanceOf(ForwardingError.OutcomeUnknown.class);
+        assertThat(cause.message()).contains("refused by core");
     }
 
     @Test
