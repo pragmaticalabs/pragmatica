@@ -10,11 +10,15 @@
   5 s. [mechanism: an application hop's timeout is terminal]
 - **A forwarded application request waits at most 5 s unsent for its node's link.** It is then taken back and counts as
   not delivered, so any method goes to the next node. A GET, HEAD, PUT, DELETE, OPTIONS or TRACE whose link is reported
-  dead goes on at once. A request that has moved on is never sent to the first node afterwards. A frame the transport
-  holds elsewhere (a lane still opening, back-pressure) counts as sent, and the request is not moved.
+  dead goes on at once. A request that has moved on is never sent to the first node afterwards. A frame that
+  waits for a lane still opening counts as sent, and the request is not moved.
   [mechanism: the forwarder moves on as "not delivered" only after removing the frame from the offline buffer]
-- **Management requests are unchanged**: `management_timeout` (5 s), `management_request_budget` (10 s), one share of
-  the budget per attempt and the retry rules. [mechanism: every new branch applies to application forwards only]
+- **A forwarded request, application or management, that ends while its frame is still in the offline buffer is not sent
+  when the node returns**, whether it was answered, timed out, moved on or its caller stopped waiting. A frame already
+  handed to a connection, or waiting for a lane to open, is not covered. [mechanism: the end of each attempt withdraws
+  its frame, also from a flush that has not reached it yet]
+- **Management requests are otherwise unchanged**: `management_timeout` (5 s), `management_request_budget` (10 s), one share of
+  the budget per attempt and the retry rules. [mechanism: every other new branch applies to application forwards only]
 - **One slow node can fill the 10,000 places for waiting forwards.** From one node it takes about 167 forwarded
   requests/s to that receiver (10,000 / 60 s; with the earlier 5 s wait about 2,000/s). While the places are full,
   further forwards are refused at once. They free as the waits end, or when the receiver leaves the cluster; a shorter

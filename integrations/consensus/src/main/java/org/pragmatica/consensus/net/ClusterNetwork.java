@@ -196,10 +196,11 @@ public interface ClusterNetwork {
     /// plain `send`.
     <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message, TimeSpan offlineTtl);
 
-    /// Take back a frame that still waits unsent in the offline buffer, matched by instance (#4766).
+    /// Take back a frame that still waits unsent in the offline buffer, or in a flush of it that has not reached the
+    /// frame, matched by instance (#4766).
     ///
     /// `true`: it was removed, and this transport never sends it. `false`: the transport does not hold it (written,
-    /// queued elsewhere, dropped or never buffered), which proves nothing about delivery.
+    /// waiting for a lane to open, dropped or never buffered), which proves nothing about delivery.
     default <M extends ProtocolMessage> boolean withdraw(NodeId nodeId, M message) {
         return false;
     }

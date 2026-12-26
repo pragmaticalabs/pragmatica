@@ -366,6 +366,7 @@ public interface HttpForwarder {
             private static final TimeSpan BUDGET_FLOOR = timeSpan(200).millis();
             private static final Cause BUDGET_EXHAUSTED = Causes.cause("Request budget exhausted before a node answered");
             private static final Cause LINK_ENDED = Causes.cause("Link to the target node ended");
+            private static final Cause CALLER_GONE = Causes.cause("The caller no longer waits for this forward");
             /// How long an application forward may wait unsent for its link before it is taken back.
             private static final TimeSpan UNSENT_LIMIT = timeSpan(5).seconds();
             /// The transport's own expiry lies this far behind [#UNSENT_LIMIT]: the forwarder takes the frame back
@@ -678,6 +679,12 @@ public interface HttpForwarder {
                                                  int retriesRemaining,
                                                  Deadline deadline,
                                                  boolean delivered) {
+                if (resultPromise.isResolved()) {
+                    log.debug("Caller of task group {} is gone, not trying its owner again [{}]", group, requestId);
+
+                    return;
+                }
+
                 var ownerResult = taskGroupOwnerResolver.apply(group);
 
                 if (ownerResult.isFailure()) {
@@ -714,16 +721,19 @@ public interface HttpForwarder {
                     return;
                 }
 
-                forwardToSpecificNode(requestContext, owner, requestId, deadline, retriesRemaining + 1).onSuccess(resultPromise::succeed)
-                                     .onFailure(cause -> onTaskGroupForwardFailure(group,
-                                                                                   owner,
-                                                                                   requestContext,
-                                                                                   requestId,
-                                                                                   resultPromise,
-                                                                                   retriesRemaining,
-                                                                                   deadline,
-                                                                                   delivered,
-                                                                                   cause));
+                var attempt = forwardToSpecificNode(requestContext, owner, requestId, deadline, retriesRemaining + 1);
+
+                resultPromise.onResultRun(attempt::cancel);
+                attempt.onSuccess(resultPromise::succeed)
+                       .onFailure(cause -> onTaskGroupForwardFailure(group,
+                                                                     owner,
+                                                                     requestContext,
+                                                                     requestId,
+                                                                     resultPromise,
+                                                                     retriesRemaining,
+                                                                     deadline,
+                                                                     delivered,
+                                                                     cause));
             }
 
             /// A terminal [ForwardError] is final (A1: an attempt that may have been delivered and may not be repeated,
@@ -1068,6 +1078,12 @@ public interface HttpForwarder {
                                           Deadline deadline,
                                           int budgetShares,
                                           boolean delivered) {
+                if (resultPromise.isResolved()) {
+                    log.debug("Caller of {} [{}] is gone, not trying further nodes", routeIdentity, requestId);
+
+                    return;
+                }
+
                 if (deadline.expired(BUDGET_FLOOR)) {
                     log.warn("Request budget exhausted for {} [{}], not trying further nodes", routeIdentity, requestId);
                     resultPromise.fail(exhausted(delivered, BUDGET_EXHAUSTED));
@@ -1374,6 +1390,8 @@ public interface HttpForwarder {
                                                                      pipeline,
                                                                      requestId));
                 armUnsentLimit(pipeline, targetNode, forwardRequest, hopTimeout, internalPromise);
+                // Whatever answers the caller ends the hop, a cancelled wait included, and every ended hop takes its frame back.
+                resultPromise.onResultRun(() -> internalPromise.fail(CALLER_GONE));
                 log.trace("Forwarded request to {} [{}] correlationId={}", targetNode, requestId, correlationId);
                 internalPromise.onSuccess(resultPromise::succeed)
                                .onFailure(cause -> handleInternalFailure(reclaimUnsent(pipeline,
@@ -1433,10 +1451,10 @@ public interface HttpForwarder {
                 }
             }
 
-            /// However an application hop failed, its frame must not go out afterwards. One that was still unsent is
-            /// thereby known not to have been delivered.
+            /// The one place a failed hop ends, on either pipeline: its frame must not go out afterwards. An application
+            /// frame that was still unsent is thereby known not to have been delivered; management keeps its cause.
             private Cause reclaimUnsent(Pipeline pipeline, NodeId targetNode, HttpForwardRequest frame, Cause cause) {
-                return pipeline == Pipeline.APP && clusterNetwork.withdraw(targetNode, frame)
+                return clusterNetwork.withdraw(targetNode, frame) && pipeline == Pipeline.APP
                        ? Undelivered.EXPIRED_UNSENT
                        : cause;
             }

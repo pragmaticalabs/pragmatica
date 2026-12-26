@@ -2251,18 +2251,27 @@ public class QuicClusterNetwork implements ClusterNetwork {
         }
 
         for (var entry : drained.live()) {
-            countLostAfterSent(entry.message().streamType(),
-                               DropSite.DRAIN,
-                               writeToStream(state.peerId(),
-                                             entry.message(),
-                                             connection,
-                                             entry.expiry(),
-                                             Option.some(DropSite.DRAIN)));
+            // A frame withdrawn since the drain is not written: its forward has ended (#4766).
+            if (state.claimFlushed(entry)) {
+                writeFlushed(state, entry, connection);
+            }
         }
 
         log.debug("Drained {} offline messages to newly-connected peer {}",
                   drained.live().size(),
                   state.peerId());
+    }
+
+    @Contract
+    private void writeFlushed(PeerState state, PeerState.Buffered entry, QuicPeerConnection connection) {
+        countLostAfterSent(entry.message().streamType(),
+                           DropSite.DRAIN,
+                           writeToStream(state.peerId(),
+                                         entry.message(),
+                                         connection,
+                                         entry.expiry(),
+                                         Option.some(DropSite.DRAIN)));
+        state.settleFlushed(entry);
     }
 
     /// Request frames that were still buffered when their caller gave up are DROPPED at the flush, never delivered
@@ -2479,7 +2488,12 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                        Message.Wired message,
                                                        PeerState.Expiry expiry,
                                                        Option<DropSite> afterSent) {
-        return switch (state.offerOutbound(message, expiry)) {
+        // `afterSent` is present only for a flushed frame, which may have been withdrawn since (#4766).
+        var offered = afterSent.isPresent()
+                      ? state.reofferFlushed(message, expiry)
+                      : state.offerOutbound(message, expiry);
+
+        return switch (offered) {
             case PeerState.OfferOutcome.SendNow(QuicPeerConnection live) -> writeToStream(state.peerId(),
                                                                                           message,
                                                                                           live,
