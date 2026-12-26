@@ -35,7 +35,6 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementService.Refusal;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
-import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.ProvisionContext;
@@ -383,10 +382,6 @@ public final class NodeReplacementWiring {
                ? Causes.cause("the replacement record carries no committed source yet").result()
                : SourceName.sourceName(record.source());
     }
-
-    /// How long after its command a drain counts as over without its report: the drain's own limit plus a margin
-    /// for the delivery of the DRAIN and the halt. [taste, marked: the 10 s margin is chosen, not measured]
-    public static final long DRAIN_BOUND_MS = DrainProcedure.DEFAULT_DRAIN_TIMEOUT.millis() + 10_000;
 
     private static final class Env implements NodeReplacementReconciler.Environment {
         private final Inputs in;

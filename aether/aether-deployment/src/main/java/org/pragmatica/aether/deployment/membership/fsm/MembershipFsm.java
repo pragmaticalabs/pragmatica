@@ -162,6 +162,10 @@ public final class MembershipFsm {
     /// halts it ([`DrainProcedure#DEFAULT_DRAIN_TIMEOUT`], the grace every node drains with). An acknowledged drain is
     /// not expired before it has passed, see [`#drainGrace`].
     private static final TimeSpan DEFAULT_DRAIN_GRACE = DrainProcedure.DEFAULT_DRAIN_TIMEOUT;
+    /// The least [`#drainWindow`] of a node in production, however short its split timeout is: the drain grace of 30 s and 15 s for the command to
+    /// reach the node and for its halt. The queue of drains and the deletion of a drained machine both wait [`#drainWindow`], so neither has a
+    /// bound of its own. [taste, marked: the 15 s are the default split timeout, not measured]
+    public static final TimeSpan MIN_DRAIN_WINDOW = TimeSpan.timeSpan(45).seconds();
     /// Default join-grace window (M10, cluster-topology-overhaul Wave 7): a tracked member that
     /// NEVER reaches MEMBER within this window of its first observation is reaped OBSERVED→DEAD
     /// via [`JoinGraceExpiredNeverHealthy`] (never silently counted, never a permanent ghost in
@@ -370,9 +374,19 @@ public final class MembershipFsm {
     }
 
     /// The time a commanded node may still be draining (#4457): its drain grace plus [`#departureTimeout`], the margin in which the command
-    /// reaches the node (a drain the node has not acknowledged within it is withdrawn). The DEPARTING timeout of an acknowledged drain lasts this long.
+    /// reaches the node (a drain the node has not acknowledged within it is withdrawn). The DEPARTING timeout of an acknowledged drain lasts this long,
+    /// and the machine of a commanded node is not deleted before it has passed. In production never less than [`#MIN_DRAIN_WINDOW`].
     public TimeSpan drainWindow() {
         return drainGrace.plus(departureTimeout);
+    }
+
+    /// The default drain grace, or more where `departureTimeout` is so short that the window would fall below [`#MIN_DRAIN_WINDOW`].
+    private static TimeSpan drainGraceBeside(TimeSpan departureTimeout) {
+        var least = MIN_DRAIN_WINDOW.nanos() - departureTimeout.nanos();
+
+        return least > DEFAULT_DRAIN_GRACE.nanos()
+               ? TimeSpan.timeSpan(least).nanos()
+               : DEFAULT_DRAIN_GRACE;
     }
 
     /// Factory with the default no-op transition observer, the system wall clock, and NO hint decay
@@ -411,7 +425,7 @@ public final class MembershipFsm {
     /// backstop window (#131 Model C, from `MembershipConfig.splitTimeout`), and the
     /// Wave-7 DEPARTING-timeout / join-grace windows (both from `MembershipConfig.splitTimeout`
     /// — the single membership timing constant, see [`#DEFAULT_DEPARTURE_TIMEOUT`] /
-    /// [`#DEFAULT_JOIN_GRACE`]). System wall clock, no-op observer.
+    /// [`#DEFAULT_JOIN_GRACE`]). System wall clock, no-op observer. The drain window is never less than [`#MIN_DRAIN_WINDOW`].
     public static MembershipFsm membershipFsm(long suspectHintTtlMs,
                                               TimeSpan evictionBackstop,
                                               TimeSpan departureTimeout,
@@ -421,7 +435,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  evictionBackstop,
                                  departureTimeout,
-                                 DEFAULT_DRAIN_GRACE,
+                                 drainGraceBeside(departureTimeout),
                                  joinGrace);
     }
 
@@ -942,6 +956,13 @@ public final class MembershipFsm {
     @Contract
     public void onDrainAcknowledged(NodeId id) {
         Option.option(members.get(id)).onPresent(tracking -> tracking.dispatch(new DrainAcknowledged()));
+    }
+
+    /// Whether the node is in an ordered departure whose DRAIN it has acknowledged, so its DEPARTING timeout already lasts [`#drainWindow`].
+    public boolean holdsAcknowledgedDrain(NodeId id) {
+        return Option.option(members.get(id))
+                     .map(MemberTracking::isDepartingAcknowledged)
+                     .or(false);
     }
 
     /// The presence sampler down-hysteresis threshold was crossed for `id` (sustained absence over the
