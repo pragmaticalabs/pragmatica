@@ -48,6 +48,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue.NamedAddress;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DurableResource;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
@@ -59,6 +60,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintNamespace;
 import org.pragmatica.aether.deployment.schema.SchemaError;
 import org.pragmatica.aether.deployment.validation.ConfigSectionPreflightValidator;
 import org.pragmatica.aether.deployment.validation.ConfigSectionPreflightValidator.SliceJar;
+import org.pragmatica.aether.deployment.validation.DurableResourceReader;
 import org.pragmatica.aether.deployment.validation.StreamResourceValidator;
 import org.pragmatica.aether.deployment.validation.TopicTierPreflight;
 import org.pragmatica.aether.deployment.validation.ReplicationPreflight;
@@ -600,8 +602,7 @@ class BlueprintServiceInstance implements BlueprintService {
                                       .map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
                                       .map(bindings -> bindings.withWarnings(deploymentTableWarnings(resourcesConfig)))
                                       .async()
-                                      .flatMap(bindings -> applyAllCommands(expanded,
-                                                                            preflighted.declaredRoutes(),
+                                      .flatMap(bindings -> applyAllCommands(preflighted,
                                                                             bindings,
                                                                             migrations,
                                                                             artifactCoords,
@@ -609,16 +610,18 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                             force));
     }
 
-    private Promise<PublishedBlueprint> applyAllCommands(ExpandedBlueprint expanded,
-                                                         Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+    private Promise<PublishedBlueprint> applyAllCommands(Preflighted checked,
                                                          StreamBindings bindings,
                                                          Map<String, List<MigrationEntry>> migrations,
                                                          String artifactCoords,
                                                          boolean registerOnly,
                                                          boolean force) {
+        var preflighted = checked.withStreamAddresses(bindings.bound());
+        var expanded = preflighted.expanded();
+
         if (registerOnly && ownsATarget(expanded.id())) {
-            return ensureSameContent(expanded, declaredRoutes, bindings, migrations, artifactCoords).map(_ -> published(expanded,
-                                                                                                                        bindings))
+            return ensureSameContent(preflighted, bindings, migrations, artifactCoords).map(_ -> published(expanded,
+                                                                                                           bindings))
                                     .async();
         }
 
@@ -634,8 +637,7 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                                                       migrations,
                                                                                                                       force))
                                                                   .map(_ -> buildAllCommands(reads,
-                                                                                             expanded,
-                                                                                             declaredRoutes,
+                                                                                             preflighted,
                                                                                              bindings,
                                                                                              migrations,
                                                                                              artifactCoords,
@@ -650,18 +652,15 @@ class BlueprintServiceInstance implements BlueprintService {
 
     /// A version that owns a target runs, so a registration of it writes nothing: what it would store must be stored already. The status, the
     /// attempt and the time of a record are no content.
-    private Result<Unit> ensureSameContent(ExpandedBlueprint expanded,
-                                           Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+    private Result<Unit> ensureSameContent(Preflighted preflighted,
                                            StreamBindings bindings,
                                            Map<String, List<MigrationEntry>> migrations,
                                            String artifactCoords) {
-        var id = expanded.id();
+        var id = preflighted.expanded().id();
         var reads = CommittedReads.committedReads(store);
         var sameRow = reads.get(AppBlueprintKey.appBlueprintKey(id),
                                 AppBlueprintValue.class)
-                           .filter(row -> row.blueprint()
-                                             .equals(expanded) && row.declaredRoutes()
-                                                                     .equals(declaredRoutes))
+                           .filter(preflighted::isStoredAs)
                            .isPresent();
         var sameBindings = reads.get(BlueprintStreamBindingsKey.blueprintStreamBindingsKey(id),
                                      BlueprintStreamBindingsValue.class)
@@ -862,17 +861,17 @@ class BlueprintServiceInstance implements BlueprintService {
     }
 
     private List<Mutation<AetherKey, AetherValue>> buildAllCommands(CommittedReads reads,
-                                                                    ExpandedBlueprint expanded,
-                                                                    Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                                                                    Preflighted preflighted,
                                                                     StreamBindings bindings,
                                                                     Map<String, List<MigrationEntry>> migrations,
                                                                     String artifactCoords,
                                                                     boolean registerOnly,
                                                                     String attemptId) {
+        var expanded = preflighted.expanded();
         var commands = new ArrayList<Put<AetherKey, AetherValue>>();
         var outcomeKey = DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id());
 
-        commands.add(buildBlueprintPutCommand(expanded, registerOnly, attemptId, declaredRoutes));
+        commands.add(buildBlueprintPutCommand(preflighted, registerOnly, attemptId));
         // #759 review, BLOCKING: a fresh publish reuses `expanded.id()` on a retry after a prior
         // FAILED/ROLLED_BACK attempt of the SAME blueprint id, and `outcome(id)` otherwise keeps
         // returning that stale terminal record — indistinguishable from the new attempt already
@@ -947,9 +946,28 @@ class BlueprintServiceInstance implements BlueprintService {
     /// publish answer, since the blueprint record itself must not hold deploy-response data.
     /// #3389: `declaredRoutes` are the routes the slice jars' topologies declare per artifact; they ride the blueprint Put so the leader
     /// declares them in the route table before any slice loads.
+    /// #3919: `durableResources` are the durable resources each slice jar uses ([DurableResourceReader]); they ride the blueprint Put so the
+    /// start of a rollout reads them from the committed records.
     private record Preflighted(ExpandedBlueprint expanded,
                                List<StreamValidationWarning> replicationWarnings,
-                               Map<Artifact, List<DeclaredRoute>> declaredRoutes) {}
+                               Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                               Map<Artifact, List<DurableResource>> durableResources) {
+        Preflighted withStreamAddresses(List<NamedAddress> bindings) {
+            return new Preflighted(expanded,
+                                   replicationWarnings,
+                                   declaredRoutes,
+                                   DurableResourceReader.withStreamAddresses(durableResources, bindings));
+        }
+
+        boolean isStoredAs(AppBlueprintValue row) {
+            return row.blueprint()
+                      .equals(expanded)
+                   && row.declaredRoutes()
+                         .equals(declaredRoutes)
+                   && row.durableResources()
+                         .equals(durableResources);
+        }
+    }
 
     /// #1564: the committed cluster config read as replication state — the `[replication]` defaults and the
     /// desired core count — the same conversion the nodes resolve resource declarations with at activation.
@@ -1080,15 +1098,15 @@ class BlueprintServiceInstance implements BlueprintService {
                                 Math::max);
     }
 
-    private Put<AetherKey, AetherValue> buildBlueprintPutCommand(ExpandedBlueprint expanded,
+    private Put<AetherKey, AetherValue> buildBlueprintPutCommand(Preflighted preflighted,
                                                                  boolean registerOnly,
-                                                                 String attemptId,
-                                                                 Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
-        return new Put<>(AppBlueprintKey.appBlueprintKey(expanded.id()),
-                         AppBlueprintValue.appBlueprintValue(expanded,
+                                                                 String attemptId) {
+        return new Put<>(AppBlueprintKey.appBlueprintKey(preflighted.expanded().id()),
+                         AppBlueprintValue.appBlueprintValue(preflighted.expanded(),
                                                              registerOnly,
                                                              attemptId,
-                                                             declaredRoutes,
+                                                             preflighted.declaredRoutes(),
+                                                             preflighted.durableResources(),
                                                              nextPublishTime()));
     }
 
@@ -1196,7 +1214,8 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                     this::committedStreamConfig))
                               .map(warnings -> new Preflighted(expanded,
                                                                warnings,
-                                                               declaredRoutesOf(sliceJars)))
+                                                               declaredRoutesOf(sliceJars),
+                                                               DurableResourceReader.read(sliceJars, nodeComposite)))
                               .async();
     }
 
@@ -1297,8 +1316,7 @@ class BlueprintServiceInstance implements BlueprintService {
         var expanded = preflighted.expanded();
 
         return sliceStreamBindings(expanded).map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
-                                  .flatMap(bindings -> applyAllCommands(expanded,
-                                                                        preflighted.declaredRoutes(),
+                                  .flatMap(bindings -> applyAllCommands(preflighted,
                                                                         bindings,
                                                                         Map.of(),
                                                                         "",
