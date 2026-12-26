@@ -208,7 +208,7 @@ class RabiaPauseWhileSyncingTest {
         engines.add(engine);
         engine.clusterState(ClusterStateNotification.active());
         settle(engine);
-        LiveHistory.resyncWithHistory(engine, 3, Phase.phase(9), new byte[]{1});
+        LiveHistory.resyncWithHistory(engine, 3, Phase.phase(9), new byte[]{1}, new TestCommand("resync"));
         var savedAtAdoption = coldAnswer(engine, network);
 
         assertThat(savedAtAdoption.lastCommittedPhase()).as("control: the adoption saved phase 9").isEqualTo(Phase.phase(9));

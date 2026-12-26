@@ -18,6 +18,7 @@ package org.pragmatica.consensus.rabia;
 
 import java.util.List;
 
+import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
@@ -37,6 +38,15 @@ final class LiveHistory {
     /// `engine` (self is `node-1`) adopts `snapshot` at `phase` from a LIVE majority, activates, and is sent back to `Syncing`
     /// by a far-future proposal. On return its live phase is `phase` and its new sync round has no answers.
     static void resyncWithHistory(RabiaEngine<TestCommand> engine, int clusterSize, Phase phase, byte[] snapshot) {
+        resyncWithHistory(engine, clusterSize, phase, snapshot, new TestCommand("resync"));
+    }
+
+    /// As above, for an engine of any command type: `command` is the content of the far-future proposal.
+    static <C extends Command> void resyncWithHistory(RabiaEngine<C> engine,
+                                                      int clusterSize,
+                                                      Phase phase,
+                                                      byte[] snapshot,
+                                                      C command) {
         for (var peer = 2; peer <= clusterSize / 2 + 2; peer++) {
             engine.processSyncResponse(new SyncResponse<>(new NodeId("node-" + peer),
                                                           SyncedState.syncedState(snapshot, phase, List.of()),
@@ -46,19 +56,19 @@ final class LiveHistory {
         assertThat(engine.isActive()).as("set-up: a LIVE majority activates the engine").isTrue();
         assertThat(engine.currentPhaseForTesting()).as("set-up: the engine holds the majority's phase").isEqualTo(phase);
 
-        engine.processPropose(new Propose<>(new NodeId("node-2"), Phase.phase(phase.value() + FAR_FUTURE), farFutureBatch()));
+        engine.processPropose(new Propose<>(new NodeId("node-2"), Phase.phase(phase.value() + FAR_FUTURE), farFutureBatch(command)));
         settle(engine);
         assertThat(engine.isActive()).as("set-up: the far-future proposal forces a resync").isFalse();
     }
 
-    private static Batch<TestCommand> farFutureBatch() {
+    private static <C extends Command> Batch<C> farFutureBatch(C command) {
         return new Batch<>(Batch.Id.randomId(),
                            List.of(CorrelationId.randomCorrelationId()),
                            System.nanoTime(),
-                           List.of(new TestCommand("resync")));
+                           List.of(command));
     }
 
-    private static void settle(RabiaEngine<TestCommand> engine) {
+    private static void settle(RabiaEngine<?> engine) {
         engine.settleForTesting().await();
         engine.settleForTesting().await();
     }
