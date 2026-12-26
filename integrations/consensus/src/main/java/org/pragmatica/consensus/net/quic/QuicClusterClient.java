@@ -121,7 +121,6 @@ public sealed interface QuicClusterClient {
     Promise<Unit> closeDatagramChannelOf(NodeId peerId, QuicPeerConnection link);
     /// Snapshot the count of currently-tracked datagram channels. Test/diagnostic only.
     int datagramChannelCount();
-
     /// #1578: the peer went CONNECTED over another link, so a dial to it that is still pending is dropped —
     /// but ONLY while its QUIC handshake has not completed. That is the safety line: this client sends its
     /// Hello only after the QUIC connect succeeds (`handleQuicConnect` → `sendHello`), and the acceptor
@@ -130,6 +129,9 @@ public sealed interface QuicClusterClient {
     /// past its handshake is left alone; the lower-id convergence rule in `PeerState` resolves it. The
     /// abandoned dial fails with [QuicTransportError.DialAbandoned]. No-op when nothing is pending.
     Unit abandonPendingDial(NodeId peerId);
+
+    /// Test-only: drop every datagram of this client's sockets, present and future; see [QuicClusterNetwork#sever(boolean)].
+    Unit sever(boolean enabled);
 
     /// Create a new QUIC cluster client.
     ///
@@ -255,6 +257,11 @@ public sealed interface QuicClusterClient {
         public Unit abandonPendingDial(NodeId peerId) {
             return unit();
         }
+
+        @Override
+        public Unit sever(boolean enabled) {
+            return unit();
+        }
     }
 }
 
@@ -329,6 +336,8 @@ final class QuicClusterClientInstance implements QuicClusterClient {
     /// reconnect. The map is the single ownership root for client-side datagram
     /// channels and is drained by [#closeDatagramChannel] / [#initiateClose].
     private final Map<NodeId, Channel> datagramChannels = new ConcurrentHashMap<>();
+    /// Test-only, see [#sever]. A dial reads it AFTER its socket is in `datagramChannels`, so a concurrent change misses none.
+    private volatile boolean severed = false;
     /// #1578: the newest dial attempt per peer whose promise has not resolved yet, for [#abandonPendingDial].
     private final Map<NodeId, DialAttempt> pendingDials = new ConcurrentHashMap<>();
     /// #4705: the one close of this client; unset until the first [#close].
@@ -521,6 +530,14 @@ final class QuicClusterClientInstance implements QuicClusterClient {
     }
 
     @Override
+    public Unit sever(boolean enabled) {
+        severed = enabled;
+        datagramChannels.values().forEach(channel -> DatagramCut.apply(channel, enabled));
+
+        return unit();
+    }
+
+    @Override
     public Unit abandonPendingDial(NodeId peerId) {
         option(pendingDials.get(peerId)).filter(DialAttempt::abandon)
               .onPresent(attempt -> releaseAbandoned(peerId, attempt));
@@ -578,6 +595,10 @@ final class QuicClusterClientInstance implements QuicClusterClient {
 
         if (racedOut != null && racedOut != newChannel) {
             racedOut.close();
+        }
+
+        if (severed) {
+            DatagramCut.apply(newChannel, true);
         }
 
         connectQuicChannel(newChannel, peerId, address, attempt);

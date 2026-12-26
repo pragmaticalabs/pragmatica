@@ -397,6 +397,12 @@ public interface AetherNode extends ManageableNode {
     @Contract
     default void blackhole(boolean enabled) {}
 
+    /// Test-only fault injection: cut this node's cluster traffic (QUIC and SWIM) as a pulled cable does. Dials and Hellos are
+    /// dropped too, so an evicted link does not come back until the cut is taken off. It shares the SWIM switch with
+    /// [#blackhole(boolean)]: do not combine the two on one node. See [ClusterNetwork#sever(boolean)].
+    @Contract
+    default void sever(boolean enabled) {}
+
     /// The stop stages a test can hold (#4232), see [#holdStop(StopStage, CountDownLatch)].
     enum StopStage {
         /// The deployment wiring's close (the FSM2 interpreters' close), which blocks its caller until each interpreter reaches `Close`.
@@ -3143,6 +3149,13 @@ public interface AetherNode extends ManageableNode {
             @Override
             public void blackhole(boolean enabled) {
                 clusterNode.network().blackhole(enabled);
+                swimHealthDetector.setSwimBlackholed(enabled);
+            }
+
+            @Contract
+            @Override
+            public void sever(boolean enabled) {
+                clusterNode.network().sever(enabled);
                 swimHealthDetector.setSwimBlackholed(enabled);
             }
 
