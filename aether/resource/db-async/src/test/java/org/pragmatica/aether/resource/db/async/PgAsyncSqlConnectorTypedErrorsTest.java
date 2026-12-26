@@ -17,19 +17,20 @@ import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.postgres.SqlError;
+import org.pragmatica.testing.DockerRequirement;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.pragmatica.testing.DockerRequirement;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
 
 /// #2408 / #2183: the typed cause a database failure carries reaches the caller of the postgres-async connector,
 /// against a LIVE PostgreSQL 16 through the production factory wiring. Before the fix a mapper failure was replaced
@@ -38,8 +39,11 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// Self-skips when no Docker daemon is reachable.
 class PgAsyncSqlConnectorTypedErrorsTest {
     private static final String KILL_OWN_BACKEND = "SELECT pg_terminate_backend(pg_backend_pid())";
+
     private static final String RAISE_SERIALIZATION_FAILURE = "DO $$ BEGIN RAISE EXCEPTION 'serialization failure' USING ERRCODE = '40001'; END $$";
+
     private static final String RAISE_CONNECTION_DOES_NOT_EXIST = "DO $$ BEGIN RAISE EXCEPTION 'connection does not exist' USING ERRCODE = '08003'; END $$";
+
     private static final String INSERT = "INSERT INTO typed_errors(id, name) VALUES (?, ?)";
     private static PostgreSQLContainer<?> postgres;
     private static SqlConnector connector;
@@ -50,11 +54,13 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         postgres = new PostgreSQLContainer<>("postgres:16");
         postgres.start();
         var config = databaseConnectorConfigBuilder().withName("typed-errors")
-                                                     .withAsyncUrl("postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(5432) + "/" + postgres.getDatabaseName())
-                                                     .withUsername(postgres.getUsername())
-                                                     .withPassword(postgres.getPassword())
-                                                     .build()
-                                                     .unwrap();
+                                                   .withAsyncUrl("postgresql://" + postgres.getHost()
+                                                                + ":" + postgres.getMappedPort(5432)
+                                                                + "/" + postgres.getDatabaseName())
+                                                   .withUsername(postgres.getUsername())
+                                                   .withPassword(postgres.getPassword())
+                                                   .build()
+                                                   .unwrap();
 
         connector = new AsyncSqlConnectorFactory().provision(config).await().unwrap();
     }
@@ -64,6 +70,7 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         if (connector != null) {
             connector.stop().await();
         }
+
         if (postgres != null) {
             postgres.stop();
         }
@@ -76,7 +83,11 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         connector.update(INSERT, 1, "one").await().unwrap();
     }
 
-    private static final RowMapper<String> UNDECODABLE = _ -> new RowDecodeError.RowDecode("name", Causes.cause("corrupt value")).result();
+    private static final String STORED = "s3cr3t-value";
+    private static final RowMapper<String> REJECTING = _ -> Causes.cause("rejected " + STORED).result();
+
+    private static final RowMapper<String> UNDECODABLE = _ -> new RowDecodeError.RowDecode("name",
+                                                                                           Causes.cause("corrupt value")).result();
 
     @Test
     void queryOne_rowDecodeFailure_reachesCallerAsRowDecodeError() {
@@ -96,8 +107,22 @@ class PgAsyncSqlConnectorTypedErrorsTest {
     @Test
     void queryList_severalRowsFailToDecode_firstFailureReachesCallerUnwrapped() {
         connector.update(INSERT, 2, "two").await().unwrap();
-
         assertRowDecode(failureOf(connector.queryList("SELECT name FROM typed_errors", UNDECODABLE)));
+    }
+
+    @Test
+    void queryOne_rejectedRow_doesNotQuoteTheValue() {
+        assertNoStoredValue(failureOf(connector.queryOne("SELECT name FROM typed_errors WHERE id = ?", REJECTING, 1)));
+    }
+
+    @Test
+    void queryOptional_rejectedRow_doesNotQuoteTheValue() {
+        assertNoStoredValue(failureOf(connector.queryOptional("SELECT name FROM typed_errors WHERE id = ?", REJECTING, 1)));
+    }
+
+    @Test
+    void queryList_rejectedRow_doesNotQuoteTheValue() {
+        assertNoStoredValue(failureOf(connector.queryList("SELECT name FROM typed_errors", REJECTING)));
     }
 
     @Test
@@ -124,8 +149,11 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         Fn1<Promise<Integer>, String> method = _ -> attempts.incrementAndGet() == 1
                                                     ? connector.update(RAISE_SERIALIZATION_FAILURE)
                                                     : connector.update("UPDATE typed_errors SET name = 'retried' WHERE id = 1");
-
-        var updated = retrying().intercept(method).apply("x").await().fold(cause -> fail("must succeed: " + cause.message()), v -> v);
+        var updated = retrying().intercept(method)
+                              .apply("x")
+                              .await()
+                              .fold(cause -> fail("must succeed: " + cause.message()),
+                                    v -> v);
 
         assertThat(updated).isEqualTo(1);
         assertThat(attempts.get()).isEqualTo(2);
@@ -137,7 +165,8 @@ class PgAsyncSqlConnectorTypedErrorsTest {
 
         assertThat(cause).isInstanceOf(SqlError.ServerConnectionException.class);
         assertThat(((SqlError.ServerError) cause).response().code()).isEqualTo("08003");
-        assertThat(cause.isTransient()).as("no statement ran, a fresh connection is safe, as on every other connector").isTrue();
+        assertThat(cause.isTransient()).as("no statement ran, a fresh connection is safe, as on every other connector")
+                  .isTrue();
     }
 
     @Test
@@ -146,8 +175,11 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         Fn1<Promise<Integer>, String> method = _ -> attempts.incrementAndGet() == 1
                                                     ? connector.update(RAISE_CONNECTION_DOES_NOT_EXIST)
                                                     : connector.update("UPDATE typed_errors SET name = 'retried' WHERE id = 1");
-
-        var updated = retrying().intercept(method).apply("x").await().fold(cause -> fail("must succeed: " + cause.message()), v -> v);
+        var updated = retrying().intercept(method)
+                              .apply("x")
+                              .await()
+                              .fold(cause -> fail("must succeed: " + cause.message()),
+                                    v -> v);
 
         assertThat(updated).isEqualTo(1);
         assertThat(attempts.get()).isEqualTo(2);
@@ -166,8 +198,11 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         Fn1<Promise<Long>, String> method = _ -> attempts.incrementAndGet() == 1
                                                  ? connector.queryOne(KILL_OWN_BACKEND, row -> row.getLong("n"))
                                                  : connector.queryOne("SELECT 42 AS n", row -> row.getLong("n"));
-
-        var value = retrying().intercept(method).apply("x").await().fold(cause -> fail("must succeed: " + cause.message()), v -> v);
+        var value = retrying().intercept(method)
+                            .apply("x")
+                            .await()
+                            .fold(cause -> fail("must succeed: " + cause.message()),
+                                  v -> v);
 
         assertThat(value).isEqualTo(42L);
         assertThat(attempts.get()).isEqualTo(2);
@@ -183,14 +218,12 @@ class PgAsyncSqlConnectorTypedErrorsTest {
         };
 
         failureOf(retrying().intercept(method).apply("x"));
-
         assertThat(attempts.get()).isEqualTo(1);
     }
 
     @Test
     void transactional_rowDecodeFailureInCallback_reachesCallerUnchanged() {
         var decodeFailure = new RowDecodeError.RowDecode("name", Causes.cause("corrupt value"));
-
         var cause = failureOf(connector.transactional(tx -> decodeFailure.<String> promise()));
 
         assertThat(cause).isSameAs(decodeFailure);
@@ -198,7 +231,9 @@ class PgAsyncSqlConnectorTypedErrorsTest {
 
     @Test
     void queryOne_noRow_reachesCallerAsTheTypedResultNotFound() {
-        var cause = failureOf(connector.queryOne("SELECT name FROM typed_errors WHERE id = ?", row -> row.getString("name"), 99));
+        var cause = failureOf(connector.queryOne("SELECT name FROM typed_errors WHERE id = ?",
+                                                 row -> row.getString("name"),
+                                                 99));
 
         assertThat(cause).isSameAs(DatabaseConnectorError.ResultNotFound.INSTANCE);
     }
@@ -207,10 +242,14 @@ class PgAsyncSqlConnectorTypedErrorsTest {
     void queryOne_mapperFailsWithConnectorError_passesThroughUnchanged() {
         var typed = DatabaseConnectorError.configurationError("already typed");
         RowMapper<String> mapper = _ -> typed.result();
-
         var cause = failureOf(connector.queryOne("SELECT name FROM typed_errors WHERE id = ?", mapper, 1));
 
         assertThat(cause).isSameAs(typed);
+    }
+
+    private static void assertNoStoredValue(Cause cause) {
+        assertThat(cause).isInstanceOf(RowDecodeError.class);
+        assertThat(cause.message()).doesNotContain(STORED);
     }
 
     private static void assertRowDecode(Cause cause) {
@@ -219,12 +258,17 @@ class PgAsyncSqlConnectorTypedErrorsTest {
     }
 
     private static RetryMethodInterceptor retrying() {
-        return RetryConfig.retryConfig(3, timeSpan(1).millis())
-                          .flatMap(config -> new RetryInterceptorFactory().provision(config).await())
-                          .fold(cause -> fail("provision must succeed: " + cause.message()), interceptor -> interceptor);
+        return RetryConfig.retryConfig(3,
+                                       timeSpan(1).millis())
+                          .flatMap(config -> new RetryInterceptorFactory().provision(config)
+                                                                          .await())
+                          .fold(cause -> fail("provision must succeed: " + cause.message()),
+                                interceptor -> interceptor);
     }
 
     private static <T> Cause failureOf(Promise<T> promise) {
-        return promise.await().fold(cause -> cause, value -> fail("expected a failure but got " + value));
+        return promise.await()
+                      .fold(cause -> cause,
+                            value -> fail("expected a failure but got " + value));
     }
 }
