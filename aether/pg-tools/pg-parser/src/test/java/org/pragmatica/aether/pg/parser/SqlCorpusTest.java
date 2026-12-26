@@ -75,9 +75,9 @@ class SqlCorpusTest {
 
     /// The walk owns the source space and must stay loud about it. Pruning build output is not a
     /// licence to swallow an unreadable corpus directory: that would shrink the corpus silently,
-    /// which is the failure [CorpusParseTest] exists to catch. The mutation this pins is a
-    /// `visitFileFailed` override returning CONTINUE, which reddens this test and leaves the other
-    /// two green.
+    /// which is the failure [CorpusParseTest] exists to catch. The mutation this pins is a walk
+    /// that skips a directory it cannot list, which reddens this test and leaves the other two
+    /// green.
     ///
     /// It ALSO pins the exception type, and that is worth stating because it is a deliberate change
     /// rather than a preserved property: the old `Files.walk` surfaced a walk failure as

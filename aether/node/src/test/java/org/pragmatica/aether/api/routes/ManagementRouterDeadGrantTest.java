@@ -29,12 +29,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #3907, RULING C-3907-1: a grant used after its request scope ended is refused, and the refusing party is the consuming
 /// API itself, so no caller can skip the check. [ManagementRouter] is the one place a grant is handed to route code
-/// (`invoke` -> [GrantedHandler]); both of its dispatch branches (the declared [ManagementRoute] name and the plain path
-/// lookup) end there. Each test stores a grant from inside a scope, lets the scope end, then dispatches a granted route
+/// (`invoke` -> [GrantedHandler]); its one dispatch path, by the name of the matched [ManagementRoute], ends there. Each test stores a grant from inside a scope, lets the scope end, then dispatches a granted route
 /// with it: red while the route runs, green when the router refuses before the route body.
 class ManagementRouterDeadGrantTest {
     @Test
-    void handle_plainPathRoute_grantStoredFromAnEndedScope_isRefusedBeforeTheRouteRuns() {
+    void handle_probeRoute_grantStoredFromAnEndedScope_isRefusedBeforeTheRouteRuns() {
         var probe = GrantedRouteProbe.answering();
         var router = ManagementRouter.managementRouter(probe).unwrap();
         var writer = new RecordingWriter();
@@ -62,7 +61,7 @@ class ManagementRouterDeadGrantTest {
     /// Control: the same dispatch with a grant that is live while the route runs is served, so a refusal above is the
     /// liveness check and not a broken harness.
     @Test
-    void handle_plainPathRoute_liveGrant_isServed() {
+    void handle_probeRoute_liveGrant_isServed() {
         var probe = GrantedRouteProbe.answering();
         var router = ManagementRouter.managementRouter(probe).unwrap();
         var writer = new RecordingWriter();

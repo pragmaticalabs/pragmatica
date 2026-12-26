@@ -129,6 +129,8 @@ final class Fsm2Harness implements AutoCloseable {
     private TimeSpan applyTimeout = ProtocolConfig.DEFAULT_APPLY_TIMEOUT;
     /// Whether the cluster's engine marker is committed; false holds the guard closed (WAITING) until a test commits it.
     final AtomicBoolean markerCommitted = new AtomicBoolean(true);
+    /// The readiness condition the observer's entry edge reads when its signal arrives.
+    final AtomicBoolean consensusReady = new AtomicBoolean(true);
 
     Fsm2Harness(DeploymentEngine markerEngine, boolean worker) {
         this(markerEngine, worker, true);
@@ -263,7 +265,7 @@ final class Fsm2Harness implements AutoCloseable {
 
         wiring.registerKv(builder);
         entries.addAll(builder.build().asRouteEntries());
-        wiring.registerEntries(entries);
+        wiring.registerEntries(entries, consensusReady::get);
         entries.addAll(wiring.guardEntries());
         entries.forEach(this::register);
         wiring.attach(defaultStopWait

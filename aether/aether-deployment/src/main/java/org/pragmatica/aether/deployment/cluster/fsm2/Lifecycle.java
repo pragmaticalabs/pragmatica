@@ -80,6 +80,7 @@ public sealed interface Lifecycle {
         m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
         m.inherited = inheritedAtRebuild(m);
+        Holds.atRebuild(m, ctx);
         m.announcementSeenAt = PMap.empty(m.scans);
         m.absentSince = PMap.empty(m.scans);
         Liveness.refresh(m, ctx);

@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -121,7 +122,7 @@ class TopicRowRemovalTest {
     // -- item 2: the stale topic-row sweep ---------------------------------------------------------------------------
     /// The CTO's case: core-2 leaves membership while another leader leads, and the batch that should have removed its topic rows is lost
     /// with that leader's term. The next leader rebuilds with the rows in the store, core-2 neither a member nor departing nor departed (no
-    /// record), and sweeps them, each at its committed value. Red when: the sweep is not called from the pass, the membership test treats
+    /// record), and sweeps them and the slice row core-2 left, each at its committed value. Red when: the sweep is not called from the pass, the membership test treats
     /// core-2 as a member, or the removal is unguarded.
     @Test
     void rowsLeftByARemovalBatchLostAcrossALeaderChange_areSweptByTheNextLeader_atTheirCommittedValues() {
@@ -136,6 +137,8 @@ class TopicRowRemovalTest {
         assertThat(List.of(w.present(SUBSCRIPTION), w.present(PUBLISHER))).as("control: the lost batch left both rows").containsExactly(true, true);
         assertThat(w.present(new NodeDepartureKey(CORE_2))).as("control: no record reaches core-2").isFalse();
 
+        var observed = w.stored(new SliceObservedKey(CORE_2, ORDERS));
+
         w.h.clearLog();
         w.h.activate();
         w.h.advance(TICKS);
@@ -143,9 +146,11 @@ class TopicRowRemovalTest {
         assertThat(staleRowRemovals(w)).as("each row removed at its committed value")
                                        .extracting(mutation -> mutation.key(), mutation -> mutation.expected())
                                        .containsExactlyInAnyOrder(Tuple.tuple(SUBSCRIPTION, Option.some(SUBSCRIPTION_VALUE)),
-                                                                  Tuple.tuple(PUBLISHER, Option.some(PUBLISHER_VALUE)));
+                                                                  Tuple.tuple(PUBLISHER, Option.some(PUBLISHER_VALUE)),
+                                                                  Tuple.tuple(new SliceObservedKey(CORE_2, ORDERS), observed));
         assertThat(w.h.submits(SubmitKind.INFERRED_DEPARTURE)).as("control: no departure path removed them").isEmpty();
         assertThat(List.of(w.present(SUBSCRIPTION), w.present(PUBLISHER))).as("the next leader swept both rows").containsExactly(false, false);
+        assertThat(w.present(new SliceObservedKey(CORE_2, ORDERS))).as("and the slice row").isFalse();
     }
 
     /// v2832 P2: a topic row of core-2 commits after R-4.3.3 removed its record; nothing departure-scoped reaches it, the sweep does.
@@ -245,9 +250,9 @@ class TopicRowRemovalTest {
         w.h.drain();
 
         assertThat(w.h.held.values().stream().filter(submit -> submit.kind() == SubmitKind.STALE_TOPIC_ROW)).as("control: the first removals are still in flight")
-                                                                                                     .hasSize(2);
+                                                                                                     .hasSize(3);
         assertThat(staleRowRemovals(w)).extracting(mutation -> mutation.key())
-                                       .containsExactlyInAnyOrder(SUBSCRIPTION, PUBLISHER);
+                                       .containsExactlyInAnyOrder(SUBSCRIPTION, PUBLISHER, new SliceObservedKey(CORE_2, ORDERS));
     }
 
     /// A refused removal is not resubmitted at once; the next pass derives it again from the mirror. Red when: `Outbox.rederive` routes
@@ -265,15 +270,16 @@ class TopicRowRemovalTest {
 
         var first = w.h.submits(SubmitKind.STALE_TOPIC_ROW);
 
-        assertThat(first).as("control: both rows submitted").hasSize(2);
+        assertThat(first).as("control: both topic rows and the slice row submitted").hasSize(3);
         w.h.held.clear();
         first.forEach(submit -> w.h.settleHeld(submit, w.h.refused(submit)));
-        assertThat(w.h.submits(SubmitKind.STALE_TOPIC_ROW)).as("not resubmitted at the refusal").hasSize(2);
+        assertThat(w.h.submits(SubmitKind.STALE_TOPIC_ROW)).as("not resubmitted at the refusal").hasSize(3);
 
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.advance(TICKS);
 
         assertThat(List.of(w.present(SUBSCRIPTION), w.present(PUBLISHER))).as("the next pass derived them again").containsExactly(false, false);
+        assertThat(w.present(new SliceObservedKey(CORE_2, ORDERS))).as("and the slice row").isFalse();
     }
 
     // -- item 3: C17s ------------------------------------------------------------------------------------------------

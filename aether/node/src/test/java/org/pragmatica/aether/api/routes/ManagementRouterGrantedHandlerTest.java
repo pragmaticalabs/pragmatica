@@ -50,9 +50,8 @@ class ManagementRouterGrantedHandlerTest {
         assertThat(probe.liveAtCall()).as("its grant was live while the route ran").isTrue();
     }
 
-    /// A request that matches a declared [ManagementRoute] is dispatched by its registered name, a different branch from the
-    /// plain path lookup: it too hands a granted route the `Authenticated` the caller passed. Red if that branch passes an
-    /// anonymous one.
+    /// A request that matches a declared [ManagementRoute] is dispatched by its registered name, and a granted route declared
+    /// in place receives the `Authenticated` the caller passed. Red if dispatch passes an anonymous one.
     @Test
     void handle_matchedManagementRoute_grantedRouteReceivesTheAuthenticatedItWasGiven() {
         var received = new AtomicReference<Authenticated>();
@@ -67,7 +66,7 @@ class ManagementRouterGrantedHandlerTest {
         assertThat(router.handle(new PathRequest("/health/live"), writer, given)).isTrue();
 
         assertThat(writer.status()).isEqualTo(HttpStatus.OK);
-        assertThat(received.get()).as("the matched-route branch passed the caller's Authenticated").isSameAs(given);
+        assertThat(received.get()).as("dispatch passed the caller's Authenticated").isSameAs(given);
     }
 
     @Test

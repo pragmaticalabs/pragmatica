@@ -60,7 +60,7 @@ class ManagementRouterDuplicateRouteTest {
                .onSuccess(router -> assertThat(router.registered(ManagementRoute.HEALTH_READY.name()).isPresent()).isTrue());
     }
 
-    /// A route with no name dispatches by path and is no registration under a name, so repeating it is not a duplicate.
+    /// A route with no name is no registration under a name, so repeating it is not a duplicate.
     @Test
     void managementRouter_unnamedRoutesRepeating_assembles() {
         RouteSource first = () -> Stream.of(Route.<String>get("/a").toJson(_ -> Promise.success("\"a\"")));
