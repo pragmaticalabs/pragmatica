@@ -58,22 +58,26 @@ class LoadBalancerStateSendTest {
     private static final Artifact ARTIFACT = Artifact.artifact("com.example:svc:1.0.0").unwrap();
     private static final String IP1 = "10.0.0.1";
     private static final String IP2 = "10.0.0.2";
+    private static final String IP3 = "10.0.0.3";
     private static final String FAILED = "[load-balancer-removal-failed]";
     private static final String SETTLED = "[load-balancer-removal-settled]";
 
     private final NodeId node1 = NodeId.randomNodeId();
     private final NodeId node2 = NodeId.randomNodeId();
+    /// The topology does not know its address until a test registers it.
+    private final NodeId stranger = NodeId.randomNodeId();
+    private final LoadBalancerManagerTest.RecordingTopologyManager topology = new LoadBalancerManagerTest.RecordingTopologyManager();
     private final TargetKeepingProvider provider = new TargetKeepingProvider();
     private final HandFiredSeam seam = new HandFiredSeam();
     private final BlockingQueue<OperatorWarning> events = new LinkedBlockingQueue<>();
     private KVStore<AetherKey, AetherValue> kvStore;
     private LogCapture capture;
+    private LogCapture managerCapture;
     private LoadBalancerManager manager;
 
     @BeforeEach
     void setUp() {
         var router = MessageRouter.DelegateRouter.delegate();
-        var topology = new LoadBalancerManagerTest.RecordingTopologyManager();
 
         router.quiesce();
         topology.register(node1, IP1, 9000);
@@ -87,12 +91,14 @@ class LoadBalancerStateSendTest {
                                                           ReactExecutor.inline("load-balancer-test"),
                                                           () -> OwnerLifetime.ownerLifetime(seam));
         capture = LogCapture.capture(BalancerStateSender.class, Level.INFO, false);
+        managerCapture = LogCapture.capture(LoadBalancerManager.LoadBalancerManagerState.Active.class, Level.WARN, false);
         manager.operatorWarnings(OperatorWarningSink.handingOffTo(events::add));
     }
 
     @AfterEach
     void tearDown() {
         capture.close();
+        managerCapture.close();
     }
 
     @Test
@@ -180,8 +186,7 @@ class LoadBalancerStateSendTest {
 
     @Test
     void failedFirstCallOfATenure_isRepeated() {
-        kvStore.process(kvStore.createBatch(List.of(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node1, ARTIFACT),
-                                                                        routes("/a/")))));
+        store(node1);
         provider.next(Answer.REFUSE);
         manager.activate().await();
         assertThat(provider.targets).as("control: the first call was refused").isEmpty();
@@ -204,6 +209,143 @@ class LoadBalancerStateSendTest {
 
         assertThat(provider.calls).isEqualTo(before + 1);
         assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
+    }
+
+    /// The provider had taken one target out before it refused the rest of the old call.
+    @Test
+    void aCallGivenUp_thatFailsLateHalfDone_isFollowedByThePresentState() {
+        manager.activate().await();
+        put(node1, "/a/");
+        provider.next(Answer.HOLD);
+        put(node2, "/b/");
+        seam.fireLive();
+        put(node2, "/b/", "/c/");
+        assertThat(provider.targets).as("control: the newer state is in").containsExactlyInAnyOrder(IP1, IP2);
+        var before = provider.calls;
+
+        provider.refuseAfterRemoving(0, IP1);
+
+        assertThat(provider.calls).isEqualTo(before + 1);
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
+    }
+
+    @Test
+    void theLatestCallGivenUp_thatFailsLate_waitsForItsRepeat() {
+        manager.activate().await();
+        provider.next(Answer.HOLD);
+        put(node1, "/a/");
+        seam.fireLive();
+        var before = provider.calls;
+
+        provider.refuse(0);
+        assertThat(provider.calls).isEqualTo(before);
+        seam.fireLive();
+
+        assertThat(provider.targets).containsExactly(IP1);
+    }
+
+    @Test
+    void twoNodesWithOneAddress_theFirstDeparts_theAddressStays() {
+        topology.register(stranger, IP1, 9000);
+        manager.activate().await();
+        put(node1, "/a/");
+        put(stranger, "/a/");
+
+        manager.onNodeDeparture(node1);
+        assertThat(provider.targets).containsExactly(IP1);
+
+        manager.onNodeDeparture(stranger);
+        assertThat(provider.targets).isEmpty();
+    }
+
+    @Test
+    void nodeThatServesAgainUnderANewAddress_leavesNoOldAddress() {
+        manager.activate().await();
+        put(node1, "/a/");
+        topology.register(node1, IP3, 9000);
+        put(node1, "/a/");
+
+        assertThat(provider.targets).containsExactly(IP3);
+    }
+
+    @Test
+    void noServingNodeHasAKnownAddress_nothingIsSent_untilOneHas() {
+        provider.targets = Set.of(IP3);
+        store(stranger);
+        manager.activate().await();
+        assertThat(provider.calls).isZero();
+        assertThat(provider.targets).containsExactly(IP3);
+
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+
+        assertThat(provider.calls).isEqualTo(1);
+        assertThat(provider.targets).containsExactly(IP3);
+    }
+
+    @Test
+    void addressLearnedAfterAFailedCall_isInTheRepeat() {
+        manager.activate().await();
+        put(node1, "/a/");
+        put(stranger, "/b/");
+        assertThat(provider.targets).as("the state is sent without the unknown address").containsExactly(IP1);
+
+        provider.next(Answer.REFUSE);
+        put(node1, "/a/");
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
+    }
+
+    /// Its address was learned by a repeat, not by a route put.
+    @Test
+    void nodeLearnedByARepeat_staysWithoutRoutes_andGoesWhenItDeparts() {
+        manager.activate().await();
+        put(node1, "/a/");
+        provider.next(Answer.REFUSE);
+        put(stranger, "/b/");
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
+
+        remove(stranger);
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
+
+        manager.onNodeDeparture(stranger);
+        assertThat(provider.targets).containsExactly(IP1);
+    }
+
+    @Test
+    void nodeLearnedByARepeat_goesWhenItDepartsWhileServing() {
+        manager.activate().await();
+        put(node1, "/a/");
+        provider.next(Answer.REFUSE);
+        put(stranger, "/b/");
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+        assertThat(provider.targets).as("control").containsExactlyInAnyOrder(IP1, IP3);
+
+        manager.onNodeDeparture(stranger);
+
+        assertThat(provider.targets).containsExactly(IP1);
+    }
+
+    @Test
+    void nodesLeftOut_areNamedInOneWarning_untilTheSetChanges() {
+        var second = NodeId.randomNodeId();
+
+        manager.activate().await();
+        put(stranger, "/a/");
+        seam.fireLive();
+        put(node1, "/a/");
+        put(node1, "/b/");
+        assertThat(managerCapture.messages()).singleElement().asString().contains(stranger.id());
+
+        put(second, "/a/");
+        put(node1, "/a/");
+        assertThat(managerCapture.messages()).hasSize(2);
+        assertThat(managerCapture.messages().getLast()).contains(stranger.id(), second.id());
     }
 
     @Test
@@ -336,6 +478,11 @@ class LoadBalancerStateSendTest {
                 new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT), routes(paths)), Option.none()));
     }
 
+    /// The route is in the store before the leadership begins.
+    private void store(NodeId node) {
+        kvStore.process(kvStore.createBatch(List.of(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT), routes("/a/")))));
+    }
+
     private void remove(NodeId node) {
         manager.onNodeRoutesRemove(new ValueRemove<>(new KVCommand.Remove<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT)), Option.none()));
     }
@@ -374,6 +521,13 @@ class LoadBalancerStateSendTest {
         @Contract
         void refuse(int index) {
             held.get(index).answer().resolve(Causes.cause("provider refused").result());
+        }
+
+        /// The held call takes one target out and is then refused.
+        @Contract
+        void refuseAfterRemoving(int index, String nodeIp) {
+            targets.remove(nodeIp);
+            refuse(index);
         }
 
         @Override
