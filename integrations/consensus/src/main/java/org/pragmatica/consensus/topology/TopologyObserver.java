@@ -655,8 +655,8 @@ public interface TopologyObserver extends TopologyManager {
             /// lives entirely in the aether `MembershipDeltaProjector`, driven by the
             /// `MembershipFsm` delta edge. This evaluator is load-bearing and timing-sensitive
             /// and is invoked ONLY by its pre-existing triggers (`addNode`, `removeNode`,
-            /// `start`) — never broaden it, and never route a new path
-            /// into it (the promotion-edge invocation variant caused the bisect-proven 600s
+            /// `start`) and by [#reevaluateQuorumPresence] (#4798) — never broaden it further, and never
+            /// route a new path into it (the promotion-edge invocation variant caused the bisect-proven 600s
             /// restore-READY flap).
             ///
             /// Bootstrap originator (restored after E2 Phase 2c.0): on the `false → true`

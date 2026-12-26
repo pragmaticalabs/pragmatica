@@ -96,10 +96,11 @@ class RabiaAnnounceBeforeDrainTest {
     }
 
     /// The resume from a pause after an activation ([RabiaEngine] `doResumeFromPause`) keeps the same order. The pause runs
-    /// first: one still queued when the quorum returns would do nothing (#4798). Then the executor is parked while a Decision one past the frontier (buffered: a gap), the frontier's Decision (applied while
-    /// paused; it queues the release of the buffered one) and the quorum return are queued, so the resume runs before that
-    /// release and finds the buffered Decision at the frontier. No API path leaves a restore unannounced in this state, so
-    /// the mark is set through the test hook; without it the order is [apply, apply].
+    /// first: one still queued when the quorum returns would do nothing (#4798). Then the executor is parked while a Decision
+    /// one past the frontier (buffered: a gap), the frontier's Decision (applied while paused; it queues the release of the
+    /// buffered one) and the quorum return are queued, so the resume runs before that release and finds the buffered
+    /// Decision at the frontier. No API path leaves a restore unannounced in this state, so the mark is set through the
+    /// test hook; without it the order is [apply, apply].
     @Test
     void resumeFromPause_replaysTheRestoreBeforeApplyingBufferedDecisions() throws InterruptedException {
         var machine = new OrderingStateMachine();

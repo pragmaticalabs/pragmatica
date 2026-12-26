@@ -504,8 +504,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// emission (P5 idempotent edge transitions): same-state re-entries do NOT
     /// produce a new observation.
     private final Map<NodeId, SwimHealth> lastEmittedHealth = new ConcurrentHashMap<>();
-    /// Per-peer transport-hint state. `PeerUnreachable` (a) biases the suspect
-    /// window for the peer toward the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor and
+    /// Per-peer transport-hint state. `PeerUnreachable` (a) shortens the suspect
+    /// window for the peer to the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor once two nodes accuse it (#4798) and
     /// (b) INITIATES ALIVE->SUSPECT for a currently-ALIVE, ever-healthy peer
     /// ([#initiateTransportDrivenSuspicion]) so the high-confidence death signal is not
     /// wasted on a timer that may never start (#94). Hints are origin-aware (#1061): a
@@ -889,8 +889,8 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// Record a transport-level hint from Layer 0 (QUIC) or ClusterSync. Advisory only —
     /// SWIM remains authoritative and is the sole authority on liveness/recovery.
-    /// `PeerUnreachable` (a) biases this peer's suspect-window timer toward the
-    /// [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor and (b) initiates ALIVE->SUSPECT for a
+    /// `PeerUnreachable` (a) shortens this peer's suspect window to the
+    /// [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor once two nodes accuse it (#4798) and (b) initiates ALIVE->SUSPECT for a
     /// currently-ALIVE, ever-healthy peer (see [#applyUnreachableHint]). `PeerReachable`
     /// retracts the transport's own `LINK_LOST` hint while the link is connected
     /// ([#retractLinkLostHint]); `PeerResponsive` retracts ClusterSync's own `PEER_UNRESPONSIVE`
