@@ -46,10 +46,10 @@ public record ApiKey(String value) {
         return "ApiKey[hidden]";
     }
 
-    public record UnusableApiKey(String source) implements Cause {
+    public record UnusableApiKey(String origin) implements Cause {
         @Override
         public String message() {
-            return "The API key from " + source
+            return "The API key from " + origin
                  + " cannot be sent: it holds a line break, another control character or a character above U+00FF.";
         }
     }
