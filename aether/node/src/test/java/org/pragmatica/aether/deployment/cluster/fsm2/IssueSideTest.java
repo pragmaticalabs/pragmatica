@@ -383,7 +383,7 @@ class IssueSideTest {
         var w = standingWithReceipt();
 
         w.h.deliver(new ClusterInput.WorkerLeave(WORKER));
-        w.h.drain();
+        settle(w);
         assertThat(w.present(KEY)).as("precondition: C17b retired the directive").isFalse();
         w.h.deliver(new ClusterInput.WorkerJoin(WORKER, w.admit(WORKER, TOKEN)));
         settle(w);

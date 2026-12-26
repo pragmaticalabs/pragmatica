@@ -115,6 +115,22 @@ class JdbcSqlConnectorTypedErrorsTest {
     }
 
     @Test
+    void update_uniqueViolation_clientTextCarriesNoServerText() {
+        var cause = failureOf(connector.update(INSERT, 1, "duplicate"));
+
+        assertThat(cause.message()).contains("duplicate key value");
+        assertThat(cause.clientMessage()).isEqualTo("Database constraint violated");
+    }
+
+    @Test
+    void update_serverReportedSerializationFailure_clientTextCarriesNoServerText() {
+        var cause = failureOf(connector.update(RAISE_SERIALIZATION_FAILURE));
+
+        assertThat(cause).isInstanceOf(DatabaseConnectorError.TransactionRolledBack.class);
+        assertThat(cause.clientMessage()).isEqualTo("Database transaction rolled back");
+    }
+
+    @Test
     void update_unretryableStates_areQueryFailuresThatAreNotTransient() {
         for (var state : new String[]{"08007", "08P01", "57014"}) {
             var cause = failureOf(connector.update(RAISE_STATE.formatted(state)));

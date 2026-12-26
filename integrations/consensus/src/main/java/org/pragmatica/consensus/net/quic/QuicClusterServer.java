@@ -18,6 +18,7 @@ package org.pragmatica.consensus.net.quic;
 import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 
 import org.pragmatica.consensus.NodeId;
@@ -78,9 +79,10 @@ public sealed interface QuicClusterServer {
     /// and the client pipelines; kept because message producers outside this module split by it
     /// (e.g. stream replication, #1287).
     int MAX_FRAME_LENGTH = OutboundMessageLimit.MAX_FRAME_BYTES;
-    /// Start listening on the given UDP port.
+    /// Start listening on the given UDP port. An instance runs once: after [#stop] a start is refused with
+    /// [QuicTransportError.General#START_AFTER_STOP] and opens nothing.
     Promise<Unit> start(int port);
-    /// Stop the server and release resources.
+    /// Stop the server and release resources. The stop happens once: a later call returns the first call's outcome.
     Promise<Unit> stop();
     /// Get the UDP port the server is bound to.
     /// Returns empty if the server is not started.
@@ -229,6 +231,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private static final long INITIAL_MAX_STREAMS = 64;
     /// #3635: bound on terminating an owned group after a failed bind (enforced on the loop and, by timeout, caller-side).
     private static final long OWNED_GROUP_TERMINATION_MS = 5_000L;
+    /// #4645: the owned loop ends with no quiet period and within this bound. A quiet period protects no write: Netty
+    /// closes every registered channel when shutdown begins, so peer connections are closed (and their close frames
+    /// written) before this end asks the loop to end.
+    private static final long SHUTDOWN_TIMEOUT_MS = 5_000L;
 
     private final NodeId selfId;
     private final NodeAddress selfAddress;
@@ -255,6 +261,12 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// port the channel bound (#3830): `boundPort()` is still empty in this window, and a test that binds
     /// port 0 has no other way to learn it. No-op unless a test installs a hook.
     private volatile IntConsumer beforePublish = _ -> {};
+
+    /// #4705: the one stop of this server; unset until the first [#stop].
+    private final AtomicReference<Promise<Unit>> stopping = new AtomicReference<>();
+    /// #4705 test seam: runs after the channel's close was requested and before its listener is attached, so a test can
+    /// call `stop()` again in that window. No-op unless a test installs a hook.
+    private volatile Runnable beforeCloseListener = Unit::unit;
 
     /// #3635 test seam: runs after a failed bind's owned group is released and before the failure is reported, so a test can
     /// attach its observer to the start promise before it can resolve. No-op unless a test installs a hook.
@@ -298,12 +310,27 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     @Override
     @SuppressWarnings("JBCT-UTIL-01")  // Netty bootstrap: side-effecting channel bind
     public Promise<Unit> start(int port) {
-        return Promise.promise(promise -> bindServer(port, promise));
+        return option(stopping.get()).map(_ -> QuicTransportError.General.START_AFTER_STOP.<Unit> promise())
+                     .or(() -> Promise.promise(promise -> bindServer(port, promise)));
     }
 
+    /// #4705: one stop, shared by every caller. A second shutdown path of its own would find the channel already taken
+    /// and end the event loop while the first still waits for the channel's close.
     @Override
     public Promise<Unit> stop() {
-        return Promise.promise(this::initiateShutdown);
+        var first = Promise.<Unit> promise();
+
+        if (stopping.compareAndSet(null, first)) {
+            first.async(this::initiateShutdown).timeout(TimeSpan.timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
+        }
+
+        return stopping.get();
+    }
+
+    /// #4705 test seam, see [#beforeCloseListener].
+    @Contract
+    void beforeCloseListenerForTest(Runnable hook) {
+        beforeCloseListener = hook;
     }
 
     /// #1456 test seam — see [#beforePublish].
@@ -474,7 +501,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
 
     private void closeAndShutdown(Channel channel, Promise<Unit> promise) {
         log.info("Stopping QUIC cluster server");
-        channel.close().addListener(_ -> shutdownEventLoop(promise));
+        var closing = channel.close();
+
+        beforeCloseListener.run();
+        closing.addListener(_ -> shutdownEventLoop(promise));
     }
 
     private void shutdownEventLoop(Promise<Unit> promise) {
@@ -484,7 +514,8 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             return;
         }
 
-        eventLoopGroup.shutdownGracefully().addListener(_ -> promise.succeed(unit()));
+        eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                      .addListener(_ -> promise.succeed(unit()));
     }
 
     /// Per-connection initializer: logs connection events.

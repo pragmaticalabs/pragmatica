@@ -344,10 +344,20 @@ public interface TerminationRetirement {
             case DONE -> Promise.unitPromise();
             case END -> Readmitted.FACTORY.apply(node).promise();
             case WAIT -> AwaitingDeparture.FACTORY.apply(node).promise();
-            case REMOVE -> transactionOn(store, now).async(NoCommittedLeader.FACTORY.apply(node)).flatMap(transaction -> submit(applier,
-                                                                                                                                node,
-                                                                                                                                transaction));
+            case REMOVE -> remove(store, applier, node, now);
         };
+    }
+
+    /// The removal of the unit read now. A departed worker's is not submitted here (#3374): C17b is its one remover, with its rows, once the
+    /// worker's stop bound has passed. The retry asks again until the unit is empty.
+    private static Promise<Unit> remove(KVStore<AetherKey, AetherValue> store,
+                                        Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                        NodeId node,
+                                        RetirementUnit now) {
+        return now.isDepartedWorker()
+               ? AwaitingDeparture.FACTORY.apply(node).promise()
+               : transactionOn(store, now).async(NoCommittedLeader.FACTORY.apply(node))
+                              .flatMap(transaction -> submit(applier, node, transaction));
     }
 
     /// The transaction for `node` on the unit the store holds now, none when it holds no member or no leader is committed.

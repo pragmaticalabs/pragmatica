@@ -95,15 +95,6 @@ class StorageBootHygieneTest {
         return raised.stream().filter(warning -> !warning.subject().startsWith("barrier-")).toList();
     }
 
-    private void awaitRaised(int count) throws InterruptedException {
-        var deadline = System.nanoTime() + 5_000_000_000L;
-
-        while (raised.size() < count && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertThat(raised).as("operator warnings handed to the sink within 5 s").hasSizeGreaterThanOrEqualTo(count);
-    }
-
     /// Waits for `count` warnings of `code` for `subject`: a sink that was bound late is first offered the conditions already
     /// open, so the size of everything raised says nothing about whether THIS warning has arrived.
     private void awaitRaisedOf(OperatorWarningCode code, String subject, int count) throws InterruptedException {
@@ -136,7 +127,8 @@ class StorageBootHygieneTest {
 
         setups.get("artifacts").degrade().bind(sink);
         setups.get("content").degrade().bind(sink);
-        awaitRaised(2);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts", 1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content", 1);
 
         assertThat(setups).containsKeys("artifacts", "content");
         assertThat(setups.get("artifacts").degrade().isDegraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE)).isTrue();
@@ -152,7 +144,8 @@ class StorageBootHygieneTest {
         var setups = boot(Map.of(), NODE).unwrap();
 
         StorageFactory.bindOperatorWarnings(setups, sink);
-        awaitRaised(2);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts", 1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content", 1);
 
         assertThat(raisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts")).isEqualTo(1);
         assertThat(raisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content")).isEqualTo(1);
@@ -181,7 +174,7 @@ class StorageBootHygieneTest {
                                                                                     Option.none())).unwrap();
 
         setups.get("streams").degrade().bind(sink);
-        awaitRaised(1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "streams", 1);
 
         assertThat(raisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "streams")).isEqualTo(1);
     }
@@ -330,7 +323,8 @@ class StorageBootHygieneTest {
         var setups = boot(Map.of(), NODE).unwrap();
         setups.get("artifacts").degrade().bind(sink);
         setups.get("content").degrade().bind(sink);
-        awaitRaised(2);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts", 1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content", 1);
         raised.clear();
 
         StorageFactory.activateNodeMaintenance(setups).onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));

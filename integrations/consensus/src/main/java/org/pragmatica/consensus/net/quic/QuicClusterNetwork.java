@@ -52,6 +52,7 @@ import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NetworkServiceMessage.ListConnectedNodes;
 import org.pragmatica.consensus.net.NoOfflineBuffering;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.net.ReadmitGrace;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.net.quic.QuicTransportMetrics.DropSite;
 import org.pragmatica.consensus.topology.TopologyObserver;
@@ -317,21 +318,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// that a legitimately-slow handshake under load is NOT aborted, tight enough that a hung dial
     /// clears within a few reconciler ticks.
     private static final long CONNECTING_STALENESS_HELLO_TIMEOUT_FACTOR = 3L;
-    /// Tombstone-age grace floor (P3 inbound-readmit hardening). A REMOVED peer that completes
-    /// an AUTHENTICATED Hello but fails BOTH corroboration sources (FSM-membership AND raw-SWIM
-    /// aliveness) is normally kept tombstoned forever. That permanently wedges a false-DEAD
-    /// survivor whose corroboration evidence is itself unrecoverable (the S06 case: a docker IP
-    /// reshuffle destroyed SWIM alive-evidence, and gossip joins deliberately do not heal). The
-    /// accept-after-grace rule: a DELIBERATELY-drained node halts within the drain grace-terminate
-    /// window and can no longer handshake, so an authenticated Hello arriving AFTER that window is
-    /// a false-DEAD survivor, not a drained ghost — accept it (the authenticated Hello is itself
-    /// proof-of-life). Below the floor the original DENY stands (covers the deliberate-drain
-    /// window). A copy of the aether drain grace-terminate assumption `MembershipConfig.DEFAULT_SPLIT_TIMEOUT
-    /// (15s) × 2 = 30s` (aether/aether-deployment `MembershipConfig`): the consensus layer cannot depend on that
-    /// module, so the value is duplicated here and nothing keeps it in sync. The aether side reaps after the
-    /// operator-configurable `autoHealConfig.provisioningTimeout()` and the split timeout is configurable too, so
-    /// the authority for the real window is that module's, not this constant.
-    private static final long TOMBSTONE_READMIT_GRACE_FLOOR_MS = 30_000L;
     /// Multiple of the transport keepalive interval (= ClusterSync `pingInterval`) after which a
     /// CONNECTED peer that has received NO inbound frame on ANY lane is treated as a silent zombie
     /// and evicted for re-dial. Sized generously (`pingInterval * 8`): the transport sends a
@@ -1447,8 +1433,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var stopPromise = oldServer != null
                           ? oldServer.stop()
                           : Promise.unitPromise();
-
-        return stopPromise.flatMap(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
+        // #4645: the old server's stop is bounded and can fail. FER (degrade forward): the failure is logged and the new
+        // server is started anyway, because without it the node accepts no peer until the next renewal. Guarantee earned:
+        // the rebuild is attempted whatever the stop's outcome; an old channel that still holds the port fails the bind,
+        // which the rotation reports.
+        return stopPromise.onFailure(cause -> log.warn("Stopping the old QUIC server did not complete, starting the new one anyway: {}",
+                                                       cause.message()))
+                          .fold(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
     }
 
     /// The release a re-check performs when it finds the network stopped, at both sites ([#startOnPort] #1461, [#rebuildAndStart]
@@ -1524,8 +1515,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// #3635: a failed start releases what it built, server AND client, before the failure is reported: both own an
     /// event-loop group, and the fields are overwritten by the next `startOnPort`, so an unreleased pair is orphaned for
     /// the life of the process. The fields are cleared and both releases are INITIATED here; the client's group then
-    /// terminates after Netty's default 2 s quiet period, which a failed start does not wait for (the server's own group was
-    /// already terminated by its failed bind). A retry therefore finds the fields empty and builds its own pair. A release
+    /// terminates on its own time, which a failed start does not wait for (the server's own group was already terminated by
+    /// its failed bind). A retry therefore finds the fields empty and builds its own pair. A release
     /// failure is logged; the start's own cause is what the caller sees.
     private Promise<Unit> onStartFailed(Cause cause) {
         log.error("Failed to start QUIC server: {}", cause.message());
@@ -4221,7 +4212,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     /// P3 tombstone-grace authority: accept an authenticated Hello from a both-corroboration-dead
-    /// REMOVED peer ONLY when the tombstone is at least [#TOMBSTONE_READMIT_GRACE_FLOOR_MS] old. A
+    /// REMOVED peer ONLY when the tombstone is at least [ReadmitGrace#FLOOR] old. Without it a false-DEAD
+    /// survivor whose corroboration evidence is itself unrecoverable (the S06 case: a docker IP reshuffle
+    /// destroyed SWIM alive-evidence, and gossip joins deliberately do not heal) stays tombstoned forever. A
     /// deliberately-drained node halts within the drain grace window and cannot complete a Hello
     /// after it, so an authenticated Hello past the floor is a false-DEAD survivor — the Hello
     /// itself is the proof-of-life. Below the floor the DENY stands (covers the deliberate-drain
@@ -4234,7 +4227,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// testing). `true` when the tombstone age is at least the grace floor. Package-private so the
     /// QuicClusterNetwork test can assert the boundary without a wall-clock.
     static boolean tombstonePastGraceFloor(long tombstoneAgeNanos) {
-        return tombstoneAgeNanos >= TOMBSTONE_READMIT_GRACE_FLOOR_MS * 1_000_000L;
+        return tombstoneAgeNanos >= ReadmitGrace.FLOOR.nanos();
     }
 
     /// Clear the per-tombstone rejection counter on readmit and return the count it held (for the
@@ -4261,7 +4254,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
                     + "both corroboration sources dead — treating authenticated Hello as proof-of-life",
                      peerId,
                      state.phaseAgeNanos(System.nanoTime()) / 1_000_000L,
-                     TOMBSTONE_READMIT_GRACE_FLOOR_MS,
+                     ReadmitGrace.FLOOR.millis(),
                      rejections);
 
             return;

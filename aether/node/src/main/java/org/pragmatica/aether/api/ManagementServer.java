@@ -2334,27 +2334,28 @@ class ManagementServerImpl implements ManagementServer {
     private boolean handleProbeRequest(String path, ResponseWriter response) {
         if ("/health/live".equals(path)) {
             var liveness = statusRoutes.buildLivenessResponse();
-            var httpStatus = "UP".equals(liveness.status())
-                             ? HttpStatus.OK
-                             : HttpStatus.SERVICE_UNAVAILABLE;
 
-            writeProbeJson(response, liveness, httpStatus);
+            writeProbeJson(response, liveness, probeHttpStatus(liveness.status()));
 
             return true;
         }
 
         if ("/health/ready".equals(path)) {
             var readiness = statusRoutes.buildReadinessResponse();
-            var httpStatus = "UP".equals(readiness.status())
-                             ? HttpStatus.OK
-                             : HttpStatus.SERVICE_UNAVAILABLE;
 
-            writeProbeJson(response, readiness, httpStatus);
+            writeProbeJson(response, readiness, probeHttpStatus(readiness.status()));
 
             return true;
         }
 
         return false;
+    }
+
+    /// The status a load balancer acts on, from the overall status of the probe's body and never from one component of it.
+    static HttpStatus probeHttpStatus(String status) {
+        return "UP".equals(status)
+               ? HttpStatus.OK
+               : HttpStatus.SERVICE_UNAVAILABLE;
     }
 
     private void writeProbeJson(ResponseWriter response, Object value, HttpStatus httpStatus) {
@@ -2520,8 +2521,8 @@ class ManagementServerImpl implements ManagementServer {
     /// The fallback is now the STRICTEST of the prefix rule and every same-method exact route in the
     /// same resource family (the path up to and including the first segment after `/api/v1` — or
     /// `/repository`): deny-by-default for an unmatched mutation wherever a stricter exact route
-    /// lives. The routing half (an over-length path is a miss) lives in
-    /// `RequestRouter.selectBestRoute`, and neither half alone is the fix.
+    /// lives. The router runs a handler only on an exact match (#4679), so for an unmatched path this role
+    /// decides no dispatch outside `/repository`: it decides who is told that the path does not exist.
     static RoutePermission resolvePermission(String methodName, String path) {
         var method = parseRoutingMethod(methodName);
         var exact = method.flatMap(m -> ManagementRoute.match(m, path).option())

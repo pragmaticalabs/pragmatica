@@ -22,6 +22,8 @@ import org.pragmatica.messaging.Message;
 /// An observer (a node outside the voter roster) is observing again after a stretch outside `Observing` (#2306): the
 /// recovery edge of the `PASSIVE` it published. Separate from `ClusterStateNotification` on purpose: that signal means
 /// "consensus is operational" and every consumer acts on `ACTIVE`; an observer is not that and must not look like it.
+/// A cold-start observer publishes it too, with nothing before it; the deployment node takes it as its request to
+/// enter (#2221).
 public record ObserverResumedNotification(NodeId self) implements Message.Local {
     public static ObserverResumedNotification observerResumed(NodeId self) {
         return new ObserverResumedNotification(self);

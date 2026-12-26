@@ -208,7 +208,7 @@ class QuicClusterNetworkInboundReadmitTest {
 
     // -- P3: both-corroboration-dead readmit guarded by tombstone age (drain grace floor) --
 
-    private static final long GRACE_FLOOR_NANOS = 30_000L * 1_000_000L; // mirrors TOMBSTONE_READMIT_GRACE_FLOOR_MS
+    private static final long GRACE_FLOOR_NANOS = 30_000L * 1_000_000L; // a literal on purpose: pins the value of ReadmitGrace.FLOOR
 
     @Test
     void onPeerConnected_bothSourcesDead_tombstoneOlderThanGrace_readmittedViaAuthenticatedHello() {

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -146,7 +147,7 @@ public final class ProviderBasedConfigService implements ConfigService {
         }
     }
 
-    /// Opt-in ([StrictKeys]) rejection of keys the annotated record does not declare. Scoped to
+    /// Opt-in ([StrictKeys]) rejection of keys the annotated record neither declares nor names as foreign. Scoped to
     /// exactly one path segment past the section prefix, so a nested sub-section (e.g. a consumer
     /// group table owned by the stream parser) is never inspected here.
     ///
@@ -170,7 +171,9 @@ public final class ProviderBasedConfigService implements ConfigService {
             return unitResult();
         }
 
-        var known = Arrays.stream(components).map(c -> toSnakeCase(c.getName())).collect(Collectors.toSet());
+        var known = Stream.concat(Arrays.stream(components).map(c -> toSnakeCase(c.getName())),
+                                  Arrays.stream(configClass.getAnnotation(StrictKeys.class).foreignKeys()))
+                          .collect(Collectors.toSet());
         var prefix = section + ".";
         var unknownKeys = provider.staticKeys()
                                   .stream()

@@ -146,12 +146,13 @@ public sealed interface Directory {
                               Recoveries.gone(node.id(), "the worker departed before it was assigned a community"));
     }
 
-    /// C13 on Remove: a node that is departed gets R-4.3.3: its departure record goes with its rows, in one transaction.
+    /// C13 on Remove: a node that is departed gets R-4.3.3: its departure record goes with its rows, in one transaction. A departed worker's
+    /// have one remover, C17b, which the pass runs once the worker's hold is over (#3374).
     static ClusterModel onDirectiveRemove(ClusterModel m, Ctx ctx, NodeId node) {
         Indexer.removeDirective(m, node);
         Absence.clear(m, node);
 
-        return m.departed.contains(node)
+        return m.departed.contains(node) && !DepartureFlow.retirable(m, node)
                ? removeDeparted(m, ctx, node)
                : Reconcile.request(m, ctx);
     }
