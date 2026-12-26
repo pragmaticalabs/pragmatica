@@ -1354,7 +1354,7 @@ public interface AetherNode extends ManageableNode {
     /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
-    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node (beside it the end of the snapshot writes, #4735) and the KV store's close. Only the synchronous
+    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node (beside it the end of the snapshot writes, #4735, and of the writes in the block directories, #4748) and the KV store's close. Only the synchronous
     /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
     /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
     /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
