@@ -1,6 +1,7 @@
 package org.pragmatica.aether.resource.db.jooq.jdbc;
 
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 
@@ -35,6 +36,23 @@ class JdbcJooqRowConversionTextTest {
         assertClassOnly(new MappingException("Cannot map " + STORED, driver), "SQLException");
         assertThat(JdbcJooqConnector.mapException(new DataTypeException(STORED, driver), SQL)).isInstanceOfSatisfying(DatabaseConnectorError.QueryFailed.class,
                                                                                                                       failed -> assertThat(failed.sqlState()).isEqualTo(some("22018")));
+    }
+
+    @Test
+    void mapException_foreignExceptionCausedByASqlException_keepsItsSqlStateWithoutTheText() {
+        var cause = JdbcJooqConnector.mapException(new IllegalStateException(STORED, new SQLException(STORED, "23505")), SQL);
+
+        assertThat(cause).isInstanceOfSatisfying(DatabaseConnectorError.ConstraintViolation.class,
+                                                 violation -> assertThat(violation.sqlState()).isEqualTo(some("23505")));
+        assertThat(cause.toString()).doesNotContain(STORED);
+    }
+
+    @Test
+    void mapException_conversionFailureCausedByATimeout_isATimeoutWithoutTheText() {
+        var cause = JdbcJooqConnector.mapException(new DataTypeException(STORED, new SQLTimeoutException(STORED)), SQL);
+
+        assertThat(cause).isInstanceOf(DatabaseConnectorError.Timeout.class);
+        assertThat(cause.toString()).doesNotContain(STORED);
     }
 
     @Test

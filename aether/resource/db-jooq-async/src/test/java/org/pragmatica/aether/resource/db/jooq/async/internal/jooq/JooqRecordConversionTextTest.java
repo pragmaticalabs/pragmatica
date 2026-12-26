@@ -60,7 +60,7 @@ class JooqRecordConversionTextTest {
                                       DSL.using(SQLDialect.H2).selectFrom(ITEMS))
                             .await(timeSpan(10).seconds())
                             .onSuccess(rows -> fail("Expected a failure, got " + rows))
-                            .onFailure(cause -> assertThat(cause.message()).contains("Exception")
+                            .onFailure(cause -> assertThat(cause.message()).contains("IllegalStateException")
                                                           .doesNotContain(STORED));
         } finally {
             Mono.from(connection.close()).block();
