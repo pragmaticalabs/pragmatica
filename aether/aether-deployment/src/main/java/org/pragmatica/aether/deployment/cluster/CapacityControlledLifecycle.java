@@ -26,9 +26,10 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
+import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
 import org.pragmatica.aether.config.cluster.SourceProfile;
 import org.pragmatica.aether.config.cluster.SourceType;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.environment.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -899,21 +900,22 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     /// provisioned). The bootstrap seed declares none: its single implicit source is the local default it
     /// provisions through, which [SourceComputeRegistry] resolves only to an explicitly local provider.
     private static org.pragmatica.lang.Result<List<InventorySource>> inventorySources(AetherValue.ClusterConfigValue config) {
-        return config.tomlContent()
-                     .fold(() -> org.pragmatica.lang.Result.success(List.of(new InventorySource(SourceName.DEFAULT.value(),
-                                                                                                config.clusterName()))),
-                           toml -> ClusterBootstrapConfigParser.parseStored(toml).map(parsed -> parsed.sources()
-                                                                                                      .values()
-                                                                                                      .stream()
-                                                                                                      .filter(value -> value.type() != SourceType.SSH)
-                                                                                                      .sorted(java.util.Comparator.comparing(value -> value.name()
-                                                                                                                                                           .value()))
-                                                                                                      .map(value -> new InventorySource(value.name()
-                                                                                                                                             .value(),
-                                                                                                                                        parsed.cluster()
-                                                                                                                                              .name()
-                                                                                                                                              .value()))
-                                                                                                      .toList()));
+        return StoredClusterConfig.storedClusterConfig(config.tomlContent()).fold(() -> Result.success(List.of(new InventorySource(SourceName.DEFAULT.value(),
+                                                                                                                                   config.clusterName()))),
+                                                                                  parsed -> Result.success(provisionedSources(parsed)),
+                                                                                  Cause::result);
+    }
+
+    private static List<InventorySource> provisionedSources(ClusterBootstrapConfig config) {
+        return config.sources()
+                     .values()
+                     .stream()
+                     .filter(source -> source.type() != SourceType.SSH)
+                     .sorted(java.util.Comparator.comparing(source -> source.name()
+                                                                            .value()))
+                     .map(source -> new InventorySource(source.name().value(),
+                                                        config.cluster().name().value()))
+                     .toList();
     }
 
     private Promise<Unit> inventory(List<InventorySource> sources) {

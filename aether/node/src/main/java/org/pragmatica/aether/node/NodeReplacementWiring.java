@@ -352,12 +352,14 @@ public final class NodeReplacementWiring {
     /// The node-id prefix of a replacement of a `role` node from `source`: the shape follows the SOURCE of the node being replaced
     /// (cloud: `aether-node`, no cluster; Docker: `aether-<cluster>-node`), so a cluster with a Docker core and a cloud worker pool mints
     /// each pool's own shape. The same rule PF-36 budgets (every cloud pool is sized with the cloud shape).
-    static String replacementIdPrefix(NodeReplacementWiring.Inputs in, String role, String source) {
+    /// Fails with the parse error when the stored cluster configuration cannot be read (#4398): the shape is then not known.
+    static Result<String> replacementIdPrefix(NodeReplacementWiring.Inputs in, String role, String source) {
         return in.ctm()
                  .nodeIsCloudBacked(NodeRole.nodeRole(role).or(NodeRole.CORE),
                                     source)
-               ? ProvisionContext.CLOUD_NODE_PREFIX
-               : ProvisionContext.coreNodeNamePrefix(in.clusterName().get());
+                 .map(cloudBacked -> cloudBacked
+                                     ? ProvisionContext.CLOUD_NODE_PREFIX
+                                     : ProvisionContext.coreNodeNamePrefix(in.clusterName().get()));
     }
 
     /// The provision of a replacement, from the source COMMITTED in its record. A record created with no source (a node of a cluster
@@ -872,8 +874,25 @@ public final class NodeReplacementWiring {
             }
 
             var source = descriptor.map(d -> d.source()).or("");
-            var replacement = chosen.or(() -> NodeId.randomNodeId(replacementIdPrefix(in, role, source)));
             var external = chosen.isPresent();
+
+            return chosen.fold(() -> replacementIdPrefix(in, role, source).map(prefix -> NodeId.randomNodeId(prefix)),
+                               Result::success)
+                         .async()
+                         .flatMap(replacement -> beginReplacement(original,
+                                                                  replacement,
+                                                                  role,
+                                                                  source,
+                                                                  targetVersion,
+                                                                  external));
+        }
+
+        private Promise<NodeReplacementValue> beginReplacement(NodeId original,
+                                                               NodeId replacement,
+                                                               String role,
+                                                               String source,
+                                                               String targetVersion,
+                                                               boolean external) {
             var now = in.clock().getAsLong();
             var record = new NodeReplacementValue(replacement,
                                                   role.toLowerCase(Locale.ROOT),

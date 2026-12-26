@@ -56,6 +56,7 @@ import org.pragmatica.aether.api.ClusterEvent.Severity;
 import org.pragmatica.aether.api.ClusterEvent.SliceFailure;
 import org.pragmatica.aether.api.ClusterEvent.StreamMemoryExceeded;
 import org.pragmatica.aether.controller.ScalingEvent;
+import org.pragmatica.aether.deployment.cluster.OperatorWarningLog;
 import org.pragmatica.aether.deployment.cluster.fsm2.Warnings;
 import org.pragmatica.aether.controller.RollbackEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
@@ -155,7 +156,7 @@ import org.slf4j.LoggerFactory;
 /// Quorum events arrive as rc1's renamed {@link ClusterStateNotification} (`ACTIVE` / `PASSIVE`),
 /// not the PR's `QuorumStateNotification` (`ESTABLISHED` / `DISAPPEARED`).
 @SuppressWarnings("JBCT-RET-01")
-public final class ClusterEventAggregator implements ObservedSliceListener {
+public final class ClusterEventAggregator implements ObservedSliceListener, OperatorWarningLog {
     private static final Logger LOG = LoggerFactory.getLogger(ClusterEventAggregator.class);
     private static final IntSupplier UNKNOWN_CLUSTER_SIZE = () -> - 1;
     /// Default owner-check used by the legacy factory overloads (tests / call sites that don't gate):
@@ -563,6 +564,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// node's own throttle window and open mark of the condition: another node closed it, and the next occurrence is a new one.
     /// "Last" is by the event's `at`, not by log offset, so clock skew between two leaders can order a recovery before the refusal it
     /// closed, which then reads as open (from reading the code, not reproduced).
+    @Override
     public Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject) {
         return Option.option(consumerSupplier.get())
                      .fold(() -> EVENT_LOG_UNBOUND.<List<ClusterEvent>> promise(),
@@ -1164,6 +1166,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// the warning is neither open nor in delivery on THIS aggregator, `warning` is raised first and `closer` only once it landed;
     /// the event log may then show the warning twice for one subject (once per raising node). Completes `true` only when the closer
     /// landed, `false` when either raise did not land (the [#raiseLanded] cases); the caller retries the whole call.
+    @Override
     public Promise<Boolean> raiseClosing(OperatorWarning warning, OperatorWarning closer) {
         var key = throttleKey(warning.code(), warning.subject());
 

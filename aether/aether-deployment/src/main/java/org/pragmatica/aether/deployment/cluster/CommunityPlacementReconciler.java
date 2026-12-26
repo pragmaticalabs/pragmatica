@@ -20,7 +20,6 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
-import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.CommunityPlacement;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
 import org.pragmatica.aether.config.cluster.NodeRole;
@@ -62,6 +61,12 @@ public interface CommunityPlacementReconciler {
     /// it is wired nothing is held. An operation already begun, and an operator-directed retirement, are never held: a half-run
     /// replace-drain-terminate would strand capacity, and a retirement is operator intent.
     default Unit holdAutonomy(Predicate<String> held) {
+        return Unit.unit();
+    }
+
+    /// The reader of the stored cluster configuration this reconciler shares with the topology manager (#4398), so one unreadable text gives one
+    /// operator warning, whichever of the two reads it first. Late-wired, like [#holdAutonomy]; until it is wired the reconciler reads with its own.
+    default Unit readStoredConfigWith(StoredConfigReader reader) {
         return Unit.unit();
     }
 
@@ -230,7 +235,8 @@ public interface CommunityPlacementReconciler {
                                        clock,
                                        new java.util.concurrent.ConcurrentHashMap<>(),
                                        new java.util.concurrent.atomic.AtomicReference<>(OperatorWarningSink.logOnly()),
-                                       new java.util.concurrent.atomic.AtomicReference<>(_ -> false));
+                                       new java.util.concurrent.atomic.AtomicReference<>(_ -> false),
+                                       new java.util.concurrent.atomic.AtomicReference<>(StoredConfigReader.storedConfigReader()));
     }
 }
 
@@ -252,7 +258,8 @@ record PlacementReconciler(NodeId self,
                            java.util.function.LongSupplier clock,
                            java.util.concurrent.ConcurrentHashMap<String, Long> emptySince,
                            java.util.concurrent.atomic.AtomicReference<OperatorWarningSink> warnings,
-                           java.util.concurrent.atomic.AtomicReference<Predicate<String>> autonomyHold) implements CommunityPlacementReconciler {
+                           java.util.concurrent.atomic.AtomicReference<Predicate<String>> autonomyHold,
+                           java.util.concurrent.atomic.AtomicReference<StoredConfigReader> storedConfig) implements CommunityPlacementReconciler {
     private static final Logger LOG = LoggerFactory.getLogger(CommunityPlacementReconciler.class);
 
     @Override
@@ -282,6 +289,13 @@ record PlacementReconciler(NodeId self,
     @Override
     public Unit holdAutonomy(Predicate<String> held) {
         autonomyHold.set(held);
+
+        return Unit.unit();
+    }
+
+    @Override
+    public Unit readStoredConfigWith(StoredConfigReader reader) {
+        storedConfig.set(reader);
 
         return Unit.unit();
     }
@@ -321,12 +335,17 @@ record PlacementReconciler(NodeId self,
         return snapshot;
     }
 
+    // FER (degrade forward): guarantee: no placement operation starts or advances from a stored configuration that cannot be read (#4398), so no
+    // community worker is provisioned, moved or retired by it. Mechanism: it reads as "no configuration to act on" and every caller
+    // then stops; the failure is not lost, `storedConfig` told the operator. The last readable one is not used: a placement operation
+    // provisions, and the source registry refuses the unreadable text itself.
     private Option<ClusterBootstrapConfig> configuration(Map<AetherKey, AetherValue> snapshot) {
-        return Option.option(snapshot.get(AetherKey.ClusterConfigKey.CURRENT))
-                     .filter(AetherValue.ClusterConfigValue.class::isInstance)
-                     .map(AetherValue.ClusterConfigValue.class::cast)
-                     .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                     .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option());
+        return storedConfig.get()
+                           .exact(Option.option(snapshot.get(AetherKey.ClusterConfigKey.CURRENT))
+                                        .filter(AetherValue.ClusterConfigValue.class::isInstance)
+                                        .map(AetherValue.ClusterConfigValue.class::cast),
+                                  warnings.get())
+                           .or(Option.none());
     }
 
     @Override

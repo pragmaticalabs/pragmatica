@@ -2081,6 +2081,8 @@
 ///
 /// \* S3: the term advances and names a leader; every leader keeps its mirror and its pending joins. The named leader's
 /// \* mark is gone (Rebuild builds a new model; FACT "local" and "record"). Not fair.
+/// \* The module keeps the named leader's pending joins; the code does not: they go with the old model, and a new join input
+/// \* has to bring them back.
 /// LeaderChange ==
 ///   /\ On("leaderChange")
 ///   /\ term.n < MaxTerm

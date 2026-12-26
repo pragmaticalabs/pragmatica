@@ -40,8 +40,10 @@ import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator;
 import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.config.cluster.ClusterUpgradeToml;
+import org.pragmatica.aether.config.cluster.CommunityPlacement;
 import org.pragmatica.aether.config.cluster.DiffAction;
 import org.pragmatica.aether.config.cluster.DiffPlan;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.deployment.cluster.ClusterConfigApplier;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
@@ -536,16 +538,16 @@ public final class ClusterConfigRoutes implements RouteSource {
             return new ClusterConfigError.UnfencedOverwrite(stored.configVersion()).promise();
         }
 
-        return stored.tomlContent()
-                     .fold(() -> planSeedReplacement(stored,
-                                                     desired,
-                                                     request.tomlContent()),
-                           toml -> checkVersionAsync(stored.configVersion(),
-                                                     request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parseStored(toml).async())
-                                                    .flatMap(storedConfig -> executeDiff(stored,
-                                                                                         storedConfig,
-                                                                                         desired,
-                                                                                         request)));
+        return StoredClusterConfig.storedClusterConfig(stored.tomlContent()).fold(() -> planSeedReplacement(stored,
+                                                                                                            desired,
+                                                                                                            request.tomlContent()),
+                                                                                  storedConfig -> checkVersionAsync(stored.configVersion(),
+                                                                                                                    request.expectedVersion()).flatMap(_ -> executeDiff(stored,
+                                                                                                                                                                        storedConfig,
+                                                                                                                                                                        desired,
+                                                                                                                                                                        request)),
+                                                                                  cause -> checkVersionAsync(stored.configVersion(),
+                                                                                                             request.expectedVersion()).flatMap(_ -> cause.promise()));
     }
 
     /// A stored value without a document cannot be compared, so the apply replaces it without a version check.
@@ -674,14 +676,21 @@ public final class ClusterConfigRoutes implements RouteSource {
 
     private Result<List<KVCommand.ReadWitness<AetherKey>>> retirementGuards(Option<ClusterConfigValue> before,
                                                                             ClusterConfigValue after) {
-        var previous = before.flatMap(ClusterConfigValue::tomlContent)
-                             .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
-                             .map(ClusterBootstrapConfig::communities)
-                             .or(Map.of());
-        var next = after.tomlContent()
-                        .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
-                        .map(ClusterBootstrapConfig::communities)
-                        .or(Map.of());
+        return Result.all(communitiesOf(before.flatMap(ClusterConfigValue::tomlContent)),
+                          communitiesOf(after.tomlContent()))
+                     .flatMap(this::retirementGuards);
+    }
+
+    /// None declared without a text; the parse error for a text that cannot be read (#4398): which communities it retires is then unknown.
+    private static Result<Map<String, CommunityPlacement>> communitiesOf(Option<String> text) {
+        return StoredClusterConfig.storedClusterConfig(text)
+                                  .readable()
+                                  .map(stored -> stored.map(ClusterBootstrapConfig::communities)
+                                                       .or(Map.of()));
+    }
+
+    private Result<List<KVCommand.ReadWitness<AetherKey>>> retirementGuards(Map<String, CommunityPlacement> previous,
+                                                                            Map<String, CommunityPlacement> next) {
         var guards = new java.util.ArrayList<KVCommand.ReadWitness<AetherKey>>();
 
         for (var id : previous.keySet()) {
@@ -839,15 +848,25 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// `source` and `role` are optional, and an operator who did not name a source may also send `""`. Absent
     /// and blank mean the same thing to this route — "I did not say" — and deciding that once, here, keeps the
     /// judgement in one place.
+    /// A stored text that cannot be read refuses every scale with its parse error (#4398): whether communities own the capacity is not known.
     private Promise<ScaleClusterResponse> applyScale(ClusterConfigValue stored, ScaleRequest request) {
+        return StoredClusterConfig.storedClusterConfig(stored.tomlContent()).fold(() -> scaleDeclared(stored,
+                                                                                                      false,
+                                                                                                      request),
+                                                                                  config -> scaleDeclared(stored,
+                                                                                                          !config.communities()
+                                                                                                                 .isEmpty(),
+                                                                                                          request),
+                                                                                  Cause::promise);
+    }
+
+    private Promise<ScaleClusterResponse> scaleDeclared(ClusterConfigValue stored,
+                                                        boolean explicitCommunities,
+                                                        ScaleRequest request) {
         var role = effectiveRole(request.role().flatMap(ClusterConfigRoutes::nonBlank));
         var source = request.source().flatMap(ClusterConfigRoutes::nonBlank);
 
-        if (role.equals(org.pragmatica.aether.config.cluster.NodeRole.WORKER.value()) && stored.tomlContent()
-                                                                                               .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
-                                                                                               .filter(value -> !value.communities()
-                                                                                                                      .isEmpty())
-                                                                                               .isPresent()) {
+        if (explicitCommunities && role.equals(org.pragmatica.aether.config.cluster.NodeRole.WORKER.value())) {
             return new ClusterConfigError.ParseFailed("Explicit communities own worker capacity; change community.target_size").promise();
         }
 
@@ -1282,10 +1301,12 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Result<Option<String>> upgradeToml(String toml, String targetVersion) {
-        return ClusterBootstrapConfigParser.parseStored(toml)
-                                           .flatMap(config -> pinnedRefusal(config, targetVersion))
-                                           .flatMap(_ -> ClusterUpgradeToml.withVersion(toml, targetVersion))
-                                           .map(Option::some);
+        return StoredClusterConfig.storedClusterConfig(Option.some(toml)).fold(() -> Result.success(Option.none()),
+                                                                               config -> pinnedRefusal(config,
+                                                                                                       targetVersion).flatMap(_ -> ClusterUpgradeToml.withVersion(toml,
+                                                                                                                                                                  targetVersion))
+                                                                                                      .map(Option::some),
+                                                                               Cause::result);
     }
 
     private static Result<Unit> pinnedRefusal(ClusterBootstrapConfig config, String targetVersion) {

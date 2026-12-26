@@ -43,6 +43,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -4238,6 +4239,26 @@ class LeaderReconcilerTest {
                 .hasSize(1);
         }
 
+        /// #4398 — the ceiling is not known while the stored configuration cannot be read: nothing expires by it, and the entry is dropped by
+        /// the first pass that knows it.
+        @Test
+        void newLeader_inheritedEntryPastTheCeiling_isKeptWhileTheCeilingIsNotKnown() {
+            ctm.replacementCeilingUnknown(true);
+            var inherited = inheritReplacement(mintedAt(System.currentTimeMillis() - DEFAULT_REPLACEMENT_CEILING.millis()
+                                                        - timeSpan(1).minutes().millis()),
+                                               ReplacementInstanceState.PRESENT);
+
+            advanceOnePollInterval();
+
+            assertThat(reconciler.inFlightProvisioningKeys()).containsExactly(inherited);
+            assertThat(ctm.provisionReplacementCalls()).isEmpty();
+
+            ctm.replacementCeilingUnknown(false);
+            advanceOnePollInterval();
+
+            assertThat(reconciler.inFlightProvisioningKeys()).as("control: the ceiling is known again").doesNotContain(inherited);
+        }
+
         /// Round 3 (S1) — an inherited never-listed replacement counts absences, and its floor, from inheritance,
         /// not from its mint: minted five minutes ago, twelve absences spanning 175s since inheritance are not a
         /// deletion; the thirteenth, at 190s, is.
@@ -5994,7 +6015,7 @@ class LeaderReconcilerTest {
         @Override public org.pragmatica.lang.Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
             return org.pragmatica.lang.Result.success(SourceName.DEFAULT);
         }
-        @Override public boolean usesExplicitCommunities() { return false; }
+        @Override public Result<Boolean> usesExplicitCommunities() { return Result.success(false); }
         @Override public void installCommunityPlacement(org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler reconciler) {}
         @Override public org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> provisionPlacementNode(org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperationValue operation) {
             return org.pragmatica.lang.Promise.unitPromise();
@@ -6031,6 +6052,7 @@ class LeaderReconcilerTest {
         private final AtomicReference<Option<Promise<ReplacementInstanceState>>> heldInstanceStateAnswer =
             new AtomicReference<>(Option.none());
         private final AtomicReference<TimeSpan> replacementCeiling = new AtomicReference<>(DEFAULT_REPLACEMENT_CEILING);
+        private final AtomicBoolean replacementCeilingUnknown = new AtomicBoolean();
         private final List<Option<NodeId>> replacementCeilingDeparted = new CopyOnWriteArrayList<>();
 
         @Contract
@@ -6061,6 +6083,11 @@ class LeaderReconcilerTest {
         @Contract
         void setReplacementCeiling(TimeSpan ceiling) {
             replacementCeiling.set(ceiling);
+        }
+
+        @Contract
+        void replacementCeilingUnknown(boolean unknown) {
+            replacementCeilingUnknown.set(unknown);
         }
 
         List<Option<NodeId>> replacementCeilingDeparted() {
@@ -6214,11 +6241,13 @@ class LeaderReconcilerTest {
         }
 
         @Override
-        public TimeSpan replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
+        public Option<TimeSpan> replacementCeiling(NodeRole intendedRole, Option<NodeId> departed) {
             Option.option(onNextReplacementCeilingRead.getAndSet(null)).onPresent(Runnable::run);
             replacementCeilingDeparted.add(departed);
 
-            return replacementCeiling.get();
+            return replacementCeilingUnknown.get()
+                   ? Option.none()
+                   : Option.some(replacementCeiling.get());
         }
 
         @Override
@@ -6293,8 +6322,8 @@ class LeaderReconcilerTest {
         }
 
         @Override
-        public boolean declaresSource(SourceName source) {
-            return false;
+        public Result<Boolean> declaresSource(SourceName source) {
+            return Result.success(false);
         }
 
         // #603 — real mutable state (default enabled, matching production's construction-time

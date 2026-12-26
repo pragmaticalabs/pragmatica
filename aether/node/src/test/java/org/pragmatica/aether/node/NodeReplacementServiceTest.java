@@ -38,6 +38,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +77,7 @@ class NodeReplacementServiceTest {
         member(OLD_WORKER, "worker");
         member(OLD_DHT, "dht");
         when(ctm.provisionReplacement(any(), any(), any(), any(), any())).thenReturn(Promise.success(ProvisionDisposition.dispatched(org.pragmatica.aether.config.cluster.SourceProfile.DEFAULT_REPLACEMENT_CEILING)));
+        when(ctm.nodeIsCloudBacked(any(), any())).thenReturn(Result.success(false));
         when(ctm.drainNode(any(), any())).thenAnswer(call -> Promise.unitPromise());
         when(ctm.reapRetired(any(), any(), anyBoolean())).thenAnswer(call -> Promise.unitPromise());
         when(ctm.instanceListed(any(), any())).thenAnswer(call -> Promise.success(true));
@@ -216,7 +218,7 @@ class NodeReplacementServiceTest {
     private void cloudBackedSources(String... names) {
         var cloud = Set.of(names);
 
-        when(ctm.nodeIsCloudBacked(any(), any())).thenAnswer(call -> cloud.contains(call.<String> getArgument(1)));
+        when(ctm.nodeIsCloudBacked(any(), any())).thenAnswer(call -> Result.success(cloud.contains(call.<String> getArgument(1))));
     }
 
     @Test
@@ -225,6 +227,20 @@ class NodeReplacementServiceTest {
         wiring.service().begin(OLD_WORKER, "").await();
 
         assertThat(recordIn(onlyTransaction(), OLD_WORKER).replacement().id()).startsWith("aether-node-").doesNotContain("prod");
+    }
+
+    /// #4398: the id shape cannot be told from a stored configuration that does not parse, so nothing is committed. The control is
+    /// [#begin_cloudSource_mintsAClusterlessId].
+    @Test
+    void begin_storedConfigDoesNotParse_isRefusedWithTheParseError_andCommitsNothing() {
+        var unreadable = new org.pragmatica.aether.config.cluster.ClusterConfigError.ParseFailed("the stored text cannot be read");
+        when(ctm.nodeIsCloudBacked(any(), any())).thenReturn(unreadable.result());
+
+        var refused = wiring.service().begin(OLD_WORKER, "").await();
+
+        assertThat(refused.isFailure()).isTrue();
+        refused.onFailure(cause -> assertThat(cause).isEqualTo(unreadable));
+        assertThat(commands).isEmpty();
     }
 
     @Test

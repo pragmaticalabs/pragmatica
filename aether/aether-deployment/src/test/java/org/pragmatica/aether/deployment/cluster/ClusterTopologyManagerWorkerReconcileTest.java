@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import org.pragmatica.aether.config.cluster.NodeRole;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.ClusterName;
@@ -36,6 +37,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetworkMessage;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -50,6 +52,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -144,6 +147,9 @@ class ClusterTopologyManagerWorkerReconcileTest {
             count = 1
             """;
 
+    /// A stored text that no version of the parser reads: the table header is never closed.
+    private static final String BROKEN_TOML = "[cluster";
+
     private WorkerRecordingLifecycleManager lifecycleManager;
     private AtomicReference<Option<ClusterConfigValue>> configRef;
     private ClusterTopologyManager ctm;
@@ -209,7 +215,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                                             _ -> {},
                                                             autoHealRef::get,
                                                             liveness);
-        built.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(this::addWarning));
+        built.setOperatorWarningSink(OperatorWarningSink.handingOffTo(this::addWarning));
         built.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(
             () -> Option.some(new org.pragmatica.cluster.state.kvstore.LeaderValue(SELF, 1)),
             key -> Option.option(placements.get(key)), commands -> {
@@ -460,7 +466,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var manager = (ClusterTopologyManagerRecord) ctm;
         var core = ClusterTopologyManager.coreSubject();
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
 
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("a surplus is pending").isTrue();
         assertThat(manager.scalingHeld(core, RECONCILER, false)).as("nothing pending any more").isFalse();
@@ -494,7 +500,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var manager = (ClusterTopologyManagerRecord) ctm;
         var core = ClusterTopologyManager.coreSubject();
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        var recorded = ClusterTopologyManagerRecord.scalingOf(configRef.get());
+        var recorded = committedScaling();
         autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, recorded)));
 
         assertThat(recorded).as("the disable records the committed core count").containsEntry(core, 3);
@@ -518,7 +524,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var manager = (ClusterTopologyManagerRecord) ctm;
         var core = ClusterTopologyManager.coreSubject();
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
 
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("held while disabled").isTrue();
 
@@ -600,7 +606,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
     /// The `core` subject, disabled with the committed core count recorded, so it is held while an asker has a change pending (#3358).
     private ClusterTopologyManagerRecord coreDisabled() {
         seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
 
         return (ClusterTopologyManagerRecord) ctm;
     }
@@ -852,7 +858,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
     private ClusterTopologyManagerRecord communityHeldWhileDisabled() {
         var manager = (ClusterTopologyManagerRecord) ctm;
         seedConfig(communityToml(1), entry("pool", "core", 3), entry("pool", "worker", 1));
-        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, ClusterTopologyManagerRecord.scalingOf(configRef.get()))));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, committedScaling())));
         assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).isTrue();
         awaitWarnings(1);
 
@@ -863,12 +869,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
     /// name, or no configuration at all, is not.
     @Test
     void declaresSource_committedSourcesOnly() {
-        assertThat(ctm.declaresSource(sourceName("primary"))).as("no committed configuration").isFalse();
+        assertThat(ctm.declaresSource(sourceName("primary")).unwrap()).as("no committed configuration").isFalse();
         seedTopology(entry("primary", "core", 3));
-        assertThat(ctm.declaresSource(sourceName("primary"))).as("a desired-topology source").isTrue();
-        assertThat(ctm.declaresSource(sourceName("prmary"))).as("a typo").isFalse();
+        assertThat(ctm.declaresSource(sourceName("primary")).unwrap()).as("a desired-topology source").isTrue();
+        assertThat(ctm.declaresSource(sourceName("prmary")).unwrap()).as("a typo").isFalse();
         seedConfig(communityToml(1));
-        assertThat(ctm.declaresSource(sourceName("pool"))).as("a [source.*] table").isTrue();
+        assertThat(ctm.declaresSource(sourceName("pool")).unwrap()).as("a [source.*] table").isTrue();
     }
 
     /// v2711c (c04): a committed, parseable configuration that does not declare the source does not declare it (the reset of it is
@@ -877,13 +883,25 @@ class ClusterTopologyManagerWorkerReconcileTest {
     void declaresSource_aParseableConfigThatDoesNotDeclareIt_isNotDeclared() {
         seedConfig(communityToml(1));
 
-        assertThat(ctm.declaresSource(sourceName("pool"))).as("declared by [source.pool]").isTrue();
-        assertThat(ctm.declaresSource(sourceName("prmary"))).as("a typo of a name the TOML does not declare").isFalse();
-        assertThat(ctm.declaresSource(sourceName("elsewhere"))).as("another source").isFalse();
+        assertThat(ctm.declaresSource(sourceName("pool")).unwrap()).as("declared by [source.pool]").isTrue();
+        assertThat(ctm.declaresSource(sourceName("prmary")).unwrap()).as("a typo of a name the TOML does not declare").isFalse();
+        assertThat(ctm.declaresSource(sourceName("elsewhere")).unwrap()).as("another source").isFalse();
     }
 
     private static org.pragmatica.aether.environment.SourceName sourceName(String name) {
         return org.pragmatica.aether.environment.SourceName.sourceName(name).unwrap();
+    }
+
+    private Map<String, Integer> committedScaling() {
+        var communities = StoredClusterConfig.storedClusterConfig(configRef.get()
+                                                                           .flatMap(ClusterConfigValue::tomlContent))
+                                             .readable()
+                                             .unwrap()
+                                             .map(config -> config.communities()
+                                                                  .values())
+                                             .or(List.of());
+
+        return ClusterTopologyManagerRecord.scalingOf(configRef.get(), communities);
     }
 
     private static String communityToml(int targetSize) {
@@ -1115,6 +1133,219 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         assertThat(requested).startsWith("primary-worker-rzzz-0", "primary-worker-1");
         assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+    }
+
+    /// #4398: community-owned workers are the community reconciler's. A stored configuration that does not parse cannot say whether
+    /// communities own them, so the worker pass must not take it for "no communities" and retire them as surplus of the topology entry.
+    @Test
+    void reconcile_storedConfigDoesNotParse_retiresNoCommunityWorker_andWarnsOncePerText() {
+        var requested = captureRetirementRequests();
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3), entry("pool", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("pool", "pool-worker-0"),
+                                     workerInstance("pool", "pool-worker-1"),
+                                     workerInstance("pool", "pool-worker-2"));
+        ctm.activate();
+
+        ctm.reconcileWorkerTopology();
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).as("workers retired on a configuration nobody could read").isEmpty();
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+        awaitWarnings(1);
+        assertWarningsStay("stored-cluster-config-unreadable");
+    }
+
+    /// #4398: the topology manager and the community placement read the same stored text and share one reader, so the operator is told once
+    /// per text, not once per component, and once when a readable one follows.
+    @Test
+    void reconcile_storedConfigStopsParsing_topologyAndPlacementTogetherWarnOncePerText() {
+        var placementStore = placementStore();
+        var placement = placementReconciler(placementStore);
+        placement.operatorWarnings(OperatorWarningSink.handingOffTo(this::addWarning));
+        ctm.installCommunityPlacement(placement);
+        commitText(placementStore, 1L, communityToml(1));
+        ctm.activate();
+        ctm.reconcileWorkerTopology();
+        assertThat(warnings).as("a readable text warns nobody").isEmpty();
+
+        commitText(placementStore, 2L, BROKEN_TOML);
+        ctm.reconcileWorkerTopology();
+        ctm.reconcileWorkerTopology();
+        placement.reconcile().await().unwrap();
+
+        awaitWarnings(1);
+        assertWarningsStay("stored-cluster-config-unreadable");
+
+        commitText(placementStore, 3L, communityToml(1));
+        placement.reconcile().await().unwrap();
+        ctm.reconcileWorkerTopology();
+
+        awaitWarnings(2);
+        assertWarningsStay("stored-cluster-config-unreadable", "stored-cluster-config-readable");
+    }
+
+    /// #4398: once a readable text was seen, an unreadable one changes nothing: the communities it declared still own their workers.
+    @Test
+    void reconcile_storedConfigStopsParsing_keepsTheLastReadableCommunities() {
+        var requested = captureRetirementRequests();
+        seedConfig(communityToml(3), entry("pool", "core", 3), entry("pool", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("pool", "pool-worker-0"),
+                                     workerInstance("pool", "pool-worker-1"),
+                                     workerInstance("pool", "pool-worker-2"));
+        ctm.activate();
+        ctm.reconcileWorkerTopology();
+        assertThat(requested).as("control: the readable text gives the workers to the community").isEmpty();
+
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3), entry("pool", "worker", 1));
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).isEmpty();
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        awaitWarnings(1);
+        assertThat(warningTexts.getFirst()).contains("workers are kept to the last readable configuration");
+
+        seedConfig(Option.none(), entry("pool", "core", 3), entry("pool", "worker", 1));
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).as("control: with no stored text the same workers are surplus").contains("pool-worker-2", "pool-worker-1");
+    }
+
+    /// #4398: a worker past its joining limit is terminated and replaced only by a configuration that can be read.
+    @Test
+    void reconcile_storedConfigDoesNotParse_terminatesNoExpiredWorker() {
+        seedConfig(BROKEN_TOML, entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        ctm.activate();
+
+        passAfter(PAST_THE_LIMIT_MS);
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        // No pass looked at the workers while the text was unreadable, so their joining clock starts at the first readable pass.
+        passAfter(1_000);
+        passAfter(PAST_THE_LIMIT_MS);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("control: with no stored text the same workers have expired").isNotEmpty();
+    }
+
+    /// #4398: the refusal is a deferral, asked again on the next pass, and no provider failure: the breaker does not count it.
+    @Test
+    void provisionReplacement_storedConfigDoesNotParse_isDeferred_andNoBreakerCountsIt() {
+        seedConfig(BROKEN_TOML, entry("primary", "core", 3));
+        ctm.activate();
+
+        for (var i = 0; i < 4; i++) {
+            var disposition = ctm.provisionReplacement(NodeId.randomNodeId(), Option.none(), Set.of(SELF), NodeRole.CORE).await().unwrap();
+
+            assertThat(disposition).isEqualTo(ProvisionDisposition.deferred(ProvisionDisposition.DeferralReason.STORED_CONFIG_UNREADABLE));
+        }
+
+        assertThat(ctm.circuitBreakerState().consecutiveFailures()).isZero();
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+        awaitWarnings(1);
+        assertWarningsStay("stored-cluster-config-unreadable");
+    }
+
+    /// #4398: an unreadable text does not say that the community is gone, so its open hold stays. The control is the readable changed size.
+    @Test
+    void scalingHeld_community_staysHeldWhileTheStoredConfigDoesNotParse() {
+        var manager = (ClusterTopologyManagerRecord) ctm;
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3));
+        autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, Map.of("community stable", 1))));
+
+        assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).as("the size cannot be told").isTrue();
+
+        seedConfig(communityToml(2), entry("pool", "core", 3));
+
+        assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).as("control: the size changed").isFalse();
+    }
+
+    /// #4398. Red when: activation keeps what the shared reader holds. A placement pass that was running when the earlier leadership ended
+    /// reads the text after the memory was cleared, and the next leadership acts on a configuration it never read itself.
+    @Test
+    void activate_configReadAfterTheEarlierLeadershipEnded_isNotInForce() {
+        var manager = (ClusterTopologyManagerRecord) ctm;
+        seedConfig(communityToml(1), entry("pool", "core", 3));
+        ctm.activate();
+        ctm.deactivate();
+        manager.storedConfig().exact(configRef.get(), OperatorWarningSink.logOnly()).unwrap();
+
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3));
+        ctm.activate();
+
+        assertThat(ctm.replacementCeiling(NodeRole.CORE, Option.none()).isEmpty()).as("no readable text in this leadership").isTrue();
+
+        seedConfig(communityToml(1), entry("pool", "core", 3));
+        assertThat(ctm.replacementCeiling(NodeRole.CORE, Option.none()).isPresent()).as("control: a readable text gives a ceiling").isTrue();
+    }
+
+    /// #4398. Red when: the questions the management routes ask are answered from the last readable text, so the operator is told "not
+    /// declared", or is given an id shape, instead of the parse error.
+    @Test
+    void routeQuestions_storedConfigStopsParsing_answerWithTheParseError() {
+        seedConfig(communityToml(1), entry("primary", "core", 3));
+        ctm.activate();
+        assertThat(ctm.declaresSource(sourceName("pool")).unwrap()).as("control: readable").isTrue();
+        assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "pool").isSuccess()).as("control: readable").isTrue();
+
+        seedConfig(BROKEN_TOML, entry("primary", "core", 3));
+
+        var parseError = StoredClusterConfig.storedClusterConfig(Option.some(BROKEN_TOML)).readable().fold(Cause::message, _ -> "parsed");
+        assertThat(ctm.declaresSource(sourceName("pool")).fold(Cause::message, String::valueOf)).isEqualTo(parseError);
+        assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "pool").fold(Cause::message, String::valueOf)).isEqualTo(parseError);
+        assertThat(ctm.declaresSource(sourceName("primary")).unwrap()).as("a desired-topology source needs no text").isTrue();
+    }
+
+    private void commitText(KVStore<AetherKey, AetherValue> placementStore, long version, String toml) {
+        var value = new ClusterConfigValue(Option.some(toml), CLUSTER, "1.0.0", List.of(entry("pool", "core", 3)), 3, 9, "test", version, 0L);
+
+        configRef.set(Option.some(value));
+        placementStore.process(placementStore.createBatch(List.of(new KVCommand.Put<>(AetherKey.ClusterConfigKey.CURRENT, value))));
+    }
+
+    /// The production reconciler. It has no leader record in its store, so a readable configuration starts no operation either.
+    private static CommunityPlacementReconciler placementReconciler(KVStore<AetherKey, AetherValue> placementStore) {
+        var actuator = (CommunityPlacementReconciler.Actuator) java.lang.reflect.Proxy.newProxyInstance(CommunityPlacementReconciler.Actuator.class.getClassLoader(),
+                                                                                                        new Class<?>[]{CommunityPlacementReconciler.Actuator.class},
+                                                                                                        (_, method, _) -> { throw new UnsupportedOperationException(method.getName()); });
+
+        return CommunityPlacementReconciler.communityPlacementReconciler(SELF,
+                                                                         placementStore,
+                                                                         commands -> Promise.success(placementStore.process(placementStore.createBatch(commands))),
+                                                                         () -> true,
+                                                                         _ -> true,
+                                                                         Set::of,
+                                                                         () -> 9,
+                                                                         actuator,
+                                                                         _ -> {},
+                                                                         (_, _) -> {},
+                                                                         timeSpan(1).seconds());
+    }
+
+    private static KVStore<AetherKey, AetherValue> placementStore() {
+        return new KVStore<>(MessageRouter.mutable(),
+                             new org.pragmatica.serialization.Serializer() {
+                                 @Override public <T> void write(io.netty.buffer.ByteBuf buffer, T value) {}
+                             },
+                             new org.pragmatica.serialization.Deserializer() {
+                                 @Override public <T> T read(io.netty.buffer.ByteBuf buffer) { return null; }
+                             });
+    }
+
+    /// The positive control of the test above: the same machines and the same entries with NO stored text are surplus, and are retired.
+    @Test
+    void reconcile_noStoredConfigText_retiresTheSameWorkersAsSurplus() {
+        var requested = captureRetirementRequests();
+        seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("pool", "pool-worker-0"),
+                                     workerInstance("pool", "pool-worker-1"),
+                                     workerInstance("pool", "pool-worker-2"));
+        ctm.activate();
+
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).contains("pool-worker-2", "pool-worker-1");
     }
 
     /// #1543 rule 3 through the reconcile pass: a paired +1 replacement is surge, so the pass retires

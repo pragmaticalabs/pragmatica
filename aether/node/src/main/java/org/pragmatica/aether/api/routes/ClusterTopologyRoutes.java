@@ -162,10 +162,16 @@ public final class ClusterTopologyRoutes implements RouteSource {
     }
 
     private static Result<Option<SourceName>> declaredSource(ClusterTopologyManager ctm, Option<SourceName> source) {
-        return source.filter(name -> !ctm.declaresSource(name))
-                     .fold(() -> Result.success(source),
-                           name -> HttpStatus.BAD_REQUEST.with("Source '" + name.value()
-                                                              + "' is not declared by the committed cluster configuration").result());
+        return source.fold(() -> Result.success(source),
+                           name -> ctm.declaresSource(name)
+                                      .flatMap(declared -> declared
+                                                           ? Result.success(source)
+                                                           : undeclaredSource(name)));
+    }
+
+    private static Result<Option<SourceName>> undeclaredSource(SourceName name) {
+        return HttpStatus.BAD_REQUEST.with("Source '" + name.value()
+                                          + "' is not declared by the committed cluster configuration").result();
     }
 
     private static CircuitBreakerResetResponse resetSource(ClusterTopologyManager ctm, Option<SourceName> source) {

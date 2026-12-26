@@ -206,7 +206,7 @@ class ClusterTopologyManagerZoneRotationTest {
         void coresAreCloudBacked_whenACloudSourceDeclaresTheCore() {
             clusterStore.seedToml(MULTI_ZONE_TOML);
 
-            assertThat(ctm.coresAreCloudBacked()).isTrue();
+            assertThat(ctm.coresAreCloudBacked().unwrap()).isTrue();
         }
 
         @Test
@@ -215,14 +215,14 @@ class ClusterTopologyManagerZoneRotationTest {
 
             assertThat(DOCKER_TOML).contains("type = \"docker\"");
             assertThat(org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser.parse(DOCKER_TOML).isSuccess()).as("the config parses, so the answer is about the source type").isTrue();
-            assertThat(ctm.coresAreCloudBacked()).isFalse();
+            assertThat(ctm.coresAreCloudBacked().unwrap()).isFalse();
         }
 
         @Test
         void coresAreCloudBacked_isFalseWithoutAParsedConfiguration() {
             clusterStore.seedBootstrapSeed();
 
-            assertThat(ctm.coresAreCloudBacked()).isFalse();
+            assertThat(ctm.coresAreCloudBacked().unwrap()).isFalse();
         }
 
         /// A Docker core and a Hetzner worker pool in one cluster: the shape follows the source of the node being replaced.
@@ -254,18 +254,18 @@ class ClusterTopologyManagerZoneRotationTest {
             clusterStore.seedToml(HYBRID_TOML);
 
             assertThat(org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser.parse(HYBRID_TOML).isSuccess()).as("the hybrid config parses").isTrue();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "hz")).as("a Hetzner worker is cloud-shaped").isTrue();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.CORE, "local")).as("a Docker core keeps the cluster").isFalse();
-            assertThat(ctm.coresAreCloudBacked()).as("the core pool is Docker, though a worker pool is cloud").isFalse();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "hz").unwrap()).as("a Hetzner worker is cloud-shaped").isTrue();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.CORE, "local").unwrap()).as("a Docker core keeps the cluster").isFalse();
+            assertThat(ctm.coresAreCloudBacked().unwrap()).as("the core pool is Docker, though a worker pool is cloud").isFalse();
         }
 
         @Test
         void nodeIsCloudBacked_blankOrUnknownSource_fallsBackToTheFirstCloudSourceDeclaringTheRole() {
             clusterStore.seedToml(HYBRID_TOML);
 
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "")).isTrue();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "no-such-source")).isTrue();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.CORE, "")).isFalse();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "").unwrap()).isTrue();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "no-such-source").unwrap()).isTrue();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.CORE, "").unwrap()).isFalse();
         }
 
         /// A Docker source that declares WORKER while a cloud source declares it too: a node of the Docker source stays Docker-shaped. The
@@ -277,18 +277,18 @@ class ClusterTopologyManagerZoneRotationTest {
             clusterStore.seedToml(DOCKER_AND_CLOUD_WORKERS_TOML);
 
             assertThat(org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser.parse(DOCKER_AND_CLOUD_WORKERS_TOML).isSuccess()).as("the config parses").isTrue();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "local")).as("the named source is Docker").isFalse();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "hz")).as("the named source is cloud").isTrue();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "")).as("blank: first cloud source declaring the role").isTrue();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "local").unwrap()).as("the named source is Docker").isFalse();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "hz").unwrap()).as("the named source is cloud").isTrue();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "").unwrap()).as("blank: first cloud source declaring the role").isTrue();
         }
 
         @Test
-        void nodeIsCloudBacked_unparseableConfiguration_isFalse() {
+        void nodeIsCloudBacked_unparseableConfiguration_isAFailure() {
             clusterStore.seedToml("this is [not a cluster configuration");
 
             assertThat(org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser.parse("this is [not a cluster configuration").isSuccess()).as("the config does not parse").isFalse();
-            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "hz")).isFalse();
-            assertThat(ctm.coresAreCloudBacked()).isFalse();
+            assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "hz").isFailure()).isTrue();
+            assertThat(ctm.coresAreCloudBacked().isFailure()).isTrue();
         }
 
         /// The interface default (an implementation that knows no configuration) answers Docker-shaped, never cloud.
@@ -298,8 +298,8 @@ class ClusterTopologyManagerZoneRotationTest {
                                                                           new Class<?>[]{ClusterTopologyManager.class},
                                                                           (proxy, method, args) -> InvocationHandler.invokeDefault(proxy, method, args));
 
-            assertThat(defaults.nodeIsCloudBacked(NodeRole.WORKER, "hz")).isFalse();
-            assertThat(defaults.coresAreCloudBacked()).isFalse();
+            assertThat(defaults.nodeIsCloudBacked(NodeRole.WORKER, "hz").unwrap()).isFalse();
+            assertThat(defaults.coresAreCloudBacked().unwrap()).isFalse();
         }
     }
 

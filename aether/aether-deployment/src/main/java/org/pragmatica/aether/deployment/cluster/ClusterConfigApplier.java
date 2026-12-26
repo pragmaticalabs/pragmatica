@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.config.cluster.ApplyRoute;
@@ -16,6 +17,7 @@ import org.pragmatica.aether.config.cluster.DiffAction;
 import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.config.cluster.RoleSubTable;
 import org.pragmatica.aether.environment.SourceName;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -65,11 +67,11 @@ record ClusterConfigApplierRecord(ClusterTopologyManager topologyManager) implem
 
     @Override
     public Promise<Unit> validate(List<DiffAction> actions) {
-        if (topologyManager.usesExplicitCommunities() && actions.stream()
-                                                                .anyMatch(ClusterConfigApplierRecord::workerCountChange)) {
-            return new ClusterConfigError.ParseFailed("Explicit communities own worker capacity; change community.target_size instead of source worker count").promise();
-        }
+        return communityRefusal(actions, ClusterConfigApplierRecord::workerCountChange).fold(() -> supported(actions),
+                                                                                             Cause::promise);
+    }
 
+    private static Promise<Unit> supported(List<DiffAction> actions) {
         return Option.from(actions.stream()
                                   .map(ClusterConfigApplierRecord::rejection)
                                   .flatMap(Option::stream)
@@ -83,17 +85,33 @@ record ClusterConfigApplierRecord(ClusterTopologyManager topologyManager) implem
                                        ClusterBootstrapConfig desired) {
         var plan = new RoutedPlan(topologyManager.isAutoHealEnabled(), stored, desired);
 
-        return communityRefusal(actions).orElse(() -> firstOf(actions.stream().map(plan::refusal)))
-                               .orElse(() -> firstOf(actions.stream().map(action -> plan.mismatch(claimed, action))))
-                               .fold(Promise::unitPromise,
-                                     cause -> cause.promise());
+        return communityRefusal(actions, ClusterConfigApplierRecord::workerCapacityChange).fold(() -> routable(claimed,
+                                                                                                               actions,
+                                                                                                               plan),
+                                                                                                Cause::promise);
+    }
+
+    private static Promise<Unit> routable(ApplyRoute claimed, List<DiffAction> actions, RoutedPlan plan) {
+        return firstOf(actions.stream().map(plan::refusal)).orElse(() -> firstOf(actions.stream()
+                                                                                        .map(action -> plan.mismatch(claimed,
+                                                                                                                     action))))
+                      .fold(Promise::unitPromise,
+                            cause -> cause.promise());
     }
 
     /// The explicit-community guard on the route path: with a route, a worker `AddRole` is no longer refused as
     /// unsupported, so it joins the worker scale changes this guard covers.
-    private Option<ClusterConfigError> communityRefusal(List<DiffAction> actions) {
-        return topologyManager.usesExplicitCommunities() && actions.stream()
-                                                                   .anyMatch(ClusterConfigApplierRecord::workerCapacityChange)
+    /// Refuses with the parse error when the stored configuration cannot be read (#4398): whether communities own the capacity is not known.
+    private Option<Cause> communityRefusal(List<DiffAction> actions, Predicate<DiffAction> ownedByCommunities) {
+        return actions.stream()
+                      .anyMatch(ownedByCommunities)
+               ? topologyManager.usesExplicitCommunities()
+                                .fold(Option::some, ClusterConfigApplierRecord::explicitCommunityRefusal)
+               : Option.none();
+    }
+
+    private static Option<Cause> explicitCommunityRefusal(boolean explicitCommunities) {
+        return explicitCommunities
                ? Option.some(new ClusterConfigError.ParseFailed("Explicit communities own worker capacity; change community.target_size instead of source worker count"))
                : Option.none();
     }

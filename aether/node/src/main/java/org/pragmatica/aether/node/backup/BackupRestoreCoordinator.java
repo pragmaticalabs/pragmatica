@@ -17,8 +17,9 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
-import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
+import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
 import org.pragmatica.aether.config.cluster.NodeUserDataRenderer;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.node.ClusterIncarnation;
 import org.pragmatica.aether.node.ClusterIncarnationRegistrar.RetryScheduler;
 import org.pragmatica.aether.node.backup.BackupRestoreCoordinator.RestoreError.Blocked.Step;
@@ -136,6 +137,10 @@ public final class BackupRestoreCoordinator {
     private final AtomicReference<Option<Announced>> blocked = new AtomicReference<>(Option.none());
     private final AtomicBoolean missingReported = new AtomicBoolean(false);
     private final AtomicReference<ScheduledFuture<?>> pendingRetry = new AtomicReference<>();
+
+    private static final String BACKUP_IN_USE = "this node leads without a [backup] section, but the cluster's committed state says the backup is in use,"
+                                              + " so nothing is backed up while it leads; the committed setting is unchanged. Restart this node"
+                                              + " with the cluster's [backup] (or the AETHER_BACKUP_* environment), or move leadership to a node that has it";
 
     private static final String INCOMPATIBLE_RELEASE_NOTE = "The backup holds a record this release cannot decode; a backup written by an incompatible release"
                                                           + " (a backup written by rc4 read by rc5 is one) is one known cause, a damaged backup is another. ";
@@ -443,11 +448,15 @@ public final class BackupRestoreCoordinator {
     /// long as this node leads, and a node cannot make itself stop leading.
     @Contract
     private void warnIfBackupMissing() {
-        if (source.isEmpty() && committedBackupExpected() && missingReported.compareAndSet(false, true)) {
-            warnings.emit(BackupWarning.backupWarning(Code.BACKUP_CONFIG_MISSING,
-                                                      "this node leads without a [backup] section, but the cluster's committed state says the backup is in use,"
-                                                     + " so nothing is backed up while it leads; the committed setting is unchanged. Restart this node"
-                                                     + " with the cluster's [backup] (or the AETHER_BACKUP_* environment), or move leadership to a node that has it"));
+        if (source.isEmpty()) {
+            missingBackupDetail().onPresent(this::reportMissingBackup);
+        }
+    }
+
+    @Contract
+    private void reportMissingBackup(String detail) {
+        if (missingReported.compareAndSet(false, true)) {
+            warnings.emit(BackupWarning.backupWarning(Code.BACKUP_CONFIG_MISSING, detail));
         }
     }
 
@@ -460,28 +469,44 @@ public final class BackupRestoreCoordinator {
         }
     }
 
-    /// The committed state names a backup in use: a restore decision made by a backup-enabled leader (anything but DISABLED),
-    /// or a committed cluster configuration with a source whose `node_config` enables `[backup]` with a path.
-    private boolean committedBackupExpected() {
-        return RestoreGate.decision(kvStore)
-                          .map(marker -> marker.outcome() != BackupRestoreOutcome.DISABLED && marker.outcome() != BackupRestoreOutcome.UNKNOWN)
-                          .or(false) || committedConfigEnablesBackup();
+    /// What the warning says, none when no backup is expected. The committed state names a backup in use: a restore decision made by a
+    /// backup-enabled leader (anything but DISABLED), or a committed cluster configuration with a source whose `node_config` enables
+    /// `[backup]` with a path. A stored configuration that cannot be read (#4398) names neither, so the warning says that the setting cannot be told.
+    private Option<String> missingBackupDetail() {
+        return decidedBackupInUse()
+               ? Option.some(BACKUP_IN_USE)
+               : StoredClusterConfig.storedClusterConfig(committedToml()).fold(Option::none,
+                                                                               config -> Option.some(BACKUP_IN_USE).filter(_ -> enablesBackup(config)),
+                                                                               cause -> Option.some(backupSettingUnknown(cause)));
     }
 
-    private boolean committedConfigEnablesBackup() {
+    private boolean decidedBackupInUse() {
+        return RestoreGate.decision(kvStore)
+                          .map(marker -> marker.outcome() != BackupRestoreOutcome.DISABLED && marker.outcome() != BackupRestoreOutcome.UNKNOWN)
+                          .or(false);
+    }
+
+    private Option<String> committedToml() {
         return kvStore.get(AetherKey.ClusterConfigKey.CURRENT)
                       .filter(AetherValue.ClusterConfigValue.class::isInstance)
                       .map(AetherValue.ClusterConfigValue.class::cast)
-                      .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                      .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
-                                                                                           Option::some))
-                      .map(config -> config.sources()
-                                           .values()
-                                           .stream()
-                                           .anyMatch(source -> source.nodeConfig()
-                                                                     .flatMap(NodeUserDataRenderer::backupPath)
-                                                                     .isPresent()))
-                      .or(false);
+                      .flatMap(AetherValue.ClusterConfigValue::tomlContent);
+    }
+
+    private static boolean enablesBackup(ClusterBootstrapConfig config) {
+        return config.sources()
+                     .values()
+                     .stream()
+                     .anyMatch(source -> source.nodeConfig()
+                                               .flatMap(NodeUserDataRenderer::backupPath)
+                                               .isPresent());
+    }
+
+    private static String backupSettingUnknown(Cause cause) {
+        return "this node leads without a [backup] section, and whether the cluster uses a backup cannot be told, because the stored cluster"
+             + " configuration cannot be read (" + cause.message()
+             + "); nothing is backed up while this node leads. If the cluster uses a backup, restart this node"
+             + " with the cluster's [backup] (or the AETHER_BACKUP_* environment)";
     }
 
     boolean isComplete() {

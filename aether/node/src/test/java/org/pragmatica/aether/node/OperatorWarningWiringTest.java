@@ -46,6 +46,13 @@ class OperatorWarningWiringTest {
         assertThat(code).containsOnlyOnce("kvDispatchEvents.operatorWarnings(operatorWarningSink);");
     }
 
+    /// #4398: the topology manager closes a stored-configuration warning of an earlier leader in THIS node's event log. Behaviour:
+    /// `StoredConfigReaderTest` for the leader, `ClusterEventAggregatorTest` for the log.
+    @Test
+    void assembly_givesTheTopologyManagerThisNodesEventLog() {
+        assertThat(assemblyCode()).containsOnlyOnce("clusterTopologyManager.setOperatorWarningLog(eventAggregator);");
+    }
+
     @Test
     void assembly_givesTheSinkToSwimCoreAbsenceAndReplication() {
         var code = assemblyCode();

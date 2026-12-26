@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
+import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.api.ManagementApiResponses.CircuitBreakerResetResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.CircuitBreakerStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.SourceBreakerInfo;
@@ -16,6 +17,7 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.json.JsonMapper;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
@@ -42,6 +44,8 @@ class CircuitBreakerResetRouteTest {
 
     private final List<Option<SourceName>> resets = new CopyOnWriteArrayList<>();
 
+    private Option<Cause> unreadableConfig = Option.none();
+
     @Test
     void reset_emptyBody_resetsEverySource() {
         var response = handle("").unwrap();
@@ -66,6 +70,20 @@ class CircuitBreakerResetRouteTest {
         assertThat(resets).hasSize(1);
         assertThat(resets.getFirst()
                          .map(SourceName::value)).isEqualTo(Option.some("eu-1"));
+    }
+
+    /// #4398: whether the source is declared cannot be told, so the parse error is answered, not "undeclared". The control is
+    /// [#reset_declaredSource_resetsThatSourceOnly].
+    @Test
+    void reset_storedConfigDoesNotParse_answersTheParseError_andResetsNothing() {
+        var unreadable = new ClusterConfigError.ParseFailed("the stored text cannot be read");
+        unreadableConfig = Option.some(unreadable);
+
+        var outcome = handle("{\"source\":\"eu-1\"}");
+
+        assertThat(outcome.isFailure()).isTrue();
+        outcome.onFailure(cause -> assertThat(cause).isEqualTo(unreadable));
+        assertThat(resets).as("nothing was reset").isEmpty();
     }
 
     @Test
@@ -157,7 +175,7 @@ class CircuitBreakerResetRouteTest {
         var ctm = (ClusterTopologyManager) Proxy.newProxyInstance(ClusterTopologyManager.class.getClassLoader(),
                                                                   new Class[]{ClusterTopologyManager.class},
                                                                   (_, method, args) -> switch (method.getName()) {
-                                                                      case "declaresSource" -> DECLARED.contains(((SourceName) args[0]).value());
+                                                                      case "declaresSource" -> declares((SourceName) args[0]);
                                                                       case "resetCircuitBreaker" -> recordReset(args);
                                                                       case "circuitBreakerState" -> new ClusterTopologyManager.CircuitBreakerState(4, 5, 6000L, true);
                                                                       case "circuitBreakerStates" -> Map.of("eu-1",
@@ -173,6 +191,10 @@ class CircuitBreakerResetRouteTest {
                                                            case "clusterTopologyManager" -> Option.some(ctm);
                                                            default -> throw new UnsupportedOperationException(method.getName());
                                                        });
+    }
+
+    private Result<Boolean> declares(SourceName source) {
+        return unreadableConfig.fold(() -> Result.success(DECLARED.contains(source.value())), Cause::result);
     }
 
     @SuppressWarnings("unchecked")

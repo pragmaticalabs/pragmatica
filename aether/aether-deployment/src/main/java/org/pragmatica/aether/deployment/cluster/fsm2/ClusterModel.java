@@ -160,11 +160,13 @@ public final class ClusterModel {
     PMap<String, CommunityPlacementOperationValue> placementOps = PMap.empty(scans);
     Option<ClusterConfigValue> clusterConfig = Option.none();
     /// R-CF.16..18 (#241): the `[community_policy]` of the committed cluster config, parsed once per indexed config; none when the config
-    /// carries none (or does not parse). `CommunityPolicies.current` falls back to the node-level sizing.
+    /// carries none. A text that cannot be read keeps the previous one (#4398). `CommunityPolicies.current` falls back to the node-level sizing.
     Option<CommunityPolicy> communityPolicy = Option.none();
     /// B-070: the `[community.<id>]` placement policies of the committed cluster config, parsed once per indexed config; empty when the
-    /// config carries none (or does not parse). The worker community choice reads them (`Directory.place`).
+    /// config carries none. The worker community choice reads them (`Directory.place`).
     Map<String, CommunityPlacement> communityPlacements = Map.of();
+    /// #4398: whether the two above were read from the committed text, are the defaults, or cannot be told (the text cannot be read).
+    CommunityPolicies.Origin communityPolicyOrigin = CommunityPolicies.Origin.DEFAULT;
     PMap<NodeId, Long> admittedAt = PMap.empty(scans);
     PMap<String, PSet<NodeId>> assignedByCommunity = PMap.empty(scans);
     PMap<String, CommunityValue> communities = PMap.empty(scans);
@@ -353,6 +355,7 @@ public final class ClusterModel {
         c.clusterConfig = clusterConfig;
         c.communityPolicy = communityPolicy;
         c.communityPlacements = communityPlacements;
+        c.communityPolicyOrigin = communityPolicyOrigin;
         c.admittedAt = admittedAt.rebound(meter);
         c.assignedByCommunity = assignedByCommunity.rebound(meter);
         c.communities = communities.rebound(meter);

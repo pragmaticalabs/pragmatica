@@ -1224,7 +1224,7 @@ public enum OperatorWarningCode {
     /// best-effort once the node halts.
     KV_DISPATCHER_FAILED("kv-dispatcher-failed", "kv-store", WarningLevel.CRITICAL),
     /// A core auto-heal replacement was refused because the source of the departed node could not be resolved (#2115): the node has no
-    /// committed placement, and the committed configuration does not name exactly one source declaring the role (or does not parse), so
+    /// committed placement, and the committed configuration does not name exactly one source declaring the role, so
     /// any pick would be a guess at which provider to bill. Nothing was provisioned; the reconciler retries on its next pass. Raised on the
     /// first refusal of a run, not on every tick; the subject is `core-replacement`. Closed by [#CORE_REPLACEMENT_SOURCE_RESOLVED]. A
     /// permanent refusal never closes, which is what makes it visible. The operator names the source by declaring the role in one source only.
@@ -1234,6 +1234,18 @@ public enum OperatorWarningCode {
                                      "deployment",
                                      WarningLevel.INFO,
                                      CORE_REPLACEMENT_SOURCE_UNRESOLVED),
+    /// The stored cluster configuration text cannot be parsed (#4398). Nothing is provisioned from it; workers and communities are kept to
+    /// the last readable configuration the leader has seen, and nothing is retired or resized when it has seen none. Raised by the leader
+    /// once per unreadable text, again by a new leader that cannot read it either; the subject is `cluster-config`. Closed by
+    /// [#STORED_CLUSTER_CONFIG_READABLE] of the same leader or of a later one. A later leader that never raised the warning raises it once
+    /// more just before it closes it.
+    STORED_CLUSTER_CONFIG_UNREADABLE("stored-cluster-config-unreadable", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#STORED_CLUSTER_CONFIG_UNREADABLE], same subject (#4398): the stored cluster configuration can be read again,
+    /// or none is stored any more. Raised by the leader that reads it first: a new leader looks in the event log for the open warning.
+    STORED_CLUSTER_CONFIG_READABLE("stored-cluster-config-readable",
+                                   "deployment",
+                                   WarningLevel.INFO,
+                                   STORED_CLUSTER_CONFIG_UNREADABLE),
     /// A workflow exhausted its attempt, elapsed-time or effect budget and stopped as ESCALATED (rc6 §4.4). The subject is the
     /// workflow id; the message names the budget, the postcondition that was not observed and the recovery verbs (resume or
     /// abandon). The workflow keeps its conflict-key claims until an operator resolves it, because the effect it issued last may

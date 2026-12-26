@@ -2387,6 +2387,47 @@ class ClusterEventAggregatorTest {
                           .isFailure()).isTrue();
     }
 
+    /// #4398: a leader closes the stored-configuration warning that the node of the earlier leader raised. It never raised the warning
+    /// itself, so the log shows the warning twice and then ends in the recovery.
+    @Test
+    void raiseClosing_storedConfigWarningOfAnotherNode_theLogEndsInTheRecovery() {
+        var physicalMillis = new AtomicLong(1_000_000L);
+        var h = Harness.create(Harness.defaultRetention(), OWNER, () -> false, LEADER,
+                               HlcClock.hlcClock(SELF, physicalMillis::get, Long.MAX_VALUE));
+        var earlierLeader = ClusterEventAggregator.clusterEventAggregator(h.publisher()::get,
+                                                                         () -> null,
+                                                                         OWNER,
+                                                                         SELF,
+                                                                         h.hlc(),
+                                                                         () -> 1,
+                                                                         () -> false,
+                                                                         LEADER);
+        var warning = storedConfig(OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE);
+        earlierLeader.onOperatorWarning(warning);
+        assertThat(storedConfigWarningOpen(h)).as("control").isTrue();
+
+        assertThat(h.aggregator()
+                    .raiseClosing(warning, storedConfig(OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE))
+                    .await()
+                    .unwrap()).isTrue();
+
+        assertThat(storedConfigWarningOpen(h)).isFalse();
+        assertThat(codes(h)).containsExactly("stored-cluster-config-unreadable", "stored-cluster-config-unreadable", "stored-cluster-config-readable");
+    }
+
+    private static OperatorWarning storedConfig(OperatorWarningCode code) {
+        return OperatorWarning.operatorWarning(code, "cluster-config", "text");
+    }
+
+    private static boolean storedConfigWarningOpen(Harness h) {
+        return h.aggregator()
+                .openInLog(OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
+                           OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE,
+                           "cluster-config")
+                .await()
+                .unwrap();
+    }
+
     private static boolean refusalOpen(Harness h, String subject) {
         return h.aggregator()
                 .openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, subject)
@@ -3278,6 +3319,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.PROVISION_ADMISSION_RESUMED,
                 OperatorWarningCode.CORE_CAPACITY_DURABLE_RESOLVED,
                 OperatorWarningCode.CORE_REPLACEMENT_SOURCE_RESOLVED,
+                OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE,
                 OperatorWarningCode.WORKFLOW_RESOLVED,
                 OperatorWarningCode.OBSERVER_CONSENSUS_RESUMED,
                 OperatorWarningCode.CORE_VOTER_SYNCING_ENDED,
@@ -3348,6 +3390,7 @@ class ClusterEventAggregatorTest {
         assertThat(java.util.Arrays.stream(OperatorWarningCode.values()).filter(OperatorWarningCode::hasRecovery).toList())
             .containsExactlyInAnyOrder(new OperatorWarningCode[]{
                 OperatorWarningCode.GOSSIP_KEY_UNKNOWN_FROM_PEER,
+                OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
                 OperatorWarningCode.BACKUP_STOP_FLUSH_FAILED,
                 OperatorWarningCode.STREAM_DATA_ABANDONED,
                 OperatorWarningCode.STORAGE_STREAM_WAL_ORPHANED,

@@ -260,6 +260,8 @@ class CoreRetirementCallSiteTest {
         var clusterConfig = mock(AetherValue.ClusterConfigValue.class);
 
         when(clusterConfig.coreCount()).thenReturn(2);
+        // No stored text: the topology manager reads it through the shared reader (#4398).
+        when(clusterConfig.tomlContent()).thenReturn(Option.none());
 
         // An unscripted read answers "absent" (the ledger roster reads the committed activation directive through `get`).
         var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class, ABSENT_OPTIONS);

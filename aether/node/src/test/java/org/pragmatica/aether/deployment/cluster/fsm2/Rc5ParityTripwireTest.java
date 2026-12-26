@@ -11,6 +11,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
+import org.pragmatica.aether.config.cluster.StoredClusterConfig;
 import org.pragmatica.aether.deployment.cluster.CommunityGrowthPolicy;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.MethodName;
@@ -203,7 +204,7 @@ class Rc5ParityTripwireTest {
 
     // -- #241: the committed community policy in derived-community assignment ---------------------------------------------
     // Legacy (rc5 2bb886e86, 31d5989db): `ClusterDeploymentState.assignDerivedCommunity` reads the COMMITTED `[community_policy]`
-    // (the committed-policy view, now `CommunityPolicies.committed`): `max_size` is the derived community's target size, and `growth = true`
+    // (the committed-policy view, now `StoredClusterConfig`): `max_size` is the derived community's target size, and `growth = true`
     // routes the join through `CommunityGrowthPolicy` (join, mint `<source>-w-N`, refuse) under the admission ledger. FSM2's J5
     // (`Directory.assignWorker`) commits `<source>-w-0` with the node-level `Settings.communityTargetSize()`.
     private static MbWorld workersOfEastUnder(String policy) {
@@ -221,7 +222,7 @@ class Rc5ParityTripwireTest {
 
     /// The `[community_policy]` the committed config text carries, read through the production parser.
     private static CommunityPolicy committedPolicy(String policy) {
-        return CommunityPolicies.committed(committedConfig(policy)).unwrap();
+        return StoredClusterConfig.storedClusterConfig(committedConfig(policy).tomlContent()).readable().unwrap().unwrap().communityPolicy().unwrap();
     }
 
     private static void join(MbWorld w, NodeId node, long token) {
@@ -333,20 +334,28 @@ class Rc5ParityTripwireTest {
                                .isEqualTo(Option.some(CommunityState.FORMING));
     }
 
-    /// Red when: a committed cluster config that does not parse leaves the community unjudged, or has it judged against another floor than
-    /// the node-level one (2 here, under the default of 3, with two live members).
+    /// #4398. Red when: a committed cluster config that does not parse, with no readable one seen, lets the community change its state by a
+    /// guessed floor. Control: the same members under a readable config with no `[community_policy]` meet the node-level floor of 2.
     @Test
-    void communityState_withAnUnparsableCommittedConfig_isJudgedAgainstTheNodeFloor() {
-        var nodeFloorTwo = new FsmHarness(Settings.settings(FsmHarness.SELF,
-                                                            DeploymentAtomicity.ALL_OR_NOTHING,
-                                                            Set.of(),
-                                                            bounds())
-                                                  .withCommunitySizing(100, 2));
+    void communityState_withAnUnreadableCommittedConfigAndNoneReadBefore_isLeftAsItIs() {
+        var unreadable = formingCommunity(underNodeFloorTwo(), CLUSTER + "[community_policy\nviability_floor = 5\n", W1, W2);
+        var readable = formingCommunity(underNodeFloorTwo(), CLUSTER, W1, W2);
 
-        nodeFloorTwo.commitLeader(FsmHarness.SELF, 1L);
-        nodeFloorTwo.seams = Seams.UNWIRED.withCountedCores(Set.of(CORE_1)).withReady(Set.of(CORE_1));
-        var h = formingCommunity(nodeFloorTwo, CLUSTER + "[community_policy\nviability_floor = 5\n", W1, W2);
+        assertThat(stateOfC(readable)).isEqualTo(Option.some(CommunityState.ACTIVE));
+        assertThat(stateOfC(unreadable)).isEqualTo(Option.some(CommunityState.FORMING));
+    }
 
-        assertThat(stateOfC(h)).isEqualTo(Option.some(CommunityState.ACTIVE));
+    /// A leading harness whose node-level viability floor is 2 (the default is 3).
+    private static FsmHarness underNodeFloorTwo() {
+        var h = new FsmHarness(Settings.settings(FsmHarness.SELF,
+                                                 DeploymentAtomicity.ALL_OR_NOTHING,
+                                                 Set.of(),
+                                                 bounds())
+                                       .withCommunitySizing(100, 2));
+
+        h.commitLeader(FsmHarness.SELF, 1L);
+        h.seams = Seams.UNWIRED.withCountedCores(Set.of(CORE_1)).withReady(Set.of(CORE_1));
+
+        return h;
     }
 }

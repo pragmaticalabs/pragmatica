@@ -57,7 +57,10 @@ public sealed interface ProvisionDisposition {
         /// The source of the departed node could not be resolved (#2115): nothing was provisioned because any pick
         /// would be a guess at which provider to bill. Not counted toward the provisioning circuit (it is no provider
         /// failure): paced by its own refusal window and told to the operator once per run, like a refused admission.
-        SOURCE_UNRESOLVED
+        SOURCE_UNRESOLVED,
+        /// A cluster configuration is stored and cannot be read (#4398): nothing is provisioned from defaults. It is no provider failure, so no
+        /// breaker counts it; the operator is told once per unreadable text by `stored-cluster-config-unreadable`.
+        STORED_CONFIG_UNREADABLE
     }
 
     static ProvisionDisposition dispatched(TimeSpan ceiling) {

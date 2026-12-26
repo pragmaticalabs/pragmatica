@@ -467,6 +467,14 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.CORE_REPLACEMENT_SOURCE_RESOLVED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.CORE_REPLACEMENT_SOURCE_UNRESOLVED);
     }
 
+    /// #4398: an unreadable stored cluster configuration is a WARNING, closed by an INFO recovery of its own.
+    @Test
+    void storedClusterConfigUnreadable_isAWarning_andIsClosedByAnInfoRecovery() {
+        assertThat(OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE);
+    }
+
     /// #2378 (know 14b6b16b8): a refused live `[json]` change is CRITICAL and closed by an INFO recovery of its own
     /// subsystem.
     @Test

@@ -38,6 +38,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
@@ -94,6 +95,16 @@ class ClusterConfigRoutesUpgradeTomlTest {
         assertThat(committed.configVersion()).isEqualTo(2);
     }
 
+    /// #4398: an upgrade rewrites the stored text, so one that does not parse is refused and left as it is. The control is the test above.
+    @Test
+    void upgrade_storedTextDoesNotParse_isRefused_andLeavesTheStoredValue() {
+        var stored = committed("[cluster", 1);
+        var store = storeWith(stored);
+
+        assertThat(upgrade(store, "1.1.0", 1).isFailure()).isTrue();
+        assertThat(committed(store)).isEqualTo(stored);
+    }
+
     /// A stored document may carry `[cluster.core] max_unavailable`, which is refused only when submitted.
     @Test
     void upgrade_ofACommittedTomlWithTheRemovedMaxUnavailableKey_succeeds() {
@@ -127,7 +138,7 @@ class ClusterConfigRoutesUpgradeTomlTest {
         return ClusterConfigApplier.clusterConfigApplier((ClusterTopologyManager) Proxy.newProxyInstance(ClusterTopologyManager.class.getClassLoader(),
                                                                                                          new Class[]{ClusterTopologyManager.class},
                                                                                                          (_, method, _) -> method.getName().equals("usesExplicitCommunities")
-                                                                                                                           ? false
+                                                                                                                           ? Result.success(false)
                                                                                                                            : null));
     }
 

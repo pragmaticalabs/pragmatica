@@ -170,6 +170,11 @@ public sealed interface Placement {
     /// write's window counts as not drafted), or the bound since the first draft of that ACTIVE write has not passed (a lost write), and no
     /// refusal or failure of that write closed it.
     private static boolean activationInFlight(ClusterModel m, Ctx ctx, PlacementPolicy policy) {
+        // #4398: `Communities.run` drafts nothing while the community policy cannot be told, so no write is in flight and the stall is shown.
+        if (CommunityPolicies.unknown(m)) {
+            return false;
+        }
+
         var floor = CommunityPolicies.current(m, ctx).viabilityFloor();
 
         return policy != PlacementPolicy.CORE_ONLY && m.communities.entries()
@@ -202,8 +207,14 @@ public sealed interface Placement {
              + " is not placed: its placement " + policy
              + " has an empty audience (" + cores(m).size()
              + " eligible cores; " + communityCensus(m)
-             + "). The community viability floor is " + CommunityPolicies.current(m, ctx).viabilityFloor()
-             + " live members: add workers, or lower viability_floor in [community_policy] with allow_below_rf = true";
+             + "). " + floorText(m, ctx);
+    }
+
+    private static String floorText(ClusterModel m, Ctx ctx) {
+        return CommunityPolicies.unknown(m)
+               ? "The community viability floor is not known, because the stored cluster configuration cannot be read"
+               : "The community viability floor is " + CommunityPolicies.current(m, ctx).viabilityFloor()
+                + " live members: add workers, or lower viability_floor in [community_policy] with allow_below_rf = true";
     }
 
     /// Every community with its state and its live members, in id order.
