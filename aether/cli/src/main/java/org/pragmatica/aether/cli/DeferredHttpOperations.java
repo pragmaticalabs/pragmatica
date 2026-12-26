@@ -59,17 +59,22 @@ public record DeferredHttpOperations(Lazy<HttpOperations> delegate) implements H
                                                  cause));
     }
 
+    /// Whether output may show an address, or anything taken from it: not one that holds an `@`, wherever it holds it.
+    /// Nothing is parsed out of such an address to find a piece that would be harmless.
+    public static boolean isShowable(String address) {
+        return ! address.contains("@");
+    }
+
     /// How every output shows a typed or configured address.
     public static String shown(String address) {
         return shown(address, address);
     }
 
-    /// `name`, unless the address it is taken from holds an `@`: then no piece of that address is shown, and nothing is
-    /// parsed out of it to find which piece would be harmless.
+    /// `name`, which is taken from `address`, if that address may be shown.
     private static String shown(String address, String name) {
-        return address.contains("@")
-               ? UNNAMED
-               : name;
+        return isShowable(address)
+               ? name
+               : UNNAMED;
     }
 
     /// A refusal can repeat the key it was sent; the answer is handed on without it.

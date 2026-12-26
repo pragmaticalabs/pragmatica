@@ -90,10 +90,15 @@ class EverydayFailureTest {
     }
 
     private InProcessCli.Outcome run(String lines, String... args) throws IOException {
+        return run(Option.none(), lines, args);
+    }
+
+    private InProcessCli.Outcome run(Option<String> endpoint, String lines, String... args) throws IOException {
         var variables = new HashMap<>(System.getenv());
 
         variables.remove("AETHER_API_KEY");
         variables.remove("AETHER_ENDPOINT");
+        endpoint.onPresent(address -> variables.put("AETHER_ENDPOINT", address));
 
         return InProcessCli.run(home,
                                 variables,
@@ -247,9 +252,13 @@ class EverydayFailureTest {
     private static final List<String> REFUSED_AS_ADDRESSES = List.of("http://op:" + MARK + "/x@127.0.0.1:1",
                                                                      "http://op:qz mark@127.0.0.1:1");
 
-    private void assertUnnamed(InProcessCli.Outcome outcome, String... named) {
+    private void assertRefused(InProcessCli.Outcome outcome) {
         softly.assertThat(outcome.exit()).as(outcome.output()).isNotZero();
         assertNoPiece(outcome);
+    }
+
+    private void assertUnnamed(InProcessCli.Outcome outcome, String named) {
+        assertRefused(outcome);
         softly.assertThat(outcome.output()).contains(named);
     }
 
@@ -269,9 +278,9 @@ class EverydayFailureTest {
     @Test
     void addressHoldingAtSign_refusedAsAnAddress_isNotShown() throws IOException {
         for (var address : REFUSED_AS_ADDRESSES) {
-            assertUnnamed(run("", "--connect", address, "status"));
-            assertUnnamed(run("", "--connect", address, "cluster", "list-keys"));
-            assertUnnamed(run("", "-vvv", "--connect", address, "status"));
+            assertRefused(run("", "--connect", address, "status"));
+            assertRefused(run("", "--connect", address, "cluster", "list-keys"));
+            assertRefused(run("", "-vvv", "--connect", address, "status"));
         }
     }
 
@@ -284,6 +293,17 @@ class EverydayFailureTest {
         assertNoPiece(banner);
         softly.assertThat(banner.output()).contains("Connected to " + UNNAMED);
         assertNoPiece(run("status\ncluster list-keys\nexit\n", "--connect", address));
+    }
+
+    @Test
+    void addressHoldingAtSign_isNotNamedByTargetRefusals() throws IOException {
+        var address = "http://op:" + MARK + "@127.0.0.1:1";
+
+        assertUnnamed(run("", "--connect", address, "cluster", "rotate-key"), "-c/--connect " + UNNAMED);
+        assertUnnamed(run("", "--connect", address, "cluster", "rotate-key", "--cluster", "prod"),
+                      "-c/--connect " + UNNAMED);
+        assertUnnamed(run("", "--connect", address, "cluster", "status", "--cluster", "prod"), "-c/--connect " + UNNAMED);
+        assertUnnamed(run(Option.some(address), "", "cluster", "rotate-key"), "AETHER_ENDPOINT=" + UNNAMED);
     }
 
     /// A transport can put the host it was dialing into its own text, as a certificate mismatch does.
