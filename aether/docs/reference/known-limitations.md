@@ -157,9 +157,9 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
   stop bound has passed since the departure record was committed; a commit that is delayed delays them too (#4678). A new
   leader waits the full bound again. The slots of a worker found stale are filled again in the same way. The
-  process that left stops within 17 s of its last contact with a core, at the defaults; a newly started one is taken in
-  again by itself, about 1 s after the wait ends. Other instances of the slice keep serving; a slice whose only instance
-  ran there is unavailable until then. Not held, or not covered:
+  process that left stops within 17 s of its last contact with a core, at the defaults. A process newly started under the
+  same node id is not taken in again while the leader holds that id Dead: start it under a new id. Other instances
+  of the slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
   - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
     stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
   - **A commanded drain that is cut off.** A worker that acknowledged a commanded drain is not held: its slots are refilled
