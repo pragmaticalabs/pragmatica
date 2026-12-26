@@ -13,6 +13,8 @@ package org.pragmatica.consensus.topology;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -94,6 +96,7 @@ class TopologyObserverVoterQuorumTest {
 
     private final List<ClusterStateNotification> notifications = new CopyOnWriteArrayList<>();
     private final Source source = new Source();
+    private final AtomicReference<Runnable> onDelivery = new AtomicReference<>(() -> {});
 
     private TopologyObserver startedObserverWithFiveVotersAndAFullView() {
         return startedObserverWithFiveVotersAndAFullView(0L);
@@ -110,6 +113,7 @@ class TopologyObserverVoterQuorumTest {
         router.addRoute(NetworkServiceMessage.DisconnectNode.class, _ -> {});
         router.addRoute(ClusterStateNotification.class, notification -> {
             sleepBriefly(deliveryDelayMillis);
+            onDelivery.get().run();
             notifications.add(notification);
         });
         var observer = TopologyObserver.topologyObserver(fiveCoreConfig(), router, source, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
@@ -198,6 +202,39 @@ class TopologyObserverVoterQuorumTest {
         assertThat(notifications).extracting(ClusterStateNotification::state)
                                  .containsExactly(ClusterStateNotification.State.ACTIVE, ClusterStateNotification.State.PASSIVE);
         observer.stop().await();
+    }
+
+    /// #4798: a listener may wait for a thread that asks for the quorum itself. Routing under `lifecycleLock` would make that
+    /// thread wait for the listener and the listener for it.
+    @Test
+    void listenerWaitingForAnotherThreadThatEvaluatesTheQuorum_doesNotHang() {
+        var observer = startedObserverWithFiveVotersAndAFullView();
+        var otherThreadFinished = new CopyOnWriteArrayList<Boolean>();
+
+        onDelivery.set(() -> otherThreadFinished.add(evaluatedElsewhereWithin3s(observer)));
+        source.show(Set.of(SELF, A));
+        observer.reevaluateQuorumPresence();
+
+        awaitTrue(() -> !otherThreadFinished.isEmpty(), "the listener returns");
+        assertThat(otherThreadFinished).as("the other thread evaluated the quorum while the listener waited").containsExactly(true);
+        observer.stop().await();
+    }
+
+    private static boolean evaluatedElsewhereWithin3s(TopologyObserver observer) {
+        var evaluated = new CountDownLatch(1);
+
+        Thread.ofVirtual().start(() -> evaluateThenCountDown(observer, evaluated));
+        try {
+            return evaluated.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void evaluateThenCountDown(TopologyObserver observer, CountDownLatch evaluated) {
+        observer.reevaluateQuorumPresence();
+        evaluated.countDown();
     }
 
     /// The bounded wait lets the other evaluation finish where nothing holds it back; under the lock it waits for this reader.
