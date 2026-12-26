@@ -19,9 +19,12 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.statemachine.FsmObserver;
+import org.pragmatica.testing.ControlledTime;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -187,10 +190,21 @@ class MembershipFsmTest {
     /// an already-seen incarnation does NOT cancel a drain.
     @Nested
     class DepartingTimeoutH2 {
-        /// Short enough to fire promptly within the awaitility ceiling.
+        /// The window the tests let expire.
         private static final TimeSpan FIRING_TIMEOUT = TimeSpan.timeSpan(80).millis();
-        /// Long enough that it CANNOT fire during a synchronous assertion.
+        /// Well past [#FIRING_TIMEOUT] and the outer short backstop.
+        private static final TimeSpan PAST_TIMEOUT = TimeSpan.timeSpan(240).millis();
+        /// Longer than every advance a test makes.
         private static final TimeSpan LONG_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+
+        /// The test owns the clock of both timers: a stalled JVM cannot expire a drain between two of its steps.
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
+        /// Runs whatever the departing timeout and the backstop decide.
+        private void expire() {
+            time.advance(PAST_TIMEOUT);
+        }
 
         private static MembershipFsm departureTimeoutManager(TimeSpan departureTimeout) {
             return MembershipFsm.membershipFsm(FsmObserver.noop(),
@@ -214,6 +228,7 @@ class MembershipFsmTest {
             manager.onDrainRequested(A);
             manager.onLivenessGone(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            expire();
             awaitDead(manager, A);
             var removed = deltas.stream().filter(edge -> edge.kind() == MembershipDeltaEdge.Kind.REMOVED).toList();
 
@@ -225,17 +240,13 @@ class MembershipFsmTest {
         void departingRecovery_newerIncarnation_returnsToMemberAndCancelsTimeout() {
             var manager = departureTimeoutManager(FIRING_TIMEOUT);
 
-            promoteToMember(manager, A);
-            manager.onDrainRequested(A);
-            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            departSilently(manager, A);
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
             // Past the (cancelled) window the recovered member must still be MEMBER — the
             // delayed Stopped must never fire on a recovered member.
-            await().pollDelay(FIRING_TIMEOUT.millis() * 3,
-                              TimeUnit.MILLISECONDS)
-                 .atMost(2, TimeUnit.SECONDS)
-                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
             assertThat(manager.countedMembers()).contains(A);
         }
 
@@ -265,11 +276,9 @@ class MembershipFsmTest {
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
-            await().pollDelay(FIRING_TIMEOUT.millis() * 3,
-                              TimeUnit.MILLISECONDS)
-                 .atMost(2, TimeUnit.SECONDS)
-                 .untilAsserted(() -> assertThat(manager.memberStates()).as("an unacknowledged drain on a target with no death evidence is withdrawn, never terminalized")
-                                                .containsEntry(A, "Member"));
+            expire();
+            assertThat(manager.memberStates()).as("an unacknowledged drain on a target with no death evidence is withdrawn, never terminalized")
+                      .containsEntry(A, "Member");
             assertThat(deltas.stream().filter(edge -> edge.kind() == MembershipDeltaEdge.Kind.REMOVED).toList()).as("no REMOVED edge — so no NodeRemoved and no container reap for a live target")
                       .isEmpty();
             assertThat(manager.countedMembers()).contains(A);
@@ -287,6 +296,7 @@ class MembershipFsmTest {
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
             manager.onDrainAcknowledged(A);
+            expire();
             awaitDead(manager, A);
             manager.onSwimFaulty(A, 1L);
             manager.onSwimDeparted(A, 1L);
@@ -306,6 +316,7 @@ class MembershipFsmTest {
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
             manager.onDrainAcknowledged(A);
+            expire();
             awaitDead(manager, A);
             assertThat(removedEdges(deltas)).as("an acknowledged, silent drainer is removed exactly once").hasSize(1);
         }
@@ -320,6 +331,7 @@ class MembershipFsmTest {
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
             manager.onDrainAcknowledged(A);
+            expire();
             awaitDead(manager, A);
             assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(true);
         }
@@ -338,30 +350,10 @@ class MembershipFsmTest {
             assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(false);
         }
 
-        /// #3374: both drain flags outlive a recovery. A member that acknowledged, recovered and then died was serving again, so its
-        /// death reads as Dead: the leader has to wait it out.
+        /// #4648 with #3374: a sign of life after the acknowledgement does not reopen the drain, so the death that follows carries no
+        /// hold: the edge is commanded and the record stays closed.
         @Test
-        void acknowledgedDrain_recoveredThenDead_removedEdgeIsNotCommanded() {
-            var manager = departureTimeoutManager(LONG_TIMEOUT);
-            var deltas = new ArrayList<MembershipDeltaEdge>();
-
-            manager.onMembershipDelta(deltas::add);
-            promoteCoreMember(manager, A);
-            manager.onDrainRequested(A);
-            manager.onDrainAcknowledged(A);
-            manager.onSwimHealthy(A, 2L);
-            assertThat(manager.memberStates()).as("arming: the drain was refuted").containsEntry(A, "Member");
-            manager.onSwimFaulty(A, 3L);
-            manager.onLivenessGone(A);
-            awaitDead(manager, A);
-            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(false);
-        }
-
-        /// Latch reset rule, new incarnation: the acknowledgement belongs to ONE drain episode. A drainee that
-        /// acknowledged, then refuted the drain at a newer incarnation (DEPARTING → MEMBER ends the episode), and
-        /// is drained again with no fresh acknowledgement must be withdrawn — not reaped on the old episode's latch.
-        @Test
-        void drainAcknowledgement_afterNewerIncarnationRecovery_doesNotCarryIntoNextEpisode() {
+        void acknowledgedDrain_signOfLifeThenDead_recordStaysClosedAndRemovedEdgeIsCommanded() {
             var manager = departureTimeoutManager(FIRING_TIMEOUT);
             var deltas = new ArrayList<MembershipDeltaEdge>();
 
@@ -370,15 +362,187 @@ class MembershipFsmTest {
             manager.onDrainRequested(A);
             manager.onDrainAcknowledged(A);
             manager.onSwimHealthy(A, 2L);
-            assertThat(manager.memberStates()).as("arming: the newer incarnation ended the first episode")
-                      .containsEntry(A, "Member");
+            manager.onSwimFaulty(A, 3L);
+            manager.onLivenessGone(A);
+            assertThat(manager.memberStates()).as("the acknowledged drain goes on").containsEntry(A, "Departing");
+            expire();
+            awaitDead(manager, A);
+            manager.onSwimHealthy(A, 4L);
+            assertThat(manager.memberStates()).as("the record stays closed").containsEntry(A, "Dead");
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(true);
+        }
+
+        /// #4648: an acknowledged drain is not undone by the drainee's own refutation, neither while it departs nor after its
+        /// record ended: the DEAD edge carries the incarnation learned meanwhile, and no later one reopens the record. The
+        /// process is on its way out; a NEW process under this node id is refused by its boot token before it gets here.
+        @Test
+        void acknowledgedDrain_newerIncarnations_neverCountAgain() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
-            await().pollDelay(FIRING_TIMEOUT.millis() * 3,
-                              TimeUnit.MILLISECONDS)
-                 .atMost(2, TimeUnit.SECONDS)
-                 .untilAsserted(() -> assertThat(manager.memberStates()).as("the second, unacknowledged episode is withdrawn")
-                                                .containsEntry(A, "Member"));
+            manager.onDrainAcknowledged(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            assertThat(manager.countedMembers()).doesNotContain(A);
+            expire();
+            awaitDead(manager, A);
+            assertThat(manager.deadLifeOf(A)).isEqualTo(Option.some(2L));
+            manager.onSwimHealthy(A, 3L);
+            assertThat(manager.memberStates()).as("an ordered, acknowledged end is final").containsEntry(A, "Dead");
+            assertThat(manager.pendingTimerCount()).as("a final record re-offers no refused rejoin").isZero();
+            assertThat(removedEdges(deltas)).hasSize(1);
+        }
+
+        /// #4648: SWIM peers can still relay a refutation of the drained process after it exited. The incarnation is newer than the one
+        /// it died at, but the drain was acknowledged, so the record stays DEAD.
+        @Test
+        void acknowledgedDrain_refutationRelayedAfterTheProcessExited_doesNotReopenTheDeadRecord() {
+            var manager = departureTimeoutManager(LONG_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            manager.onLivenessGone(A);
+            manager.onSwimFaulty(A, 1L);
+            expire();
+            awaitDead(manager, A);
+            assertThat(manager.deadLifeOf(A)).as("arming: the relayed incarnation is a newer one")
+                      .isEqualTo(Option.some(1L));
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Dead");
+            assertThat(manager.countedMembers()).doesNotContain(A);
+            assertThat(removedEdges(deltas)).hasSize(1);
+        }
+
+        /// #4648: the way back of a drain that never reached its target is the withdrawal at expiry, not the refutation.
+        @Test
+        void unacknowledgedDrain_newerIncarnation_returnsToMemberOnlyAtTheTimeout() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.countedMembers()).as("not counted while the order stands").doesNotContain(A);
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
             assertThat(removedEdges(deltas)).isEmpty();
+        }
+
+        /// #4648, the whole sequence of a cut link that heals AFTER the timeout: ordered, cut before the DRAIN arrived, dead on
+        /// both planes, link back, suspicion refuted. The same process is not refused by its boot token and holds no order
+        /// any more, so its newer incarnation brings it back: one removal, then a fresh join.
+        @Test
+        void unacknowledgedDrain_cutAndHealedAfterDeath_comesBack() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            manager.onPeerConnected(A);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onLivenessGone(A);
+            manager.onSwimSuspect(A, 1L);
+            manager.onSwimFaulty(A, 1L);
+            expire();
+            awaitDead(manager, A);
+            manager.onPeerConnected(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            assertThat(deltas).extracting(MembershipDeltaEdge::kind)
+                      .containsExactly(MembershipDeltaEdge.Kind.JOINED,
+                                       MembershipDeltaEdge.Kind.REMOVED,
+                                       MembershipDeltaEdge.Kind.JOINED);
+        }
+
+        /// #4648, the whole sequence of a cut link that heals BEFORE the timeout: the newer incarnation contradicts the death
+        /// evidence seen before it, so the expiry withdraws the drain that never arrived. The node is not counted until then,
+        /// is never removed, and returns to the ring once.
+        @Test
+        void unacknowledgedDrain_cutAndHealedBeforeTimeout_isWithdrawnToMember() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+            var recovered = new ArrayList<NodeId>();
+
+            manager.onMembershipDelta(deltas::add);
+            manager.onDepartingRecovery(recovered::add);
+            manager.onPeerConnected(A);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onLivenessGone(A);
+            manager.onSwimSuspect(A, 1L);
+            manager.onSwimFaulty(A, 1L);
+            manager.onPeerConnected(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            assertThat(manager.countedMembers()).doesNotContain(A);
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            assertThat(removedEdges(deltas)).isEmpty();
+            assertThat(recovered).containsExactly(A);
+        }
+
+        /// #4648: a member whose drain was ordered before its first sighting never counted, so there is no MEMBER to go back
+        /// to until it is seen alive. Seen alive and never having got the order, it joins at the expiry instead of dying.
+        @Test
+        void unacknowledgedDrainOfObserved_seenAliveWhileDeparting_joinsAtTheTimeout() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            manager.onMemberDescriptor(coreNodeInfo(A));
+            manager.onDrainRequested(A);
+            manager.onSwimHealthy(A, 1L);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            assertThat(deltas).extracting(MembershipDeltaEdge::kind).containsExactly(MembershipDeltaEdge.Kind.JOINED);
+        }
+
+        /// #4648: the finality belongs to the ordered departure alone. A member whose earlier drain was withdrawn and which
+        /// is later declared dead by mistake still comes back, even if that drain was acknowledged late.
+        @Test
+        void withdrawnDrain_laterMistakenDeath_newerIncarnationComesBack() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            manager.onDrainAcknowledged(A);
+            manager.onSwimSuspect(A, 1L);
+            manager.onDownHysteresisMet(A);
+            expire();
+            awaitDead(manager, A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+        }
+
+        /// #4648: the DRAIN reached its target after the withdrawal, so the acknowledgement finds MEMBER and changes nothing. The
+        /// drained process then exits, and the member ends once, on the death evidence of a stopped node.
+        @Test
+        void withdrawnDrain_lateAcknowledgement_endsOnceThroughFaulty() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            manager.onDrainAcknowledged(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            manager.onLivenessGone(A);
+            manager.onSwimFaulty(A, 1L);
+            expire();
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).hasSize(1);
         }
 
         /// Latch reset rule, new episode: an acknowledgement observed BEFORE the drain (a target already
@@ -392,10 +556,8 @@ class MembershipFsmTest {
             promoteCoreMember(manager, A);
             manager.onDrainAcknowledged(A);
             manager.onDrainRequested(A);
-            await().pollDelay(FIRING_TIMEOUT.millis() * 3,
-                              TimeUnit.MILLISECONDS)
-                 .atMost(2, TimeUnit.SECONDS)
-                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
             assertThat(removedEdges(deltas)).isEmpty();
         }
 
@@ -420,8 +582,8 @@ class MembershipFsmTest {
             manager.onMembershipDelta(deltas::add);
             promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
-            await().atMost(2, TimeUnit.SECONDS)
-                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
             manager.onSwimFaulty(A, 1L);
             manager.onSwimDeparted(A, 1L);
             assertThat(manager.memberStates()).containsEntry(A, "Dead");
@@ -438,6 +600,7 @@ class MembershipFsmTest {
             manager.onDrainRequested(A);
             manager.onSwimFaulty(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            expire();
             awaitDead(manager, A);
         }
 
@@ -454,10 +617,8 @@ class MembershipFsmTest {
             manager.onDrainRequested(A);
             manager.onLivenessGone(A);
             manager.onPeerConnected(A);
-            await().pollDelay(FIRING_TIMEOUT.millis() * 3,
-                              TimeUnit.MILLISECONDS)
-                 .atMost(2, TimeUnit.SECONDS)
-                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            expire();
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
             assertThat(removedEdges(deltas)).isEmpty();
         }
 
@@ -470,6 +631,7 @@ class MembershipFsmTest {
 
             manager.onDrainRequested(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            expire();
             awaitDead(manager, A);
             assertThat(manager.countedMembers()).doesNotContain(A);
         }
@@ -487,6 +649,7 @@ class MembershipFsmTest {
             manager.onSwimSuspect(A, 2L);
             manager.onDownHysteresisMet(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            expire();
             awaitDead(manager, A);
             assertThat(removedEdges(deltas)).hasSize(1);
         }
@@ -495,6 +658,73 @@ class MembershipFsmTest {
             return deltas.stream()
                          .filter(edge -> edge.kind() == MembershipDeltaEdge.Kind.REMOVED)
                          .toList();
+        }
+    }
+
+    /// #4648: a drain ordered while the member already departs from silence, on a clock the test owns.
+    @Nested
+    class OrderDuringSilentDeparture {
+        private static final TimeSpan DEPARTURE_TIMEOUT = TimeSpan.timeSpan(1000).millis();
+        private static final TimeSpan LONG = TimeSpan.timeSpan(1).hours();
+
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
+        private MembershipFsm manager;
+
+        @BeforeEach
+        void departFromSilence() {
+            manager = MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                                  System::currentTimeMillis,
+                                                  NO_HINT_DECAY,
+                                                  LONG,
+                                                  DEPARTURE_TIMEOUT,
+                                                  LONG);
+            promoteCoreMember(manager, A);
+            manager.onSwimSuspect(A, 1L);
+            manager.onDownHysteresisMet(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+        }
+
+        @Test
+        void silenceThenOrder_newerIncarnation_staysDeparting() {
+            manager.onDrainRequested(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+        }
+
+        @Test
+        void silenceThenOrder_restartsTheDepartingTimeout() {
+            time.advance(TimeSpan.timeSpan(600).millis());
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(900).millis());
+            assertThat(manager.memberStates()).as("past the deadline of the silence, before the one of the order")
+                      .containsEntry(A, "Departing");
+            time.advance(TimeSpan.timeSpan(200).millis());
+            assertThat(manager.memberStates()).as("unacknowledged and without death evidence: withdrawn")
+                      .containsEntry(A, "Member");
+        }
+
+        @Test
+        void silenceThenRepeatedOrder_doesNotMoveTheDeadline() {
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(600).millis());
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(300).millis());
+            manager.onDrainRequested(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            time.advance(TimeSpan.timeSpan(200).millis());
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+        }
+
+        @Test
+        void silenceThenAcknowledgedOrder_isFinal() {
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            manager.onDrainRequested(A);
+            time.advance(TimeSpan.timeSpan(1100).millis());
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Dead");
         }
     }
 
@@ -530,7 +760,7 @@ class MembershipFsmTest {
 
             promoteToMember(manager, A);
             manager.onSwimFaulty(A, 2L);
-            manager.onDrainRequested(A);
+            manager.onDownHysteresisMet(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
             manager.onSwimHealthy(A, 3L);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
@@ -727,24 +957,36 @@ class MembershipFsmTest {
     /// seed-500 part 2 (symmetry fix) — the DEPARTING-RECOVERY listener
     /// ([`MembershipFsm#onDepartingRecovery`]) wired in AetherNode to the DHT ring RE-ADD. It fires
     /// ONCE per fresh DEPARTING→MEMBER recovery (`recoverFromDepartingIfNewer`: a strictly-newer
-    /// incarnation refuting the drain), undoing the [`#onEnteredDeparting`] ring prune. It is scoped
+    /// incarnation refuting a departure from silence), undoing the [`#onEnteredDeparting`] ring prune. It is scoped
     /// to that recovery edge ONLY: a normal OBSERVED→MEMBER join (already covered by
     /// JOINED→`NodeJoined`→`onNodeJoined`) and a SUSPECT→MEMBER flap-recovery (never pruned) do NOT
     /// fire it, and a same-incarnation liveness in DEPARTING (no recovery) does not either.
     @Nested
     class DepartingRecoveryRingReadd {
         @Test
-        void drainThenNewerIncarnation_firesRecoveryListenerOnceWithId() {
+        void silentDepartureThenNewerIncarnation_firesRecoveryListenerOnceWithId() {
+            var manager = activeManager();
+            var recovered = new ArrayList<NodeId>();
+
+            manager.onDepartingRecovery(recovered::add);
+            departSilently(manager, A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            assertThat(recovered).as("the DEPARTING→MEMBER recovery re-adds to the ring once").containsExactly(A);
+        }
+
+        /// #4648: a refuted ORDERED drain does not recover, so the ring stays pruned of the drainer.
+        @Test
+        void orderedDrainThenNewerIncarnation_neverFiresRecoveryListener() {
             var manager = activeManager();
             var recovered = new ArrayList<NodeId>();
 
             manager.onDepartingRecovery(recovered::add);
             promoteToMember(manager, A);
             manager.onDrainRequested(A);
-            assertThat(manager.memberStates()).containsEntry(A, "Departing");
             manager.onSwimHealthy(A, 2L);
-            assertThat(manager.memberStates()).containsEntry(A, "Member");
-            assertThat(recovered).as("the DEPARTING→MEMBER recovery re-adds to the ring once").containsExactly(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            assertThat(recovered).isEmpty();
         }
 
         @Test
@@ -793,18 +1035,16 @@ class MembershipFsmTest {
 
             manager.onEnteredDeparting(pruned::add);
             manager.onDepartingRecovery(recovered::add);
-            promoteToMember(manager, A);
-            manager.onDrainRequested(A);
+            departSilently(manager, A);
             manager.onSwimHealthy(A, 2L);
             assertThat(pruned).as("pruned once on the DEPARTING edge").containsExactly(A);
             assertThat(recovered).as("re-added once on the recovery edge — symmetric").containsExactly(A);
         }
 
-        /// #3415: the DHT listener's recovery re-add restores only what it pruned on the departing edge, so a core that
-        /// reaches MEMBER for the FIRST time through DEPARTING (drained while still OBSERVED, then refuted by a newer
-        /// incarnation) reaches the ring by its join instead: the recovery emits the JOINED edge that becomes `NodeJoined`.
+        /// #4648: while the order stands, a core drained while still OBSERVED is not taken in by its first sighting: no MEMBER entry, so neither the
+        /// JOINED edge that becomes `NodeJoined` nor the recovery that re-adds it to the ring (#3415).
         @Test
-        void drainWhileObservedThenNewerIncarnation_emitsJoinedAtRecovery() {
+        void drainWhileObservedThenNewerIncarnation_doesNotJoinWhileOrdered() {
             var manager = activeManager();
             var edges = new ArrayList<MembershipDeltaEdge>();
             var recovered = new ArrayList<NodeId>();
@@ -816,11 +1056,9 @@ class MembershipFsmTest {
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
             assertThat(edges).as("never MEMBER yet, so no JOINED edge").isEmpty();
             manager.onSwimHealthy(A, 2L);
-            assertThat(manager.memberStates()).containsEntry(A, "Member");
-            assertThat(recovered).containsExactly(A);
-            assertThat(edges).as("the first MEMBER entry, reached by recovery, is the member's join")
-                             .extracting(MembershipDeltaEdge::kind)
-                             .containsExactly(MembershipDeltaEdge.Kind.JOINED);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            assertThat(recovered).isEmpty();
+            assertThat(edges).isEmpty();
         }
     }
 
@@ -1046,17 +1284,16 @@ class MembershipFsmTest {
             var manager = joinGraceManager(FIRING_GRACE);
             var pruned = new ArrayList<NodeId>();
             var deltas = new ArrayList<MembershipDeltaEdge>();
+
             manager.onNeverJoinedDeath(pruned::add);
             manager.onMembershipDelta(deltas::add);
-
             manager.onPeerDisconnected(A);
             assertThat(manager.memberStates()).containsEntry(A, "Observed");
-
             awaitDead(manager, A);
             assertThat(pruned).as("the rosters admitted A before promotion, so its pre-promotion death must prune them")
-                              .containsExactly(A);
+                      .containsExactly(A);
             assertThat(deltas).as("still no REMOVED delta — the never-joined arm is the complement, not a widening")
-                              .isEmpty();
+                      .isEmpty();
         }
 
         /// Role-blind, as both rosters are: `TopologyObserver.addNode` has no role filter and
@@ -1065,11 +1302,10 @@ class MembershipFsmTest {
         void neverHealthyReapOfAWorker_firesTheRosterPrune() {
             var manager = joinGraceManager(FIRING_GRACE);
             var pruned = new ArrayList<NodeId>();
-            manager.onNeverJoinedDeath(pruned::add);
 
+            manager.onNeverJoinedDeath(pruned::add);
             manager.onMemberDescriptor(labeledInfo(A, "host-a", 6001, Map.of(NodeInfo.LABEL_ROLE, "worker")));
             manager.onPeerDisconnected(A);
-
             awaitDead(manager, A);
             assertThat(pruned).containsExactly(A);
         }
@@ -1082,18 +1318,16 @@ class MembershipFsmTest {
             var manager = joinGraceManager(FIRING_GRACE);
             var pruned = new ArrayList<NodeId>();
             var deltas = new ArrayList<MembershipDeltaEdge>();
+
             manager.onNeverJoinedDeath(pruned::add);
             manager.onMembershipDelta(deltas::add);
-
             promoteCoreMember(manager, A);
             manager.onSwimDeparted(A, 5L);
-
             assertThat(manager.memberStates()).containsEntry(A, "Dead");
             assertThat(deltas).extracting(MembershipDeltaEdge::kind)
-                              .as("a joined member's death still rides the REMOVED delta")
-                              .containsExactly(MembershipDeltaEdge.Kind.JOINED, MembershipDeltaEdge.Kind.REMOVED);
-            assertThat(pruned).as("and must not also fire the never-joined arm — the two are exclusive")
-                              .isEmpty();
+                      .as("a joined member's death still rides the REMOVED delta")
+                      .containsExactly(MembershipDeltaEdge.Kind.JOINED, MembershipDeltaEdge.Kind.REMOVED);
+            assertThat(pruned).as("and must not also fire the never-joined arm — the two are exclusive").isEmpty();
         }
 
         /// Passing `null` resets the listener to the no-op — a later never-joined death neither throws
@@ -1102,11 +1336,10 @@ class MembershipFsmTest {
         void onNeverJoinedDeath_nullResetsToNoop() {
             var manager = joinGraceManager(FIRING_GRACE);
             var pruned = new ArrayList<NodeId>();
+
             manager.onNeverJoinedDeath(pruned::add);
             manager.onNeverJoinedDeath(null);
-
             manager.onPeerDisconnected(A);
-
             awaitDead(manager, A);
             assertThat(pruned).isEmpty();
         }
@@ -1609,18 +1842,17 @@ class MembershipFsmTest {
             assertThat(manager.broadcastEligibleMembers()).containsExactly(A);
         }
 
-        /// A drainer that RECOVERS (newer-incarnation SwimHealthy in DEPARTING → MEMBER) returns to
+        /// A silently departing member that RECOVERS (newer-incarnation SwimHealthy in DEPARTING → MEMBER) returns to
         /// the DHT routing view — the exclusion tracks live state, it is not a one-way latch.
         @Test
-        void dhtRoutableMembers_drainerRecovers_returnsToRoutableSet() {
+        void dhtRoutableMembers_departingMemberRecovers_returnsToRoutableSet() {
             var manager = activeManager();
 
-            promoteToMember(manager, A);
-            manager.onDrainRequested(A);
+            departSilently(manager, A);
             assertThat(manager.dhtRoutableMembers()).isEmpty();
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
-            assertThat(manager.dhtRoutableMembers()).as("a recovered drainer is routable again").containsExactly(A);
+            assertThat(manager.dhtRoutableMembers()).as("a recovered member is routable again").containsExactly(A);
         }
     }
 
@@ -2010,10 +2242,12 @@ class MembershipFsmTest {
 
             manager.seed(Set.of(A));
             clock.set(101_000L);
-            assertThat(manager.memberAgeMs(A)).as("seeded but never reached: it has not joined yet").isEqualTo(Option.some(0L));
+            assertThat(manager.memberAgeMs(A)).as("seeded but never reached: it has not joined yet")
+                      .isEqualTo(Option.some(0L));
             manager.onSwimHealthy(A, 1L);
             clock.set(106_000L);
-            assertThat(manager.memberAgeMs(A)).as("age runs from the first reachability evidence, not from the seed").isEqualTo(Option.some(5_000L));
+            assertThat(manager.memberAgeMs(A)).as("age runs from the first reachability evidence, not from the seed")
+                      .isEqualTo(Option.some(5_000L));
         }
 
         @Test
@@ -2632,6 +2866,14 @@ class MembershipFsmTest {
     /// Model C backstop firing. Callers built with [`#activeManager`] use
     /// the 40ms [`#SHORT_BACKSTOP`], so DEAD lands within the [`#awaitDead`] ceiling. The deferral
     /// behaviour itself (the SUSPECT hold before the backstop) is covered by [`ModelCBackstop`].
+    /// MEMBER at incarnation 1, then DEPARTING from silence, not from an order.
+    private static void departSilently(MembershipFsm manager, NodeId id) {
+        promoteToMember(manager, id);
+        manager.onSwimSuspect(id, 1L);
+        manager.onDownHysteresisMet(id);
+        assertThat(manager.memberStates()).containsEntry(id, "Departing");
+    }
+
     private static void driveToDead(MembershipFsm manager, NodeId id, long incarnation) {
         promoteToMember(manager, id);
         manager.onSwimFaulty(id, incarnation);

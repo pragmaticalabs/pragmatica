@@ -12,6 +12,7 @@ import java.util.function.Function;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -28,39 +29,51 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.statemachine.FsmObserver;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.slice.resource.ResourceAddress.resourceAddress;
 
 /// #2505 R1: the level reconcile is wired with the not-DEAD projection (`MembershipFsm::broadcastEligibleMembers`). A DRAINING node is
-/// DEPARTING, which is not counted, while its slices are still ACTIVE: its references must not be swept, and when the drain is refuted
-/// (DEPARTING -> MEMBER) the live member must still hold them. The counted projection (MEMBER + SUSPECT) fails this test.
+/// DEPARTING, which is not counted, while its slices are still ACTIVE: its references must not be swept, and when the drain is withdrawn
+/// (DEPARTING -> MEMBER at the departure timeout, never acknowledged) the live member must still hold them. The counted projection (MEMBER + SUSPECT) fails this test.
 class DrainingHolderReferenceTest {
     private static final ResourceAddress ORDERS = resourceAddress("com.example.app:orders:1.0.0").unwrap();
     private static final Artifact SLICE = Artifact.artifact("com.example:orders-slice:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("core-1").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
     private static final long SWIM_BOOT = 1_790_018_000_000L;
+    private static final TimeSpan DEPARTURE_TIMEOUT = TimeSpan.timeSpan(1000).millis();
+    private static final TimeSpan LONG = TimeSpan.timeSpan(1).hours();
+
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     @Test
-    void aDepartingHolder_isNotSwept_andKeepsItsReferenceWhenTheDrainIsRefuted() {
+    void aDepartingHolder_isNotSwept_andKeepsItsReferenceWhenTheDrainIsWithdrawn() {
         var outcome = run(MembershipFsm::broadcastEligibleMembers);
 
         assertThat(outcome.heldWhileMember).as("control: the member's reference is held").isTrue();
         assertThat(outcome.departing).as("control: the node is DEPARTING during the passes").isTrue();
         assertThat(outcome.heldAfterDrainPasses).as("a draining node's live reference is not swept").isTrue();
-        assertThat(outcome.memberAgain).as("control: the drain was refuted").isTrue();
+        assertThat(outcome.memberAgain).as("control: the drain was withdrawn").isTrue();
         assertThat(outcome.heldAfterRecovery).as("the live member still holds its reference").isTrue();
     }
 
     record Outcome(boolean heldWhileMember, boolean departing, boolean heldAfterDrainPasses, boolean memberAgain, boolean heldAfterRecovery) {}
 
     private Outcome run(Function<MembershipFsm, Set<NodeId>> projection) {
-        var membership = MembershipFsm.membershipFsm(FsmObserver.noop());
+        var membership = MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                                     System::currentTimeMillis,
+                                                     Long.MAX_VALUE,
+                                                     LONG,
+                                                     DEPARTURE_TIMEOUT,
+                                                     LONG);
         membership.onSwimHealthy(SELF, SWIM_BOOT);
         membership.onWorkerAdmissionHealthy(WORKER, 0x5eed_0001L, new MemberDescriptor(Option.none(), "worker", "source"));
         membership.onSwimHealthy(WORKER, SWIM_BOOT);
@@ -87,7 +100,7 @@ class DrainingHolderReferenceTest {
         var heldAfterDrain = heldBy(kvStore, WORKER);
         var departing = "Departing".equals(membership.memberStates().get(WORKER));
 
-        membership.onSwimHealthy(WORKER, SWIM_BOOT + 1);
+        time.advance(DEPARTURE_TIMEOUT);
         var memberAgain = "Member".equals(membership.memberStates().get(WORKER));
         reconciler.tick().await().unwrap();
 

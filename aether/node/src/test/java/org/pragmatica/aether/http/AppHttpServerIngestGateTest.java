@@ -1011,7 +1011,8 @@ class AppHttpServerIngestGateTest {
         public Reply postSteady(String path, String key) throws Exception {
             var answer = H3Probe.exchange(port, stream -> {
                 stream.write(headers(path, Option.some(key), 100_000));
-                for (int index = 0; index < 60 && stream.isActive(); index++) {
+                // Ends with the answer: the server's STOP_SENDING leaves this client's stream active.
+                for (int index = 0; index < 60 && stream.isActive() && !stream.isInputShutdown(); index++) {
                     stream.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(new byte[2048])));
                     Thread.sleep(100);
                 }
