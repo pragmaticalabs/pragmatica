@@ -265,9 +265,9 @@ final class DefaultPrefetchManager implements PrefetchManager {
 
     private void attemptPrefetch(PrefetchHint hint) {
         BlockId.fromHex(hint.blockIdHex())
+               .onFailureRun(droppedMalformed::incrementAndGet)
                .onSuccess(id -> startIfSlotFree(id,
-                                                hint.blockIdHex()))
-               .onFailureRun(droppedMalformed::incrementAndGet);
+                                                hint.blockIdHex()));
     }
 
     /// The slot is taken before the attempt and given back when it ends, whatever way it ends, or when the slot bound passes.
