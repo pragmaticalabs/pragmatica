@@ -37,6 +37,7 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.consensus.rabia.ConsensusMetrics;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -104,6 +105,71 @@ class RabiaEnginePauseResumeTest {
         engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
         settle();
+    }
+
+    /// #4798: two threads announce quorum edges, so an older one that passed the sequence check can be queued after a newer
+    /// one. The queue order is made by hand: this thread holds the engine monitor, which queueing needs. Red when the step that
+    /// runs on the apply executor does not check the sequence again.
+    @Nested
+    class OvertakenQuorumEdge {
+        @Test
+        void oldActiveQueuedAfterNewerPassive_engineStaysPaused() throws InterruptedException {
+            activateEngine();
+            engine.clusterState(ClusterStateNotification.passive());
+            settle();
+            assertThat(engine.isPaused()).as("arming: paused").isTrue();
+
+            queueNewerFirst(ClusterStateNotification.active(), ClusterStateNotification.passive());
+
+            assertThat(engine.isPaused()).as("the newer edge says the quorum is lost").isTrue();
+        }
+
+        @Test
+        void oldPassiveQueuedAfterNewerActive_engineStaysActive() throws InterruptedException {
+            activateEngine();
+
+            queueNewerFirst(ClusterStateNotification.passive(), ClusterStateNotification.active());
+
+            assertThat(engine.isActive()).as("the newer edge says the quorum is there").isTrue();
+        }
+
+        /// An ACTIVE stored while the engine was gated is not replayed over a loss that came after it.
+        @Test
+        void activeStoredWhileGated_thenLost_isNotReplayedByTheAuthorization() {
+            var gated = new RabiaEngine<>(topologyManager, network, stateMachine, ProtocolConfig.testConfig(),
+                                          ConsensusMetrics.noop(), true, RabiaPersistence.<TestCommand>inMemory(),
+                                          timeSpan(50).millis(), _ -> {});
+
+            gated.clusterState(ClusterStateNotification.active());
+            gated.clusterState(ClusterStateNotification.passive());
+            gated.authorizeActivation();
+            gated.settleForTesting().await();
+            assertThat(gated.isPendingCatchUp()).as("no sync round without a quorum").isFalse();
+
+            gated.clusterState(ClusterStateNotification.active());
+            gated.settleForTesting().await();
+            assertThat(gated.isPendingCatchUp()).as("the next quorum starts it").isTrue();
+            gated.stop().await();
+        }
+
+        private void queueNewerFirst(ClusterStateNotification older, ClusterStateNotification newer) throws InterruptedException {
+            var olderCaller = new Thread(() -> engine.clusterState(older));
+
+            synchronized (engine) {
+                olderCaller.start();
+                PollUntil.pollUntil(() -> waitsToQueue(olderCaller), waits -> waits, Duration.ofSeconds(5))
+                         .assertMet("the older edge passed the sequence check and waits to be queued");
+                engine.clusterState(newer);
+            }
+            olderCaller.join();
+            settle();
+        }
+
+        private static boolean waitsToQueue(Thread caller) {
+            var stack = caller.getStackTrace();
+
+            return caller.getState() == Thread.State.BLOCKED && stack.length > 0 && stack[0].getMethodName().equals("safeExecute");
+        }
     }
 
     @Nested
