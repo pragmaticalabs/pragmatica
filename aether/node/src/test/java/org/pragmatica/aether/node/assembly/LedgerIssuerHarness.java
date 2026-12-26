@@ -161,7 +161,7 @@ public final class LedgerIssuerHarness {
 
     /// The same store viewed with the key and value types the production roster reads it with (the erasure is the only difference).
     @SuppressWarnings("unchecked")
-    private KVStore<AetherKey, AetherValue> typedStore() {
+    KVStore<AetherKey, AetherValue> typedStore() {
         return (KVStore<AetherKey, AetherValue>)(KVStore<?, ?>) store;
     }
 
