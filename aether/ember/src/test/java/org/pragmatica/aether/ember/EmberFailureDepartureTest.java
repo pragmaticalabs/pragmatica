@@ -87,8 +87,9 @@ class EmberFailureDepartureTest {
     /// Three suspicion holds, plus the time a report counts, so a report sent at the end of the third hold is evaluated inside the window.
     private static final Duration QUIET_WINDOW = Duration.ofMillis(3 * Timing.DEFAULT.suspicionHold() + Timing.DEFAULT.suspicionExpiry());
 
-    /// SWIM detection and the suspicion hold (10 s), with margin for a loaded host. The eviction backstop does not decide this time: with that
-    /// timer removed a killed core still reached `DEPARTED` after 11.5 s (9 to 11 s with it). What needs the backstop is the cut above.
+    /// The time to notice the lost core, then the DEPARTING timeout (the split timeout, 5 s here, [ShortSplitTimeout#SPLIT_TIMEOUT]), then the
+    /// reports, with margin for a loaded host. The eviction backstop does not decide it: without that timer a killed core still reached
+    /// `DEPARTED` after 11.5 s. What needs the backstop is the cut above.
     private static final Duration DEPARTED_DEADLINE = Duration.ofSeconds(150);
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(90);
     /// The incarnation of the injected verdict: no refutation exceeds it.
