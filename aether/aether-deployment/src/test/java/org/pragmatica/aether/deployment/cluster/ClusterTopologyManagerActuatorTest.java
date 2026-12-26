@@ -69,6 +69,8 @@ import java.util.function.Supplier;
 
 import org.apache.logging.log4j.Level;
 import org.pragmatica.testing.ControlledTime;
+import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -2549,6 +2551,8 @@ class ClusterTopologyManagerActuatorTest {
     class RefusedReapRetry {
         private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
         private static final TimeSpan GRACE = timeSpan(100).millis();
+        /// Twelve re-check intervals of the 5 ms grace [#markedAfterRefusals] uses (five graces each).
+        private static final TimeSpan RECHECKS = timeSpan(300).millis();
         private static final NodeId DEAD = nodeId("node-dead").unwrap();
         private static final List<NodeId> REMAINING = List.of(SELF, PEER_A, PEER_B, PEER_C, PEER_E);
         private final AtomicReference<Set<NodeId>> voters = new AtomicReference<>(Set.of());
@@ -2743,20 +2747,161 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
 
-        /// The retry is bounded: a node that never becomes retirable ends in an operator-visible WARN, and the chain
-        /// stops — a later change of verdict terminates nothing, because nothing is still watching.
+        /// The retry is bounded: a node that stays refused ends in an operator warning that names the reason. The re-check of that warning goes on
+        /// asking (C-4284-RECHECK 4a): while the refusal stands it neither lists nor terminates the instance.
         @Test
         void nodeRemoved_neverRetirable_givesUpWithAWarn() {
+            var warnings = new RecordedWarnings();
+            var consults = new AtomicInteger();
+            var manager = markedAfterRefusals(warnings, consults);
+            var consultsAtTheMark = consults.get();
+
+            settleFor(RECHECKS);
+
+            assertThat(consults.get()).as("arming: the re-checks ran and asked the refusal again").isGreaterThan(consultsAtTheMark + 1);
+            assertThat(lifecycleManager.terminatedNodeIds()).as("refused: nothing is terminated").isEmpty();
+            assertThat(lifecycleManager.reapListings.get()).as("refused: the instance is not even listed").isZero();
+            assertThat(unconfirmedWarnings(warnings)).as("one warning, and it names the reason")
+                                                     .singleElement()
+                                                     .asString()
+                                                     .contains("still an installed voter");
+            assertThat(warningOpen(manager)).as("the warning stands").isTrue();
+        }
+
+        /// C-4284-RECHECK 4b: the refusal is asked anew at every re-check. Once it is lifted, the instance listed and the node not protected, the
+        /// re-check terminates it once and closes the warning.
+        @Test
+        void markedAfterRefusals_votedOut_theRecheckTerminatesOnceAndClosesTheWarning() {
+            var warnings = new RecordedWarnings();
+            var manager = markedAfterRefusals(warnings, new AtomicInteger());
+
+            voters.set(Set.of());
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+            settleFor(RECHECKS);
+
+            assertThat(lifecycleManager.terminatedNodeIds()).as("terminated once voted out, and only once").containsExactly(DEAD);
+            assertThat(warningOpen(manager)).as("the warning is closed").isFalse();
+            assertThat(warnings.delivered()).as("the recovery is announced once")
+                                            .filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)
+                                            .hasSize(1);
+        }
+
+        /// C-4284-RECHECK 4c: with auto-heal disabled the lifted refusal is not a permission: the re-check is held before it lists, and goes on
+        /// once auto-heal is enabled again.
+        @Test
+        void markedAfterRefusals_votedOutWithAutoHealDisabled_theRecheckIsHeld() {
+            var warnings = new RecordedWarnings();
+            var manager = markedAfterRefusals(warnings, new AtomicInteger());
+
+            manager.setAutoHealEnabled(false, "operator hold").await().unwrap();
+            voters.set(Set.of());
+            settleFor(RECHECKS);
+
+            assertThat(lifecycleManager.terminatedNodeIds()).as("held: nothing is terminated").isEmpty();
+            assertThat(lifecycleManager.reapListings.get()).as("held: the instance is not listed").isZero();
+            assertThat(warnings.delivered()).as("the hold is announced")
+                                            .anyMatch(event -> event.code() == OperatorWarningCode.INSTANCE_REAP_HELD);
+            assertThat(warningOpen(manager)).as("the warning stands while held").isTrue();
+
+            manager.setAutoHealEnabled(true, "operator resume").await().unwrap();
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+        }
+
+        /// C-4284-RECHECK 3: the re-check protects what the refused-reap chain protects. A marked node that is only TRACKED (no life, not counted)
+        /// is not terminated by a re-check, and is once it is no longer tracked.
+        @Test
+        void markedNode_tracked_isNotTerminatedByARecheck() {
+            assertProtectedFromTheRecheck(() -> trackedMembers.set(Set.of(DEAD)), () -> trackedMembers.set(Set.of()));
+        }
+
+        /// The same for a replacement still in flight under the marked id.
+        @Test
+        void markedNode_inFlight_isNotTerminatedByARecheck() {
+            assertProtectedFromTheRecheck(() -> inFlightNodes.set(Set.of(DEAD)), () -> inFlightNodes.set(Set.of()));
+        }
+
+        private void assertProtectedFromTheRecheck(Runnable protect, Runnable release) {
+            markedAfterRefusals(new RecordedWarnings(), new AtomicInteger());
+            protect.run();
+            voters.set(Set.of());
+            settleFor(RECHECKS);
+
+            assertThat(lifecycleManager.terminatedNodeIds()).as("protected: nothing is terminated").isEmpty();
+            assertThat(lifecycleManager.reapListings.get()).as("protected: the instance is not listed").isZero();
+
+            release.run();
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+        }
+
+        /// The protection is asked again when the listing is answered: a node that became protected while it was in flight, without a join the
+        /// ticket would catch, is not terminated on the older verdict.
+        @Test
+        void markedNode_trackedWhileTheRecheckLists_isNotTerminated() {
+            assertStoppedAfterTheListing(() -> trackedMembers.set(Set.of(DEAD)), () -> trackedMembers.set(Set.of()));
+        }
+
+        @Test
+        void markedNode_inFlightWhileTheRecheckLists_isNotTerminated() {
+            assertStoppedAfterTheListing(() -> inFlightNodes.set(Set.of(DEAD)), () -> inFlightNodes.set(Set.of()));
+        }
+
+        @Test
+        void markedNode_showsLifeWhileTheRecheckLists_isNotTerminated() {
+            assertStoppedAfterTheListing(() -> swimAliveNodes.set(Set.of(DEAD)), () -> swimAliveNodes.set(Set.of()));
+        }
+
+        @Test
+        void markedNode_refusedWhileTheRecheckLists_isNotTerminated() {
+            assertStoppedAfterTheListing(() -> voters.set(Set.of(DEAD)), () -> voters.set(Set.of()));
+        }
+
+        private void assertStoppedAfterTheListing(Runnable duringTheListing, Runnable release) {
+            var warnings = new RecordedWarnings();
+            var manager = markedAfterRefusals(warnings, new AtomicInteger());
+
+            lifecycleManager.onNextReapListing(duringTheListing);
+            voters.set(Set.of());
+            settleFor(RECHECKS);
+
+            assertThat(lifecycleManager.reapListings.get()).as("arming: one re-check listed, the later ones were stopped before it").isEqualTo(1);
+            assertThat(lifecycleManager.terminatedNodeIds()).as("the verdict changed while the listing was in flight").isEmpty();
+            assertThat(warningOpen(manager)).as("the warning stands").isTrue();
+            assertThat(unconfirmedWarnings(warnings)).as("the stopped re-check does not warn again").hasSize(1);
+
+            release.run();
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
+        }
+
+        /// DEAD was refused until the chain gave up, so it is marked unconfirmed and only the re-check is left to act on it.
+        private ClusterTopologyManager markedAfterRefusals(RecordedWarnings warnings, AtomicInteger consults) {
             var manager = voterAwareCtm(timeSpan(5).millis());
 
+            manager.setRetirementRefusal(node -> {
+                consults.incrementAndGet();
+
+                return voters.get().contains(node)
+                       ? Option.some("still an installed voter")
+                       : Option.none();
+            });
+            manager.setOperatorWarningSink(warnings.sink());
             voters.set(Set.of(DEAD));
             manager.activate();
             removed(manager, DEAD);
-            time.until(() -> appender.messages().stream().anyMatch(msg -> msg.contains("instance-termination-unconfirmed") && msg.contains("refused:")), timeSpan(10).seconds());
-            voters.set(Set.of());
-            settleFor(timeSpan(300).millis());
+            time.until(() -> !unconfirmedWarnings(warnings).isEmpty(), timeSpan(10).seconds());
 
-            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+            return manager;
+        }
+
+        private List<String> unconfirmedWarnings(RecordedWarnings warnings) {
+            return warnings.delivered()
+                           .stream()
+                           .filter(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)
+                           .map(OperatorWarning::message)
+                           .toList();
+        }
+
+        private boolean warningOpen(ClusterTopologyManager manager) {
+            return ((ClusterTopologyManagerRecord) manager).marks().read(DEAD).warningOpen();
         }
 
         /// A node that is only TRACKED (not live, not counted) when the chain ticks is protected exactly as the
@@ -3145,8 +3290,20 @@ class ClusterTopologyManagerActuatorTest {
                                                              InstanceType.ON_DEMAND).unwrap());
         }
 
+        /// The per-node listings a reap asked for, and a one-shot hook that runs while the next of them is in flight: after the checks that
+        /// precede the listing, before its answer is read.
+        final AtomicInteger reapListings = new AtomicInteger();
+        private final AtomicReference<Runnable> onNextReapListing = new AtomicReference<>(() -> {});
+
+        void onNextReapListing(Runnable hook) {
+            onNextReapListing.set(hook);
+        }
+
         @Override
         public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            reapListings.incrementAndGet();
+            onNextReapListing.getAndSet(() -> {}).run();
+
             return reapInventory.listing(node);
         }
 

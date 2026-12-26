@@ -516,6 +516,21 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         assertThat(warned("instance-reap-held", LOST.id(), "re-check of an unconfirmed termination")).as("WARN: " + appender.messages()).isTrue();
     }
 
+    /// The gate is asked again when the re-check's listing is answered: a disable that lands while it is in flight holds the terminate.
+    @Test
+    void recheckOfAnUnconfirmedTermination_autoHealDisabledWhileItLists_terminatesNothing() {
+        var record = (ClusterTopologyManagerRecord) ctm;
+
+        onNextListing.set(this::disableAutoHeal);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
+
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
+        settle();
+        assertThat(terminates.get()).isZero();
+        assertThat(record.marks().read(LOST).warningOpen()).as("the warning stands while held").isTrue();
+    }
+
     @Test
     void recheckOfAnUnconfirmedTermination_autoHealEnabled_terminates() {
         var record = (ClusterTopologyManagerRecord) ctm;
