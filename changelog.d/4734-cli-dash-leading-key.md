@@ -7,4 +7,8 @@
   `[mechanism: a draw that would begin with '-' is replaced by a new one]`
 - A key typed as `--api-key` that resembles a declared option (for example one that begins with `-k`) is still refused;
   `AETHER_API_KEY` takes any key, and the help text says so.
-- A refused command line does not repeat the value of `--api-key`.
+- A refused command line or key does not repeat a secret value. A command that fails unexpectedly reports where it
+  failed and leaves the error message out. `[mechanism: that report is built from class names and frames only]`
+- Connection, file and server-refusal errors name the server or the file and the reason; a server address is shown
+  without its user name and password, and the request's API key is masked in a refusal's text.
+  `[mechanism: these errors are built from the address or path and the failure]`
