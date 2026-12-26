@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -160,7 +161,7 @@ final class TopologyDrains {
     /// The targets of the ledger's open entries and of the attempts whose ACCEPT the ledger has not answered yet.
     private Set<NodeId> openTargets() {
         return Stream.concat(writer.queuedTargets().stream(),
-                             held.values().stream().filter(entry -> !entry.committed()).map(Held::target))
+                             held.values().stream().filter(Predicate.not(Held::committed)).map(Held::target))
                      .collect(Collectors.toUnmodifiableSet());
     }
 

@@ -2640,7 +2640,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Set<NodeId> queuedDrainTargets() {
-        return drainSink.queue().targets();
+        return drainSink.queue()
+                        .targets();
     }
 
     /// [#drainRefusal] on the tenure `e` its decision captured: `e == 0` is the manager not being active.

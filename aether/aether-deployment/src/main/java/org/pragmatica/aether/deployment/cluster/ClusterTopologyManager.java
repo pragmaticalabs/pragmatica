@@ -583,7 +583,6 @@ public interface ClusterTopologyManager extends TopologyManager {
     }
 
     Promise<Unit> drainNode(NodeId targetNodeId, DrainReason reason);
-
     /// The nodes with a drain asked for and not yet ended ([DrainQueue#targets]). Such a node may still be an ordinary member, so whoever judges a
     /// surplus subtracts these. Abstract, not defaulted: an implementation that answered none by default would let one node too many drain.
     Set<NodeId> queuedDrainTargets();
