@@ -264,6 +264,7 @@ public interface ClusterSyncCollector {
 
     /// #4715 — run each time this node has answered a ping of the leader with `SETTLED` and the transport took the frame. The drain waits
     /// for it before it halts, so that the leader can have the report.
+    @Contract
     default void setSettledAnsweredListener(Runnable listener) {}
 
     /// #4715 — whether `nodeId` has said `SETTLED`. The answer outlives the eviction of the node from [#reportedStates], which
@@ -438,7 +439,9 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<java.util.function.Consumer<Set<NodeId>>> drainSetObserver = new AtomicReference<>(_ -> {});
 
     private final AtomicReference<Runnable> drainCommandHandler = new AtomicReference<>(() -> {});
+
     private final AtomicReference<Runnable> settledAnsweredListener = new AtomicReference<>(() -> {});
+
     private final Set<NodeId> settledSenders = ConcurrentHashMap.newKeySet();
 
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
@@ -741,10 +744,10 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         }
     }
 
+    @Contract
     private void answerPing(ClusterSyncPing ping, boolean fromLeader) {
         var pong = buildPong(ping.observedDirectoryGeneration());
         var sent = network.send(ping.sender(), pong);
-
         // #4715: only the leader decides about this machine; a report another node took releases nothing.
         if (fromLeader && NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
             sent.onSuccess(this::settledAnswered);

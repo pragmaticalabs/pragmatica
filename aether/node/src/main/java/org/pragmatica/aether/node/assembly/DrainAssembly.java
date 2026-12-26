@@ -287,11 +287,7 @@ public sealed interface DrainAssembly {
         drainCommandRegistry.bindSubject(drainSubject(membershipFsm));
         metricsCollector.setDrainCommandHandler(() -> commandedDrain(drainProcedure, nodeReportedStateHolder));
         // #4715: a drained node halts only once a leader ping has had its SETTLED report, or after two ping intervals.
-        drainProcedure.awaitSettledReport(TimeSpan.timeSpan(config.timeouts()
-                                                                  .cluster()
-                                                                  .pingInterval()
-                                                                  .nanos() * 2)
-                                                  .nanos());
+        drainProcedure.awaitSettledReport(TimeSpan.timeSpan(config.timeouts().cluster().pingInterval().nanos() * 2).nanos());
         metricsCollector.setSettledAnsweredListener(drainProcedure::onSettledReportAnswered);
         // #2014: the leader is the only node that saw DrainRequested, so its FSM edge is the only place the
         // announced-departure mark was set. The leader's broadcast ping carries the global drain set to every

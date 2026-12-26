@@ -486,7 +486,10 @@ public final class NodeReplacementWiring {
         /// #4715: the old machine may be deleted once its drain is over. Proof is the node's own `SETTLED` report; without it,
         /// [#DRAIN_BOUND_MS] since this leader first saw the drain commanded. A `Departing` or `Dead` member is no proof: the
         /// departure timeout is shorter than the drain. A node that is down and was never seen draining has no drain to wait for.
-        private boolean drainEnded(NodeId original, NodeReplacementValue record, Option<String> state, boolean oldAlive) {
+        private boolean drainEnded(NodeId original,
+                                   NodeReplacementValue record,
+                                   Option<String> state,
+                                   boolean oldAlive) {
             var retirement = new Retirement(original, record.replacement());
             var now = in.clock().getAsLong();
 
@@ -494,8 +497,7 @@ public final class NodeReplacementWiring {
                 drainSettled.add(retirement);
             }
 
-            if (in.drainCommanded().test(original) || state.filter("Departing"::equals).isPresent()
-                || NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason())) {
+            if (in.drainCommanded().test(original) || state.filter("Departing"::equals).isPresent() || NodeReplacementPlanner.DRAIN_UNFINISHED.equals(record.reason())) {
                 drainSince.putIfAbsent(retirement, now);
             }
 

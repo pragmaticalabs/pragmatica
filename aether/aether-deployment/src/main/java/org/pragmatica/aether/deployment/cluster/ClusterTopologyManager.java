@@ -285,7 +285,6 @@ public interface ClusterTopologyManager extends TopologyManager {
     interface OrderedDrains {
         /// Ordered to drain, no report of its end yet, and the drain's time limit has not passed.
         boolean mayStillRun(NodeId node);
-
         /// The machine is gone or the node joined again: a later holder of the id starts without this order.
         void forget(NodeId node);
 

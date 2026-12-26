@@ -615,11 +615,10 @@ public sealed interface TopologyAssembly {
 
     /// The drain of this node has been commanded, or the node says it is draining (#4715). A queued drain is neither.
     private static boolean drainCommanded(LeaderReconcilerInputs in, NodeId id) {
-        return in.drainCommandRegistry().isDrainRequested(id) || Option.option(in.metricsCollector()
-                                                                                 .reportedStates()
-                                                                                 .get(id))
-                                                                       .filter(NodeReportedState::isDraining)
-                                                                       .isPresent();
+        return in.drainCommandRegistry()
+                 .isDrainRequested(id) || Option.option(in.metricsCollector().reportedStates().get(id))
+                                                .filter(NodeReportedState::isDraining)
+                                                .isPresent();
     }
 
     /// #4761: the order alone, not the node's state at the leader: a node that lost the leader's view still finishes its
@@ -641,9 +640,9 @@ public sealed interface TopologyAssembly {
         /// command yet: it holds as long as its node is alive, and a node that dies in the queue is a crash.
         @Override
         public boolean mayStillRun(NodeId node) {
-            return !settled.test(node) && registry.orderedAt(node)
-                                                  .map(this::isWithinBound)
-                                                  .or(() -> waitsAlive(node));
+            return ! settled.test(node) && registry.orderedAt(node)
+                                                   .map(this::isWithinBound)
+                                                   .or(() -> waitsAlive(node));
         }
 
         private boolean isWithinBound(long commandedAt) {
@@ -758,7 +757,8 @@ public sealed interface TopologyAssembly {
                                                                                                                      .map(server -> server.replacementDrainUnderWay(id))
                                                                                                                      .or(false),
                                                                                             id -> drainCommanded(in, id),
-                                                                                            id -> in.metricsCollector().reportedSettled(id),
+                                                                                            id -> in.metricsCollector()
+                                                                                                    .reportedSettled(id),
                                                                                             in.clusterNameSupplier(),
                                                                                             id -> dhtNode.ring()
                                                                                                          .nodes()

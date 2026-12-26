@@ -107,7 +107,10 @@ class DrainRegistrySingleWriterScanTest {
                                                     "pinOf",
                                                     "isDrainRequested",
                                                     "pins",
-                                                    "drainTargets");
+                                                    "drainTargets",
+                                                    // #4761: the time of the order, no pin
+                                                    "orderedAt",
+                                                    "forgetOrder");
     }
 
     @Test
