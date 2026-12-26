@@ -243,6 +243,11 @@ public interface ClusterNetwork {
     @Contract
     default void blackhole(boolean enabled) {}
 
+    /// Test-only fault injection: a cut cable. Unlike [#blackhole(boolean)] no handshake gets through either: every packet is
+    /// dropped silently in both directions, so a lost link stays lost until the cut is taken off. Default no-op.
+    @Contract
+    default void sever(boolean enabled) {}
+
     /// Get transport-level metrics as a name-to-value map.
     /// Returns an empty map by default; QUIC transport overrides with connection/handshake/message stats.
     default Map<String, Number> transportMetrics() {

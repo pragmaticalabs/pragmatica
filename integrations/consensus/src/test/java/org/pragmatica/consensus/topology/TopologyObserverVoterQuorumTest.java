@@ -13,6 +13,8 @@ package org.pragmatica.consensus.topology;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -73,18 +75,28 @@ class TopologyObserverVoterQuorumTest {
 
     private static final class Source implements GenerationSnapshotSource {
         private final AtomicReference<Option<MembershipView>> view = new AtomicReference<>(Option.none());
+        private final AtomicReference<Runnable> afterRead = new AtomicReference<>(() -> {});
 
         void show(Set<NodeId> members) { view.set(Option.some(new View(members))); }
 
         void show(Set<NodeId> members, int healthy) { view.set(Option.some(new View(members, healthy))); }
 
-        @Override public Option<MembershipView> currentMembershipView() { return view.get(); }
+        /// Runs `action` once, between the next read of the view and its use by the reader.
+        void afterNextRead(Runnable action) { afterRead.set(action); }
+
+        @Override public Option<MembershipView> currentMembershipView() {
+            var read = view.get();
+
+            afterRead.getAndSet(() -> {}).run();
+            return read;
+        }
 
         @Override public long observedRabiaTerm() { return 0L; }
     }
 
     private final List<ClusterStateNotification> notifications = new CopyOnWriteArrayList<>();
     private final Source source = new Source();
+    private final AtomicReference<Runnable> onDelivery = new AtomicReference<>(() -> {});
 
     private TopologyObserver startedObserverWithFiveVotersAndAFullView() {
         return startedObserverWithFiveVotersAndAFullView(0L);
@@ -101,6 +113,7 @@ class TopologyObserverVoterQuorumTest {
         router.addRoute(NetworkServiceMessage.DisconnectNode.class, _ -> {});
         router.addRoute(ClusterStateNotification.class, notification -> {
             sleepBriefly(deliveryDelayMillis);
+            onDelivery.get().run();
             notifications.add(notification);
         });
         var observer = TopologyObserver.topologyObserver(fiveCoreConfig(), router, source, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
@@ -156,6 +169,79 @@ class TopologyObserverVoterQuorumTest {
         awaitTrue(() -> !observer.inQuorum().getAsBoolean(), "the view's healthy count still bounds the quorum: neither number may inflate it");
         awaitNotification(ClusterStateNotification.State.PASSIVE, 2, "the loss is published as PASSIVE");
         observer.stop().await();
+    }
+
+    /// #4798: the view keeps a peer this node cannot reach, because its member state waits for a second accuser.
+    @Test
+    void votersThisNodeCannotReach_areNotCounted_thoughTheViewKeepsThem() {
+        var observer = startedObserverWithFiveVotersAndAFullView();
+
+        observer.setUnreachableForMe(Set.of(A, B)::contains);
+        awaitTicks(8);
+        assertThat(observer.inQuorum().getAsBoolean()).as("three of five voters left: quorum holds").isTrue();
+
+        observer.setUnreachableForMe(Set.of(A, B, C)::contains);
+        observer.reevaluateQuorumPresence();
+        assertThat(observer.inQuorum().getAsBoolean()).as("two of five voters left").isFalse();
+        awaitNotification(ClusterStateNotification.State.PASSIVE, 2, "the loss is published as PASSIVE");
+        observer.stop().await();
+    }
+
+    /// #4798: the SWIM thread and the reconcile tick both evaluate. The loss happens, and a second thread evaluates it, after the
+    /// first one has read the full view and before it decides. Without the lock in `nextQuorumEdge` the first one latches its old
+    /// answer over the loss and publishes a second ACTIVE.
+    @Test
+    void majorityReadBeforeALoss_isNotPublishedAfterIt() {
+        var observer = startedObserverWithFiveVotersAndAFullView();
+
+        source.afterNextRead(() -> loseThreeVotersAndEvaluateElsewhere(observer));
+        observer.reevaluateQuorumPresence();
+
+        awaitNotification(ClusterStateNotification.State.PASSIVE, 2, "the loss is published as PASSIVE");
+        awaitTicks(8);
+        assertThat(notifications).extracting(ClusterStateNotification::state)
+                                 .containsExactly(ClusterStateNotification.State.ACTIVE, ClusterStateNotification.State.PASSIVE);
+        observer.stop().await();
+    }
+
+    /// #4798: a listener may wait for a thread that asks for the quorum itself. Routing under `lifecycleLock` would make that
+    /// thread wait for the listener and the listener for it.
+    @Test
+    void listenerWaitingForAnotherThreadThatEvaluatesTheQuorum_doesNotHang() {
+        var observer = startedObserverWithFiveVotersAndAFullView();
+        var otherThreadFinished = new CopyOnWriteArrayList<Boolean>();
+
+        onDelivery.set(() -> otherThreadFinished.add(evaluatedElsewhereWithin3s(observer)));
+        source.show(Set.of(SELF, A));
+        observer.reevaluateQuorumPresence();
+
+        awaitTrue(() -> !otherThreadFinished.isEmpty(), "the listener returns");
+        assertThat(otherThreadFinished).as("the other thread evaluated the quorum while the listener waited").containsExactly(true);
+        observer.stop().await();
+    }
+
+    private static boolean evaluatedElsewhereWithin3s(TopologyObserver observer) {
+        var evaluated = new CountDownLatch(1);
+
+        Thread.ofVirtual().start(() -> evaluateThenCountDown(observer, evaluated));
+        try {
+            return evaluated.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void evaluateThenCountDown(TopologyObserver observer, CountDownLatch evaluated) {
+        observer.reevaluateQuorumPresence();
+        evaluated.countDown();
+    }
+
+    /// The bounded wait lets the other evaluation finish where nothing holds it back; under the lock it waits for this reader.
+    private void loseThreeVotersAndEvaluateElsewhere(TopologyObserver observer) {
+        source.show(Set.of(SELF, A));
+        Thread.ofVirtual().start(observer::reevaluateQuorumPresence);
+        sleepBriefly(300);
     }
 
     private static void awaitTrue(BooleanSupplier condition, String description) {

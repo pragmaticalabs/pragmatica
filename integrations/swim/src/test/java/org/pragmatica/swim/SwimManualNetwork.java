@@ -49,22 +49,30 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 /// Several real [SwimProtocol]s on one in-memory wire and one clock, both driven by the test thread: time passes, timers
 /// fire and datagrams arrive only inside [#run] and [#deliver]. A datagram to an address without a node is lost.
 public final class SwimManualNetwork {
-    public static final long PERIOD_MS = 200;
-    private static final long STEP_MS = 10;
+    public static final long PERIOD_MS = 1_000;
+    private static final long STEP_MS = 50;
 
     private final ManualTime time = new ManualTime();
     private final List<Timer> timers = new CopyOnWriteArrayList<>();
     private final Queue<Datagram> wire = new ConcurrentLinkedQueue<>();
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
+    private final Set<Set<InetSocketAddress>> closed = ConcurrentHashMap.newKeySet();
+    private final Set<InetSocketAddress> hung = ConcurrentHashMap.newKeySet();
+    private final Set<InetSocketAddress> silenced = ConcurrentHashMap.newKeySet();
+
+    private final Map<InetSocketAddress, NodeId> responders = new ConcurrentHashMap<>();
 
     private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
+    private final Queue<Told> told = new ConcurrentLinkedQueue<>();
     private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
     private final List<Event> history = new CopyOnWriteArrayList<>();
     private long passedMs;
 
     /// What one node told another about `subject`, whatever message carried it.
-    private record Claim(NodeId speaker, NodeId listener, NodeId subject, MemberState state, long incarnation) {}
+    private record Claim(NodeId speaker, NodeId listener, NodeId subject, MemberState state, long incarnation, Option<NodeId> accuser) {}
+
+    private record Told(InetSocketAddress speaker, MembershipUpdate update) {}
 
     private record View(NodeId observer, NodeId peer) {}
 
@@ -79,13 +87,13 @@ public final class SwimManualNetwork {
     }
 
     /// A started node that announced itself at `incarnation` and knows `peers` (id to port) as seeds. Its transport view
-    /// calls a peer connected while the link to it is not cut. Its first tick comes `phaseMs` after one period, in place of
+    /// calls a peer connected while the link to it is neither cut nor closed. Its first tick comes `phaseMs` after one period, in place of
     /// the random startup offset, so a run repeats exactly.
     public SwimProtocol node(NodeId id, int port, long incarnation, long suspectMs, long phaseMs, Map<NodeId, Integer> peers) {
         var self = addressOf(port);
         var config = swimConfig(timeSpan(PERIOD_MS).millis(),
-                                timeSpan(PERIOD_MS / 2).millis(),
-                                2,
+                                timeSpan(PERIOD_MS * 4 / 5).millis(),
+                                3,
                                 timeSpan(suspectMs).millis(),
                                 8,
                                 timeSpan(PERIOD_MS).millis(),
@@ -97,7 +105,7 @@ public final class SwimManualNetwork {
                                                                   new SilentListener(),
                                                                   id,
                                                                   self,
-                                                                  peer -> isLinked(self, addressOf(peers.getOrDefault(peer, 0))),
+                                                                  peer -> isConnected(self, addressOf(peers.getOrDefault(peer, 0))),
                                                                   () -> OwnerLifetime.ownerLifetime((wrapper, delay, period) -> enqueue(wrapper,
                                                                                                                        firstDelay(delay, period, phaseMs),
                                                                                                                        period)),
@@ -123,6 +131,36 @@ public final class SwimManualNetwork {
         cuts.add(Set.of(addressOf(portA), addressOf(portB)));
     }
 
+    /// The transport link between the two is down, while their datagrams still arrive.
+    public void closeLink(int portA, int portB) {
+        closed.add(Set.of(addressOf(portA), addressOf(portB)));
+    }
+
+    public void openLink(int portA, int portB) {
+        closed.remove(Set.of(addressOf(portA), addressOf(portB)));
+    }
+
+    /// The node at `port` no longer receives anything, while every link to it stays connected.
+    public void hang(int port) {
+        hung.add(addressOf(port));
+    }
+
+    /// Ends [#hang].
+    public void resume(int port) {
+        hung.remove(addressOf(port));
+    }
+
+    /// No protocol runs at `port`: whoever pings it gets an ack of `id` without gossip, until [#hang].
+    public void answerPings(NodeId id, int port) {
+        responders.put(addressOf(port), id);
+        names.put(addressOf(port), id);
+    }
+
+    /// Nothing from or to the node at `port` arrives any more, while every link to it stays connected.
+    public void silence(int port) {
+        silenced.add(addressOf(port));
+    }
+
     public void healAll() {
         cuts.clear();
     }
@@ -133,6 +171,14 @@ public final class SwimManualNetwork {
                                      new TransportObservation.PeerUnreachable(peer,
                                                                               Causes.cause("link lost"),
                                                                               TransportObservation.HintOrigin.LINK_LOST));
+    }
+
+    /// `observer` missed the pongs of `peer` over a link that is still connected.
+    public static void reportUnresponsive(SwimProtocol observer, NodeId peer) {
+        observer.recordTransportHint(peer,
+                                     new TransportObservation.PeerUnreachable(peer,
+                                                                              Causes.cause("missed pongs"),
+                                                                              TransportObservation.HintOrigin.PEER_UNRESPONSIVE));
     }
 
     /// The transport of `observer` reconnected to `peer`: the retraction and the re-seed production performs then.
@@ -173,6 +219,15 @@ public final class SwimManualNetwork {
                       .collect(Collectors.joining("\n"));
     }
 
+    /// Every update about `subject` the node at `port` has sent, whether or not anybody received it.
+    public List<MembershipUpdate> toldBy(int port, NodeId subject) {
+        return told.stream()
+                   .filter(claim -> claim.speaker().equals(addressOf(port)))
+                   .map(Told::update)
+                   .filter(update -> update.nodeId().equals(subject))
+                   .toList();
+    }
+
     /// What `observer` holds about `peer`: the state name, or `ABSENT`.
     public static String stateOf(SwimProtocol observer, NodeId peer) {
         return Option.option(observer.members().get(peer))
@@ -197,12 +252,24 @@ public final class SwimManualNetwork {
     }
 
     private void deliver(Datagram datagram) {
-        if (!isLinked(datagram.from(), datagram.to())) {
+        if (!isLinked(datagram.from(), datagram.to()) || hung.contains(datagram.to()) || isSilenced(datagram)) {
             return;
         }
 
         Option.option(nodes.get(datagram.to()))
               .onPresent(node -> handOver(node, datagram));
+        Option.option(responders.get(datagram.to()))
+              .onPresent(id -> answer(id, datagram));
+    }
+
+    private void answer(NodeId id, Datagram datagram) {
+        if (datagram.message() instanceof SwimMessage.Ping ping) {
+            wire.add(new Datagram(datagram.to(), datagram.from(), SwimMessage.Ack.ack(id, ping.sequence(), List.of())));
+        }
+    }
+
+    private boolean isSilenced(Datagram datagram) {
+        return silenced.contains(datagram.from()) || silenced.contains(datagram.to());
     }
 
     private void handOver(SwimProtocol node, Datagram datagram) {
@@ -223,13 +290,17 @@ public final class SwimManualNetwork {
     }
 
     private void noteClaim(Datagram datagram, String kind, MembershipUpdate update) {
-        var claim = new Claim(names.get(datagram.from()), names.get(datagram.to()), update.nodeId(), update.state(), update.incarnation());
+        var claim = new Claim(names.get(datagram.from()), names.get(datagram.to()), update.nodeId(), update.state(), update.incarnation(), update.accuser());
 
         if (claimsHeard.add(claim)) {
             history.add(new Event(passedMs,
                                   claim.subject(),
-                                  claim.speaker().id() + " tells " + claim.listener().id() + " " + claim.state() + "@" + claim.incarnation() + " (" + kind + ")"));
+                                  claim.speaker().id() + " tells " + claim.listener().id() + " " + claim.state() + "@" + claim.incarnation() + accusedBy(claim) + " (" + kind + ")"));
         }
+    }
+
+    private static String accusedBy(Claim claim) {
+        return claim.accuser().map(accuser -> " accused by " + accuser.id()).or("");
     }
 
     private void noteChanges(String trigger, Runnable step) {
@@ -253,6 +324,10 @@ public final class SwimManualNetwork {
                                                                                   member.state() + "@" + member.incarnation())));
 
         return views;
+    }
+
+    private boolean isConnected(InetSocketAddress from, InetSocketAddress to) {
+        return isLinked(from, to) && !closed.contains(Set.of(from, to));
     }
 
     private boolean isLinked(InetSocketAddress from, InetSocketAddress to) {
@@ -282,6 +357,7 @@ public final class SwimManualNetwork {
 
         @Override
         public Promise<Unit> send(InetSocketAddress target, SwimMessage message) {
+            claimsOf(message).forEach(update -> told.add(new Told(self, update)));
             wire.add(new Datagram(self, target, message));
 
             return Promise.success(Unit.unit());

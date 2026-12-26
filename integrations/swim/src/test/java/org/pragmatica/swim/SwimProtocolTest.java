@@ -618,7 +618,7 @@ class SwimProtocolTest {
             assertThat(localProtocol.members().get(NODE_A).state()).isEqualTo(MemberState.ALIVE);
 
             // Drive ALIVE -> SUSPECT (incarnation=2) via a piggybacked update from a peer.
-            var initialSuspect = MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 2L, ADDR_A);
+            var initialSuspect = SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 2L, ADDR_A));
             localProtocol.onMessage(ADDR_B, new Ping(NODE_B, 1L, List.of(initialSuspect)));
 
             assertThat(localListener.suspected).hasSize(1);
@@ -633,7 +633,7 @@ class SwimProtocolTest {
             // each of these would replace members.get(NODE_A) and (in the original
             // diagnosis) reset the suspect timer. With the fix they are no-ops.
             for (var i = 0; i < 14; i++) {
-                var rebroadcast = MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 2L, ADDR_A);
+                var rebroadcast = SwimTestProtocols.accusedBy(NODE_B, MembershipUpdate.membershipUpdate(NODE_A, MemberState.SUSPECT, 2L, ADDR_A));
                 localProtocol.onMessage(ADDR_B, new Ping(NODE_B, 100L + i, List.of(rebroadcast)));
             }
 

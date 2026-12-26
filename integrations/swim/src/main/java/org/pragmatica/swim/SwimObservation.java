@@ -117,4 +117,12 @@ public sealed interface SwimObservation {
             return nodeInfo.id();
         }
     }
+
+    /// `SwimProtocol.isUnreachableForMe` became true or false for `peer` (#4798). It carries no value: the reader asks
+    /// again. No health edge: the member state of `peer` is unchanged and nothing about it is gossiped.
+    record UnreachableForMeChanged(NodeId peer, long incarnation, byte version) implements SwimObservation {
+        public UnreachableForMeChanged(NodeId peer, long incarnation) {
+            this(peer, incarnation, CURRENT_VERSION);
+        }
+    }
 }

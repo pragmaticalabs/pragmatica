@@ -5,6 +5,7 @@
 package org.pragmatica.aether.ember;
 
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +69,12 @@ class SilentNodeTimeToDeadTest {
     /// How long after the first attach the SWIM cut is still re-applied: it acts only on a transport that is already running.
     private static final long CUT_AFTER_ATTACH_MS = 5_000L;
     private static final int LEADER_ATTEMPTS = 5;
+    private static final int CUT_CORES = 5;
+    private static final long CUT_WATCHED_MS = 90_000L;
+    /// A link is evicted after 8 pings (8 s) of silence at the next 5 s sweep, the next 1 s SWIM tick then counts the peer as
+    /// unreachable: 14 s at most, and 3 s for a slow host. The 3 s suspicion floor runs meanwhile, from the first missed probes.
+    /// Measured 8.7 s; 43 to 45 s without the rule.
+    private static final long CUT_PASSIVE_MAX_MS = 17_000L;
 
     private final Map<String, AetherNode> built = new ConcurrentHashMap<>();
     private EmberCluster cluster;
@@ -147,6 +154,21 @@ class SilentNodeTimeToDeadTest {
                   .allMatch(ms -> ms >= NEVER_HEALTHY_DEAD_MIN_MS && ms <= NEVER_HEALTHY_DEAD_MAX_MS);
     }
 
+    /// #4798: five nodes, one is cut off as by a pulled cable (`sever`): no packet passes, so no lost link comes back, and the node
+    /// stops its engine on its own evidence, without a second accuser.
+    @Test
+    @Timeout(600)
+    void cutOffNode_keepsItsLinksLost_andGoesPassiveWithin17s() {
+        var view = cutOneOfFive();
+
+        assertThat(view.linksOfVictim().firstEntry().getValue()).as("links of the victim at the cut").isEqualTo(CUT_CORES - 1);
+        assertThat(List.copyOf(view.linksOfVictim().values())).as("links of the cut-off node, never up again: %s", view.linksOfVictim())
+                  .isSortedAccordingTo(Comparator.reverseOrder());
+        assertThat(view.linksOfVictim().lastEntry().getValue()).as("links the victim has left").isZero();
+        assertThat(view.deadAt()).as("every other node declares the victim gone").hasSize(CUT_CORES - 1);
+        assertThat(view.passiveAt()).as("ms until the cut-off node goes PASSIVE (-1: never)").isBetween(0L, CUT_PASSIVE_MAX_MS);
+    }
+
     /// Re-applies the cut every few milliseconds until it has outlived the start of the victim's SWIM transport, and answers when the
     /// first survivor had a channel to it.
     private static long cutUntilAttached(AetherNode victim, NodeId victimId, List<AetherNode> survivors) {
@@ -214,6 +236,72 @@ class SilentNodeTimeToDeadTest {
                           + " channelLost=" + observed.channelLostAt()
                           + " swimHealthySeen=" + observed.everHealthy()
                           + " victimExit=" + cluster.exitCodeOf(victimId.id()));
+    }
+
+    /// In ms after the cut: every change of the victim's number of CONNECTED links (`connectedPeerIds` also lists evicted ones) and of
+    /// the voters it counts, when its consensus engine left the active state (-1: never), and per other node when it declared the
+    /// victim gone.
+    private record CutView(TreeMap<Long, Integer> linksOfVictim,
+                           TreeMap<Long, Integer> votersOfVictim,
+                           long passiveAt,
+                           Map<String, Long> deadAt) {}
+
+    private CutView cutOneOfFive() {
+        var victimId = NodeId.nodeId("cut-" + CUT_CORES).unwrap();
+
+        startUntilTheVictimFollows(CUT_CORES, victimId);
+        var victim = built.get(victimId.id());
+        var others = survivorsOf(victimId);
+
+        await("the victim and every other node read each other healthy and linked",
+              () -> others.stream()
+                          .allMatch(node -> healthy(node, victimId) && connected(node, victimId)
+                                            && healthy(victim, node.self()) && connected(victim, node.self())));
+        await("the victim's engine is active", () -> EmberAmnesiacRestartTest.runtime(victim).isActive());
+        var cutAt = System.currentTimeMillis();
+
+        victim.sever(true);
+        var view = observeCut(victim, others, cutAt);
+
+        victim.sever(false);
+        System.out.println("T4798 cut " + view);
+
+        return view;
+    }
+
+    private static CutView observeCut(AetherNode victim, List<AetherNode> others, long zero) {
+        var links = new TreeMap<Long, Integer>();
+        var voters = new TreeMap<Long, Integer>();
+        var deadAt = new TreeMap<String, Long>();
+        var passiveAt = -1L;
+
+        while (System.currentTimeMillis() < zero + CUT_WATCHED_MS) {
+            var now = System.currentTimeMillis() - zero;
+            var linked = victim.connectedNodeCount();
+            var counted = victim.membershipFsm().coreObservedMembers(victim.self()).size();
+
+            if (links.isEmpty() || links.lastEntry().getValue() != linked) {
+                links.put(now, linked);
+            }
+
+            if (voters.isEmpty() || voters.lastEntry().getValue() != counted) {
+                voters.put(now, counted);
+            }
+
+            if (passiveAt < 0 && !EmberAmnesiacRestartTest.runtime(victim).isActive()) {
+                passiveAt = now;
+            }
+
+            for (var node : others) {
+                if (!alive(node, victim.self())) {
+                    deadAt.putIfAbsent(node.self().id(), now);
+                }
+            }
+
+            pause(Duration.ofMillis(SAMPLE_MS));
+        }
+
+        return new CutView(links, voters, passiveAt, deadAt);
     }
 
     /// The victim's id is fixed before the start (its config differs), so a cluster it happens to lead is stopped and started again.

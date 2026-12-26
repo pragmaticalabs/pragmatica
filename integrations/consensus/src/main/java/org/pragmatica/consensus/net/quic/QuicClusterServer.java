@@ -91,6 +91,8 @@ public sealed interface QuicClusterServer {
     /// same dispatch path (an event-loop thread) real inbound frames run on. Empty until the server has
     /// bound.
     Option<EventLoop> loopbackEventLoop();
+    /// Test-only: drop every datagram of this server's socket; see [QuicClusterNetwork#sever(boolean)].
+    Unit sever(boolean enabled);
 
     /// Callback for new peer connections after an admitted Hello.
     @FunctionalInterface
@@ -240,6 +242,11 @@ public sealed interface QuicClusterServer {
         public Option<EventLoop> loopbackEventLoop() {
             return Option.empty();
         }
+
+        @Override
+        public Unit sever(boolean enabled) {
+            return unit();
+        }
     }
 }
 
@@ -275,6 +282,8 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// stop had already read an empty field is handed back to `handleBind` to close, instead of
     /// leaving the cluster UDP port bound with nothing owning it for the life of the process.
     private final PublishSlot<Channel> serverChannel = PublishSlot.publishSlot();
+    /// Test-only, see [#sever]. The bind reads it AFTER publishing its channel, so a concurrent change is not missed.
+    private volatile boolean severed = false;
     private volatile EventLoopGroup eventLoopGroup;
     private volatile boolean ownsEventLoop;
 
@@ -385,6 +394,14 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                             .map(addr -> ((InetSocketAddress) addr).getPort());
     }
 
+    @Override
+    public Unit sever(boolean enabled) {
+        severed = enabled;
+        serverChannel.current().onPresent(channel -> DatagramCut.apply(channel, enabled));
+
+        return unit();
+    }
+
     /// #487 self-loopback: one event loop from this server's group, used to deliver a send-to-self on the
     /// SAME dispatch path (an event-loop thread) that real inbound frames run on. Empty until the server
     /// has bound (`eventLoopGroup` is assigned in `bindServer`). The caller pins the returned loop once so
@@ -466,6 +483,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     }
 
     private void announceBoundChannel(Channel channel, Promise<Unit> promise) {
+        if (severed) {
+            DatagramCut.apply(channel, true);
+        }
+
         log.info("QUIC cluster server started on UDP port {}",
                  ((InetSocketAddress) channel.localAddress()).getPort());
         promise.succeed(unit());

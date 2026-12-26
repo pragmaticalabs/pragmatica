@@ -114,7 +114,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 |----------|---------|-------------|
 | `period` | `1s` | SWIM protocol round period |
 | `probe_timeout` | `500ms` | Timeout for direct and indirect SWIM probes |
-| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared FAULTY |
+| `suspect_timeout` | `10s` | Base duration a node stays in SUSPECT state before it can be declared FAULTY; the evidence rule in [SWIM Failure Detection](#swim-failure-detection) must also hold |
 
 ### `[timeouts.observability]`
 
@@ -263,13 +263,22 @@ SWIM is the failure detector: it probes peers over UDP.
 period (1s)  ──> probe_timeout (500ms) ──> SUSPECT ──> suspect_timeout (10s) ──> FAULTY
 ```
 
-Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. After `suspect_timeout` without a successful probe, the node is declared FAULTY. The nominal time for SWIM to declare a dead node is about 10.5 s (see [guarantees](guarantees.md)).
+Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. When the suspicion window ends, the observer declares the node FAULTY only with enough evidence; `suspect_timeout` is the base of that window, which grows with the cluster size and shrinks as more nodes accuse the same peer. For a peer that was healthy before, enough evidence is one of:
+
+- two different nodes whose own probes of the peer failed (the observer can count as one of them). If the observer's transport also reports the peer lost or unresponsive, the window is 3 s;
+- the observer's own failed probe together with its transport reporting the peer lost or unresponsive. This is one observer only, so its window is not shortened to 3 s. It lets the last two nodes reach a verdict.
+
+Without that evidence the node stays SUSPECT and is probed on. A lost link counts as evidence for as long as it is down, but it shortens the window only until the peer's first sign of life. These rules cover a suspicion that runs out at the observer itself; a process replaced under the same node id is declared FAULTY at once.
+
+A node decides about itself sooner: a core stops counting a voter toward its own majority once its own probe of that voter failed, its transport reports the voter lost or unresponsive, and the suspicion is 3 s old. This changes no member state and is not gossiped; an answer from the voter or the restored link ends it.
+
+The nominal time for SWIM to declare a dead node is about 10.5 s (see [guarantees](guarantees.md)).
 
 #### Time to Dead for a silent node that is still connected
 
 A node can stop answering while its connections stay open (a hung process, a partial network failure). A node is *Dead* for an observer when the observer's membership view no longer counts it, and that time differs from observer to observer. The times below hold for default settings only. They move with `ping_interval` (`[timeouts.cluster]`, default 1 s), [`split_timeout`](../architecture/14-consistency-and-partitions.md) (default 15 s), `swim.period`, `swim.probe_timeout` and `swim.suspect_timeout`. Several detectors race to produce the result, so no formula is given for another value of these settings. The threshold of three missed pings, the 3 s suspicion window and the 1 s presence sample are fixed.
 
-**Measured, 5 repetitions per cell, simulated silence.** The values are approximate; they are not a guaranteed bound.
+**Measured, 5 repetitions per cell, simulated silence.** The values are approximate; they are not a guaranteed bound. They were measured before a verdict needed the evidence described above and have not been measured again since.
 
 | Before the silence | Observer | With default settings | Measured |
 |---|---|---|---|

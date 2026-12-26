@@ -725,8 +725,9 @@ public final class ClusterSyncContext {
         }
         // Option 1 (S01) — feed the missed-pong observation into SWIM as a transport-unreachable
         // HINT (origin PEER_UNRESPONSIVE) instead of manufacturing a destructive `network.disconnect`.
-        // The hint floors SWIM's suspect window and corroborates a lone first-hand FAULTY even while
-        // the QUIC link is CONNECTED. So `missed` counts only consecutive misses on the current link
+        // The hint counts even while the QUIC link is CONNECTED: it floors SWIM's suspect window only once
+        // two nodes accuse the peer, and with one accuser it backs this node's own failed probe after the
+        // full window (#4798). So `missed` counts only consecutive misses on the current link
         // since the last pong (#1061 R-a, `Pinging.missesInEpoch`), and a later pong from the peer
         // retracts the hint (#1061 R-b, `SwimAssembly.pongResponsiveReporter`). Neither moves SWIM
         // toward ALIVE: only a SWIM probe-ack or a higher-incarnation ALIVE ends the suspicion. The

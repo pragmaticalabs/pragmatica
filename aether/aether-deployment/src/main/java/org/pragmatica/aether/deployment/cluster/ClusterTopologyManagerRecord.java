@@ -6027,6 +6027,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                : Promise.success(Set.of());
     }
 
+    /// A leader that is cut off keeps counting its silent peers as SUSPECT, so `quorumSafe` alone does not stop it at the second read (#4798).
+    /// PASSIVE does, because it stops the leader before that read. This holds while [#activationReplayGrace] (`provisioningTimeout`) is
+    /// longer than the time a cut-off node needs to go PASSIVE.
     private boolean replayMayAct(long epoch) {
         return tenure.holds(epoch) && quorumSafe(liveness.coreCountedMembers().get().size(),
                                                  liveness.configuredCoreCount().getAsInt());

@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.lang.Option;
 import org.pragmatica.swim.SwimMember.MemberState;
 import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 
@@ -69,6 +70,19 @@ class PiggybackBufferBudgetTest {
         assertThat(PiggybackBuffer.estimatedBytes(first.getFirst())).isLessThanOrEqualTo(budget);
         assertThat(first.size() + second.size()).as("the update behind it is not starved").isGreaterThanOrEqualTo(2);
         assertThat(Stream.concat(first.stream(), second.stream()).map(u -> u.nodeId().id())).contains("small");
+    }
+
+    @Test
+    void updateStrippedOfItsLabels_keepsItsAccuser() {
+        var buffer = PiggybackBuffer.piggybackBuffer(16);
+        var accuser = Option.some(new NodeId("accuser"));
+        var hugeRole = Map.of(NodeInfo.LABEL_ROLE, "r".repeat(3072));
+
+        buffer.addUpdate(MembershipUpdate.membershipUpdate(new NodeId("huge"), MemberState.SUSPECT, 0L, ADDRESS, 0L, hugeRole, accuser));
+        var sent = buffer.peekUpdates(8, 1240);
+
+        assertThat(sent).extracting(MembershipUpdate::labels).containsExactly(Map.of());
+        assertThat(sent).extracting(MembershipUpdate::accuser).containsExactly(accuser);
     }
 
     @Test

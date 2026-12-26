@@ -95,11 +95,12 @@ class RabiaAnnounceBeforeDrainTest {
                                                    .isLessThan(machine.order.indexOf("apply"));
     }
 
-    /// The resume from a pause after an activation ([RabiaEngine] `doResumeFromPause`) keeps the same order. The executor is
-    /// parked while the pause, a Decision one past the frontier (buffered: a gap), the frontier's Decision (applied while
-    /// paused; it queues the release of the buffered one) and the quorum return are queued, so the resume runs before that
-    /// release and finds the buffered Decision at the frontier. No API path leaves a restore unannounced in this state, so
-    /// the mark is set through the test hook; without it the order is [apply, apply].
+    /// The resume from a pause after an activation ([RabiaEngine] `doResumeFromPause`) keeps the same order. The pause runs
+    /// first: one still queued when the quorum returns would do nothing (#4798). Then the executor is parked while a Decision
+    /// one past the frontier (buffered: a gap), the frontier's Decision (applied while paused; it queues the release of the
+    /// buffered one) and the quorum return are queued, so the resume runs before that release and finds the buffered
+    /// Decision at the frontier. No API path leaves a restore unannounced in this state, so the mark is set through the
+    /// test hook; without it the order is [apply, apply].
     @Test
     void resumeFromPause_replaysTheRestoreBeforeApplyingBufferedDecisions() throws InterruptedException {
         var machine = new OrderingStateMachine();
@@ -109,12 +110,14 @@ class RabiaAnnounceBeforeDrainTest {
         assertThat(await(engine::isActive)).as("precondition: activated; order=" + machine.order).isTrue();
         quiesce(engine);
         machine.order.clear();
+        engine.clusterState(ClusterStateNotification.passive());
+        quiesce(engine);
+        assertThat(engine.isPaused()).as("precondition: paused").isTrue();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
 
         engine.safeExecuteForTesting(() -> parked(entered, release));
         assertThat(entered.await(5, TimeUnit.SECONDS)).as("the executor must be parked before anything is queued").isTrue();
-        engine.clusterState(ClusterStateNotification.passive());
         engine.processDecision(decision(PEER_PHASE.successor(), "past-frontier"));
         engine.processDecision(decision(PEER_PHASE, "at-frontier"));
         engine.markRestoreUnannouncedForTesting();

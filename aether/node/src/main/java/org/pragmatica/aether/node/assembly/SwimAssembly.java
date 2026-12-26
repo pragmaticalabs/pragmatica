@@ -226,7 +226,8 @@ public sealed interface SwimAssembly {
         // Option 1 (S01) — feed cluster-sync missed-pong into SWIM as a transport-unreachable HINT
         // instead of a destructive disconnect. The owner-side SWIM-HEALTHY early-skip in
         // `emitPingTimeoutIfExceeded` still suppresses the hint for a peer SWIM already trusts. The hint
-        // is PEER_UNRESPONSIVE (#1061): it floors and vetoes with the QUIC link CONNECTED, so its count
+        // is PEER_UNRESPONSIVE (#1061): it counts with the QUIC link CONNECTED, as this node's own evidence, and
+        // floors the suspect window only once two nodes accuse the peer (#4798). So its count
         // covers only the current link since the last pong (R-a, reset by the QUIC listener attached
         // below and by every pong), and a pong from the peer retracts it (R-b). Neither reports life:
         // only a SWIM probe-ack ends the suspicion.

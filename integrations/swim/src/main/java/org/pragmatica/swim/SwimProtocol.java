@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -76,6 +77,7 @@ import static org.pragmatica.consensus.topology.TransportObservation.Observation
 import static org.pragmatica.consensus.topology.TransportObservation.peerObservedFaulty;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.utility.warning.OperatorWarningCode.SWIM_KILL_GATE_HELD;
 import static org.pragmatica.utility.warning.OperatorWarningCode.SWIM_MEMBER_ADDRESS_CONFLICT;
 import static org.pragmatica.utility.warning.OperatorWarningCode.SWIM_MEMBER_IDENTITY_CONFLICT;
@@ -227,9 +229,9 @@ public final class SwimProtocol implements SwimMessageHandler {
         faultyStampedAtMs.keySet().removeIf(peer -> !inMembershipScope(peer));
         lastEmittedHealth.keySet().removeIf(peer -> !inMembershipScope(peer));
         transportHints.keySet().removeIf(peer -> !inMembershipScope(peer));
-        coldBootSuppressedFaulty.keySet().removeIf(peer -> !inMembershipScope(peer));
+        coldBootSuppressedFaulty.removeIf(peer -> !inMembershipScope(peer));
         sweptSuppressedDeaths.keySet().removeIf(peer -> !inMembershipScope(peer));
-        transportVetoedFaulty.keySet().removeIf(peer -> !inMembershipScope(peer));
+        transportVetoedFaulty.removeIf(peer -> !inMembershipScope(peer));
         refutedIdentities.removeIf(peer -> !inMembershipScope(peer));
         tombstones.keySet().removeIf(peer -> !inMembershipScope(peer));
         addressPins.keySet().removeIf(peer -> !inMembershipScope(peer));
@@ -468,13 +470,12 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// a never-healthy peer is emitted as `UnknownObserved` instead of `FaultyObserved`
     /// (spec §4.2 "Behavior contract: Cold-boot mode").
     private final Set<NodeId> everSeenHealthy = ConcurrentHashMap.newKeySet();
-    /// Never-HEALTHY peers whose FAULTY edge the cold-boot rule turned into `UnknownObserved`,
-    /// mapped to that edge's first-hand flag (#1830). The suppression defers a verdict; it must not
+    /// Never-HEALTHY peers whose FAULTY edge the cold-boot rule turned into `UnknownObserved` (#1830). The suppression defers a verdict; it must not
     /// drop it. Once [#isBooting] reports `false`, [#reevaluateColdBootSuppressedFaulty] replays the
     /// edge for a peer that is still FAULTY and still never-HEALTHY. Without the replay the peer sat
     /// FAULTY until the residency sweep, which (window now closed) tombstoned it, and the real
     /// FAULTY → Departed waited out the tombstone TTL and a fresh probe cycle — 3 min 40 s in run 7.
-    private final Map<NodeId, Boolean> coldBootSuppressedFaulty = new ConcurrentHashMap<>();
+    private final Set<NodeId> coldBootSuppressedFaulty = ConcurrentHashMap.newKeySet();
     /// Deferred cold-boot deaths whose member was swept before the gate closed. The sweep ([#cleanupFaultyMembers]) comes
     /// 3 x suspectTimeout after the FAULTY edge, which can be before the convergence window ends; it clears the deferral
     /// with the rest of the death memory, and the verdict would be lost. It is kept here instead, and replayed when the gate
@@ -486,13 +487,13 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// another thread can put back a swept deferral the retirement had just dropped. Never pruned, like the registry's
     /// retired set, of which it is a subset.
     private final Set<NodeId> retiredDeathEmitted = ConcurrentHashMap.newKeySet();
-    /// Never-HEALTHY peers whose FAULTY edge the live-transport veto turned into `UnknownObserved` (#2077), mapped to
-    /// that edge's first-hand flag. The veto defers a verdict; it must not drop it. A member already FAULTY gets no
+    /// Never-HEALTHY peers whose FAULTY edge the live-transport veto turned into `UnknownObserved` (#2077).
+    /// The veto defers a verdict; it must not drop it. A member already FAULTY gets no
     /// further FAULTY edge, so [#reevaluateTransportVetoedFaulty] replays the edge on the tick once the link that
     /// vetoed it is gone. Without the replay the peer sat FAULTY until the residency sweep and its real departure
     /// waited out the tombstone TTL and a fresh probe cycle: 217 s against 79 s on the survivors that were not holding
     /// a deferral (bigboy repro-1).
-    private final Map<NodeId, Boolean> transportVetoedFaulty = new ConcurrentHashMap<>();
+    private final Set<NodeId> transportVetoedFaulty = ConcurrentHashMap.newKeySet();
     /// Peers whose identity a transport dial refuted (#1830): the dialed address answered with a
     /// different NodeId, so the seeded identity is not there. Consulted only by the cold-boot
     /// suppression, which shields never-HEALTHY peers alone — so a refutation cannot touch a peer
@@ -503,8 +504,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// emission (P5 idempotent edge transitions): same-state re-entries do NOT
     /// produce a new observation.
     private final Map<NodeId, SwimHealth> lastEmittedHealth = new ConcurrentHashMap<>();
-    /// Per-peer transport-hint state. `PeerUnreachable` (a) biases the suspect
-    /// window for the peer toward the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor and
+    /// Per-peer transport-hint state. `PeerUnreachable` (a) shortens the suspect
+    /// window for the peer to the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor once two nodes accuse it (#4798) and
     /// (b) INITIATES ALIVE->SUSPECT for a currently-ALIVE, ever-healthy peer
     /// ([#initiateTransportDrivenSuspicion]) so the high-confidence death signal is not
     /// wasted on a timer that may never start (#94). Hints are origin-aware (#1061): a
@@ -512,6 +513,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// [#transportConnected] reports that link down, and `PeerReachable` retracts it while the
     /// link is connected; a `PEER_UNRESPONSIVE` hint counts with the link connected, survives
     /// `PeerReachable`, and is retracted by a ClusterSync pong (`PeerResponsive`).
+    /// A sign of life drops the hint, except for a link that is still down (#4798): that `LINK_LOST` stays as this
+    /// node's own evidence and only stops shortening the window, until the link is lost again ([#afterSignOfLife]).
     /// Retracting transport's own stale link evidence is not reporting life: SWIM
     /// gossip/probe state is the sole authority on liveness/recovery, and nothing here moves a
     /// peer toward ALIVE. FAULTY still requires the window to expire WITHOUT refutation.
@@ -561,15 +564,23 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// Wave-6 Lifeguard per-suspect suspicion state (see [#suspicions]). Window bounds are
     /// FIXED at suspicion start: `minWindowMs` = base `suspectTimeout`, `maxWindowMs` =
     /// base × the local LHM multiplier at that moment. `confirmers` is the deduped set of
-    /// accuser NodeIds, seeded with the originating accuser (which does NOT count as a
-    /// confirmation — C = `confirmers.size() - 1`, memberlist-style). `expectedConfirmers`
+    /// accuser NodeIds: this node once its own probe failed, and every other node whose own probe failed, as named
+    /// by the gossip ([`SwimMessage.MembershipUpdate#accuser`]), whoever relayed it. It is empty while only a
+    /// transport hint, or gossip that names nobody, speaks against the suspect (#4798). The first accuser does NOT
+    /// count as a confirmation — C = `confirmers.size() - 1`, memberlist-style. `heldReported`: the operator
+    /// was told that the verdict is held for want of evidence. `expectedConfirmers`
     /// is K, fixed at creation as `max(1, min(config.dogpileExpectedConfirmers(),
     /// trackedMembers - 1))`.
     private record Suspicion(long startedAtMs,
                              long minWindowMs,
                              long maxWindowMs,
                              int expectedConfirmers,
-                             Set<NodeId> confirmers) {}
+                             Set<NodeId> confirmers,
+                             AtomicBoolean heldReported) {}
+
+    /// The suspicions that made their peer unreachable for this node at the last tick ([#isUnreachableForMe]).
+    /// Replaced whole, only by [#publishUnreachableForMe].
+    private volatile Map<NodeId, Suspicion> unreachableForMe = Map.of();
 
     /// Death-record for a PROVEN-HEALTHY id that died and was cleaned up. `incarnation`
     /// is the incarnation at which the id was tombstoned; a strictly-higher incoming
@@ -878,8 +889,8 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// Record a transport-level hint from Layer 0 (QUIC) or ClusterSync. Advisory only —
     /// SWIM remains authoritative and is the sole authority on liveness/recovery.
-    /// `PeerUnreachable` (a) biases this peer's suspect-window timer toward the
-    /// [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor and (b) initiates ALIVE->SUSPECT for a
+    /// `PeerUnreachable` (a) shortens this peer's suspect window to the
+    /// [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor once two nodes accuse it (#4798) and (b) initiates ALIVE->SUSPECT for a
     /// currently-ALIVE, ever-healthy peer (see [#applyUnreachableHint]). `PeerReachable`
     /// retracts the transport's own `LINK_LOST` hint while the link is connected
     /// ([#retractLinkLostHint]); `PeerResponsive` retracts ClusterSync's own `PEER_UNRESPONSIVE`
@@ -989,7 +1000,23 @@ public final class SwimProtocol implements SwimMessageHandler {
     @NullReturn
     private static TransportHintState withoutPeerUnresponsive(NodeId peer, TransportHintState state) {
         return state.linkLost()
-               ? TransportHintState.transportHintState(TransportObservation.HintOrigin.LINK_LOST)
+               ? state.withoutUnresponsive()
+               : null;
+    }
+
+    /// What a sign of life of `peer` leaves of its hint (#4798): "link lost" is a fact about the link, so it stays while
+    /// the link is down, marked as answered; everything else goes.
+    private void answerTransportHint(NodeId peer) {
+        requireConfined("answerTransportHint");
+        var linkDown = !transportConnected.test(peer);
+
+        transportHints.computeIfPresent(peer, (_, state) -> afterSignOfLife(state, linkDown));
+    }
+
+    @NullReturn
+    private static TransportHintState afterSignOfLife(TransportHintState state, boolean linkDown) {
+        return state.linkLost() && linkDown
+               ? state.answered()
                : null;
     }
 
@@ -997,16 +1024,16 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// may report death, never life — the [#transportHints] field invariant is preserved):
     ///
     /// 1. Record the per-peer hint, tagged with its `origin`, so the suspect-window evaluation
-    ///    ([#effectiveSuspectTimeoutMs]) is floored to [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`]
-    ///    while the hint is current ([#hasCurrentTransportDeathHint]). This shortens an
-    ///    ALREADY-RUNNING suspect window (the legacy behavior).
+    ///    ([#expiryWindowMs]) is floored to [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] while the hint is
+    ///    current and unanswered ([#hasShorteningTransportHint]) and two nodes accuse the peer. The hint itself
+    ///    accuses nobody (#4798).
     /// 2. INITIATE suspicion NOW for a peer we have positive prior-liveness evidence on —
     ///    `everSeenHealthy` AND currently `ALIVE` ([#initiateTransportDrivenSuspicion]). The
     ///    high-confidence transport death signal (a previously-CONNECTED QUIC peer gone
     ///    silent) no longer merely biases a timer that may never start; it drives the same
     ///    ALIVE->SUSPECT transition SWIM's own probe-timeout uses ([#markSuspect]), so the
-    ///    bias set in (1) takes effect immediately and the peer expires to FAULTY within the
-    ///    ~3s floor unless it refutes (probe-ack / higher-incarnation Announce). Without this,
+    ///    clock runs from now on and the peer expires to FAULTY within the ~3s floor once a second
+    ///    node accuses it, unless it refutes (probe-ack / higher-incarnation Announce). Without this,
     ///    detection waited for SWIM's CPU-load-delayed probe cycle to independently enter
     ///    SUSPECT (>60s under churn, #94).
     ///
@@ -1034,7 +1061,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// probes (or their Lifeguard LHM increments on timeout).
     private void probeFlooredSuspect(NodeId peer) {
         option(members.get(peer)).filter(member -> member.state() == MemberState.SUSPECT)
-              .filter(_ -> hasCurrentTransportDeathHint(peer))
+              .filter(_ -> hasShorteningTransportHint(peer))
               .filter(_ -> noPendingProbeOf(peer))
               .onPresent(member -> probeTarget(member,
                                                lifetime.get()));
@@ -1061,7 +1088,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        markSuspect(peer);
+        markSuspect(peer, none());
     }
 
     private SwimHealth classify(NodeId peer, SwimMember member) {
@@ -1447,6 +1474,42 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         pendingRelays.entrySet().removeIf(entry -> now - entry.getValue()
                                                               .createdAt() > relayTimeoutMillis);
+        publishUnreachableForMe(now);
+    }
+
+    /// Re-read who is unreachable for this node and tell the listeners about each peer whose answer changed (#4798).
+    /// It runs on the tick because the answer also changes by time alone, when a suspicion reaches the floor. After the
+    /// expiry above, so a peer that has just become FAULTY has left the membership before it leaves this set.
+    private void publishUnreachableForMe(long now) {
+        requireConfined("publishUnreachableForMe");
+        var before = unreachableForMe;
+        var current = suspicions.entrySet()
+                                .stream()
+                                .filter(entry -> hasAgedOwnEvidence(entry.getKey(),
+                                                                    entry.getValue(),
+                                                                    now))
+                                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+
+        unreachableForMe = current;
+        Stream.concat(before.keySet().stream(),
+                      current.keySet().stream())
+              .filter(peer -> before.containsKey(peer) != current.containsKey(peer))
+              .forEach(this::reportUnreachableForMeChanged);
+    }
+
+    private boolean hasAgedOwnEvidence(NodeId peer, Suspicion suspicion, long now) {
+        return now - suspicion.startedAtMs() >= TRANSPORT_HINT_SUSPECT_FLOOR_MS && hasOwnEvidence(peer, suspicion);
+    }
+
+    private void reportUnreachableForMeChanged(NodeId peer) {
+        LOG.info("SWIM: peer {} is {} for this node (own probe and link); its member state is unchanged",
+                 peer.id(),
+                 unreachableForMe.containsKey(peer)
+                 ? "unreachable"
+                 : "no longer unreachable");
+        deliverObservation(new SwimObservation.UnreachableForMeChanged(peer,
+                                                                       option(members.get(peer)).map(SwimMember::incarnation)
+                                                                             .or(0L)));
     }
 
     /// Remove FAULTY members after the H8 residency window to prevent unbounded growth.
@@ -1486,8 +1549,9 @@ public final class SwimProtocol implements SwimMessageHandler {
         requireConfined("keepDeferredDeath");
         // The latest sweep decides: a deferral kept by an earlier sweep is stale once the peer came back (#2171 verifier).
         sweptSuppressedDeaths.remove(peer);
-        option(coldBootSuppressedFaulty.get(peer)).filter(_ -> !everSeenHealthy.contains(peer))
-              .onPresent(_ -> sweptSuppressedDeaths.put(peer, incarnation));
+        if (coldBootSuppressedFaulty.contains(peer) && !everSeenHealthy.contains(peer)) {
+            sweptSuppressedDeaths.put(peer, incarnation);
+        }
     }
 
     /// Wave-6 H8 journal line (residency decision logging, per the Wave-1 diagnostic
@@ -1708,6 +1772,8 @@ public final class SwimProtocol implements SwimMessageHandler {
         suspicions.remove(peer);
         memberFirstSeenAt.remove(peer);
         lastProbedAt.remove(peer);
+        // The link was lost to the process that is gone, not to a later one under the same id (#4798).
+        transportHints.remove(peer);
         faultyStampedAtMs.remove(peer);
         coldBootSuppressedFaulty.remove(peer);
         transportVetoedFaulty.remove(peer);
@@ -1752,7 +1818,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// peers FAULTY); a healthy node (score 0) arms exactly the base window, so the
     /// genuine-kill detection budget is unchanged. Every decision journaled (Wave-1
     /// pattern).
-    private void beginSuspicion(NodeId suspect, NodeId accuser) {
+    private void beginSuspicion(NodeId suspect, Option<NodeId> accuser) {
         var suspicion = newSuspicion(accuser);
 
         requireConfined("beginSuspicion");
@@ -1760,7 +1826,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         LOG.info("SWIM suspicion start (Wave-6 Lifeguard): suspect {} accused by {}; effective window {}ms "
                 + "(dogpile {}ms, min {}ms, max {}ms, LHM score {}, multiplier x{}, K={})",
                  suspect.id(),
-                 accuser.id(),
+                 accuser.map(NodeId::id).or("nobody yet"),
                  effectiveSuspicionWindowMs(suspect,
                                             config.suspectTimeout().millis()),
                  dogpileWindowMs(suspicion),
@@ -1778,28 +1844,35 @@ public final class SwimProtocol implements SwimMessageHandler {
         suspicions.remove(suspect);
     }
 
-    private Suspicion newSuspicion(NodeId accuser) {
+    private Suspicion newSuspicion(Option<NodeId> accuser) {
         var baseMs = config.suspectTimeout().millis();
         var expectedConfirmers = Math.max(1,
                                           Math.min(config.dogpileExpectedConfirmers(), members.size() - 1));
         var confirmers = ConcurrentHashMap.<NodeId> newKeySet();
 
-        confirmers.add(accuser);
+        accuser.onPresent(confirmers::add);
 
-        return new Suspicion(nowMs(), baseMs, baseMs * lhmMultiplier(), expectedConfirmers, confirmers);
+        return new Suspicion(nowMs(),
+                             baseMs,
+                             baseMs * lhmMultiplier(),
+                             expectedConfirmers,
+                             confirmers,
+                             new AtomicBoolean());
     }
 
     /// Record an independent dogpile confirmation of an ACTIVE suspicion of `suspect`
     /// by `accuser`. No active suspicion → no-op (the creating update arms it instead).
-    private void confirmSuspicion(NodeId suspect, NodeId accuser) {
-        option(suspicions.get(suspect)).onPresent(suspicion -> recordConfirmer(suspect, suspicion, accuser));
+    /// Returns whether `accuser` is new to it.
+    private boolean confirmSuspicion(NodeId suspect, NodeId accuser) {
+        return option(suspicions.get(suspect)).map(suspicion -> recordConfirmer(suspect, suspicion, accuser))
+                     .or(false);
     }
 
-    private void recordConfirmer(NodeId suspect, Suspicion suspicion, NodeId accuser) {
+    private boolean recordConfirmer(NodeId suspect, Suspicion suspicion, NodeId accuser) {
         var windowBefore = dogpileWindowMs(suspicion);
 
         if (!suspicion.confirmers().add(accuser)) {
-            return;
+            return false;
         }
 
         LOG.info("SWIM dogpile confirmation (Wave-6 Lifeguard): suspect {} confirmed by {} (C={}, K={}); "
@@ -1810,15 +1883,8 @@ public final class SwimProtocol implements SwimMessageHandler {
                  suspicion.expectedConfirmers(),
                  windowBefore,
                  dogpileWindowMs(suspicion));
-    }
 
-    /// Current effective suspicion window for `nodeId`: the dogpile-shrunk window of its
-    /// active suspicion (or the base timeout when no suspicion state exists, defensive),
-    /// scaled by the Fix 3 cluster-size term ([#clusterSizeWindowMultiplier]).
-    private long suspicionWindowMs(NodeId nodeId, long baseMs) {
-        var dogpileWindow = option(suspicions.get(nodeId)).map(SwimProtocol::dogpileWindowMs).or(baseMs);
-
-        return scaledByClusterSize(dogpileWindow);
+        return true;
     }
 
     private long scaledByClusterSize(long dogpileWindowMs) {
@@ -1899,6 +1965,10 @@ public final class SwimProtocol implements SwimMessageHandler {
         }
     }
 
+    /// The ONE place that decides whether a suspect is dead (#4798). It runs every tick, so evidence that arrives
+    /// after the window takes effect at the next tick. Until there is enough of it the member stays SUSPECT: it is
+    /// probed on, told of the suspicion (#4797), and no FAULTY is stored or gossiped, because the others take a
+    /// gossiped FAULTY for a decided one.
     private void expireSuspectIfOverdue(NodeId nodeId, Suspicion suspicion, long now) {
         if (now - suspicion.startedAtMs() < expiryWindowMs(nodeId, suspicion)) {
             return;
@@ -1908,10 +1978,56 @@ public final class SwimProtocol implements SwimMessageHandler {
         // until its join deadline, so it never reaches this SUSPECT-expiry path within grace. By
         // the time a member IS SUSPECT, either it was ALIVE (genuine probe-timeout), or its join
         // deadline already passed (OBSERVED->SUSPECT escalation, [#markSuspect]), or it was gossiped
-        // SUSPECT — all of which correctly proceed to FAULTY here.
-        option(members.get(nodeId)).filter(member -> member.state() == MemberState.SUSPECT)
-              .onPresent(this::transitionToFaulty);
+        // SUSPECT — all of which correctly proceed to the evidence check here.
+        var suspect = option(members.get(nodeId)).filter(member -> member.state() == MemberState.SUSPECT);
+
+        if (suspect.isPresent() && !hasDeathEvidence(nodeId, suspicion)) {
+            reportHeldSuspicion(nodeId, suspicion);
+
+            return;
+        }
+
+        suspect.onPresent(this::transitionToFaulty);
         endExpiredSuspicion(nodeId, suspicion);
+    }
+
+    /// Whether an expired suspicion is enough to call `peer` dead (#336, #4798):
+    /// - [`SwimConfig#MIN_FAULTY_CONFIRMERS`] distinct accusers; or
+    /// - this node's own failed probe while its transport holds current death evidence. That is ONE observer, so it
+    ///   gets the full window ([#expiryWindowMs]). It is what lets the last two nodes, and a node that is itself cut
+    ///   off, reach a verdict at all.
+    ///
+    /// One accuser with the link up is this node's lone say-so and decides nothing. A never-HEALTHY peer needs no
+    /// second accuser: it may be a seed that never existed, and its own deferrals are in [#emitFaultyOrUnknown].
+    private boolean hasDeathEvidence(NodeId peer, Suspicion suspicion) {
+        return ! everSeenHealthy.contains(peer) || hasTwoAccusers(suspicion) || hasOwnEvidence(peer, suspicion);
+    }
+
+    private boolean hasOwnEvidence(NodeId peer, Suspicion suspicion) {
+        return suspicion.confirmers()
+                        .contains(selfId) && hasCurrentTransportDeathHint(peer);
+    }
+
+    private static boolean hasTwoAccusers(Suspicion suspicion) {
+        return suspicion.confirmers()
+                        .size() >= SwimConfig.MIN_FAULTY_CONFIRMERS;
+    }
+
+    /// Once per suspicion: the check repeats every tick.
+    private void reportHeldSuspicion(NodeId peer, Suspicion suspicion) {
+        if (!suspicion.heldReported().compareAndSet(false, true)) {
+            return;
+        }
+
+        OperatorWarnings.raise(LOG,
+                               operatorWarningSink,
+                               SWIM_KILL_GATE_HELD,
+                               peer.id(),
+                               "SWIM co-confirmation kill-gate (#336): peer {} stays SUSPECT past its window — {} distinct accuser(s) < {}, "
+                              + "and no failed probe of this node together with a lost link; probing on",
+                               peer.id(),
+                               suspicion.confirmers().size(),
+                               SwimConfig.MIN_FAULTY_CONFIRMERS);
     }
 
     /// End `expired` only if it is still the active suspicion of `nodeId` (#3526). The FAULTY edge
@@ -1928,28 +2044,23 @@ public final class SwimProtocol implements SwimMessageHandler {
                                                     : current);
     }
 
-    /// The window `suspicion` expires on: [#effectiveSuspicionWindowMs] computed from the suspicion
-    /// the expiry is deciding about, not from a re-read of the map that may hold a newer one.
+    /// The window `suspicion` expires on: its dogpile window scaled by the cluster size
+    /// ([#clusterSizeWindowMultiplier]). An unanswered transport death hint ([#hasShorteningTransportHint]) shortens it
+    /// to the floor, but only a verdict two accusers already share: the hint comes from the same observer over the same
+    /// link as its own probe, so it is no second witness (#4798). Spec §4.1, §11.
     private long expiryWindowMs(NodeId nodeId, Suspicion suspicion) {
-        return effectiveSuspectTimeoutMs(nodeId, scaledByClusterSize(dogpileWindowMs(suspicion)));
+        var windowMs = scaledByClusterSize(dogpileWindowMs(suspicion));
+
+        return hasTwoAccusers(suspicion) && hasShorteningTransportHint(nodeId)
+               ? Math.min(windowMs, TRANSPORT_HINT_SUSPECT_FLOOR_MS)
+               : windowMs;
     }
 
-    /// The window a suspicion of `nodeId` actually expires on: the dogpile/cluster-size window
-    /// ([#suspicionWindowMs]) with the transport-hint floor applied ([#effectiveSuspectTimeoutMs]).
-    /// Shared by the expiry check and the suspicion journal lines so the logged window is the
-    /// one enforced (#1061).
+    /// The window the active suspicion of `nodeId` expires on right now ([#expiryWindowMs]), or the one a new suspicion
+    /// would start from. The journal lines log it, so the logged window is the one enforced (#1061).
     private long effectiveSuspicionWindowMs(NodeId nodeId, long baseSuspectTimeoutMillis) {
-        return effectiveSuspectTimeoutMs(nodeId, suspicionWindowMs(nodeId, baseSuspectTimeoutMillis));
-    }
-
-    /// Apply the transport-hint bias to the per-peer suspect window. When the
-    /// transport holds CURRENT death evidence for the peer ([#hasCurrentTransportDeathHint]),
-    /// shorten the timeout to the floor (or the configured default if it is shorter than
-    /// the floor). Otherwise keep the configured default. Spec §4.1, §11.
-    private long effectiveSuspectTimeoutMs(NodeId nodeId, long defaultMs) {
-        return hasCurrentTransportDeathHint(nodeId)
-               ? Math.min(defaultMs, TRANSPORT_HINT_SUSPECT_FLOOR_MS)
-               : defaultMs;
+        return option(suspicions.get(nodeId)).map(suspicion -> expiryWindowMs(nodeId, suspicion))
+                     .or(scaledByClusterSize(baseSuspectTimeoutMillis));
     }
 
     /// Whether the transport currently holds death evidence for `peer` (#1061). A
@@ -1957,7 +2068,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// contradict a peer that is connected but silent. A `LINK_LOST` hint counts only while
     /// [#transportConnected] reports no live link, because a connected link disproves the
     /// link-loss it described. Consulted at decision time, so a recorded link-loss hint whose
-    /// reconnect event has not been delivered yet neither floors nor vetoes while the link is up.
+    /// reconnect event has not been delivered yet neither shortens a window nor counts as evidence while the link is up.
     /// The opposite ordering — a late reconnect event after a newer eviction — is handled at
     /// retraction, which requires the link to be connected ([#retractLinkLostHint]). A
     /// `PEER_UNRESPONSIVE` hint stops counting when a ClusterSync pong retracts it
@@ -1971,16 +2082,18 @@ public final class SwimProtocol implements SwimMessageHandler {
         return state.peerUnresponsive() || (state.linkLost() && !transportConnected.test(peer));
     }
 
+    /// Whether the evidence of [#hasCurrentTransportDeathHint] may also shorten the window of `peer` (#4798). A lost link
+    /// the peer has answered since may not: the peer lives without that link, so a short pause of it would be a death
+    /// verdict for as long as the link is down.
+    private boolean hasShorteningTransportHint(NodeId peer) {
+        return hasCurrentTransportDeathHint(peer) && option(transportHints.get(peer)).filter(TransportHintState::shortensWindow)
+                                                           .isPresent();
+    }
+
     /// Runs on [#stateExecutor] (#3529): `member` is the state this transition decided on, and no other mutation
     /// can land between that read and the FAULTY store below.
     private void transitionToFaulty(SwimMember member) {
         requireConfined("transitionToFaulty");
-        // Fix 2 (#336): this node's own suspect-window expiry is it INDEPENDENTLY concluding
-        // the peer is dead — register self as an accuser so a peer suspected ONLY by this one
-        // node (no co-confirming gossip) is recognised as under-confirmed by the kill-gate in
-        // emitFaultyOrUnknown. A self-originated suspicion already holds self (dedup no-op); a
-        // gossip-originated one now reaches two distinct accusers (gossip sender + self).
-        confirmSuspicion(member.nodeId(), selfId);
         var faulty = member.withState(MemberState.FAULTY);
 
         if (!storeScopedMember(member.nodeId(), faulty)) {
@@ -1996,7 +2109,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         // suspect-window expiry → here). Direct local evidence — the death path proceeds unconditionally.
         listener.onMemberFaulty(faulty, true);
         addMemberUpdate(faulty);
-        emitFaultyOrUnknown(member.nodeId(), faulty.incarnation(), true);
+        emitFaultyOrUnknown(member.nodeId(), faulty.incarnation());
         detectSelfIsolation();
         LOG.warn("Member {} marked FAULTY",
                  member.nodeId().id());
@@ -2086,7 +2199,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             // Full probe cycle (direct + indirect) produced no ack: local trouble —
             // this node may itself be the degraded party (Wave-6 Lifeguard LHM).
             lhmIncrement("probe cycle for " + probe.targetId().id() + " timed out with no ack");
-            markSuspect(probe.targetId());
+            accuse(probe.targetId());
             pendingProbes.remove(seq);
 
             return;
@@ -2119,8 +2232,18 @@ public final class SwimProtocol implements SwimMessageHandler {
                                   Math.min(count, candidates.size()));
     }
 
-    private void markSuspect(NodeId nodeId) {
-        option(members.get(nodeId)).filter(this::isSuspectEscalation).onPresent(member -> applySuspect(nodeId, member));
+    /// This node's own probe cycle of `nodeId` failed: suspect it, or, when it is suspected already (by gossip or on a
+    /// transport hint), join the accusers and tell the others once (#4798).
+    private void accuse(NodeId nodeId) {
+        option(members.get(nodeId)).filter(member -> member.state() == MemberState.SUSPECT)
+              .filter(_ -> confirmSuspicion(nodeId, selfId))
+              .onPresent(this::addMemberUpdate);
+        markSuspect(nodeId, some(selfId));
+    }
+
+    private void markSuspect(NodeId nodeId, Option<NodeId> accuser) {
+        option(members.get(nodeId)).filter(this::isSuspectEscalation)
+              .onPresent(member -> applySuspect(nodeId, member, accuser));
     }
 
     /// Whether a probe-cycle timeout should escalate `member` to SUSPECT. An ALIVE member
@@ -2133,14 +2256,14 @@ public final class SwimProtocol implements SwimMessageHandler {
         return member.state() == MemberState.ALIVE || (member.state() == MemberState.OBSERVED && pastJoinDeadline(member.nodeId()));
     }
 
-    private void applySuspect(NodeId nodeId, SwimMember member) {
+    private void applySuspect(NodeId nodeId, SwimMember member, Option<NodeId> accuser) {
         var suspect = member.withState(MemberState.SUSPECT);
 
         if (!storeScopedMember(nodeId, suspect)) {
             return;
         }
 
-        beginSuspicion(nodeId, selfId);
+        beginSuspicion(nodeId, accuser);
         listener.onMemberSuspect(suspect);
         addMemberUpdate(suspect);
         emitSuspect(nodeId, suspect.incarnation());
@@ -2150,7 +2273,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     // -- Message handlers --
     private void handlePing(InetSocketAddress sender, Ping ping) {
         recordInboundReachability();
-        processPiggyback(ping.piggyback(), ping.from(), Option.none());
+        processPiggyback(ping.piggyback(), Option.none());
         var ack = Ack.ack(selfId, ping.sequence(), ackPiggybackWith(ping.from(), pingDeathNotice(ping)));
 
         transport.send(sender, ack);
@@ -2183,7 +2306,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         var answeredCandidate = confirmAddressCandidate(sender, ack);
 
-        processPiggyback(gossipOf(ack, answeredCandidate), ack.from(), answeredProbeFrom(ack));
+        processPiggyback(gossipOf(ack, answeredCandidate), answeredProbeFrom(ack));
         processAckProbe(ack);
         forwardRelay(ack);
     }
@@ -2853,7 +2976,22 @@ public final class SwimProtocol implements SwimMessageHandler {
                                                  member.incarnation(),
                                                  member.address(),
                                                  bootTokenOf(member.nodeId()),
-                                                 gossipLabels(member.labels()));
+                                                 gossipLabels(member.labels()),
+                                                 accuserOf(member));
+    }
+
+    /// Whose failed probe speaks against `member` (#4798): this node's own if it failed, else another one's, passed on
+    /// under its name. Empty for a member nobody accuses, or one that only a transport hint speaks against.
+    private Option<NodeId> accuserOf(SwimMember member) {
+        return option(suspicions.get(member.nodeId())).filter(_ -> member.state() == MemberState.SUSPECT || member.state() == MemberState.FAULTY)
+                     .map(Suspicion::confirmers)
+                     .flatMap(this::ownElseAnyAccuser);
+    }
+
+    private Option<NodeId> ownElseAnyAccuser(Set<NodeId> accusers) {
+        return accusers.contains(selfId)
+               ? some(selfId)
+               : Option.from(accusers.stream().findFirst());
     }
 
     /// Derive the dial-preferred QUIC address for an announcing peer: the ANNOUNCE source IP
@@ -3156,7 +3294,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        emitFaultyOrUnknown(member.nodeId(), member.incarnation(), true);
+        emitFaultyOrUnknown(member.nodeId(), member.incarnation());
     }
 
     private boolean isRetired(NodeId peer) {
@@ -3206,6 +3344,17 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// Whether `peer` was retired by a boot-token conflict (a different process reused its NodeId).
     public boolean isRetiredIdentity(NodeId peer) {
         return isRetired(peer);
+    }
+
+    /// Whether this node itself cannot reach `peer`: its own probe failed, its transport holds current death evidence
+    /// and the suspicion is at least [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] old (#4798). A statement about THIS node, for
+    /// its own decision to stop: with one accuser `peer` stays SUSPECT and nothing is gossiped, so never use it to act
+    /// on `peer`. It becomes true at a tick; an ack or the link coming back ends it at once, and the next tick reports
+    /// that ([`SwimObservation.UnreachableForMeChanged`]).
+    public boolean isUnreachableForMe(NodeId peer) {
+        return option(unreachableForMe.get(peer)).filter(suspicion -> suspicions.get(peer) == suspicion)
+                     .filter(_ -> hasCurrentTransportDeathHint(peer))
+                     .isPresent();
     }
 
     /// Per-peer health view used by transport-side gates (e.g. `swimHealthGate`
@@ -3339,13 +3488,12 @@ public final class SwimProtocol implements SwimMessageHandler {
                      .map(_ -> ack.from());
     }
 
-    private void processPiggyback(List<MembershipUpdate> updates, NodeId gossipSender, Option<NodeId> provenSpeaker) {
+    private void processPiggyback(List<MembershipUpdate> updates, Option<NodeId> provenSpeaker) {
         updates.forEach(update -> applyUpdate(update,
-                                              gossipSender,
                                               provenSpeaker.filter(update.nodeId()::equals).isPresent()));
     }
 
-    private void applyUpdate(MembershipUpdate update, NodeId gossipSender, boolean provenByAnswer) {
+    private void applyUpdate(MembershipUpdate update, boolean provenByAnswer) {
         if (!inMembershipScope(update.nodeId())) {
             return;
         }
@@ -3370,7 +3518,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         var existing = option(members.get(update.nodeId()));
 
         if (existing.isPresent()) {
-            existing.onPresent(member -> applyExistingMember(member, update, gossipSender));
+            existing.onPresent(member -> applyExistingMember(member, update, witnessOf(update)));
         } else {
             // Tombstone refusal (#231 oscillation): third-party GOSSIP about an unknown
             // id is NOT proof it is alive — survivors still holding a dead id re-gossip
@@ -3384,6 +3532,14 @@ public final class SwimProtocol implements SwimMessageHandler {
 
             applyNewMember(update);
         }
+    }
+
+    /// The OTHER node whose own probe failed, as `update` names it (#4798). The sender is no witness: it may only relay.
+    /// This node's own name coming back is none either: its own probe is recorded where it fails ([#accuse]), and an old
+    /// echo must not revive an accusation it has dropped since.
+    private Option<NodeId> witnessOf(MembershipUpdate update) {
+        return update.accuser()
+                     .filter(accuser -> !selfId.equals(accuser));
     }
 
     /// Refute a remote suspicion of SELF with a durable, monotonically-advancing
@@ -3485,7 +3641,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         switch (update.state()) {
             case ALIVE -> applyNewAliveMember(member);
             case SUSPECT -> applyNewSuspectMember(member);
-            case FAULTY -> applyNewFaultyMember(member);
+            case FAULTY -> applyNewFaultyMember(member, witnessOf(update));
             // Defensive: OBSERVED is a LOCAL-ONLY birth state and is never serialized
             // ([#addMemberUpdate] drops it), so a gossiped OBSERVED update is impossible.
             // Drop it rather than treat it as a real membership event.
@@ -3545,24 +3701,24 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// It is downgraded to SUSPECT ONLY when this node's OWN live transport link to the peer
     /// CONTRADICTS it (S06 poison case); ABSENT/DOWN local evidence accepts the verdict (an
     /// unknown/fresh peer or a genuinely-departed victim must NOT be kept artificially counted).
-    private void applyNewFaultyMember(SwimMember member) {
+    private void applyNewFaultyMember(SwimMember member, Option<NodeId> accuser) {
         requireConfined("applyNewFaultyMember");
         if (isContradictedByLiveTransport(member.nodeId())) {
-            downgradeContradictedFaulty(member);
+            downgradeContradictedFaulty(member, accuser, false);
 
             return;
         }
 
         faultyStampedAtMs.put(member.nodeId(), nowMs());
         listener.onMemberFaulty(member, false);
-        emitFaultyOrUnknown(member.nodeId(), member.incarnation(), false);
+        emitFaultyOrUnknown(member.nodeId(), member.incarnation());
     }
 
     /// Enforce SWIM state priority at same incarnation: FAULTY > SUSPECT > ALIVE > OBSERVED.
     /// At equal incarnation, only allow state progression, not regression. A resident OBSERVED
     /// member is special-cased (see inline): a gossiped `Alive` promotes it, any other gossiped
     /// state is ignored (our own probe-timeout decides), #336/#241.
-    private void applyExistingMember(SwimMember existing, MembershipUpdate update, NodeId accuser) {
+    private void applyExistingMember(SwimMember existing, MembershipUpdate update, Option<NodeId> accuser) {
         if (update.incarnation() < existing.incarnation()) {
             return;
         }
@@ -3597,13 +3753,14 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
         // Wave-6 dogpile: any non-stale SUSPECT gossip about a peer is an independent
-        // confirmation by its sender — recorded BEFORE the same-state dedup below,
+        // confirmation by the accuser it names (#4798) — recorded BEFORE the same-state dedup below,
         // because rebroadcasts at the same (state, incarnation) are exactly how
         // independent accusers reach this node. Deduped by NodeId inside the
         // suspicion; a no-op when no suspicion is active (the creating update arms
-        // it in notifySuspect instead).
-        if (update.state() == MemberState.SUSPECT) {
-            confirmSuspicion(update.nodeId(), accuser);
+        // it in notifySuspect instead). Only at the incarnation held: a higher one starts
+        // the suspicion anew below.
+        if (update.state() == MemberState.SUSPECT && update.incarnation() == existing.incarnation()) {
+            accuser.onPresent(witness -> confirmSuspicion(update.nodeId(), witness));
         }
         // Tombstone gate (#231 oscillation): refuse a regression TOWARD ALIVE for a
         // tombstoned id while it is still resident (the FAULTY->sweep window). Without
@@ -3655,8 +3812,13 @@ public final class SwimProtocol implements SwimMessageHandler {
         if (updated.state() == MemberState.ALIVE && updated.incarnation() > existing.incarnation()) {
             addMemberUpdate(updated);
         }
+        // A suspect accused at a higher incarnation has refuted the older accusation in between, and this node missed it
+        // (#4798). So the older accusers, this node included, and the time passed say nothing about the newer incarnation.
+        if (existing.state() == MemberState.SUSPECT && updated.state() == MemberState.SUSPECT) {
+            beginSuspicion(updated.nodeId(), accuser);
+        }
 
-        notifyStateChange(existing.state(), updated, accuser);
+        notifyStateChange(existing, updated, accuser);
         reemitHealthyOnQuorumReportChange(existing, resident, updated);
     }
 
@@ -3729,15 +3891,15 @@ public final class SwimProtocol implements SwimMessageHandler {
         };
     }
 
-    private void notifyStateChange(MemberState oldState, SwimMember updated, NodeId accuser) {
-        if (oldState == updated.state()) {
+    private void notifyStateChange(SwimMember existing, SwimMember updated, Option<NodeId> accuser) {
+        if (existing.state() == updated.state()) {
             return;
         }
 
         switch (updated.state()) {
             case ALIVE -> notifyAlive(updated);
             case SUSPECT -> notifySuspect(updated, accuser);
-            case FAULTY -> notifyFaulty(updated);
+            case FAULTY -> notifyFaulty(existing, updated, accuser);
             // Defensive: OBSERVED never arrives on the wire, so a gossip-driven state change
             // INTO OBSERVED is impossible; no listener/observation fires for it.
             case OBSERVED -> { /* no-op: OBSERVED is a local-only birth state, never gossiped */ }
@@ -3757,13 +3919,13 @@ public final class SwimProtocol implements SwimMessageHandler {
         recordHealthyAndEmit(updated.nodeId(), updated.incarnation());
     }
 
-    private void notifySuspect(SwimMember updated, NodeId accuser) {
+    private void notifySuspect(SwimMember updated, Option<NodeId> accuser) {
         beginSuspicion(updated.nodeId(), accuser);
         listener.onMemberSuspect(updated);
         emitSuspect(updated.nodeId(), updated.incarnation());
     }
 
-    private void notifyFaulty(SwimMember updated) {
+    private void notifyFaulty(SwimMember existing, SwimMember updated, Option<NodeId> accuser) {
         requireConfined("notifyFaulty");
         // SECOND-HAND (gossip-disseminated) FAULTY edge. P1 death-path co-confirmation (refined):
         // downgrade to SUSPECT ONLY when this node's OWN live transport link to the peer
@@ -3771,7 +3933,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         // ABSENT/DOWN local evidence is NOT a contradiction: the gossiped FAULTY is accepted so a
         // real death is not kept artificially counted (auto-heal deficit-stall regression).
         if (isContradictedByLiveTransport(updated.nodeId())) {
-            downgradeContradictedFaulty(updated);
+            downgradeContradictedFaulty(updated, accuser, isSameSuspicion(existing, updated));
 
             return;
         }
@@ -3782,7 +3944,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         faultyStampedAtMs.put(updated.nodeId(), nowMs());
         tombstoneOnFaultyEdge(updated.nodeId(), updated.incarnation());
         listener.onMemberFaulty(updated, false);
-        emitFaultyOrUnknown(updated.nodeId(), updated.incarnation(), false);
+        emitFaultyOrUnknown(updated.nodeId(), updated.incarnation());
     }
 
     /// Live-transport CONTRADICTION of a SECOND-HAND FAULTY verdict (P1, refined). A gossiped
@@ -3809,19 +3971,32 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// hearsay that its live link contradicts. Emits `SuspectObserved` (not FaultyObserved/
     /// DepartedObserved), so the death-driving observation never fires and `MembershipFsm` stays at
     /// SUSPECT.
-    private void downgradeContradictedFaulty(SwimMember member) {
+    ///
+    /// The gossiped verdict adds the accuser it names and nothing else (#4798). `suspected`: this node suspects the
+    /// member already at that incarnation. That suspicion goes on: a FAULTY is gossiped many times, and restarting it each
+    /// time would drop the accusers and put this node's own verdict off.
+    private void downgradeContradictedFaulty(SwimMember member, Option<NodeId> accuser, boolean suspected) {
         var suspect = member.withState(MemberState.SUSPECT);
 
         if (!storeScopedMember(member.nodeId(), suspect)) {
             return;
         }
 
-        beginSuspicion(member.nodeId(), selfId);
+        if (suspected) {
+            accuser.onPresent(witness -> confirmSuspicion(member.nodeId(), witness));
+        } else {
+            beginSuspicion(member.nodeId(), accuser);
+        }
+
         LOG.warn("SWIM second-hand FAULTY for {} CONTRADICTED by a live local transport connection — "
                 + "downgrading to SUSPECT and re-probing (no death-path emission)",
                  member.nodeId().id());
         emitSuspect(member.nodeId(), suspect.incarnation());
         reProbe(member.nodeId());
+    }
+
+    private static boolean isSameSuspicion(SwimMember existing, SwimMember updated) {
+        return existing.state() == MemberState.SUSPECT && existing.incarnation() == updated.incarnation();
     }
 
     /// Trigger an immediate local probe of `peer` (P1 re-probe). Resolves the current
@@ -3840,12 +4015,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        piggybackBuffer.addUpdate(MembershipUpdate.membershipUpdate(member.nodeId(),
-                                                                    member.state(),
-                                                                    member.incarnation(),
-                                                                    member.address(),
-                                                                    bootTokenOf(member.nodeId()),
-                                                                    gossipLabels(member.labels())));
+        piggybackBuffer.addUpdate(snapshotUpdate(member));
     }
 
     /// `labels` with its quorum report replaced by the one `source` carries (#2936): identity keys stay as they are,
@@ -3895,18 +4065,34 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// Per-peer transport-hint state, one flag per `TransportObservation.HintOrigin` so a
     /// `LINK_LOST` retraction never discards a `PEER_UNRESPONSIVE` hint (#1061). A current
-    /// hint ([#hasCurrentTransportDeathHint]) shortens this peer's suspect-window evaluation
-    /// toward the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor.
-    record TransportHintState(boolean linkLost, boolean peerUnresponsive) {
+    /// hint ([#hasCurrentTransportDeathHint]) is this node's own evidence; it also shortens this peer's
+    /// suspect-window evaluation toward the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor, except a lost link that is
+    /// `answeredSinceLoss`: the peer gave a sign of life after it (#4798). A new `LINK_LOST` clears that flag.
+    record TransportHintState(boolean linkLost, boolean peerUnresponsive, boolean answeredSinceLoss) {
         static TransportHintState transportHintState(TransportObservation.HintOrigin origin) {
             return switch (origin) {
-                case LINK_LOST -> new TransportHintState(true, false);
-                case PEER_UNRESPONSIVE -> new TransportHintState(false, true);
+                case LINK_LOST -> new TransportHintState(true, false, false);
+                case PEER_UNRESPONSIVE -> new TransportHintState(false, true, false);
             };
         }
 
+        /// This state after the newer hint `other`.
         TransportHintState combine(TransportHintState other) {
-            return new TransportHintState(linkLost || other.linkLost(), peerUnresponsive || other.peerUnresponsive());
+            return new TransportHintState(linkLost || other.linkLost(),
+                                          peerUnresponsive || other.peerUnresponsive(),
+                                          answeredSinceLoss && !other.linkLost());
+        }
+
+        TransportHintState withoutUnresponsive() {
+            return new TransportHintState(linkLost, false, answeredSinceLoss);
+        }
+
+        TransportHintState answered() {
+            return new TransportHintState(linkLost, false, true);
+        }
+
+        boolean shortensWindow() {
+            return peerUnresponsive || !answeredSinceLoss;
         }
     }
 
@@ -3928,7 +4114,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         // A healthy peer has no deferred FAULTY edge left to replay (#2077).
         transportVetoedFaulty.remove(peer);
         // SWIM's own healthy evidence supersedes any stale transport unreachable-bias.
-        transportHints.remove(peer);
+        answerTransportHint(peer);
         clearIsolationOnReconnect(peer);
         emitObservationOnEdge(peer, SwimHealth.HEALTHY, () -> new SwimObservation.HealthyObserved(peer, incarnation));
     }
@@ -3969,11 +4155,9 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// transport-veto co-confirmation (kept below) remains the sole NORMAL-phase deferral for a
     /// never-healthy peer.
     ///
-    /// Fix 2 (#336 reachability-evidence): a NORMAL-phase first-hand FAULTY for an EVER-HEALTHY
-    /// peer is additionally held (`coConfirmedFaulty`) until corroborated by ≥2 distinct accusers
-    /// or a current transport death hint (#1061) — so a single prober's transient SUSPECT cannot terminally
-    /// depart an established peer.
-    private void emitFaultyOrUnknown(NodeId peer, long incarnation, boolean firstHand) {
+    /// The evidence for an EVER-HEALTHY peer's first-hand FAULTY is checked before the edge ([#hasDeathEvidence]); a
+    /// gossiped one was checked by the node that decided it, and here by [#isContradictedByLiveTransport].
+    private void emitFaultyOrUnknown(NodeId peer, long incarnation) {
         requireConfined("emitFaultyOrUnknown");
         if (isRetired(peer)) {
             coldBootSuppressedFaulty.remove(peer);
@@ -3988,7 +4172,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         if (booting && !everSeenHealthy.contains(peer) && !refutedIdentities.contains(peer)) {
             logColdBootSuppression(peer);
-            coldBootSuppressedFaulty.put(peer, firstHand);
+            coldBootSuppressedFaulty.add(peer);
             emitObservationOnEdge(peer, SwimHealth.UNKNOWN, () -> new SwimObservation.UnknownObserved(peer, incarnation));
 
             return;
@@ -3997,16 +4181,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         if (!everSeenHealthy.contains(peer) && transportConnected.test(peer)) {
             LOG.info("SWIM transport veto: never-HEALTHY peer {} has a LIVE transport connection — deferring FAULTY (emitting UNKNOWN, re-checked on the next FAULTY edge)",
                      peer.id());
-            transportVetoedFaulty.put(peer, firstHand);
-            emitObservationOnEdge(peer, SwimHealth.UNKNOWN, () -> new SwimObservation.UnknownObserved(peer, incarnation));
-
-            return;
-        }
-        // Fix 2 (#336 co-confirmation kill-gate): an ever-HEALTHY peer must not be terminally
-        // departed on this node's lone say-so — hold the death broadcast (emit UNKNOWN) until
-        // the verdict is independently corroborated, letting evidence accumulate / recovery happen.
-        if (everSeenHealthy.contains(peer) && !coConfirmedFaulty(peer, firstHand)) {
-            reportUnderConfirmedFaulty(peer);
+            transportVetoedFaulty.add(peer);
             emitObservationOnEdge(peer, SwimHealth.UNKNOWN, () -> new SwimObservation.UnknownObserved(peer, incarnation));
 
             return;
@@ -4030,51 +4205,6 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         emitFaultyAndDeparted(peer, incarnation);
         emitClusterFaulty(peer);
-    }
-
-    /// Fix 2 (#336 co-confirmation kill-gate): whether an EVER-HEALTHY peer's FAULTY verdict
-    /// carries enough independent corroboration to emit the terminal `DepartedObserved`.
-    /// - A SECOND-HAND (gossiped) FAULTY is authoritative: the gossip sender already ran a full
-    ///   suspicion cycle, and the live-transport contradiction gate ([#notifyFaulty]/
-    ///   [#applyNewFaultyMember]) has already cleared it.
-    /// - A FIRST-HAND FAULTY (this node's own suspect-window expiry) requires either a
-    ///   transport-veto co-confirmation OR at least [`SwimConfig#MIN_FAULTY_CONFIRMERS`] distinct
-    ///   accusers in the active suspicion (self counts as one — registered in [#transitionToFaulty]).
-    /// Otherwise the verdict is this node's lone say-so about a long-established peer (the #336
-    /// false-positive: a transient probe-ack miss at one prober ripening to FAULTY while every
-    /// other peer can still reach the core) and the terminal observation is held.
-    private boolean coConfirmedFaulty(NodeId peer, boolean firstHand) {
-        return ! firstHand || transportVetoConfirms(peer) || distinctAccusers(peer) >= SwimConfig.MIN_FAULTY_CONFIRMERS;
-    }
-
-    /// Fix 2: a CURRENT transport `PeerUnreachable` hint independently corroborates the death
-    /// (the high-confidence transport death signal), so a FAULTY edge is not held even if only
-    /// this node accused via SWIM. A `LINK_LOST` hint whose link has since reconnected is not
-    /// current and corroborates nothing (#1061, [#hasCurrentTransportDeathHint]).
-    private boolean transportVetoConfirms(NodeId peer) {
-        return hasCurrentTransportDeathHint(peer);
-    }
-
-    /// Fix 2: distinct independent accusers recorded for `peer`'s active suspicion (the
-    /// originating accuser plus every dogpile confirmer, deduped by NodeId). Zero when no
-    /// suspicion is active (defensive).
-    private int distinctAccusers(NodeId peer) {
-        return option(suspicions.get(peer)).map(suspicion -> suspicion.confirmers()
-                                                                      .size())
-                     .or(0);
-    }
-
-    private Unit reportUnderConfirmedFaulty(NodeId peer) {
-        return OperatorWarnings.raise(LOG,
-                                      operatorWarningSink,
-                                      SWIM_KILL_GATE_HELD,
-                                      peer.id(),
-                                      "SWIM co-confirmation kill-gate (#336): holding terminal DepartedObserved for ever-HEALTHY peer {} — "
-                                     + "first-hand FAULTY under-confirmed ({} distinct accuser(s) < {}, no transport veto); emitting UNKNOWN "
-                                     + "and letting evidence accumulate / allowing recovery",
-                                      peer.id(),
-                                      distinctAccusers(peer),
-                                      SwimConfig.MIN_FAULTY_CONFIRMERS);
     }
 
     /// Emit the FAULTY-edge pair: `FaultyObserved` immediately followed by
@@ -4133,7 +4263,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        coldBootSuppressedFaulty.keySet().forEach(this::reevaluateSuppressedFaulty);
+        coldBootSuppressedFaulty.forEach(this::reevaluateSuppressedFaulty);
         sweptSuppressedDeaths.keySet().forEach(this::replaySweptDeath);
     }
 
@@ -4145,13 +4275,11 @@ public final class SwimProtocol implements SwimMessageHandler {
               .onPresent(incarnation -> replaySweptEdge(peer, incarnation));
     }
 
-    /// The first-hand flag is never read here: its only reader is the co-confirmation gate, which needs `everSeenHealthy`,
-    /// and a swept peer has none ([#clearDeathMemory]; [#keepDeferredDeath] keeps only a never-HEALTHY peer's deferral).
     private void replaySweptEdge(NodeId peer, long incarnation) {
         LOG.info("SWIM cold-boot suppression lifted (#2173): replaying the deferred FAULTY edge for swept never-HEALTHY peer {}",
                  peer.id());
         tombstoneOnFaultyEdge(peer, incarnation);
-        emitFaultyOrUnknown(peer, incarnation, true);
+        emitFaultyOrUnknown(peer, incarnation);
     }
 
     /// One-shot: whoever removes the deferral (the tick or a refutation) replays it, whatever the
@@ -4159,12 +4287,13 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// nothing to replay.
     private void reevaluateSuppressedFaulty(NodeId peer) {
         requireConfined("reevaluateSuppressedFaulty");
-        option(coldBootSuppressedFaulty.remove(peer)).onPresent(firstHand -> replayIfStillSuppressed(peer, firstHand));
+        if (coldBootSuppressedFaulty.remove(peer)) {
+            replayIfStillSuppressed(peer);
+        }
     }
 
-    private void replayIfStillSuppressed(NodeId peer, boolean firstHand) {
-        option(members.get(peer)).filter(this::isNeverHealthyFaulty)
-              .onPresent(member -> replayFaultyEdge(member, firstHand));
+    private void replayIfStillSuppressed(NodeId peer) {
+        option(members.get(peer)).filter(this::isNeverHealthyFaulty).onPresent(this::replayFaultyEdge);
     }
 
     private boolean isNeverHealthyFaulty(SwimMember member) {
@@ -4173,13 +4302,13 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// The deferred edge, taken now: residency restarts at the edge whose broadcast actually fires
     /// (H8), and the FAULTY-edge tombstone the suppression skipped is set.
-    private void replayFaultyEdge(SwimMember member, boolean firstHand) {
+    private void replayFaultyEdge(SwimMember member) {
         requireConfined("replayFaultyEdge");
         LOG.info("SWIM cold-boot suppression lifted (#1830): replaying the deferred FAULTY edge for never-HEALTHY peer {}",
                  member.nodeId().id());
         faultyStampedAtMs.put(member.nodeId(), nowMs());
         tombstoneOnFaultyEdge(member.nodeId(), member.incarnation());
-        emitFaultyOrUnknown(member.nodeId(), member.incarnation(), firstHand);
+        emitFaultyOrUnknown(member.nodeId(), member.incarnation());
     }
 
     /// Replay the FAULTY edges the live-transport veto deferred (#2077) once the vetoing link is gone. Runs on every
@@ -4191,7 +4320,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        transportVetoedFaulty.keySet().forEach(this::reevaluateVetoedFaulty);
+        transportVetoedFaulty.forEach(this::reevaluateVetoedFaulty);
     }
 
     private void reevaluateVetoedFaulty(NodeId peer) {
@@ -4200,18 +4329,19 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        option(transportVetoedFaulty.remove(peer)).onPresent(firstHand -> replayIfStillVetoed(peer, firstHand));
+        if (transportVetoedFaulty.remove(peer)) {
+            replayIfStillVetoed(peer);
+        }
     }
 
-    private void replayIfStillVetoed(NodeId peer, boolean firstHand) {
-        option(members.get(peer)).filter(this::isNeverHealthyFaulty)
-              .onPresent(member -> replayVetoedFaultyEdge(member, firstHand));
+    private void replayIfStillVetoed(NodeId peer) {
+        option(members.get(peer)).filter(this::isNeverHealthyFaulty).onPresent(this::replayVetoedFaultyEdge);
     }
 
-    private void replayVetoedFaultyEdge(SwimMember member, boolean firstHand) {
+    private void replayVetoedFaultyEdge(SwimMember member) {
         LOG.info("SWIM transport veto lifted (#2077): replaying the deferred FAULTY edge for never-HEALTHY peer {}",
                  member.nodeId().id());
-        emitFaultyOrUnknown(member.nodeId(), member.incarnation(), firstHand);
+        emitFaultyOrUnknown(member.nodeId(), member.incarnation());
     }
 
     /// Forward SWIM's FAULTY edge to the cluster-wide `TransportObservation` stream
@@ -4299,7 +4429,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// Test seam (#2077): whether a transport-vetoed FAULTY edge for `peer` is waiting to be replayed.
     boolean transportVetoedForTest(NodeId peer) {
-        return transportVetoedFaulty.containsKey(peer);
+        return transportVetoedFaulty.contains(peer);
     }
 
     /// Test-only accessor for the per-peer ever-seen-healthy flag. Use to

@@ -129,11 +129,10 @@ class SwimDeadIdAnsweredByAnotherNodeTest {
         }
     }
 
-    /// The same node with no second accuser: the lone prober still moves A to SUSPECT and FAULTY and never credits
-    /// the impostor to A; the terminal departure is held by the co-confirmation kill-gate (#336), which emits
-    /// UNKNOWN instead, so the id leaves HEALTHY either way.
+    /// The same node with no second accuser: the lone prober moves A to SUSPECT, never credits the impostor to A, and
+    /// keeps A there: one accuser with the link up is no verdict (#4798). The id leaves HEALTHY either way.
     @Test
-    void healthyIdWithLoneProber_reachesFaultyAndLeavesHealthy() {
+    void healthyIdWithLoneProber_staysSuspectAndLeavesHealthy() {
         var transport = new AnsweringTransport(DEAD);
         var observations = new RecordingObservationSink();
         var protocol = protocol(transport, observations, () -> false);
@@ -146,10 +145,14 @@ class SwimDeadIdAnsweredByAnotherNodeTest {
             var healthyBefore = healthy(observations).size();
 
             transport.answerer.set(IMPOSTOR);
-            await().atMost(DEPARTURE_BOUND)
-                   .until(() -> protocol.members().get(DEAD).state() == MemberState.FAULTY);
             await().atMost(SETTLE_BOUND)
-                   .until(() -> protocol.healthOf(DEAD) != SwimHealth.HEALTHY);
+                   .until(() -> protocol.members().get(DEAD).state() == MemberState.SUSPECT
+                                && protocol.healthOf(DEAD) != SwimHealth.HEALTHY);
+            await().during(DEPARTURE_BOUND)
+                   .atMost(DEPARTURE_BOUND.plus(SETTLE_BOUND))
+                   .until(() -> protocol.members().get(DEAD).state() == MemberState.SUSPECT);
+            assertThat(protocol.healthOf(DEAD)).isNotEqualTo(SwimHealth.HEALTHY);
+            assertThat(departures(observations)).isEmpty();
             assertThat(healthy(observations)).hasSize(healthyBefore);
         } finally {
             protocol.stop();
@@ -282,7 +285,7 @@ class SwimDeadIdAnsweredByAnotherNodeTest {
             protocol.onMessage(ACCUSER_ADDR,
                                Ping.ping(ACCUSER,
                                          900_100L,
-                                         List.of(membershipUpdate(DEAD, MemberState.SUSPECT, suspect.incarnation(), DEAD_ADDR))));
+                                         List.of(SwimTestProtocols.accusedBy(ACCUSER, membershipUpdate(DEAD, MemberState.SUSPECT, suspect.incarnation(), DEAD_ADDR)))));
         }
     }
 

@@ -1167,13 +1167,16 @@ public class RabiaEngine<C extends Command> {
     /// True until a check is installed, so an engine without one behaves exactly as before.
     private volatile boolean preSyncDone = true;
     private final AtomicBoolean preSyncRunning = new AtomicBoolean();
+
     /// The newest accepted cluster-state edge; the pre-sync completion consults it, so a PASSIVE that arrived
-    /// during the wait suppresses sync.
-    private volatile ClusterStateNotification latestClusterState;
+    /// during the wait suppresses sync. It never goes back to an older one, whichever thread writes last (#4798).
+    private final AtomicReference<Option<ClusterStateNotification>> latestClusterState = new AtomicReference<>(Option.none());
+
     private final TimeSpan phaseStallCheck;
     private volatile boolean activationAuthorized;
     private volatile boolean observerMode;
     private volatile boolean joinedFormedElectorate;
+    /// Marks that an ACTIVE arrived while gated. The replay asks [#latestActive], not this value, so a loss that came after it wins.
     private final AtomicHolder<ClusterStateNotification> pendingQuorum = AtomicHolder.atomicHolder();
     /// Sink for engine-level `ConsensusEvent` emissions. The default no-op consumer keeps
     /// existing test constructors working; production wiring (`RabiaNode`) injects
@@ -1523,11 +1526,39 @@ public class RabiaEngine<C extends Command> {
         }
 
         log.trace("Node {} received cluster state {}", self, clusterStateNotification);
-        latestClusterState = clusterStateNotification;
+        latestClusterState.updateAndGet(known -> newest(known, clusterStateNotification));
         switch (clusterStateNotification.state()) {
             case ACTIVE -> handleClusterActive(clusterStateNotification);
-            case PASSIVE -> pauseForQuorumLoss();
+            case PASSIVE -> pauseForQuorumLoss(clusterStateNotification);
         }
+    }
+
+    private static Option<ClusterStateNotification> newest(Option<ClusterStateNotification> known,
+                                                           ClusterStateNotification offered) {
+        return known.filter(latest -> latest.sequence() > offered.sequence())
+                    .orElse(Option.some(offered));
+    }
+
+    private Option<ClusterStateNotification> latestActive() {
+        return latestClusterState.get()
+                                 .filter(latest -> latest.state() == ClusterStateNotification.State.ACTIVE);
+    }
+
+    /// Quorum edges come from more than one thread (#4798): one that passed the sequence check in [#clusterState] can be queued
+    /// after a newer one. So the check is repeated in the step that runs: a newer edge is queued after its number is
+    /// taken, so it either ran already or still follows.
+    private void executeIfNewest(ClusterStateNotification notification, Runnable task) {
+        safeExecute(() -> runIfNewest(notification, task));
+    }
+
+    private void runIfNewest(ClusterStateNotification notification, Runnable task) {
+        if (notification.sequence() < quorumSequence.get()) {
+            log.debug("Node {}: ignoring overtaken {}", self, notification);
+
+            return;
+        }
+
+        task.run();
     }
 
     private void handleClusterActive(ClusterStateNotification notification) {
@@ -1548,7 +1579,7 @@ public class RabiaEngine<C extends Command> {
             return;
         }
 
-        safeExecute(this::doClusterActive);
+        executeIfNewest(notification, this::doClusterActive);
     }
 
     /// The state test and the transition it selects are one step on the apply executor (#3452): read on the caller
@@ -1603,9 +1634,7 @@ public class RabiaEngine<C extends Command> {
 
     private Unit preSyncPassed() {
         preSyncDone = true;
-        Option.option(latestClusterState)
-              .filter(latest -> latest.state() == ClusterStateNotification.State.ACTIVE)
-              .onPresent(this::handleClusterActive);
+        latestActive().onPresent(this::handleClusterActive);
 
         return Unit.unit();
     }
@@ -1646,14 +1675,10 @@ public class RabiaEngine<C extends Command> {
         }
 
         activationAuthorized = true;
-        var pending = pendingQuorum.getAndClear();
-
-        if (pending.isPresent()) {
-            log.info("Node {}: replaying stored cluster-state notification", self);
-            clusterConnected();
-        } else {
-            safeExecute(this::promoteObserverToActive);
-        }
+        pendingQuorum.getAndClear()
+                     .flatMap(_ -> latestActive())
+                     .onPresent(this::replayQuorumForVoter)
+                     .onEmpty(() -> safeExecute(this::promoteObserverToActive));
     }
 
     /// The state test and the write are one step on the apply executor (#3452): a promotion applies only from `Observing`.
@@ -1692,7 +1717,7 @@ public class RabiaEngine<C extends Command> {
         log.info("Node {}: consensus observation authorized (observer mode)", self);
         activationAuthorized = true;
         observerMode = true;
-        pendingQuorum.getAndClear().onPresent(this::replayQuorumForObserver);
+        pendingQuorum.getAndClear().flatMap(_ -> latestActive()).onPresent(this::replayQuorumForObserver);
     }
 
     /// Returns true if the engine is currently in observer mode.
@@ -1706,7 +1731,13 @@ public class RabiaEngine<C extends Command> {
     @Contract
     private void replayQuorumForObserver(ClusterStateNotification notification) {
         log.info("Node {}: replaying stored cluster-state notification for observer mode", self);
-        clusterConnected();
+        clusterConnected(notification);
+    }
+
+    @Contract
+    private void replayQuorumForVoter(ClusterStateNotification notification) {
+        log.info("Node {}: replaying stored cluster-state notification", self);
+        clusterConnected(notification);
     }
 
     /// Cold-start path: engine is `Stopped`, quorum has just been established for the
@@ -1715,9 +1746,9 @@ public class RabiaEngine<C extends Command> {
     ///
     /// This is NOT used for quorum-return after a transient pause — that path goes through
     /// [#doResumeFromPause] which preserves all in-memory state.
-    private void clusterConnected() {
+    private void clusterConnected(ClusterStateNotification notification) {
         log.info("Node {}: quorum connected. Starting synchronization attempts", self);
-        safeExecute(this::doClusterConnected);
+        executeIfNewest(notification, this::doClusterConnected);
     }
 
     /// The one entry into `Syncing` from a cold start, a paused-before-activation resume or a resync (#3742): a node whose pre-sync check
@@ -1767,8 +1798,8 @@ public class RabiaEngine<C extends Command> {
     /// In-flight stall/sync timers are cancelled. State is also persisted to durable
     /// storage so that a crash during the pause leaves a recoverable snapshot (not when paused from
     /// `Syncing`: an unsynchronised node has no authoritative state to save, see [#doPauseForQuorumLoss]).
-    private void pauseForQuorumLoss() {
-        safeExecute(this::doPauseForQuorumLoss);
+    private void pauseForQuorumLoss(ClusterStateNotification notification) {
+        executeIfNewest(notification, this::doPauseForQuorumLoss);
     }
 
     private void doPauseForQuorumLoss() {

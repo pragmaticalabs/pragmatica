@@ -99,11 +99,11 @@ public record SwimConfig(TimeSpan period,
     /// propagate before the original suspicion could ripen to FAULTY.
     public static final long AT_RISK_WINDOW_DIVISOR = 2L;
     /// Fix 2 (#336 co-confirmation kill-gate): the minimum number of DISTINCT independent
-    /// accusers an EVER-HEALTHY peer's first-hand FAULTY edge needs before it emits the
-    /// terminal `DepartedObserved`. A genuinely dead node accrues ≥2 independent accusers
+    /// accusers an EVER-HEALTHY suspect needs before this node calls it FAULTY (#4798: the only other
+    /// way is its own failed probe plus a lost link, after the full window). A genuinely dead node accrues ≥2 independent accusers
     /// quickly (each peer's own probe cycle fails); a transient single-prober probe-ack miss
-    /// does not, so an established core is no longer evicted on one node's lone say-so. The
-    /// local first-hand expiry counts as one accuser, so a single co-confirming gossip suffices.
+    /// does not, so an established core is no longer evicted on one node's lone say-so. This
+    /// node's own failed probe counts as one accuser, so a single co-confirming gossip suffices.
     public static final int MIN_FAULTY_CONFIRMERS = 2;
     /// Fix 3 (#336 cluster-size suspect-window scaling): upper clamp on the canonical
     /// Lifeguard `max(1, ln(N + 1))` size term that widens the suspect window as the live

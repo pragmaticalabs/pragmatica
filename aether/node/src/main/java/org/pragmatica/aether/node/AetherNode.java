@@ -397,6 +397,12 @@ public interface AetherNode extends ManageableNode {
     @Contract
     default void blackhole(boolean enabled) {}
 
+    /// Test-only fault injection: cut this node's cluster traffic (QUIC and SWIM) as a pulled cable does. Dials and Hellos are
+    /// dropped too, so an evicted link does not come back until the cut is taken off. It shares the SWIM switch with
+    /// [#blackhole(boolean)]: do not combine the two on one node. See [ClusterNetwork#sever(boolean)].
+    @Contract
+    default void sever(boolean enabled) {}
+
     /// The stop stages a test can hold (#4232), see [#holdStop(StopStage, CountDownLatch)].
     enum StopStage {
         /// The deployment wiring's close (the FSM2 interpreters' close), which blocks its caller until each interpreter reaches `Close`.
@@ -1214,14 +1220,20 @@ public interface AetherNode extends ManageableNode {
     /// already demoted (DEPARTING / DEAD) as a "stuck" member; on an isolated core SWIM still reads
     /// those peers SUSPECTED (Lifeguard stretches suspicion while every local probe fails), so the
     /// fence was suppressed with effective quorum 5 of 5 while the node could reach nobody.
+    ///
+    /// #4798: a stuck member this node itself cannot reach (`unreachableForMe`) is not alive here either, although SWIM
+    /// keeps it SUSPECTED until a second node accuses it. The rule stays out of [#swimAliveForCoConfirmation]: its other
+    /// caller protects a live node from deletion, and one accuser must not lift that.
     static QuorumCoConfirmation buildQuorumCoConfirmation(MembershipFsm membershipFsm,
                                                           Function<NodeId, SwimHealth> swimHealth,
+                                                          Predicate<NodeId> unreachableForMe,
                                                           Set<NodeId> voters) {
         var counted = membershipFsm.coreCountedMembers().stream().filter(voters::contains).collect(Collectors.toSet());
         var strict = membershipFsm.strictCoreMembers().stream().filter(voters::contains).collect(Collectors.toSet());
         var stuck = counted.stream().filter(id -> !strict.contains(id)).toList();
-        var swimAliveStuck = stuck.stream().filter(id -> swimAliveForCoConfirmation(swimHealth, id)).toList();
-        var swimDeadStuck = stuck.stream().filter(id -> !swimAliveForCoConfirmation(swimHealth, id)).toList();
+        Predicate<NodeId> alive = id -> swimAliveForCoConfirmation(swimHealth, id) && !unreachableForMe.test(id);
+        var swimAliveStuck = stuck.stream().filter(alive).toList();
+        var swimDeadStuck = stuck.stream().filter(alive.negate()).toList();
 
         return QuorumCoConfirmation.quorumCoConfirmation(strict.size(), counted.size(), swimAliveStuck, swimDeadStuck);
     }
@@ -3155,6 +3167,13 @@ public interface AetherNode extends ManageableNode {
             @Override
             public void blackhole(boolean enabled) {
                 clusterNode.network().blackhole(enabled);
+                swimHealthDetector.setSwimBlackholed(enabled);
+            }
+
+            @Contract
+            @Override
+            public void sever(boolean enabled) {
+                clusterNode.network().sever(enabled);
                 swimHealthDetector.setSwimBlackholed(enabled);
             }
 
