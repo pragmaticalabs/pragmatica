@@ -1218,7 +1218,8 @@ public enum OperatorWarningCode {
     /// The node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner ruling 1) or a voter-change listener
     /// threw (#4775): the store is closed, every
     /// waiting write fails as outcome-unknown, and the node stops (the production node halts). The subject is the store; the
-    /// node log carries the failure, the batch and a thread dump. No recovery code: a restart is the recovery. The node's operator-warning sink accepts this event (the publish call returns) before the
+    /// node log carries the failure, the batch and a thread dump. No recovery code: while a majority of the cores runs, the node is
+    /// replaced under a new NodeId; if every core stopped, fresh cores are restored from the KV backup. The node's operator-warning sink accepts this event (the publish call returns) before the
     /// dispatcher calls `stopNode`; the sink hands it off asynchronously, so its delivery to the cluster event stream is
     /// best-effort once the node halts.
     KV_DISPATCHER_FAILED("kv-dispatcher-failed", "kv-store", WarningLevel.CRITICAL),

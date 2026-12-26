@@ -474,7 +474,7 @@ public interface AetherNode extends ManageableNode {
     /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused; or when a voter-change
     /// listener threw (#4775), on a core or a worker. The node holds committed state
     /// it can no longer deliver to its own components, so it stops instead of serving it. 70 is `EX_SOFTWARE` in
-    /// sysexits(3): an internal software failure; a restart re-syncs the node, and the FATAL line and thread dump name
+    /// sysexits(3): an internal software failure; the node is replaced under a new NodeId, and the FATAL line and thread dump name
     /// the handler. An in-JVM host records it and stops only that node.
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
