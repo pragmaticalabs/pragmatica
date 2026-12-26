@@ -187,6 +187,25 @@ class SwimAccuserTest {
         assertThat(toldStates()).as("control: the second witness of the same incarnation decides").contains(MemberState.FAULTY);
     }
 
+    /// An old echo of this node's own accusation: its probe has not failed in this suspicion, so its name counts for nothing.
+    @Test
+    void ownNameInGossip_withoutAFailedProbe_isNoWitness() {
+        startNodeInCrowd();
+        gossip(MemberState.SUSPECT, Option.some(WITNESS));
+        gossip(MemberState.SUSPECT, Option.some(SELF));
+        network.run(CROWD_WINDOW_MS + 5 * PERIOD);
+
+        assertNoOwnAccusation();
+        assertThat(held()).isEqualTo("SUSPECT");
+        assertThat(toldStates()).doesNotContain(MemberState.FAULTY);
+
+        gossip(MemberState.SUSPECT, Option.some(OTHER));
+        network.run(2 * PERIOD);
+
+        assertNoOwnAccusation();
+        assertThat(toldStates()).as("control: the name of another node decides").contains(MemberState.FAULTY);
+    }
+
     @Test
     void suspicionOfANewerIncarnation_runsItsWholeWindow() {
         startNodeInCrowd();
