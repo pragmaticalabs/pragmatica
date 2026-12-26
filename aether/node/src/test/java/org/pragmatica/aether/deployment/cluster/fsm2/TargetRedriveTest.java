@@ -218,6 +218,29 @@ class TargetRedriveTest {
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused batch, the failed re-send, the re-drive").hasSize(3);
     }
 
+    /// #4395 with #2141. Red when: a refusal reindex that reads the rejected republish of a blueprint drops the slices the mirror holds for it, so
+    /// the put in flight is forgotten without a word and never sent again.
+    @Test
+    void aRejectedRepublishReadFromARefusal_keepsThePutInFlight() {
+        var h = active();
+        var holder = "org.example:holder:1.0.0";
+
+        publish(h, blueprint(holder, false, "holder", slice(BILLING, 1, 1, Set.of())));
+        h.clearLog();
+        h.policy = FsmHarness.SettlePolicy.HOLD;
+        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        var first = h.submits(SubmitKind.TARGETS).getFirst();
+
+        h.held.clear();
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        publish(h, blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
+        h.settleHeld(first, h.refused(first));
+        h.clearLog();
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+
+        assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent once the bound has passed").hasSize(1);
+    }
+
     private static void refuseTheFirstBatch(FsmHarness h, AppBlueprintValue value) {
         h.policy = FsmHarness.SettlePolicy.HOLD;
         publish(h, value);
