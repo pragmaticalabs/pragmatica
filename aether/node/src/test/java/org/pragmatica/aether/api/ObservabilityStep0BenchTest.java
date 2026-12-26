@@ -39,7 +39,7 @@ import org.mockito.Mockito;
 /// (c) fleet baseline unsmpl — full ambient facets, context NOT sampled (sampler tick + capture, no record/log).
 /// (d) fleet baseline sampld — full ambient facets, context sampled (records an InvocationNode; log suppressed OFF).
 /// (e) AtomicLong vs LongAdder under 8-thread contention (+ single-thread cost).
-@Disabled("manual bench — run explicitly; prints ns/op to stdout")
+@Disabled("manual: a bench, prints ns/op to stdout")
 class ObservabilityStep0BenchTest {
     private static final String ARTIFACT = "com.example:bench-slice";
     private static final String METHOD = "op";

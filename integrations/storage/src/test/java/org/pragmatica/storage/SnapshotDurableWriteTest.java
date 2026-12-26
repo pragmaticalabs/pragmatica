@@ -2,6 +2,7 @@ package org.pragmatica.storage;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -39,6 +40,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.storage.InMemoryMetadataStore.inMemoryMetadataStore;
 import static org.pragmatica.storage.SnapshotConfig.snapshotConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 
 /// #1353: a snapshot and its `LATEST` pointer must reach disk complete or not at all, and a torn
@@ -893,6 +895,37 @@ class SnapshotDurableWriteTest {
                             .mapToUnit()
                    : Result.unitResult();
         }
+    }
+
+    /// #4735: a caller that already waits behind the running write when `stopWriting()` comes is refused once its turn comes. The
+    /// mutation in between gives it something new to write, so the one file is the held write's.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void stopWriting_callerQueuedBehindARunningWrite_isRefused() {
+        var held = new HeldSync();
+        var manager = new DefaultSnapshotManager(store, config, held::sync);
+        var queuedOutcome = new AtomicReference<Result<MetadataSnapshot>>();
+
+        mutate("held");
+        var writer = Thread.ofPlatform().start(manager::forceSnapshot);
+
+        awaitStart(held.entered);
+        mutate("queued");
+        var queued = Thread.ofPlatform().start(() -> queuedOutcome.set(manager.snapshotNow()));
+
+        pollUntil(queued::getState,
+                  state -> state == Thread.State.WAITING,
+                  Duration.ofSeconds(30)).assertMet("the caller waits for the running write");
+        var ended = manager.stopWriting();
+
+        held.release.countDown();
+        join(writer);
+        join(queued);
+        ended.await(timeSpan(30).seconds()).unwrap();
+        queuedOutcome.get()
+                     .onSuccess(snapshot -> Assertions.fail("the queued caller took a snapshot: " + snapshot.epoch()))
+                     .onFailure(cause -> assertThat(cause).isInstanceOf(WriterGate.Closed.class));
+        assertThat(snapshotFiles()).as("only the held write is on disk").hasSize(1);
     }
 
     /// Sync step that holds the write until it is released.
