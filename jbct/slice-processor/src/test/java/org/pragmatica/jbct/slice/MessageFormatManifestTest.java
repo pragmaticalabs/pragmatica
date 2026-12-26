@@ -473,6 +473,12 @@ class MessageFormatManifestTest {
     }
 
     @Test
+    void build_reportsUnboundedWildcard_onlyWhereItIsWritten() {
+        assertThat(warnings("public record Order(Body<?> body) {}", TAG, TAGGED)).contains(anyClassAt("Order.body"))
+                  .doesNotContain(anyClassAt("Order.body.items"));
+    }
+
+    @Test
     void build_warnsAboutVariantInterfaceVariable_theSealedTypeDoesNotBind() {
         assertThat(warnings("public record Order(Top top) {}",
                             "public sealed interface Top permits Mid {}",
