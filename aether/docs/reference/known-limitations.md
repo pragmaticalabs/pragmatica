@@ -306,7 +306,8 @@ another one has no command yet: its node is not deleted while it is alive. Destr
 - **A replacement that never became a member** has nothing to drain: when the replacement is rolled back, its machine is deleted at once.
 - **A new leader that commands the drain again** starts the 40 s again. The deletion is later, not earlier. The same holds in a node
   replacement whose record says that the old node left with its drain unfinished.
-- **A new leader that no longer sees the node, outside a replacement,** does not know of the drain. At its activation it waits the
+- **A leader that takes over, or takes over again, and no longer sees the node, outside a replacement,** does not know of the drain:
+  what it knew from an earlier time as leader is dropped. At its activation it waits the
   provisioning window (60 s by default), so with that default the drain has had its time. With a window under 40 s the deletion can
   come before the drain has ended. A deletion that this leader starts because the node is reported faulty does not wait at any setting.
 - **No leader for more than 300 s while a replacement deletes the old machine.** The time limit of that step is in the replacement's

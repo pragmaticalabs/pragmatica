@@ -735,9 +735,9 @@ class NodeReplacementReconcilerTest {
         assertThat(model.effects).contains("PROVISION", "DRAIN_OLD", "RETIRE_OLD");
     }
 
-    /// A failed worker canary has no seat to swap back: the replacement is given up while the original still serves.
+    /// A failed worker canary has no seat to swap back: the decision is committed, then the replacement is given up while the original still serves.
     @Test
-    void workerCanaryFailure_rollsBackWithoutReverting_andTerminatesTheReplacement() {
+    void workerCanaryFailure_commitsTheRollback_thenTerminatesTheReplacement() {
         var model = workerModel();
 
         model.records.put(OLD, new NodeReplacementValue(NEW, "worker", NodeReplacementPhase.CANARY, model.clock.get() + 300, "src", "3.0.0", "CTM", 0, "", 0L));
@@ -746,7 +746,8 @@ class NodeReplacementReconcilerTest {
         model.newVersion = "2.0.0";
         runToTerminal(model, driver(model));
 
-        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.ROLLED_BACK);
+        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.REVERTING,
+                                                           NodeReplacementPhase.ROLLED_BACK);
         assertThat(model.effects).contains("TERMINATE_REPLACEMENT");
         assertThat(model.oldAlive).isTrue();
     }
