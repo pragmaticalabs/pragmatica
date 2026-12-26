@@ -124,8 +124,8 @@ public final class PeerState {
     /// One buffered frame and the instant its caller stops waiting for it.
     public record Buffered(Message.Wired message, Expiry expiry) {}
 
-    /// Where a flush is with one frame: `WAITING` for its turn, still unsent; `WRITING`, which proves nothing; or
-    /// `WITHDRAWN` while being written, so not to be buffered again.
+    /// Where a flush is with one frame: `WAITING` for its turn, still unsent; `WRITING`, which proves nothing. A
+    /// frame withdrawn while being written is in [#withdrawnInWrite].
     private enum FlushStage {
         WAITING,
         WRITING
@@ -705,7 +705,7 @@ public final class PeerState {
     }
 
     /// Take back a frame still held unsent, matched by instance: from the buffer, or from a flush that has not reached
-    /// it. `true` means it is never written. A frame whose write has begun answers `false`, and is not buffered again
+    /// it. `true` means it is never written, for a message sent once. A frame whose write has begun answers `false`, and is not buffered again
     /// should that write find its link dead ([#reofferFlushed]).
     public synchronized boolean withdraw(Message.Wired message) {
         var buffered = offlineBuffer.removeIf(entry -> entry.message() == message);

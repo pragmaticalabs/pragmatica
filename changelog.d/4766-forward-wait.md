@@ -1,6 +1,6 @@
 ### Changed (2026-12-26 — #4766: a forwarded request got 503 after 5 s although the other node was healthy)
 - **New defaults: `[timeouts.forwarding] app_timeout` is 60 s (was 5 s) and `request_budget` is 60 s (was 10 s)**, the same
-  as the HTTP server's response timeout. How long an application request may take no longer depends on which node the
+  as the HTTP server's response timeout for an HTTP/1.1 client. How long an application request may take no longer depends on which node the
   client reached. Values set in the configuration are kept: remove them to get the new defaults.
   [verified: ConfigLoaderSecurityTest, AppHttpServerForwardDurationTest]
 - **One application attempt may use the whole remaining budget**; it is no longer divided by the number of candidate
@@ -9,8 +9,8 @@
   only when the first refused the request, its link was reported dead, it left the cluster, or the request was still
   unsent after 5 s; a GET, HEAD, PUT, DELETE, OPTIONS or TRACE also when the first answered with a failure (as before).
   [mechanism: an application hop's timeout is terminal]
-- **With both defaults at 60 s the client of a request that is never answered gets a plain `504 Gateway Timeout`, and the
-  connection closes**: the HTTP server's own 60 s starts slightly earlier. It is the same answer as for a request served
+- **With both defaults at 60 s an HTTP/1.1 client whose request is never answered normally gets a plain `504 Gateway Timeout`,
+  and the connection closes**: the HTTP server's own 60 s starts slightly earlier. It is the same answer as for a request served
   where it arrived. Set `request_budget` below 60 s to get the 503 that says whether the request may have been applied.
   [mechanism: the server arms its response timer before the budget is minted; not covered by a test]
 - **A forwarded application request waits at most 5 s unsent for its node's link.** It is then taken back and counts as
