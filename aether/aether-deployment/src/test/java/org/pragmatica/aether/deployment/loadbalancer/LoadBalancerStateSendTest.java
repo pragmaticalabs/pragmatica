@@ -356,6 +356,39 @@ class LoadBalancerStateSendTest {
         assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
     }
 
+    /// The put or remove that takes its last route is the last moment its address is kept.
+    @Test
+    void nodeLearnedByARepeat_withAPutThatNamesNoRoute_staysWhenTheTopologyForgetsIt() {
+        manager.activate().await();
+        put(node1, "/a/");
+        provider.next(Answer.REFUSE);
+        put(stranger, "/b/");
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+
+        put(stranger);
+        topology.forget(stranger);
+        put(node1, "/a/");
+
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
+    }
+
+    @Test
+    void nodeLearnedByARepeat_withItsRoutesRemoved_staysWhenTheTopologyForgetsIt() {
+        manager.activate().await();
+        put(node1, "/a/");
+        provider.next(Answer.REFUSE);
+        put(stranger, "/b/");
+        topology.register(stranger, IP3, 9000);
+        seam.fireLive();
+
+        remove(stranger);
+        topology.forget(stranger);
+        put(node1, "/a/");
+
+        assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP3);
+    }
+
     @Test
     void nodeLearnedByARepeat_goesWhenItDepartsWhileServing() {
         manager.activate().await();

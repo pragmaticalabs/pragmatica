@@ -484,6 +484,10 @@ class LoadBalancerManagerTest {
             nodes.put(nodeId, NodeInfo.nodeInfo(nodeId, address));
         }
 
+        void forget(NodeId nodeId) {
+            nodes.remove(nodeId);
+        }
+
         @Override
         public NodeInfo self() {
             return nodes.values().iterator().next();

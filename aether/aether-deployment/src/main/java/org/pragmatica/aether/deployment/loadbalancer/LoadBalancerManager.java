@@ -88,9 +88,11 @@ public interface LoadBalancerManager {
 
         record Dormant() implements LoadBalancerManagerState {}
 
-        /// `sender` calls the provider; everything here only keeps the state it sends (#4548).
+        /// `sender` calls the provider; everything here only keeps the state it sends (#4548). `servedNodes` are the nodes that served a
+        /// route in this tenure and have not departed, with or without a known address.
         record Active(TopologyManager topologyManager,
                       KVStore<AetherKey, AetherValue> kvStore,
+                      Set<NodeId> servedNodes,
                       Map<NodeId, String> nodeAddresses,
                       Map<NodeRoutesKey, Set<String>> contributions,
                       AtomicBoolean activated,
@@ -107,6 +109,7 @@ public interface LoadBalancerManager {
                                  ReactExecutor react,
                                  OwnerLifetime lifetime,
                                  Supplier<OperatorWarningSink> warnings) {
+                var servedNodes = ConcurrentHashMap.<NodeId> newKeySet();
                 var nodeAddresses = new ConcurrentHashMap<NodeId, String>();
                 var contributions = new ConcurrentHashMap<NodeRoutesKey, Set<String>>();
                 var leftOut = new AtomicReference<>(Set.<NodeId> of());
@@ -115,12 +118,14 @@ public interface LoadBalancerManager {
                                                                      warnings,
                                                                      () -> sendWantedState(provider,
                                                                                            topologyManager,
+                                                                                           servedNodes,
                                                                                            nodeAddresses,
                                                                                            contributions,
                                                                                            leftOut));
 
                 return new Active(topologyManager,
                                   kvStore,
+                                  servedNodes,
                                   nodeAddresses,
                                   contributions,
                                   new AtomicBoolean(false),
@@ -233,10 +238,13 @@ public interface LoadBalancerManager {
                 }
             }
 
-            /// Keeps the addresses of the nodes that serve now, for the time when they serve nothing or the topology forgets them. Under
+            /// Keeps the nodes that serve now and their addresses, for the time when they serve nothing or the topology forgets them. Under
             /// `activationLock`, as the departure is: a departed node is not tracked again from an older look at `contributions`.
             private void trackServingNodes() {
-                resolveAddresses(topologyManager, servingNodes(contributions), nodeAddresses);
+                var serving = servingNodes(contributions);
+
+                servedNodes.addAll(serving);
+                resolveAddresses(topologyManager, serving, nodeAddresses);
             }
 
             private static void resolveAddresses(TopologyManager topologyManager,
@@ -265,18 +273,19 @@ public interface LoadBalancerManager {
             }
 
             /// The state wanted now: every node that served a route in this tenure and has not departed, so a publish that leaves no
-            /// instance for a moment does not empty the balancer. Addresses are looked up at every call. A serving node without a known
+            /// instance for a moment does not empty the balancer. Addresses are looked up at every call. Such a node without a known
             /// address is left out; an empty state is then not sent, and the refusal makes the sender repeat the call.
             ///
             /// It reads without `activationLock`: a change that overlaps the read is followed by its own [BalancerStateSender#stateChanged],
             /// which sends once more. For the same reason it writes no address back.
             private static Promise<Unit> sendWantedState(LoadBalancerProvider provider,
                                                          TopologyManager topologyManager,
+                                                         Set<NodeId> servedNodes,
                                                          Map<NodeId, String> nodeAddresses,
                                                          Map<NodeRoutesKey, Set<String>> contributions,
                                                          AtomicReference<Set<NodeId>> leftOut) {
                 var addresses = new HashMap<>(nodeAddresses);
-                var unknown = servingNodes(contributions);
+                var unknown = new HashSet<>(servedNodes);
 
                 resolveAddresses(topologyManager, unknown, addresses);
                 unknown.removeAll(addresses.keySet());
@@ -329,11 +338,10 @@ public interface LoadBalancerManager {
             public org.pragmatica.lang.Unit onNodeDeparture(NodeId departedNode) {
                 activationLock.lock();
                 try {
-                    var served = contributions.keySet().removeIf(key -> key.nodeId()
-                                                                           .equals(departedNode));
-                    var tracked = Option.option(nodeAddresses.remove(departedNode)).isPresent();
-
-                    if (served || tracked) {
+                    contributions.keySet().removeIf(key -> key.nodeId()
+                                                              .equals(departedNode));
+                    nodeAddresses.remove(departedNode);
+                    if (servedNodes.remove(departedNode)) {
                         log.info("Node {} departed, the load balancer gets the state without it", departedNode);
                         sender.stateChanged();
                     }
