@@ -121,6 +121,8 @@ public final class RetentionEnforcer implements AutoCloseable {
     /// The pass in flight, or [#IDLE] (#1616 R2).
     private final AtomicReference<Promise<Integer>> passInFlight = new AtomicReference<>(IDLE);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    /// Set while scheduled passes fail, so a run of failed passes is said once.
+    private final AtomicBoolean passFailing = new AtomicBoolean(false);
     private volatile ScheduledFuture<?> scheduledFuture;
 
     private RetentionEnforcer(StorageInstance storage,
@@ -365,7 +367,15 @@ public final class RetentionEnforcer implements AutoCloseable {
 
     @Contract
     void enforce() {
-        enforceNow();
+        enforceNow().onSuccess(_ -> passFailing.set(false)).onFailure(this::reportFailedPass);
+    }
+
+    private void reportFailedPass(Cause cause) {
+        if (passFailing.compareAndSet(false, true)) {
+            log.warn("Retention pass failed: {}. Expired stream segments may stay on disk and disk pressure is not reported until a pass"
+                    + " succeeds; the next tick tries again (logged once)",
+                     cause.message());
+        }
     }
 
     /// One retention pass: first learn the age of every segment whose age is unknown (#1604), then reclaim

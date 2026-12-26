@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.metrics.deployment.DeploymentEvent.*;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.aether.metrics.deployment.DeploymentMetrics.DeploymentStatus;
 import org.pragmatica.aether.slice.SliceState;
@@ -87,6 +88,9 @@ class DeploymentMetricsCollectorImpl implements DeploymentMetricsCollector {
     private final ConcurrentHashMap<Artifact, List<DeploymentMetrics>> completed = new ConcurrentHashMap<>();
 
     private final ConcurrentHashMap<Artifact, List<DeploymentMetrics>> remoteMetrics = new ConcurrentHashMap<>();
+
+    /// Artifact names of peers this node could not read, each logged once: peers repeat their metrics on every ping.
+    private final Set<String> unreadableArtifacts = ConcurrentHashMap.newKeySet();
 
     DeploymentMetricsCollectorImpl(NodeId self, ClusterNetwork network, int retentionCount) {
         this.self = self;
@@ -301,7 +305,17 @@ class DeploymentMetricsCollectorImpl implements DeploymentMetricsCollector {
     }
 
     private void storeRemoteArtifactMetrics(String artifactStr, List<DeploymentMetricsEntry> entryList) {
-        Artifact.artifact(artifactStr).onSuccess(artifact -> storeFilteredMetrics(artifact, entryList));
+        Artifact.artifact(artifactStr)
+                .onSuccess(artifact -> storeFilteredMetrics(artifact, entryList))
+                .onFailure(cause -> reportUnreadableArtifact(artifactStr, cause));
+    }
+
+    private void reportUnreadableArtifact(String artifactStr, Cause cause) {
+        if (unreadableArtifacts.add(artifactStr)) {
+            log.warn("Deployment metrics of a peer for artifact '{}' are left out on this node, the name cannot be read (logged once): {}",
+                     artifactStr,
+                     cause.message());
+        }
     }
 
     private void storeFilteredMetrics(Artifact artifact, List<DeploymentMetricsEntry> entryList) {

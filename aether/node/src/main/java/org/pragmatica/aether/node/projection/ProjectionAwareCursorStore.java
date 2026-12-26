@@ -8,7 +8,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.pragmatica.aether.node.WarnOnce;
 import org.pragmatica.aether.node.projection.ProjectionRegistry.Registration;
+import org.pragmatica.aether.node.projection.ProjectionRegistry.RegistryError;
 import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
@@ -61,13 +63,18 @@ import org.slf4j.LoggerFactory;
 public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
                                          ProjectionRegistry registry,
                                          AtomicLong reportFailures,
-                                         Set<String> reported) implements ConsumerCursorStore {
+                                         Set<String> reported,
+                                         WarnOnce unfollowed) implements ConsumerCursorStore {
     private static final Logger log = LoggerFactory.getLogger(ProjectionAwareCursorStore.class);
     private static final String HOOK = "(report hook)";
 
     public static ProjectionAwareCursorStore projectionAwareCursorStore(ConsumerCursorStore delegate,
                                                                         ProjectionRegistry registry) {
-        return new ProjectionAwareCursorStore(delegate, registry, new AtomicLong(), ConcurrentHashMap.newKeySet());
+        return new ProjectionAwareCursorStore(delegate,
+                                              registry,
+                                              new AtomicLong(),
+                                              ConcurrentHashMap.newKeySet(),
+                                              WarnOnce.warnOnce());
     }
 
     /// Unfenced commit (pull API): no managed group, so no projection to report to — passed through.
@@ -178,13 +185,44 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
 
     @Contract
     private void followRegistration(Registration registration, CommittedCursorRead reader) {
-        registry.groupIdOf(registration).onSuccess(group -> followRebuilding(registration, group, reader));
+        registry.groupIdOf(registration)
+                .onSuccess(_ -> unfollowed.succeeded(groupKey(registration)))
+                .onSuccess(group -> followRebuilding(registration, group, reader))
+                .onFailure(cause -> reportNoGroup(registration, cause));
+    }
+
+    /// FER: a subscriber that is not visible yet is the normal start of a deployment, and a later tick finds it, so only an ambiguous one
+    /// is said. Pinned by `followCommittedCursors_aSubscriberNotYetVisible_isSilent`.
+    private void reportNoGroup(Registration registration, Cause cause) {
+        if (cause instanceof RegistryError.AmbiguousSubscriber) {
+            unfollowed.failed(groupKey(registration), () -> warnUnfollowed(registration, cause));
+        }
+    }
+
+    private static void warnUnfollowed(Registration registration, Cause cause) {
+        log.warn("Projection {} of slice {} on stream {} is not followed on this node: {}. A replay of it stays REBUILDING here until that is"
+                + " cured (retried every tick, logged once)",
+                 registration.handle().projectionName(),
+                 registration.slice().asString(),
+                 registration.topicStream(),
+                 cause.message());
+    }
+
+    private static String groupKey(Registration registration) {
+        return "group of " + registration.key();
+    }
+
+    private static String statusKey(Registration registration) {
+        return "status of " + registration.key();
     }
 
     @Contract
     private void followRebuilding(Registration registration, String group, CommittedCursorRead reader) {
         registration.handle()
                     .replayStatus()
+                    .onFailure(cause -> unfollowed.failed(statusKey(registration),
+                                                          () -> warnUnfollowed(registration, cause)))
+                    .onSuccess(_ -> unfollowed.succeeded(statusKey(registration)))
                     .onSuccess(status -> status.rebuilding()
                                                .keySet()
                                                .forEach(partition -> followPartition(StreamCursorCheckpointKey.streamCursorCheckpointKey(registration.topicStream(),

@@ -2500,6 +2500,10 @@ public final class EmberCluster {
 
     private void reportAfterInFlightStop(String nodeIdStr, int exitCode) {
         inFlightStopOf(nodeIdStr).onPresent(stop -> reportWhenResolved(nodeIdStr, exitCode, stop))
+                      .onPresent(stop -> stop.onFailure(cause -> log.warn("Stop of {} already in flight failed, its exit {} is never reported: {}",
+                                                                          nodeIdStr,
+                                                                          exitCode,
+                                                                          cause.message())))
                       .onEmpty(() -> exitCodes.put(nodeIdStr, exitCode));
     }
 
