@@ -171,8 +171,7 @@ class BlueprintAbortRouteTest {
 
     private Promise<?> answerTo(Promise<AbortResult> result, Option<String> attempt) {
         return abortRoute(node(result)).handler()
-                         .handle(new AbortRequestContext(List.of(SHOP.asString()),
-                                                         attempt));
+                         .handle(AbortRequestContext.abortRequestContext(attempt));
     }
 
     private static Route<?> abortRoute(ManageableNode node) {
@@ -237,6 +236,11 @@ class BlueprintAbortRouteTest {
     }
 
     private record AbortRequestContext(List<String> pathParams, Option<String> attempt) implements RequestContext {
+        static AbortRequestContext abortRequestContext(Option<String> attempt) {
+            return new AbortRequestContext(List.of(SHOP.asString()),
+                                           attempt);
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         public <T> Result<T> fromJson(TypeToken<T> literal) {
