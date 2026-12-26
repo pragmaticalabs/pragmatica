@@ -48,6 +48,9 @@ class SwimOneLinkLostTest {
     private static final long WATCHED_MS = 60 * PERIOD;
     private static final long OWN_WATCHED_MS = 180 * PERIOD;
     private static final long STEP_MS = 50;
+    private static final List<Integer> DEAD = List.of(1, 2);
+
+    private record Death(int observer, int peer) {}
 
     /// When node 0 declared node 1 dead, when another node first accused node 1 to it (-1: never), and what was said.
     private record Round(long declaredAt, long accusedAt, String history) {
@@ -154,6 +157,24 @@ class SwimOneLinkLostTest {
         var rounds = play("gone, links lost", size, scene -> scene.loseAllLinks(), 0);
 
         assertThat(rounds).allMatch(Round::dropped);
+    }
+
+    /// Nodes 1 and 2 die at the same moment, and every link to them is lost: each survivor declares both, and nobody else.
+    @ParameterizedTest
+    @ValueSource(ints = {5, 7})
+    void twoNodesDieAtOnce_everySurvivorDeclaresBothAndNobodyElse(int size) {
+        var rounds = LongStream.range(0, ROUNDS).mapToObj(seed -> twoDeaths(size, seed)).toList();
+        var times = rounds.stream().flatMap(deaths -> deaths.values().stream()).sorted().toList();
+        var expected = IntStream.range(0, size)
+                                .filter(i -> !DEAD.contains(i))
+                                .boxed()
+                                .flatMap(survivor -> DEAD.stream().map(dead -> new Death(survivor, dead)))
+                                .collect(Collectors.toSet());
+
+        TRACES.add("TRACE two of " + size + " gone, links lost: declared=" + times.size() + "/" + ROUNDS * expected.size()
+                           + (times.isEmpty() ? "" : " min=" + times.getFirst() + " median=" + times.get(times.size() / 2) + " max=" + times.getLast()));
+
+        assertThat(rounds).allSatisfy(deaths -> assertThat(deaths.keySet()).isEqualTo(expected));
     }
 
     /// Node 1 hangs while its links stay open. The transports of the others drop such a silent link after 8 to 13 s and
@@ -447,6 +468,35 @@ class SwimOneLinkLostTest {
     }
 
     /// A cluster of `size` that has run long enough for every node to know every other as healthy.
+    /// When each survivor first declared each peer dead, counted from the moment both nodes died.
+    private static Map<Death, Long> twoDeaths(int size, long seed) {
+        var scene = settledScene(size, seed);
+        var network = scene.network();
+        var since = network.passedMs();
+        var deaths = new HashMap<Death, Long>();
+        var survivors = IntStream.range(0, size).filter(i -> !DEAD.contains(i)).boxed().toList();
+
+        survivors.forEach(survivor -> scene.nodes().get(id(survivor)).addObservationListener(seen -> {
+            if (seen instanceof SwimObservation.FaultyObserved faulty) {
+                deaths.putIfAbsent(new Death(survivor, indexOf(faulty.peer(), size)), network.passedMs() - since);
+            }
+        }));
+        DEAD.forEach(dead -> network.silence(wire(dead)));
+        survivors.forEach(survivor -> DEAD.forEach(dead -> loseLink(scene, survivor, dead)));
+        network.run(WATCHED_MS);
+
+        return deaths;
+    }
+
+    private static void loseLink(Scene scene, int observer, int peer) {
+        scene.network().cut(wire(observer), wire(peer));
+        SwimManualNetwork.reportLinkLost(scene.nodes().get(id(observer)), id(peer));
+    }
+
+    private static int indexOf(NodeId node, int size) {
+        return IntStream.range(0, size).filter(i -> id(i).equals(node)).findFirst().orElseThrow();
+    }
+
     private static Scene settledScene(int size, long seed) {
         var random = new Random(seed);
         var network = new SwimManualNetwork();

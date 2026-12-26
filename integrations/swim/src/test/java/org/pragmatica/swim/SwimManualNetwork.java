@@ -60,6 +60,8 @@ public final class SwimManualNetwork {
     private final Set<InetSocketAddress> hung = ConcurrentHashMap.newKeySet();
     private final Set<InetSocketAddress> silenced = ConcurrentHashMap.newKeySet();
 
+    private final Map<InetSocketAddress, NodeId> responders = new ConcurrentHashMap<>();
+
     private final Map<InetSocketAddress, NodeId> names = new ConcurrentHashMap<>();
     private final Queue<Told> told = new ConcurrentLinkedQueue<>();
     private final Set<Claim> claimsHeard = ConcurrentHashMap.newKeySet();
@@ -131,6 +133,12 @@ public final class SwimManualNetwork {
     /// The node at `port` no longer receives anything, while every link to it stays connected.
     public void hang(int port) {
         hung.add(addressOf(port));
+    }
+
+    /// No protocol runs at `port`: whoever pings it gets an ack of `id` without gossip, until [#hang].
+    public void answerPings(NodeId id, int port) {
+        responders.put(addressOf(port), id);
+        names.put(addressOf(port), id);
     }
 
     /// Nothing from or to the node at `port` arrives any more, while every link to it stays connected.
@@ -235,6 +243,14 @@ public final class SwimManualNetwork {
 
         Option.option(nodes.get(datagram.to()))
               .onPresent(node -> handOver(node, datagram));
+        Option.option(responders.get(datagram.to()))
+              .onPresent(id -> answer(id, datagram));
+    }
+
+    private void answer(NodeId id, Datagram datagram) {
+        if (datagram.message() instanceof SwimMessage.Ping ping) {
+            wire.add(new Datagram(datagram.to(), datagram.from(), SwimMessage.Ack.ack(id, ping.sequence(), List.of())));
+        }
     }
 
     private boolean isSilenced(Datagram datagram) {

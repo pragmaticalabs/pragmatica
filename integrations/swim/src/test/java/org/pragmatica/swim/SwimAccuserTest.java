@@ -15,8 +15,10 @@
  */
 package org.pragmatica.swim;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +43,10 @@ class SwimAccuserTest {
     private static final int SELF_WIRE = 1;
     private static final int SUSPECT_WIRE = 2;
     private static final int RELAY_WIRE = 3;
+    /// So many living peers that 40 s pass between two probes of the suspect: this node adds no accusation of its own.
+    private static final int CROWD = 38;
+    private static final long CROWD_ROUND_MS = (CROWD + 2) * PERIOD;
+    private static final long CROWD_WINDOW_MS = 15 * PERIOD;
 
     private SwimManualNetwork network;
     private SwimProtocol node;
@@ -160,6 +166,84 @@ class SwimAccuserTest {
         assertThat(toldStates()).contains(MemberState.FAULTY);
     }
 
+    /// The suspect refuted the first accusation by a newer incarnation and this node missed that. The first accuser says
+    /// nothing about the newer incarnation, so the one who accuses that is alone.
+    @Test
+    void accuserOfAnOlderIncarnation_isNoWitnessForTheNewerOne() {
+        startNodeInCrowd();
+        gossip(MemberState.SUSPECT, 1, Option.some(WITNESS));
+        network.run(PERIOD);
+        gossip(MemberState.SUSPECT, 2, Option.some(OTHER));
+        network.run(CROWD_WINDOW_MS + 5 * PERIOD);
+
+        assertNoOwnAccusation();
+        assertThat(toldStates()).contains(MemberState.SUSPECT).doesNotContain(MemberState.FAULTY);
+
+        gossip(MemberState.SUSPECT, 2, Option.some(WITNESS));
+        network.run(2 * PERIOD);
+
+        assertNoOwnAccusation();
+        assertThat(toldStates()).as("control: the second witness of the same incarnation decides").contains(MemberState.FAULTY);
+    }
+
+    @Test
+    void suspicionOfANewerIncarnation_runsItsWholeWindow() {
+        startNodeInCrowd();
+        gossip(MemberState.SUSPECT, 1, Option.some(WITNESS));
+        network.run(10 * PERIOD);
+        gossip(MemberState.SUSPECT, 2, Option.some(OTHER));
+        gossip(MemberState.SUSPECT, 2, Option.some(WITNESS));
+        network.run(10 * PERIOD);
+
+        assertNoOwnAccusation();
+        assertThat(toldStates()).contains(MemberState.SUSPECT).doesNotContain(MemberState.FAULTY);
+
+        network.run(7 * PERIOD);
+
+        assertNoOwnAccusation();
+        assertThat(toldStates()).as("control: the window counts from the newer accusation").contains(MemberState.FAULTY);
+    }
+
+    @Test
+    void ownAccusation_isNotPassedOnUnderANewerIncarnation() {
+        awaitOwnAccusation();
+        gossip(MemberState.SUSPECT, 2, Option.some(OTHER));
+        pingFrom(SUSPECT, SUSPECT_WIRE, List.of());
+
+        assertThat(accusersToldAt(2)).isNotEmpty().containsOnly(Option.some(OTHER));
+
+        network.run(10 * PERIOD);
+
+        assertThat(accusersToldAt(2)).as("control: its next failed probe accuses the newer incarnation").contains(Option.some(SELF));
+    }
+
+    /// This node among living peers that answer it. The suspect has just answered as well and falls silent now.
+    private void startNodeInCrowd() {
+        var peers = new HashMap<>(Map.of(SUSPECT, SUSPECT_WIRE, RELAY, RELAY_WIRE));
+
+        IntStream.range(0, CROWD).forEach(i -> peers.put(new NodeId("p%03d".formatted(i)), 100 + i));
+        network = new SwimManualNetwork();
+        peers.forEach(network::answerPings);
+        node = network.node(SELF, SELF_WIRE, 1, 5 * PERIOD, 0, peers);
+        network.run(CROWD_ROUND_MS + PERIOD + PERIOD / 2);
+        network.hang(SUSPECT_WIRE);
+        gossip(MemberState.ALIVE, Option.none());
+        assertThat(held()).as("instrument: the suspect answered so far").isEqualTo("ALIVE");
+    }
+
+    private void assertNoOwnAccusation() {
+        assertThat(network.toldBy(SELF_WIRE, SUSPECT)).as("instrument: this node's own probe is no witness here")
+                  .noneMatch(update -> update.accuser().equals(Option.some(SELF)));
+    }
+
+    private List<Option<NodeId>> accusersToldAt(long incarnation) {
+        return network.toldBy(SELF_WIRE, SUSPECT)
+                      .stream()
+                      .filter(update -> isSuspicion(update) && update.incarnation() == incarnation)
+                      .map(MembershipUpdate::accuser)
+                      .toList();
+    }
+
     /// No time passes, so this node's own probe does not fail meanwhile.
     private void sendOutAllGossip() {
         for (int i = 0; i < 100; i++) {
@@ -184,9 +268,13 @@ class SwimAccuserTest {
     }
 
     private void gossip(MemberState state, Option<NodeId> accuser) {
+        gossip(state, 1, accuser);
+    }
+
+    private void gossip(MemberState state, long incarnation, Option<NodeId> accuser) {
         var update = MembershipUpdate.membershipUpdate(SUSPECT,
                                                        state,
-                                                       1,
+                                                       incarnation,
                                                        SwimManualNetwork.addressOf(SUSPECT_WIRE),
                                                        0L,
                                                        Map.of(),
