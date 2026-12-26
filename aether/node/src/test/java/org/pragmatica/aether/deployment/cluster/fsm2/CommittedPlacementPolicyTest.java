@@ -89,4 +89,34 @@ class CommittedPlacementPolicyTest {
 
         assertThat(communityOf(w)).isEqualTo("stable");
     }
+
+    /// #4398. Red when: a stored text that does not parse, committed over a readable one, drops the placement policies, so the worker takes
+    /// the derived community. The last readable policies stay in force. The control is `workerJoin_policyCommittedJustBefore_...` above.
+    @Test
+    void workerJoin_brokenConfigCommittedOverAReadableOne_keepsTheLastPlacementPolicy() {
+        var w = eastWorkerWorld().activate();
+
+        w.h.seed(ClusterConfigKey.CURRENT, config(1L));
+        w.h.seed(ClusterConfigKey.CURRENT, broken(2L));
+        w.h.deliver(new ClusterInput.WorkerJoin(WORKER, w.admit(WORKER, 21L)));
+
+        assertThat(communityOf(w)).isEqualTo("stable");
+    }
+
+    /// #4398. Red when: with no readable text seen, a stored text that does not parse is taken for "no placement policy", so the worker is
+    /// assigned the derived `east-w-0` community. The policy is unknown, so no directive is written.
+    @Test
+    void workerJoin_brokenConfigAndNoReadableOneSeen_writesNoDirective() {
+        var w = eastWorkerWorld();
+
+        w.h.seedQuietly(ClusterConfigKey.CURRENT, broken(1L));
+        w.activate();
+        w.h.deliver(new ClusterInput.WorkerJoin(WORKER, w.admit(WORKER, 21L)));
+
+        assertThat(communityOf(w)).isEmpty();
+    }
+
+    private static ClusterConfigValue broken(long version) {
+        return new ClusterConfigValue(Option.some("[cluster"), "movement", "1.0.0", List.of(), 3, 3, "forge", version, 0L);
+    }
 }

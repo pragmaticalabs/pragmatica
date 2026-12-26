@@ -264,6 +264,19 @@ class BackupRestoreCoordinatorTest {
             assertThat(codes()).contains(Code.BACKUP_CONFIG_MISSING);
         }
 
+        /// #4398: a stored cluster configuration that does not parse cannot say that the cluster runs without a backup, so the leader
+        /// warns, and the warning says that the setting cannot be told instead of claiming a committed backup.
+        @Test
+        void aCommittedClusterConfigurationThatDoesNotParse_warnsThatTheSettingCannotBeTold() {
+            commitClusterConfig("[cluster");
+
+            coordinator(Option.none()).activate();
+
+            assertThat(warnings).filteredOn(warning -> warning.code() == Code.BACKUP_CONFIG_MISSING)
+                                .singleElement()
+                                .satisfies(warning -> assertThat(warning.detail()).contains("cannot be told"));
+        }
+
         /// The controls: a cluster that genuinely runs without a backup (a DISABLED decision), a leader that has its `[backup]`,
         /// and no committed state at all raise nothing, and the recovery is never raised without the warning.
         @Test

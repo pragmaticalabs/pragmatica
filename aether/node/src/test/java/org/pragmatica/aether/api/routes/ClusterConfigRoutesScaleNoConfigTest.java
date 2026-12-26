@@ -85,6 +85,24 @@ class ClusterConfigRoutesScaleNoConfigTest {
         assertThat(response.newCount()).isEqualTo(5);
     }
 
+    /// #4398: a stored text that does not parse cannot say whether communities own the workers, so the scale is refused with the parse
+    /// error and nothing is written. The same entry with no stored text is the control: it scales.
+    @Test
+    void handleScale_storedTextDoesNotParse_isRefusedWithTheParseError_andWritesNothing() {
+        var worker = new TopologyEntry("eu", "worker", 1);
+        var broken = new ClusterConfigValue(Option.some("[cluster"), "prod", "1.0.0", List.of(new TopologyEntry("eu", "core", 3), worker), 3, 9, "hetzner", 1L, 0L);
+        var store = storeWith(broken);
+        var control = scale(storeWith(topology(new TopologyEntry("eu", "core", 3), worker)),
+                            new ScaleRequest(Option.some("eu"), Option.some("worker"), 2, 1));
+
+        var result = scale(store, new ScaleRequest(Option.some("eu"), Option.some("worker"), 2, 1));
+
+        assertThat(control.isSuccess()).as("control: the same scale with no stored text").isTrue();
+        assertThat(store.get(ClusterConfigKey.CURRENT)).as("the stored configuration is untouched").isEqualTo(Option.some(broken));
+        result.onSuccess(response -> org.assertj.core.api.Assertions.fail("scaled on an unreadable configuration: " + response))
+              .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.ParseFailed.class));
+    }
+
     private static Result<ScaleClusterResponse> scale(TestKVStore store, ScaleRequest request) {
         return ClusterConfigRoutes.clusterConfigRoutes(() -> nodeWith(store))
                                   .handleScale(request)

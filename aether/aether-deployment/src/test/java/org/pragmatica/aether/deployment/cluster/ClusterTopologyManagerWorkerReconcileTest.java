@@ -144,6 +144,9 @@ class ClusterTopologyManagerWorkerReconcileTest {
             count = 1
             """;
 
+    /// A stored text that no version of the parser reads: the table header is never closed.
+    private static final String BROKEN_TOML = "[cluster";
+
     private WorkerRecordingLifecycleManager lifecycleManager;
     private AtomicReference<Option<ClusterConfigValue>> configRef;
     private ClusterTopologyManager ctm;
@@ -1115,6 +1118,42 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         assertThat(requested).startsWith("primary-worker-rzzz-0", "primary-worker-1");
         assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+    }
+
+    /// #4398: community-owned workers are the community reconciler's. A stored configuration that does not parse cannot say whether
+    /// communities own them, so the worker pass must not take it for "no communities" and retire them as surplus of the topology entry.
+    @Test
+    void reconcile_storedConfigDoesNotParse_retiresNoCommunityWorker_andWarnsOncePerText() {
+        var requested = captureRetirementRequests();
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3), entry("pool", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("pool", "pool-worker-0"),
+                                     workerInstance("pool", "pool-worker-1"),
+                                     workerInstance("pool", "pool-worker-2"));
+        ctm.activate();
+
+        ctm.reconcileWorkerTopology();
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).as("workers retired on a configuration nobody could read").isEmpty();
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+        awaitWarnings(1);
+        assertWarningsStay("stored-cluster-config-unreadable");
+    }
+
+    /// The positive control of the test above: the same machines and the same entries with NO stored text are surplus, and are retired.
+    @Test
+    void reconcile_noStoredConfigText_retiresTheSameWorkersAsSurplus() {
+        var requested = captureRetirementRequests();
+        seedTopology(entry("pool", "core", 3), entry("pool", "worker", 1));
+        lifecycleManager.preExisting(workerInstance("pool", "pool-worker-0"),
+                                     workerInstance("pool", "pool-worker-1"),
+                                     workerInstance("pool", "pool-worker-2"));
+        ctm.activate();
+
+        ctm.reconcileWorkerTopology();
+
+        assertThat(requested).contains("pool-worker-2", "pool-worker-1");
     }
 
     /// #1543 rule 3 through the reconcile pass: a paired +1 replacement is surge, so the pass retires
