@@ -7,6 +7,11 @@ package org.pragmatica.aether.node;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.node.health.WorkerPeerScope;
@@ -23,6 +28,116 @@ import org.pragmatica.serialization.SliceCodec;
 
 
 class WorkerPeerScopeTest {
+    private static final NodeId SELF = new NodeId("worker-self");
+    private static final NodeId CORE = new NodeId("core");
+    private static final NodeId GOVERNOR = new NodeId("governor");
+    private static final String GRACE_PASSED = "join grace passed";
+    private static final String REAPED = "reaped as dead";
+
+    private final MembershipFsm fsm = MembershipFsm.membershipFsm(FsmObserver.noop(), System::currentTimeMillis,
+        Long.MAX_VALUE, TimeSpan.timeSpan(40).millis());
+    /// The transport's own view: a peer enters or leaves it before the transport reports the event, as in `PeerState`.
+    private final Set<NodeId> transportPeers = ConcurrentHashMap.newKeySet();
+    /// What the join grace of the governor did, in order. A second GRACE_PASSED proves the first one left the peer alive and armed the timer again.
+    private final BlockingQueue<String> graceLog = new LinkedBlockingQueue<>();
+
+    @AfterEach
+    void closeMembership() {
+        fsm.close();
+    }
+
+    /// #4760: the transport reports a connection once. A governor that connected before the directory named it was reaped alive.
+    @Test
+    void installDirectory_peerConnectedBeforeItCameIntoScope_survivesTheJoinGrace() throws InterruptedException {
+        var scope = scopeOfCore();
+
+        connect(GOVERNOR);
+        scope.installDirectory(directoryWithGovernor());
+
+        assertThat(nextGraceEvent()).isEqualTo(GRACE_PASSED);
+        assertThat(nextGraceEvent()).as("a connected peer is not dead").isEqualTo(GRACE_PASSED);
+        assertThat(fsm.memberStates()).containsEntry(GOVERNOR, "Observed");
+    }
+
+    @Test
+    void installDirectory_peerGoneBeforeItCameIntoScope_isReapedByTheJoinGrace() throws InterruptedException {
+        var scope = scopeOfCore();
+
+        connect(GOVERNOR);
+        disconnect(GOVERNOR);
+        scope.installDirectory(directoryWithGovernor());
+
+        assertThat(nextGraceEvent()).isEqualTo(GRACE_PASSED);
+        assertThat(nextGraceEvent()).isEqualTo(REAPED);
+    }
+
+    @Test
+    void installDirectory_peerDisconnectsAfterItCameIntoScope_isReapedByTheJoinGrace() throws InterruptedException {
+        var scope = scopeOfCore();
+
+        connect(GOVERNOR);
+        scope.installDirectory(directoryWithGovernor());
+        disconnect(GOVERNOR);
+
+        assertThat(nextGraceEvent()).isEqualTo(GRACE_PASSED);
+        assertThat(nextGraceEvent()).isEqualTo(REAPED);
+    }
+
+    /// Health needs no take-over: SWIM records nothing for a peer outside its scope, so it reports the peer healthy again
+    /// at its first answer inside (`SwimMembershipScopeTest`).
+    @Test
+    void healthObservedOutsideTheScope_isDropped_andTheNextOneInsideCounts() {
+        var scope = scopeOfCore();
+
+        fsm.onSwimHealthy(GOVERNOR, 1);
+        scope.installDirectory(directoryWithGovernor());
+        assertThat(fsm.countedMembers()).isEmpty();
+
+        fsm.onSwimHealthy(GOVERNOR, 1);
+        assertThat(fsm.countedMembers()).containsExactly(GOVERNOR);
+    }
+
+    private WorkerPeerScope scopeOfCore() {
+        fsm.setJoinGraceReapEligibility(this::recordGrace);
+        fsm.onJoinGraceReap(_ -> graceLog.add(REAPED));
+
+        return WorkerPeerScope.workerPeerScope(SELF, () -> Set.of(CORE), fsm, idleSwim());
+    }
+
+    private boolean recordGrace(NodeId peer) {
+        if (GOVERNOR.equals(peer)) {
+            graceLog.add(GRACE_PASSED);
+        }
+
+        return GOVERNOR.equals(peer);
+    }
+
+    private String nextGraceEvent() throws InterruptedException {
+        return graceLog.poll(10, TimeUnit.SECONDS);
+    }
+
+    private void connect(NodeId peer) {
+        transportPeers.add(peer);
+        fsm.onPeerConnected(peer);
+    }
+
+    private void disconnect(NodeId peer) {
+        transportPeers.remove(peer);
+        fsm.onLivenessGone(peer);
+    }
+
+    private static List<NodeInfo> directoryWithGovernor() {
+        return List.of(info(CORE, "core"), info(GOVERNOR, "worker"));
+    }
+
+    private static CoreSwimHealthDetector idleSwim() {
+        var codec = SliceCodec.sliceCodec(List.of());
+        var topology = new TopologyConfig(SELF, 1, TimeSpan.timeSpan(1).seconds(),
+            TimeSpan.timeSpan(10).seconds(), List.of(info(SELF, "worker"), info(CORE, "core")));
+
+        return CoreSwimHealthDetector.coreSwimHealthDetector(MessageRouter.mutable(), topology, codec, codec);
+    }
+
     @Test
     void verifiedDirectoryReplacesBootstrapCoreHintsWithoutDeclaringPeersAlive() {
         var self = new NodeId("worker-self");
