@@ -17,6 +17,17 @@ public record ExpandedBlueprint(BlueprintId id,
                                 Option<String> resourcesConfig,
                                 SecurityOverrides securityOverrides,
                                 boolean schemaRequired) {
+    /// Gives the length of the resources document, not its text; the component keeps it.
+    @Override
+    public String toString() {
+        return "ExpandedBlueprint[id=" + id
+             + ", loadOrder=" + loadOrder
+             + ", resourcesConfig=" + resourcesConfig.map(text -> text.length() + " characters")
+             + ", securityOverrides=" + securityOverrides
+             + ", schemaRequired=" + schemaRequired
+             + "]";
+    }
+
     public static ExpandedBlueprint expandedBlueprint(BlueprintId id, List<ResolvedSlice> loadOrder) {
         return expandedBlueprint(id, loadOrder, Option.none());
     }

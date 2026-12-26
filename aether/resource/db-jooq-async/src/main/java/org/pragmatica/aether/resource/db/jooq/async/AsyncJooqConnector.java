@@ -107,13 +107,6 @@ final class AsyncJooqConnector implements JooqConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return operations.fetchOne(dsl().selectOne())
-                         .map(_ -> true)
-                         .recover(_ -> false);
-    }
-
-    @Override
     public Promise<Unit> stop() {
         if (connectionFactory instanceof PgAsyncConnectionFactory pgFactory) {
             return pgFactory.connectible()
@@ -249,11 +242,6 @@ final class AsyncJooqConnector implements JooqConnector {
         @Override
         public <T> Promise<T> transactional(JooqConnector.TransactionCallback<T> callback) {
             return callback.execute(this);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
         }
 
         @Override

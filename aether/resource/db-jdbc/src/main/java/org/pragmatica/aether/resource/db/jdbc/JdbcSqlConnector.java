@@ -109,11 +109,6 @@ public final class JdbcSqlConnector implements SqlConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return Promise.lift(DatabaseConnectorError::databaseFailure, this::checkHealth).recover(_ -> false);
-    }
-
-    @Override
     public Promise<Unit> stop() {
         return Promise.lift(DatabaseConnectorError::databaseFailure, this::closeDataSource);
     }
@@ -336,12 +331,6 @@ public final class JdbcSqlConnector implements SqlConnector {
         return unit();
     }
 
-    private boolean checkHealth() throws Exception {
-        try (var conn = dataSource.getConnection()) {
-            return conn.isValid(5);
-        }
-    }
-
     private Unit closeDataSource() throws Exception {
         if (dataSource instanceof AutoCloseable closeable) {
             closeable.close();
@@ -407,11 +396,6 @@ public final class JdbcSqlConnector implements SqlConnector {
         @Override
         public DatabaseType databaseType() {
             return config().effectiveType(DatabaseConnectorConfig.Transport.JDBC);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return statements.isHealthy();
         }
 
         private <T> Result<T> runPinnedTransaction(SqlConnector.TransactionCallback<T> callback) throws Exception {
@@ -481,13 +465,6 @@ public final class JdbcSqlConnector implements SqlConnector {
         @Override
         public <T> Promise<T> transactional(SqlConnector.TransactionCallback<T> callback) {
             return callback.execute(this);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.lift(DatabaseConnectorError::databaseFailure,
-                                () -> conn.isValid(5))
-                          .recover(_ -> false);
         }
 
         private <T> Result<T> txQueryOne(String sql, Object[] params, RowMapper<T> mapper) throws Exception {

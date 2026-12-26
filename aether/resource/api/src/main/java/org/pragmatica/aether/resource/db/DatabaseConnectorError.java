@@ -26,6 +26,9 @@ import static org.pragmatica.lang.utils.Causes.fromThrowable;
 /// family keeps its own error types. A connector never replaces a typed
 /// cause with a message-only [DatabaseFailure]: causes that are already typed (row-decode failures, this
 /// interface's own variants) reach the caller unchanged.
+///
+/// `message()` is for logs and may hold what the database or driver said, including row values and statement text. A
+/// variant that holds any of it answers [Cause#clientMessage()] with a fixed text of its own.
 public sealed interface DatabaseConnectorError extends Cause {
     /// SQLSTATE reported by the database for this failure, when the failure came from a server error.
     default Option<String> sqlState() {
@@ -148,6 +151,11 @@ public sealed interface DatabaseConnectorError extends Cause {
     }
 
     record ConstraintViolation(String constraint, String message, Option<String> sqlState) implements DatabaseConnectorError {
+        @Override
+        public String clientMessage() {
+            return "Database constraint violated";
+        }
+
         public ConstraintViolation(String constraint, String message) {
             this(constraint, message, none());
         }
@@ -177,6 +185,11 @@ public sealed interface DatabaseConnectorError extends Cause {
     }
 
     record TimedOut(String operation) implements DatabaseConnectorError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database operation timed out";
+        }
+
         public static Result<TimedOut> timedOut(String operation) {
             return success(new TimedOut(operation));
         }
@@ -192,6 +205,11 @@ public sealed interface DatabaseConnectorError extends Cause {
     }
 
     record TransactionRolledBack(String reason, Option<String> sqlState) implements DatabaseConnectorError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database transaction rolled back";
+        }
+
         public TransactionRolledBack(String reason) {
             this(reason, none());
         }

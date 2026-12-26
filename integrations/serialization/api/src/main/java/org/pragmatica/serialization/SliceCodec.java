@@ -170,6 +170,23 @@ public interface SliceCodec extends Serializer, Deserializer {
         return value;
     }
 
+    /// Reads a compact length or element count and refuses it, before anything is allocated, when it is below
+    /// `minimum` or above the bytes left in the frame. Every byte of a string or byte string, and every element of a
+    /// collection (which starts with its codec tag), takes at least one byte.
+    static int readLength(ByteBuf buf, int minimum, String subject) {
+        var length = readCompact(buf);
+
+        if (length < minimum || length > buf.readableBytes()) {
+            throw new IllegalArgumentException(subject
+                                              + " " + length
+                                              + " is not in [" + minimum
+                                              + ", " + buf.readableBytes()
+                                              + "] bytes left in the frame");
+        }
+
+        return length;
+    }
+
     // --- Field tag checks for generated record readers ---
     /// Consumes the single-byte type tag a generated record writer put in front of a primitive or string field and
     /// refuses a frame whose tag is not the one the reader's shape expects (#1459).
@@ -244,7 +261,7 @@ public interface SliceCodec extends Serializer, Deserializer {
     }
 
     static String readString(ByteBuf buf) {
-        var len = readCompact(buf);
+        var len = readLength(buf, 0, "String length");
         var value = buf.toString(buf.readerIndex(), len, StandardCharsets.UTF_8);
 
         buf.skipBytes(len);

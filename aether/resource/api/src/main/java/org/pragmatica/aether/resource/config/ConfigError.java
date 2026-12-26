@@ -5,6 +5,8 @@ package org.pragmatica.aether.resource.config;
 
 import org.pragmatica.lang.Cause;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 public sealed interface ConfigError extends Cause {
     record KeyNotFound(String key, ConfigScope scope) implements ConfigError {
@@ -27,10 +29,15 @@ public sealed interface ConfigError extends Cause {
     }
 
     /// #1455: a key that is present but not of the requested type is a failed read, not an absent key.
-    record TypeMismatch(String key, String expected, String raw) implements ConfigError {
+    /// The refusal names the key in its printed form and the expected type, never the value.
+    record TypeMismatch(String key, String expected) implements ConfigError {
+        static TypeMismatch typeMismatch(String section, String key, String expected) {
+            return new TypeMismatch(printedKey(section + "." + key), expected);
+        }
+
         @Override
         public String message() {
-            return "Configuration value for " + key + " is not " + expected + ": \"" + raw + "\"";
+            return "Configuration value for " + key + " is not " + expected;
         }
     }
 

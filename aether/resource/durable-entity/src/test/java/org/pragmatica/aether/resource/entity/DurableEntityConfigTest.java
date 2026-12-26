@@ -3,11 +3,17 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
+
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.ReplicationDeclaration;
 import org.pragmatica.aether.slice.ReplicationFactorsError;
+import org.pragmatica.config.ConfigError;
+import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.config.ProviderBasedConfigService;
+import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -102,6 +108,31 @@ class DurableEntityConfigTest {
             DurableEntityConfig.durableEntityConfig(KEYSPACE, 1, none(), none())
                                .onFailure(DurableEntityConfigTest::failCause)
                                .onSuccess(config -> assertThat(config.partitionCount()).isEqualTo(1));
+        }
+    }
+
+    /// #3943: `health` belongs to the resource provider, which reads it from the same section.
+    @Nested
+    class HealthKey {
+        @Test
+        void config_acceptsHealthKey_refusesItsMisspelling() {
+            bindWith("health").onFailure(DurableEntityConfigTest::failCause);
+            bindWith("healht").onSuccess(DurableEntityConfigTest::failAccepted)
+                              .onFailure(cause -> assertThat(cause).isInstanceOf(ConfigError.UnknownKey.class));
+        }
+
+        private static Result<DurableEntityConfig> bindWith(String key) {
+            // The strict check reads only the keys of a file-backed source, so a map source would accept every key.
+            var source = TomlConfigSource.tomlConfigSource("""
+                                                           [entities.orders]
+                                                           keyspace = "%s"
+                                                           partition_count = 8
+                                                           %s = "warn"
+                                                           """.formatted(KEYSPACE, key)).unwrap();
+            var provider = ConfigurationProvider.configurationProvider(source);
+
+            return ProviderBasedConfigService.providerBasedConfigService(provider)
+                                             .config("entities.orders", DurableEntityConfig.class);
         }
     }
 

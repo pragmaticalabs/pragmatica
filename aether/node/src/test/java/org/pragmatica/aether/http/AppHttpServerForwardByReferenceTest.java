@@ -92,7 +92,7 @@ class AppHttpServerForwardByReferenceTest {
                                   .containsPattern(Pattern.compile("\"type\"\\s*:\\s*\"urn:pragmatica:problem:forward-error\\.not-sent\""));
     }
 
-    /// The 503 is answered only after the stored upload is gone: the storage takes 1.5 s per delete, and a client holding the
+    /// The 503 is answered only after the stored upload is gone: the storage holds the delete, and a client holding the
     /// answer must already see the catalog empty (#2915). Mutation: answering before the delete finishes (the former
     /// fire-and-forget discard) leaves the object visible when the 503 arrives.
     @Test
@@ -100,15 +100,17 @@ class AppHttpServerForwardByReferenceTest {
         var outcome = ForwardByReferenceScenario.run(2 * MIB, ForwardByReferenceScenario.Fault.PEER_UNREACHABLE_SLOW_DELETE);
 
         assertThat(outcome.status()).as("%s", outcome).isEqualTo(503);
+        assertThat(outcome.answeredWhileDeleteHeld()).as("no answer while the delete is pending: %s", outcome).isFalse();
         assertThat(outcome.catalogDelta()).as("the stored upload is deleted before the answer: %s", outcome).isZero();
     }
 
     /// A delete that ends in a failure must not swallow the answer: the client is still told 503 nothing was applied.
-    /// Mutation: answering only when the delete succeeded leaves the client without an answer.
+    /// Mutation: a discard that does not complete after a failed delete leaves the client without an answer.
     @Test
     void upload_whoseForwardNeverLeftA_isStillAnswered503_whenTheDeleteFails() throws Exception {
         var outcome = ForwardByReferenceScenario.run(2 * MIB, ForwardByReferenceScenario.Fault.PEER_UNREACHABLE_DELETE_FAILS);
 
+        assertThat(outcome.deleteFailureHit()).as("control: the planted delete failure was met: %s", outcome).isTrue();
         assertThat(outcome.status()).as("%s", outcome).isEqualTo(503);
         assertThat(outcome.text()).as("%s", outcome).contains("nothing was applied");
     }
@@ -118,6 +120,7 @@ class AppHttpServerForwardByReferenceTest {
     void upload_whoseForwardIsTooLargeToSend_isStillAnswered413_whenTheDeleteFails() throws Exception {
         var outcome = ForwardByReferenceScenario.run(2 * MIB, ForwardByReferenceScenario.Fault.OVERSIZED_FRAME_DELETE_FAILS);
 
+        assertThat(outcome.deleteFailureHit()).as("control: the planted delete failure was met: %s", outcome).isTrue();
         assertThat(outcome.status()).as("%s", outcome).isEqualTo(413);
     }
 

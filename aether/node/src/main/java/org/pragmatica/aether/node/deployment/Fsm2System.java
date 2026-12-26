@@ -201,7 +201,8 @@ public final class Fsm2System {
     /// The cluster FSM's settings: the atomicity and sizing the node is configured with, the absence bounds derived from the SWIM and
     /// membership terms, the reconcile tick from `[timeouts.deployment]`, the process the correlation ids are qualified by, and the lost-write
     /// backstop after the consensus `applyTimeout` (`submissionExpiry = applyTimeout + 5 s`, MQ-7), and the configured core nodes as the seed cores
-    /// absence classes CORE (#2868; `seedNodes`, which J5 reads, stays empty).
+    /// absence classes CORE (#2868; `seedNodes`, which J5 reads, stays empty), and the hold of a dead worker's slots (#3374) from the bound the
+    /// worker's own fence keeps.
     public static Settings clusterSettings(AetherNodeConfig config,
                                            ProcessIncarnation process,
                                            SwimConfig swim,
@@ -231,7 +232,8 @@ public final class Fsm2System {
 
         return paced.withSubmissionExpiry(config.protocol().applyTimeout().plus(TimeSpan.timeSpan(5).seconds()).millis())
                     .withProcess(process)
-                    .withSeedCores(seedCores(config.topology()));
+                    .withSeedCores(seedCores(config.topology()))
+                    .withWorkerStopBound(config.timeouts().cluster().workerStopBound());
     }
 
     /// The time constants the operator sets under `[timeouts.deployment]`: the reconcile tick and the apply deadline of R-4.1.7 (#970).
@@ -513,6 +515,16 @@ public final class Fsm2System {
     @Contract
     public void onPassiveClientReady() {
         guard.whenOpen(NODE_ENTRY, () -> node.requestEntry(false));
+    }
+
+    /// An observer is applying committed decisions (#2221): the same entry request as a quorum edge, on the readiness condition of the
+    /// level-heal and behind the same guard. A node that is already active skips it, and a signal that finds the condition false, or arrives
+    /// before the system is attached, is left to the level-heal.
+    @Contract
+    public void onObserverResumed(BooleanSupplier consensusReady) {
+        if (consensusReady.getAsBoolean()) {
+            guard.whenOpen(NODE_ENTRY, () -> node.requestEntry(false));
+        }
     }
 
     // -- B12: the drain report ----------------------------------------------------------------------------------------

@@ -737,6 +737,26 @@ class ClusterEventAggregatorTest {
         assertThat(h.events()).hasSize(1);
     }
 
+    /// The request path may name a configuration key: the record, the summary and the details show its printed form.
+    @Test
+    void accessDenied_masksTheSecretSegmentOfThePath() {
+        var h = Harness.create();
+        var denied = OperationalEvent.AccessDenied.accessDenied("viewer",
+                                                                "DELETE",
+                                                                "/api/config/app-http.api-keys.planted-segment",
+                                                                "VIEWER",
+                                                                "ADMIN",
+                                                                "req-1");
+
+        h.aggregator().onAccessDenied(denied);
+
+        var event = h.events().getFirst();
+
+        assertThat(denied.toString() + event.summary() + event.details()).doesNotContain("planted-segment");
+        assertThat(event.summary()).contains("/api/config/app-http.api-keys.<redacted>");
+        assertThat(event.details()).containsEntry("path", "/api/config/app-http.api-keys.<redacted>");
+    }
+
     private static void assertReachesLogOnce(BooleanSupplier ownership,
                                              Consumer<Harness> raise,
                                              Class<? extends ClusterEvent> type) {
@@ -3303,6 +3323,8 @@ class ClusterEventAggregatorTest {
                 // the datasource recoveries of #2973: demand back within the server limit, a refused server answering again
                 OperatorWarningCode.DATASOURCE_DEMAND_WITHIN_SERVER_LIMIT,
                 OperatorWarningCode.DATASOURCE_SERVER_ACCEPTING_CONNECTIONS,
+                // the resource health recovery of #3943
+                OperatorWarningCode.RESOURCE_HEALTHY,
                 // the 13 FSM2 recoveries of the D.6 ruling (#2761, know 7cc9e79f61)
                 OperatorWarningCode.DEPARTURE_INFERRED_REVERSED,
                 OperatorWarningCode.SCHEMA_HOLD_CLEARED,
@@ -3414,6 +3436,8 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_EXPIRED,
                 OperatorWarningCode.DATASOURCE_DEMAND_EXCEEDS_SERVER_LIMIT,
                 OperatorWarningCode.DATASOURCE_SERVER_REFUSED_CONNECTION,
+                // the resource health warning of #3943
+                OperatorWarningCode.RESOURCE_UNHEALTHY,
                 // the 12 FSM2 openers the D.6 recoveries close (#2761)
                 OperatorWarningCode.DEPARTURE_INFERRED,
                 OperatorWarningCode.DEPARTURE_INFERRED_SUPPRESSED,

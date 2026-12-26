@@ -1308,6 +1308,8 @@ record PlacementReconciler(NodeId self,
     /// removes the directive as before and leaves the receipt, and that worker's recorded departure retires record and receipt through the
     /// sweep (R3). The placement row leaves in every case.
     ///
+    /// A departed WORKER's unit stays too (#3374): C17b is its one remover, with the observed rows, once the worker's stop bound has passed.
+    ///
     /// State alone, not the first-read identity the B18/B19 retirement compares: the operation carries no read of the departure record to
     /// compare against, and the property protected is that no live identity is retired. A DEPARTED record of a newer epoch is still a departed
     /// identity (a process re-admitted and departed again between two passes), so retiring it removes nothing live, and its own authority
@@ -1316,7 +1318,7 @@ record PlacementReconciler(NodeId self,
     private void addCompletionRemovals(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations, NodeId node) {
         var unit = retirementUnit(store::get, node);
 
-        if (isDeparted(unit)) {
+        if (isDeparted(unit) && !unit.isDepartedWorker()) {
             mutations.addAll(unit.removals());
         } else if (unit.record().isEmpty()) {
             addRemoval(mutations, new AetherKey.ActivationDirectiveKey(node));
