@@ -161,7 +161,7 @@ class SilentNodeTimeToDeadTest {
         var view = cutOneOfFive();
 
         assertThat(view.linksOfVictim().firstEntry().getValue()).as("links of the victim at the cut").isEqualTo(CUT_CORES - 1);
-        assertThat(view.linksOfVictim().values()).as("links of the cut-off node, never up again: %s", view.linksOfVictim())
+        assertThat(List.copyOf(view.linksOfVictim().values())).as("links of the cut-off node, never up again: %s", view.linksOfVictim())
                   .isSortedAccordingTo(Comparator.reverseOrder());
         assertThat(view.linksOfVictim().lastEntry().getValue()).as("links the victim has left").isZero();
         assertThat(view.deadAt()).as("every other node declares the victim gone").hasSize(CUT_CORES - 1);
