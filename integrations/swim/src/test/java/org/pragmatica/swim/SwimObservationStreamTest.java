@@ -500,6 +500,31 @@ class SwimObservationStreamTest {
                 .hasSize(1);
         }
 
+        /// #4804. FAULTY is a report about reachability, not a departure: the edge emits `FaultyObserved` alone. Control: the same edge
+        /// is seen as exactly one `FaultyObserved` before the absence is judged.
+        @Test
+        void unreachableHint_expiryToFaulty_isNotADeparture() {
+            var protocol = protocolWith(tightConfig);
+            seenHealthy(protocol, NODE_A, ADDR_A);
+            protocol.recordTransportHint(NODE_A, new TransportObservation.PeerUnreachable(NODE_A, TestCause.NETWORK_LOST, TransportObservation.HintOrigin.LINK_LOST));
+
+            protocol.start();
+            try {
+                await().atMost(Duration.ofSeconds(5))
+                       .until(() -> !observations.byType(SwimObservation.FaultyObserved.class).isEmpty());
+                // The pair is delivered one after the other on the protocol's thread: give the second half time to arrive.
+                await().pollDelay(Duration.ofMillis(200))
+                       .atMost(Duration.ofSeconds(1))
+                       .untilAsserted(() -> assertThat(observations.byType(SwimObservation.DepartedObserved.class))
+                           .as("a FAULTY edge reports no departure")
+                           .isEmpty());
+            } finally {
+                protocol.stop();
+            }
+
+            assertThat(observations.byType(SwimObservation.FaultyObserved.class)).hasSize(1);
+        }
+
         @Test
         void unreachableHint_initiatedSuspect_refutedByHigherIncarnation_returnsToHealthy() {
             var protocol = protocolWith(swimConfig());
