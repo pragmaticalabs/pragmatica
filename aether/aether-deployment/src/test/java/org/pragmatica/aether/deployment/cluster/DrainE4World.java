@@ -53,6 +53,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.testlogging.LogCapture;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.apache.logging.log4j.Level;
 
@@ -622,7 +623,10 @@ final class DrainE4World {
                                                              _ -> {},
                                                              Option::none,
                                                              Option::none,
-                                                             MembershipLiveness.UNWIRED);
+                                                             MembershipLiveness.UNWIRED,
+                                                             IncarnationGate.incarnationGate(System::nanoTime,
+                                                                                             (_, _) -> {},
+                                                                                             OperatorWarningSink::logOnly));
     }
 
     private static GenerationSnapshotSource silentSnapshotSource() {
