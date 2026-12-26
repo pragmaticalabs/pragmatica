@@ -2325,9 +2325,10 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     /// Write the offline buffer of the peer to `connection`, oldest frame first. The buffer holds the messages offered while the
-    /// peer had no link, or a link the dialer had not taken yet. A frame leaves the buffer only when its lane takes it now;
-    /// otherwise the drain stops, keeps the rest in order, and goes on when a lane is ready again (#4801). One drain runs
-    /// per connection: it is started once, and [QuicPeerConnection#laneReady] hands a stopped one to a single caller.
+    /// peer had no link, or a link the dialer had not taken yet. A frame leaves the buffer only when its lane takes it now.
+    /// A full lane keeps its own frames in order while the others go on; when no lane takes a frame the drain stops until a lane is
+    /// ready again (#4801). One drain runs per connection: it is started once, and [QuicPeerConnection#laneReady] hands a stopped
+    /// one to a single caller.
     @Contract
     private void drainOfflineBufferInto(PeerState state, QuicPeerConnection connection) {
         reportExpiredFrames(state.peerId(),

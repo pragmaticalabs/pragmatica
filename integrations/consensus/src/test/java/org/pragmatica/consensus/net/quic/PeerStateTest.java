@@ -16,6 +16,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.quic.PeerState.AttachResult;
 import org.pragmatica.consensus.net.quic.PeerState.OfferOutcome;
 import org.pragmatica.consensus.net.quic.PeerState.Phase;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.Message;
 import org.pragmatica.messaging.StreamType;
 
@@ -23,6 +24,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -500,6 +503,85 @@ class PeerStateTest {
         assertThat(drain(s, T0 + 4).live()).extracting(entry -> ((TestMsg) entry.message()).tag()).containsExactly((byte) 1, (byte) 2);
         assertThat(s.offerOutbound(out((byte) 3))).as("the hold ended with the empty buffer")
                   .isEqualTo(new PeerState.OfferOutcome.SendNow(current));
+    }
+
+    private static LaneProbe laneFrame(StreamType lane, String marker) {
+        return LaneProbe.laneProbe(new NodeId("sender"), lane, marker);
+    }
+
+    private static String polledMarker(PeerState state, QuicPeerConnection link, Predicate<StreamType> takes) {
+        return state.pollHeld(link, takes) instanceof PeerState.HeldFrame.Next(PeerState.Buffered frame)
+               ? ((LaneProbe) frame.message()).marker()
+               : "none";
+    }
+
+    /// #4801: until the dialer's first frame no lane takes a send, whatever is buffered.
+    @Test
+    void awaitsDialer_holdsEveryLane_alsoWithAnEmptyBuffer() {
+        var s = state();
+
+        s.attach(liveConnection(), T0 + 1, () -> {}, PeerState.LinkUse.AWAITS_DIALER);
+
+        for (var lane : StreamType.values()) {
+            assertThat(s.offerOutbound(laneFrame(lane, "m"))).as("a send on %s", lane).isInstanceOf(OfferOutcome.Queued.class);
+        }
+    }
+
+    /// #4801: a lane that takes nothing holds its own sends only, and they stay in order.
+    @Test
+    void pollHeld_blockedLane_holdsItsOwnSendsInOrder_andNoOtherLane() {
+        var s = state();
+        var link = liveConnection();
+
+        s.offerOutbound(laneFrame(StreamType.KV, "k0"));
+        s.offerOutbound(laneFrame(StreamType.CONSENSUS, "c0"));
+        s.attach(link, T0 + 1, () -> {}, PeerState.LinkUse.AFTER_BUFFER);
+        assertThat(s.offerOutbound(laneFrame(StreamType.DHT, "d0"))).as("a lane with nothing buffered")
+                  .isEqualTo(new OfferOutcome.SendNow(link));
+
+        assertThat(polledMarker(s, link, lane -> lane != StreamType.KV)).as("passes the older KV frame").isEqualTo("c0");
+        assertThat(s.pollHeld(link, lane -> lane != StreamType.KV)).isInstanceOf(PeerState.HeldFrame.Blocked.class);
+        assertThat(s.offerOutbound(laneFrame(StreamType.CONSENSUS, "c1"))).isEqualTo(new OfferOutcome.SendNow(link));
+        assertThat(s.offerOutbound(laneFrame(StreamType.KV, "k1"))).as("k0 still waits").isInstanceOf(OfferOutcome.Queued.class);
+
+        assertThat(polledMarker(s, link, _ -> true)).isEqualTo("k0");
+        assertThat(polledMarker(s, link, _ -> true)).isEqualTo("k1");
+        assertThat(s.offlineBufferSize()).isZero();
+    }
+
+    /// #4801: the last frame of a lane is out of the buffer but not written yet, so a send on that lane still waits behind it.
+    @Test
+    void pollHeld_lastFrameTaken_laneStaysHeldUntilTheNextPoll() {
+        var s = state();
+        var link = liveConnection();
+
+        s.offerOutbound(laneFrame(StreamType.KV, "k0"));
+        s.attach(link, T0 + 1, () -> {}, PeerState.LinkUse.AFTER_BUFFER);
+
+        assertThat(polledMarker(s, link, _ -> true)).isEqualTo("k0");
+        assertThat(s.offerOutbound(laneFrame(StreamType.KV, "k1"))).as("k0 is being written").isInstanceOf(OfferOutcome.Queued.class);
+        assertThat(polledMarker(s, link, _ -> true)).isEqualTo("k1");
+        assertThat(s.pollHeld(link, _ -> true)).isInstanceOf(PeerState.HeldFrame.Finished.class);
+        assertThat(s.offerOutbound(laneFrame(StreamType.KV, "k2"))).isEqualTo(new OfferOutcome.SendNow(link));
+    }
+
+    /// #4801: frames of several lanes leave oldest first, and an expired frame is taken out of the middle.
+    @Test
+    void offlineBuffer_severalLanes_oldestFirst_andExpiredFramesLeaveInOrder() {
+        var s = state();
+        var link = liveConnection();
+        var expiry = PeerState.Expiry.after(TimeSpan.timeSpan(1).nanos(), T0);
+
+        s.offerOutbound(laneFrame(StreamType.KV, "k0"));
+        s.offerOutbound(laneFrame(StreamType.CONSENSUS, "x0"), expiry);
+        s.offerOutbound(laneFrame(StreamType.DHT, "d0"));
+        s.offerOutbound(laneFrame(StreamType.KV, "x1"), expiry);
+        s.offerOutbound(laneFrame(StreamType.KV, "k1"));
+
+        assertThat(s.removeExpired(T0 + 10)).extracting(message -> ((LaneProbe) message).marker()).containsExactly("x0", "x1");
+        assertThat(s.offlineBufferSize()).isEqualTo(3);
+        s.attach(link, T0 + 11, () -> {}, PeerState.LinkUse.AFTER_BUFFER);
+        assertThat(IntStream.range(0, 4).mapToObj(_ -> polledMarker(s, link, _ -> true)).toList()).containsExactly("k0", "d0", "k1", "none");
     }
 
     private record DrainResult(List<PeerState.Buffered> live, List<Message.Wired> expired) {}
