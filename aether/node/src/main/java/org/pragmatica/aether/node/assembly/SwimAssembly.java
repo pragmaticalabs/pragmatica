@@ -298,8 +298,8 @@ public sealed interface SwimAssembly {
             return Unit.unit();
         }
 
-        LOG.error("FATAL: this node's identity {} was refused by the cluster: {}. This NodeId belongs to a retired"
-                 + " process; start with a fresh identity. Exiting.",
+        LOG.error("FATAL: this node's identity {} was refused by the cluster: {}. This process cannot rejoin under"
+                 + " this NodeId; start with a fresh identity. Exiting.",
                   self.id(),
                   reason);
         Thread.ofVirtual().name("refused-identity-exit").start(identityRefusedExit);
