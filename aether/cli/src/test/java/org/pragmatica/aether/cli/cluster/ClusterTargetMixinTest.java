@@ -39,7 +39,7 @@ class ClusterTargetMixinTest {
 
     private String originalEndpoint;
 
-    private String originalApiKey;
+    private ApiKey originalApiKey;
 
     private Path registryPath;
 

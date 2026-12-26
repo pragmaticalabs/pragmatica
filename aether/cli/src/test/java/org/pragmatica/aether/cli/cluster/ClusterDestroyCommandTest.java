@@ -449,7 +449,7 @@ class ClusterDestroyCommandTest {
         Path tempHome;
 
         private Function<String, Path> originalResolver;
-        private String originalApiKey;
+        private ApiKey originalApiKey;
         private String originalEndpoint;
         private boolean originalEndpointFromContext;
 

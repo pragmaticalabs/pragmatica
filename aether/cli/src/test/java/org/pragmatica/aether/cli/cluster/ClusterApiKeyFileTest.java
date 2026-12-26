@@ -36,8 +36,8 @@ class ClusterApiKeyFileTest {
     private Supplier<Result<ClusterRegistry>> originalRegistryLoader;
     private Function<String, Path> originalApiKeyPathResolver;
     private String originalEndpoint;
-    private String originalApiKey;
-    private Option<String> originalExplicitApiKey;
+    private ApiKey originalApiKey;
+    private Option<Result<ApiKey>> originalExplicitApiKey;
     private Path keyFile;
 
     @BeforeEach
