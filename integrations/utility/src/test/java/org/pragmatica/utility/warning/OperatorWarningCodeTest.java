@@ -288,6 +288,17 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.INSTANCE_REAP_HELD.level()).isEqualTo(WarningLevel.WARNING);
     }
 
+    /// #2360: a kept worker that never joined is a WARNING with an INFO recovery for the same subject.
+    @Test
+    void workerNeverJoined_isClosedByAnInfoRecovery() {
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.recoveryOf()
+                                                                  .unwrap()).isEqualTo(OperatorWarningCode.WORKER_NEVER_JOINED);
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED.code()).isEqualTo("worker-never-joined");
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.code()).isEqualTo("worker-never-joined-resolved");
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED.level()).isEqualTo(WarningLevel.WARNING);
+    }
+
     /// The FSM2 list may only shrink, as the list above: a listed code that has gained a recovery (or been removed, or
     /// re-levelled to INFO) must leave the list.
     @Test
