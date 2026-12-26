@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.aether.ember.ShortSplitTimeout.withShortSplitTimeout;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
@@ -80,13 +81,15 @@ class EmberFailureDepartureTest {
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     private static final Duration FORMED_DEADLINE = Duration.ofSeconds(120);
-    /// The eviction backstop (15 s) with margin for a loaded host.
+    /// The eviction backstop (5 s here, [ShortSplitTimeout#SPLIT_TIMEOUT]; the default is 15 s) with margin for a loaded host.
     private static final Duration CUT_DEADLINE = Duration.ofSeconds(60);
 
     /// Three suspicion holds, plus the time a report counts, so a report sent at the end of the third hold is evaluated inside the window.
     private static final Duration QUIET_WINDOW = Duration.ofMillis(3 * Timing.DEFAULT.suspicionHold() + Timing.DEFAULT.suspicionExpiry());
 
-    /// SWIM detection (about 16 s) and the eviction backstop (15 s) with margin for a loaded host.
+    /// The time to notice the lost core, then the DEPARTING timeout (the split timeout, 5 s here, [ShortSplitTimeout#SPLIT_TIMEOUT]), then the
+    /// reports, with margin for a loaded host. The eviction backstop does not decide it: without that timer a killed core still reached
+    /// `DEPARTED` after 11.5 s. What needs the backstop is the cut above.
     private static final Duration DEPARTED_DEADLINE = Duration.ofSeconds(150);
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(90);
     /// The incarnation of the injected verdict: no refutation exceeds it.
@@ -298,11 +301,11 @@ class EmberFailureDepartureTest {
     /// A cluster whose five cores are all committed ACTIVE, on every node, under a leader every node names.
     private EmberCluster formedCluster(String prefix) {
         var running = EmberTestPorts.startedCluster(PORTS,
-                                                    basePort -> emberCluster(CORES,
-                                                                             basePort,
-                                                                             basePort + MGMT_OFFSET,
-                                                                             basePort + APP_HTTP_OFFSET,
-                                                                             prefix),
+                                                    basePort -> withShortSplitTimeout(emberCluster(CORES,
+                                                                                                   basePort,
+                                                                                                   basePort + MGMT_OFFSET,
+                                                                                                   basePort + APP_HTTP_OFFSET,
+                                                                                                   prefix)),
                                                     START_BOUND);
 
         cluster = some(running);
