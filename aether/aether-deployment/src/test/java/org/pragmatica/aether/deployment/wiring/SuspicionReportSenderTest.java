@@ -50,6 +50,27 @@ class SuspicionReportSenderTest {
         assertThat(sent.getLast().sender()).isEqualTo(SELF);
     }
 
+    /// Failing input: a core is dead here while its link is still open. The link says nothing about the verdict, so the report names it.
+    @Test
+    void deadCoreWithAnOpenLink_isNamed() {
+        started(WALL);
+
+        intervals(HOLD / REPORT + 1);
+
+        assertThat(sent.getLast().suspected()).containsExactlyInAnyOrder(DEAD, DEAD_CONNECTED);
+    }
+
+    /// Control: a connected core that is not dead here is never named.
+    @Test
+    void liveConnectedCore_isNotNamed() {
+        dead = Set.of(DEAD);
+        started(WALL);
+
+        intervals(HOLD / REPORT + 1);
+
+        assertThat(sent.getLast().suspected()).containsExactly(DEAD);
+    }
+
     /// Failing input: a node that never saw a quorum reports HELD, and holds every peer dead.
     @Test
     void neverArmedVoter_namesNobody() {

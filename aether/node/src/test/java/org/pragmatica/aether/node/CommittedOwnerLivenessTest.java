@@ -57,6 +57,21 @@ class CommittedOwnerLivenessTest {
         assertThat(AetherNode.committedOwnerStillAlive(fsm, OWNER)).isTrue();
     }
 
+    /// #4804. An owner that SWIM reports faulty is unreachable: its record gates nothing until it is seen again. Control: a merely
+    /// suspected owner keeps it (`committedOwnerStillAlive_ownerSuspected_isStillAlive`).
+    @Test
+    void committedOwnerStillAlive_ownerFaulty_isNotAliveUntilSeenAgain() {
+        var fsm = MembershipFsm.membershipFsm();
+
+        fsm.onSwimHealthy(OWNER, 1L);
+        fsm.onSwimHealthy(OTHER, 1L);
+        fsm.onSwimFaulty(OWNER, 2L);
+        assertThat(AetherNode.committedOwnerStillAlive(fsm, OWNER)).as("unreachable").isFalse();
+        fsm.onSwimHealthy(OWNER, 3L);
+
+        assertThat(AetherNode.committedOwnerStillAlive(fsm, OWNER)).as("seen again").isTrue();
+    }
+
     /// The boot-window guard, and the reason it exists. Before the FSM has any members, an unguarded
     /// liveness filter would reject EVERY committed owner and reintroduce the #491 F4 self-promote the
     /// committed-owner gate exists to prevent. Empty membership means "cannot judge liveness", not
