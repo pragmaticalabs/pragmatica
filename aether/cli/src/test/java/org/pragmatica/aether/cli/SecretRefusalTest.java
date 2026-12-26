@@ -240,6 +240,59 @@ class SecretRefusalTest {
     }
 
     @Test
+    void databaseHost_refused_isReportedByKind() throws IOException {
+        assertHetznerInitRefused("Invalid host: expected hostname or IPv4 address",
+                                 "--db-host",
+                                 "app:" + MARK + "@db.example.com",
+                                 "--db-name",
+                                 "orders",
+                                 "--db-user",
+                                 "orders",
+                                 "--db-password-env",
+                                 "DB_PASSWORD");
+    }
+
+    @Test
+    void hostList_refused_isReportedByKind() throws IOException {
+        var output = home.resolve("cluster-config.toml");
+        var outcome = run(Map.of(),
+                          "",
+                          "cluster",
+                          "init",
+                          "--non-interactive",
+                          "--target",
+                          "ssh",
+                          "--hosts",
+                          "op:" + MARK + "@h1.example.com,h2,h3,h4,h5",
+                          "--ssh-user",
+                          "op",
+                          "--ssh-key",
+                          "id",
+                          "--core-nodes",
+                          "5",
+                          "--name",
+                          "prod-eu",
+                          "--output",
+                          output.toString());
+
+        assertCommandRefused(outcome, "Invalid host: expected hostname or IPv4 address");
+        assertThat(output).doesNotExist();
+    }
+
+    @Test
+    void databaseHost_plainTypo_isNamed() throws IOException {
+        assertHetznerInitRefused("Invalid host 'db_example': expected hostname or IPv4 address",
+                                 "--db-host",
+                                 "db_example",
+                                 "--db-name",
+                                 "orders",
+                                 "--db-user",
+                                 "orders",
+                                 "--db-password-env",
+                                 "DB_PASSWORD");
+    }
+
+    @Test
     void databasePasswordVariableName_isRefusedByOption() throws IOException {
         assertHetznerInitRefused("--db-password-env",
                                  "--db-host",
@@ -268,7 +321,6 @@ class SecretRefusalTest {
         assertHetznerInitRefused("--secret", "--secret", MARK);
     }
 
-    /// The endpoint holds a space, so building the request address throws and the exception quotes the address.
     @Test
     void commandThatThrows_isReportedByClassAndFrameOnly() throws IOException {
         for (var line : List.of(List.of("status"), List.of("cluster", "list-keys"))) {
