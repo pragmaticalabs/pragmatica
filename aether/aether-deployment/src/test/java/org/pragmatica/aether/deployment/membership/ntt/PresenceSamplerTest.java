@@ -429,6 +429,54 @@ class PresenceSamplerTest {
             assertThat(sampler.currentMembers()).containsExactly(SELF);
             assertThat(reconcileInvocations.get()).isZero();
         }
+
+        /// A link that opens and closes between two samples leaves one hint, ABSENT. The peer was still
+        /// connected once, so its absence is counted from that sample and reported.
+        @Test
+        void onQuicDisconnect_afterReconnectWithinOneSample_firesDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN - 1);
+            assertThat(crossings).isEmpty();
+
+            sampleTimes(sampler, 1); // K_DOWN-th consecutive absent sample
+
+            assertThat(crossings).containsExactly(A);
+            assertThat(sampler.currentMembers()).containsExactly(SELF);
+            assertThat(reconcileInvocations.get()).isZero();
+        }
+
+        /// A second disconnect hint in the same sample must not erase the memory of the connection.
+        @Test
+        void onQuicDisconnect_repeatedAfterReconnectWithinOneSample_firesDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            sampler.onQuicReconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN);
+
+            assertThat(crossings).containsExactly(A);
+        }
+
+        /// A disconnect hint alone is no evidence that the peer was ever present: it starts no
+        /// down-streak, so a removed or unknown peer is never reported, however long it stays absent.
+        @Test
+        void onQuicDisconnect_peerNeverPresent_neverFiresDownCrossing() {
+            var crossings = new ArrayList<NodeId>();
+            var sampler = sampler(crossings::add);
+
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN);
+            sampler.onQuicDisconnect(A);
+            sampleTimes(sampler, K_DOWN * 2);
+
+            assertThat(crossings).isEmpty();
+        }
     }
 
     /// High-water membership mark — the one-way peak the leader reconciler latches its

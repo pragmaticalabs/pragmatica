@@ -83,6 +83,24 @@ class PresenceSamplerFsmWiringTest {
         assertThat(fsm.coreMembers()).doesNotContain(C);
     }
 
+    /// The transport taps in production order (connect: sampler, then FSM; disconnect: sampler, then FSM),
+    /// both inside one sample, for a core that no sample ever saw healthy.
+    @Test
+    void sample_coreLinkOpenedAndClosedWithinOneSample_departsAndLeavesCoreMembers() {
+        promoteCore(C);
+        liveness.remove(C);
+        sampler.onQuicReconnect(C);
+        fsm.onPeerConnected(C);
+        sampler.onQuicDisconnect(C);
+        fsm.onLivenessGone(C);
+        assertThat(fsm.memberStates()).containsEntry(C, "Suspect");
+
+        sampleTimes(K_DOWN);
+
+        assertThat(fsm.memberStates()).containsEntry(C, "Departing");
+        assertThat(fsm.coreMembers()).doesNotContain(C);
+    }
+
     private void promoteCore(NodeId id) {
         liveness.put(id, SwimHealth.HEALTHY);
         fsm.onMemberDescriptor(NodeInfo.nodeInfo(id, new NodeAddress(id.id(), 6000), Map.of(NodeInfo.LABEL_ROLE, "core")));
