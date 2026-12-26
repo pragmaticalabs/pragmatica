@@ -78,11 +78,11 @@ class LoadBalancerStateSendTest {
     @Test
     void refusedCall_followedByARouteChange_leavesEveryServingNodeIn() {
         manager.activate().await();
-        put(node1, "/a/", "/b/");
+        put(node1, "/a/");
         put(node2, "/b/");
         provider.next(Answer.REFUSE);
+        remove(node1);
         put(node1, "/b/");
-        put(node2, "/b/");
         seam.fireLive();
 
         assertThat(provider.targets).containsExactlyInAnyOrder(IP1, IP2);
