@@ -86,7 +86,7 @@ package com.example.hello.greeting;
 ...
     record ValidGreetRequest(String name) {
         public static Result<ValidGreetRequest> validGreetRequest(String name) {
-            return Verify.ensure(name, Verify.Is::present, GreetError.General.INVALID_NAME).map(ValidGreetRequest::new);
+            return Verify.ensure(name, Verify.Is::present, GreetError.InvalidName.EMPTY).map(ValidGreetRequest::new);
         }
     }
 ...
@@ -191,7 +191,7 @@ curl -s -i http://localhost:8080/api/hello/%20
 HTTP/1.1 422 Unprocessable Content
 content-type: application/problem+json
 ...
-{"type":"...","title":"...","status":422,"detail":"Name cannot be empty","instance":"...","requestId":"..."}
+{"type":"urn:pragmatica:problem:greet-error.invalid-name","title":"Unprocessable Content","status":422,"detail":"Name cannot be empty","instance":"/api/hello/ ","requestId":"..."}
 ```
 
 Stop the service with Ctrl+C.

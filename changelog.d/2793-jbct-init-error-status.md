@@ -1,0 +1,2 @@
+### Fixed (2026-12-26 — #2793: a generated slice answered invalid input with HTTP 500)
+- **The slice of `jbct init` and `jbct add-slice` answers a blank name with 422.** The generated `routes.toml` maps errors named `*Invalid*`, but the generated error was called `General`, so the pattern matched nothing, the answer was 500, and every new project compiled with two warnings. The error is now `GreetError.InvalidName`. [verified: `generated-project-gate` refuses both warnings; `terra/first-service.md` replayed]
