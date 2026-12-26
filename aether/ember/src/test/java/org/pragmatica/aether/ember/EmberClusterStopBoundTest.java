@@ -20,6 +20,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testlogging.LogCapture;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
@@ -404,12 +405,25 @@ class EmberClusterStopBoundTest {
         try {
             adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
             cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED);
-            Promise.<Unit> promise().await(PAST_THE_BOUND);
+            var warning = "Self-drain stop of sb-1 did not resolve";
+            awaitWarning(capture, warning);
 
-            assertThat(StreamTripwireSupport.logLines(capture, Level.WARN)).anyMatch(line -> line.contains("Self-drain stop of sb-1 did not resolve"));
+            assertThat(StreamTripwireSupport.logLines(capture, Level.WARN)).anyMatch(line -> line.contains(warning));
         } finally {
             capture.close();
         }
+    }
+
+    private static void awaitWarning(LogCapture capture, String fragment) {
+        var deadline = System.nanoTime() + SETTLED_BY.nanos();
+
+        while (!warned(capture, fragment) && System.nanoTime() < deadline) {
+            Promise.<Unit> promise().await(BRIEFLY);
+        }
+    }
+
+    private static boolean warned(LogCapture capture, String fragment) {
+        return StreamTripwireSupport.logLines(capture, Level.WARN).stream().anyMatch(line -> line.contains(fragment));
     }
 
     private static void awaitExitCode(EmberCluster cluster, String id) {
