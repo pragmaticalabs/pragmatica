@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -63,6 +64,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// writes (that is what makes it late); the engine's topology and network (one voter, no peers); the rig's seams, timers and effect sink.
 class LateSubmissionChainTest {
     private static final String SUBMISSIONS = "aether_deployment_fsm_submissions_total";
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
 
     private final ClusterRig rig = new ClusterRig();
     private final RabiaEngine<KVCommand<AetherKey>> engine = new RabiaEngine<>(new SoleVoterTopology(),
@@ -114,7 +116,7 @@ class LateSubmissionChainTest {
 
     private static KVCommand<AetherKey> target() {
         return new KVCommand.Put<AetherKey, AetherValue>(new SliceTargetKey(ORDERS.base()),
-                                                         SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1));
+                                                         SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1, TARGET_OWNER));
     }
 
     private void commit(List<KVCommand<AetherKey>> commands) {

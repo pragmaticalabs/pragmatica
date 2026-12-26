@@ -23,6 +23,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import org.junit.jupiter.api.AfterEach;
@@ -67,7 +68,7 @@ class StreamCreateLateSubmissionTest {
     void createStream_declaringAnotherRetentionThanTheNewerRegistration_isAConflict_andLeavesItsEntry() {
         late.overtakenBy(registrationOfTheOtherNode());
 
-        create(new StreamApiRoutes.CreateRequest(null, null, null, 5L)).onSuccess(response -> fail("The retentions differ: " + response))
+        create(new StreamApiRoutes.CreateRequest(Option.none(), Option.none(), Option.none(), Option.some(5L))).onSuccess(response -> fail("The retentions differ: " + response))
                                                                        .onFailure(cause -> assertThat(cause.message()).contains("refusing the differing retention"));
         assertThat(registered()).isEqualTo(REGISTERED);
     }

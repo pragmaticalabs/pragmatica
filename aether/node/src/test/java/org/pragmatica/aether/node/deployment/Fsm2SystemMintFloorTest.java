@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.deployment;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -22,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// that reached the node puts every later submission of the FSM above the refusing stamp.
 class Fsm2SystemMintFloorTest {
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final long HOUR_MILLIS = 3_600_000L;
 
     @Test
@@ -33,7 +35,7 @@ class Fsm2SystemMintFloorTest {
             harness.commitLeader();
             harness.router.route(ClusterStateNotification.active());
             harness.awaitThat(() -> harness.system.map(system -> system.nodeInterpreter().model().active()).or(false));
-            harness.put(SliceTargetKey.sliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+            harness.put(SliceTargetKey.sliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
             harness.leaderPut(SliceDesiredKey.sliceDesiredKey(Fsm2Harness.SELF, ORDERS),
                               new SliceDesiredValue(SliceGoal.ACTIVE, new Generation(3L, 1L), 1L));
             harness.awaitThat(() -> !harness.cluster.submitted.isEmpty());
