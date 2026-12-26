@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +35,7 @@ class DhtLocalUsageTest {
         var ring = ConsistentHashRing.<NodeId>consistentHashRing();
 
         ring.addNode(LOCAL);
-        storage.putVersioned(bytes("stream-segments/a"), new byte[40], 1L).await();
+        storage.putVersioned(bytes("stream-segments/a"), new byte[40], writeVersionAt(1L)).await();
 
         return dhtNode(LOCAL, storage, ring, DHTConfig.SINGLE_NODE);
     }
@@ -86,15 +87,15 @@ class DhtLocalUsageTest {
         assertThat(engine.refusedPuts()).isZero();
         engine.capacityListener(null);
 
-        engine.putVersioned(bytes("k"), bytes("v"), 5L, 1L, 2L, 3L, true);
-        engine.putVersionedDisplacing(bytes("k"), bytes("v"), 5L, 1L, 2L, 3L, true);
+        engine.putVersioned(bytes("k"), bytes("v"), writeVersionAt(5L), 1L, 2L, 3L, true);
+        engine.putVersionedDisplacing(bytes("k"), bytes("v"), writeVersionAt(5L), 1L, 2L, 3L, true);
 
         assertThat(calls).hasSize(2);
         calls.forEach(call -> {
             @SuppressWarnings("unchecked") var args = (List<Object>) call.get(1);
 
             assertThat(args).as("%s: the 6-argument form, nothing added to the epoch", call.get(0)).hasSize(6);
-            assertThat(args.subList(2, 6)).containsExactly(5L, 1L, 2L, 3L);
+            assertThat(args.subList(2, 6)).containsExactly(writeVersionAt(5L), 1L, 2L, 3L);
         });
     }
 }

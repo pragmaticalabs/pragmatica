@@ -95,7 +95,8 @@ class EmberGenesisRecoveryTest {
 
         awaitCondition("the restarted process is refused by the live peer that holds its old token, and exits",
                        () -> cluster.getNode("grb-1").isEmpty());
-        assertThat(relaunch.await(START_BOUND).fold(Cause::message, _ -> "launched")).isNotEqualTo("launched");
+        // The start promise of a refused process never resolves (the node stops during its start); the exit above is the signal.
+        assertThat(relaunch.await(TimeSpan.timeSpan(1).seconds()).fold(Cause::message, _ -> "launched")).isNotEqualTo("launched");
 
         cluster.startHeldBackNodes().await(START_BOUND);
         var survivor = node("grb-2");

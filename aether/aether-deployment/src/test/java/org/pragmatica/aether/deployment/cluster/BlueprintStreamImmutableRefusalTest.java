@@ -161,18 +161,19 @@ class BlueprintStreamImmutableRefusalTest {
             assertThat(cluster.batches).isEmpty();
         }
 
-        /// R-12 tripwire: `encryption_key_id` is an inert key (#253), so the inert gate refuses it first and the
+        /// R-12 tripwire: `encryption_key_id` is an inert key (#4772), so the inert gate refuses it first and the
         /// immutable comparison never runs. This test goes red when the key is wired; enable the design arm below then.
         @Test
         void aChangedEncryptionKey_isRefusedAsInert_andTheRowIsUnchanged() {
             var row = seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
 
-            assertRefused(publishArtifact(stream("partitions = 4\nencryption_key_id = \"key-b\"")), StreamResourceValidator.RULE_INERT_STREAM_CONFIG);
+            assertRefused(publishArtifact(stream("partitions = 4\nencryption_key_id = \"key-b\"")), StreamResourceValidator.RULE_INERT_STREAM_CONFIG)
+                    .contains("#4772");
             assertThat(committedRow()).isEqualTo(row);
             assertThat(cluster.batches).isEmpty();
         }
 
-        @Disabled("#253: encryption_key_id is inert, so the inert gate refuses it first (R-12); enable when the key is wired")
+        @Disabled("#4772: encryption_key_id is inert, so the inert gate refuses it first (R-12); enable when the key is wired")
         @Test
         void aChangedEncryptionKey_isRefusedAsStorageKeyImmutable_namingTheKey() {
             var row = seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
@@ -183,27 +184,16 @@ class BlueprintStreamImmutableRefusalTest {
         }
     }
 
-    /// T-252: a `compression` change applies online and has no immutable rule.
+    /// `compression` is not part of 1.0 (#677): a declaration that carries it is refused.
     @Nested
     class Compression {
-        /// Tripwire: `compression` is inert (#677), so a change off -> on is refused as inert today and the row is
-        /// unchanged. Goes red when compression is wired; enable the design arm below then.
+        /// `compression` is inert (#677), so a change off -> on is refused as inert and the row is unchanged.
         @Test
         void aChangedCompression_isRefusedAsInert_andTheRowIsUnchanged() {
             var row = seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
 
             assertRefused(publishArtifact(stream("partitions = 4\ncompression = \"lz4\"")), StreamResourceValidator.RULE_INERT_STREAM_CONFIG);
             assertThat(committedRow()).isEqualTo(row);
-        }
-
-        @Disabled("#677: compression is inert and descoped in 1.0; enable when compression is wired (an online change)")
-        @Test
-        void aChangedCompression_isAccepted_asAnOnlineChange() {
-            seed(StreamConfig.DEFAULT.withName(ENGINE_KEY).withPartitions(4));
-
-            publishArtifact(stream("partitions = 4\ncompression = \"lz4\"")).onFailure(BlueprintStreamImmutableRefusalTest::failOnRefusal);
-
-            assertThat(cluster.batches).isNotEmpty();
         }
     }
 

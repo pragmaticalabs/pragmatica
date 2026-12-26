@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -50,7 +51,7 @@ class MemoryStorageEngineTest {
     class VersionedWrites {
         @Test
         void putVersioned_newerVersion_writesValue() {
-            engine.putVersioned(key("k1"), value("v1"), 100L)
+            engine.putVersioned(key("k1"), value("v1"), writeVersionAt(100L))
                   .await()
                   .onFailure(c -> fail("Expected success: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -64,9 +65,9 @@ class MemoryStorageEngineTest {
 
         @Test
         void putVersioned_olderVersion_rejected() {
-            engine.putVersioned(key("k1"), value("v1"), 200L).await();
+            engine.putVersioned(key("k1"), value("v1"), writeVersionAt(200L)).await();
 
-            engine.putVersioned(key("k1"), value("v2"), 100L)
+            engine.putVersioned(key("k1"), value("v2"), writeVersionAt(100L))
                   .await()
                   .onFailure(c -> fail("Expected success: " + c.message()))
                   .onSuccess(written -> assertThat(written).isFalse());
@@ -78,9 +79,9 @@ class MemoryStorageEngineTest {
 
         @Test
         void putVersioned_sameVersion_rejected() {
-            engine.putVersioned(key("k1"), value("v1"), 100L).await();
+            engine.putVersioned(key("k1"), value("v1"), writeVersionAt(100L)).await();
 
-            engine.putVersioned(key("k1"), value("v2"), 100L)
+            engine.putVersioned(key("k1"), value("v2"), writeVersionAt(100L))
                   .await()
                   .onFailure(c -> fail("Expected success: " + c.message()))
                   .onSuccess(written -> assertThat(written).isFalse());
@@ -94,7 +95,7 @@ class MemoryStorageEngineTest {
         void put_unversioned_usesVersionZero_canBeOverwrittenByVersionedWrite() {
             engine.put(key("k1"), value("v1")).await();
 
-            engine.putVersioned(key("k1"), value("v2"), 1L)
+            engine.putVersioned(key("k1"), value("v2"), writeVersionAt(1L))
                   .await()
                   .onFailure(c -> fail("Expected success: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -108,9 +109,9 @@ class MemoryStorageEngineTest {
 
         @Test
         void putVersioned_thenGet_returnsLatestValue() {
-            engine.putVersioned(key("k1"), value("v1"), 100L).await();
-            engine.putVersioned(key("k1"), value("v2"), 200L).await();
-            engine.putVersioned(key("k1"), value("v3"), 150L).await();
+            engine.putVersioned(key("k1"), value("v1"), writeVersionAt(100L)).await();
+            engine.putVersioned(key("k1"), value("v2"), writeVersionAt(200L)).await();
+            engine.putVersioned(key("k1"), value("v3"), writeVersionAt(150L)).await();
 
             engine.get(key("k1"))
                   .await()
@@ -126,7 +127,7 @@ class MemoryStorageEngineTest {
         void putVersioned_afterUnversionedPut_canOverwrite() {
             engine.put(key("mk1"), value("original")).await();
 
-            engine.putVersioned(key("mk1"), value("updated"), 5L)
+            engine.putVersioned(key("mk1"), value("updated"), writeVersionAt(5L))
                   .await()
                   .onFailure(c -> fail("Expected success: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -144,7 +145,7 @@ class MemoryStorageEngineTest {
             engine.put(key("migrated-key"), value("migrated-value")).await();
 
             // Subsequent versioned write with version > 0 must succeed
-            engine.putVersioned(key("migrated-key"), value("new-value"), 1L)
+            engine.putVersioned(key("migrated-key"), value("new-value"), writeVersionAt(1L))
                   .await()
                   .onFailure(c -> fail("Expected success: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -162,7 +163,7 @@ class MemoryStorageEngineTest {
             var nodeId = new NodeId("test-node");
             ring.addNode(nodeId);
 
-            engine.putVersioned(key("partition-key"), value("pv1"), 42L).await();
+            engine.putVersioned(key("partition-key"), value("pv1"), writeVersionAt(42L)).await();
 
             var partition = ring.partitionFor(key("partition-key"));
 
@@ -172,12 +173,12 @@ class MemoryStorageEngineTest {
                   .onSuccess(entries -> assertThat(entries).isNotEmpty()
                                                            .first()
                                                            .extracting(DHTMessage.KeyValue::version)
-                                                           .isEqualTo(42L));
+                                                           .isEqualTo(writeVersionAt(42L)));
         }
 
         @Test
         void entries_includesVersionInKeyValue() {
-            engine.putVersioned(key("versioned-entry"), value("ve1"), 99L).await();
+            engine.putVersioned(key("versioned-entry"), value("ve1"), writeVersionAt(99L)).await();
 
             engine.entries()
                   .await()
@@ -185,7 +186,7 @@ class MemoryStorageEngineTest {
                   .onSuccess(entries -> assertThat(entries).hasSize(1)
                                                            .first()
                                                            .extracting(DHTMessage.KeyValue::version)
-                                                           .isEqualTo(99L));
+                                                           .isEqualTo(writeVersionAt(99L)));
         }
     }
 
@@ -199,7 +200,7 @@ class MemoryStorageEngineTest {
                 var version = (long) (i + 1) * 100;
                 var val = value("value-" + version);
                 threads.add(Thread.ofVirtual().start(() ->
-                    engine.putVersioned(key("concurrent-key"), val, version).await()
+                    engine.putVersioned(key("concurrent-key"), val, writeVersionAt(version)).await()
                 ));
             }
 

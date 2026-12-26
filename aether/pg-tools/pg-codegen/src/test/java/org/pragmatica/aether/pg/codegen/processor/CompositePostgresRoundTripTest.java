@@ -15,7 +15,9 @@ import java.util.Objects;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.PgSqlConnector;
+import org.pragmatica.aether.resource.db.RowDecodeError.RowDecode;
 import org.pragmatica.aether.resource.db.async.PgSqlConnectorFactory;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.testing.DockerRequirement;
 
 import org.junit.jupiter.api.AfterAll;
@@ -130,7 +132,7 @@ class CompositePostgresRoundTripTest {
 
             public static List<Object> invoiceFailure(PgSqlConnector db) {
                 var repo = InvoiceRepoFactory.invoiceRepo(db);
-                return List.of(repo.invoice(3L).await().fold(Cause::message, Object::toString));
+                return List.of(repo.invoice(3L).await().fold(Object.class::cast, Object.class::cast));
             }
         }
         """;
@@ -287,7 +289,13 @@ class CompositePostgresRoundTripTest {
         connector.update("INSERT INTO invoices (id, total_amount, total_currency) VALUES (3, 500.5, 'JPY')")
                  .await()
                  .unwrap();
-        assertThat(scenarioResult(invoiceScenario, "invoiceFailure").getFirst().toString()).contains("has more fraction digits than JPY allows");
+        var failure = (Cause) scenarioResult(invoiceScenario, "invoiceFailure").getFirst();
+
+        assertThat(failure.message()).contains("Failed to decode column 'total'")
+                  .doesNotContain("has more fraction digits");
+        assertThat(failure.stream()).singleElement()
+                  .isInstanceOfSatisfying(RowDecode.class,
+                                          decode -> assertThat(decode.cause().message()).contains("has more fraction digits than JPY allows"));
     }
 
     private void assertReadBackAsWritten(String method) throws Exception {

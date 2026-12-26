@@ -390,7 +390,11 @@ public sealed interface ManagementApiResponses {
     ///   Unknown values fall back to constant 0.0.
     /// Gated by `AETHER_INSECURE_DEV_MODE=true` — same gate pattern as
     /// `/api/scheduled-tasks/inject` and `/api/alerts/inject`.
-    record BackfillMetricsRequest(String metric, long startTimeMs, long endTimeMs, long intervalMs, String valueFn) {}
+    record BackfillMetricsRequest(String metric,
+                                  long startTimeMs,
+                                  long endTimeMs,
+                                  long intervalMs,
+                                  Option<String> valueFn) {}
 
     /// Response shape for `POST /api/metrics/backfill`. `samplesWritten` is
     /// the number of synthetic snapshots appended to the ring buffer for the
@@ -716,7 +720,7 @@ public sealed interface ManagementApiResponses {
     record SourceBreakerInfo(int consecutiveFailures, boolean tripped, long nextAllowedMs) {}
 
     /// `source` names the one breaker to reset; absent or blank resets every source's.
-    record CircuitBreakerResetRequest(String source) {}
+    record CircuitBreakerResetRequest(Option<String> source) {}
 
     /// `scope` is the source whose breaker was reset, or `all`.
     record CircuitBreakerResetResponse(String status, int priorFailureCount, String scope) {}
@@ -1054,7 +1058,7 @@ public sealed interface ManagementApiResponses {
     ///
     /// A blank `source` asks the server to infer it, which succeeds only when exactly one source
     /// carries `role`. `role` defaults to core when blank.
-    record ScaleRequest(String source, String role, int count, long expectedVersion) {}
+    record ScaleRequest(Option<String> source, Option<String> role, int count, long expectedVersion) {}
 
     record ScaleClusterResponse(boolean success,
                                 String source,

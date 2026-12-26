@@ -1,5 +1,7 @@
 package org.pragmatica.dht.storage;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -108,18 +110,18 @@ class MemoryStorageEngineAccountingTest {
 
         switch (op) {
             case 0 -> engine.put(key, value).await();
-            case 1 -> engine.putVersioned(key, value, version).await();
-            case 2 -> engine.putVersionedDisplacing(key, value, version, 0L, 0L, 0L).await();
-            case 3 -> engine.removeVersioned(key, version, 0L, 0L, 0L).await();
-            case 4 -> engine.removeVersionedDisplacing(key, version, 0L, 0L, 0L).await();
-            case 5 -> engine.putReplica(key, value, version, 0L, 0L, 0L).await();
-            case 6 -> engine.putReplica(new KeyValue(key, value, version, 0L, 0L, 0L), random.nextBoolean()).await();
-            case 7 -> engine.putReplica(new KeyValue(key, new byte[0], version, 0L, 0L, 0L, true), random.nextBoolean()).await();
+            case 1 -> engine.putVersioned(key, value, writeVersionAt(version)).await();
+            case 2 -> engine.putVersionedDisplacing(key, value, writeVersionAt(version), 0L, 0L, 0L).await();
+            case 3 -> engine.removeVersioned(key, writeVersionAt(version), 0L, 0L, 0L).await();
+            case 4 -> engine.removeVersionedDisplacing(key, writeVersionAt(version), 0L, 0L, 0L).await();
+            case 5 -> engine.putReplica(key, value, writeVersionAt(version), 0L, 0L, 0L).await();
+            case 6 -> engine.putReplica(new KeyValue(key, value, writeVersionAt(version), 0L, 0L, 0L), random.nextBoolean()).await();
+            case 7 -> engine.putReplica(new KeyValue(key, new byte[0], writeVersionAt(version), 0L, 0L, 0L, true), random.nextBoolean()).await();
             case 8 -> engine.remove(key).await();
             case 9 -> engine.collectTombstones(ring, partition, Long.MAX_VALUE).await();
             case 10 -> engine.dropPartition(ring, partition).await();
-            case 11 -> engine.removeIfExactly(key, storedVersion(engine, key, version), 0L, 0L, 0L).await();
-            default -> engine.restoreIfExactly(key, storedVersion(engine, key, version), 0L, 0L, 0L, prior(key, value, random))
+            case 11 -> engine.removeIfExactly(key, writeVersionAt(storedVersion(engine, key, version)), 0L, 0L, 0L).await();
+            default -> engine.restoreIfExactly(key, writeVersionAt(storedVersion(engine, key, version)), 0L, 0L, 0L, prior(key, value, random))
                              .await();
         }
     }
@@ -127,14 +129,14 @@ class MemoryStorageEngineAccountingTest {
     /// What the counters must read: a recomputation over every entry the map holds.
     /// The version the key holds now, so a compare-and-act on it matches; the given one when the key is absent.
     private static long storedVersion(MemoryStorageEngine engine, byte[] key, long fallback) {
-        return engine.getEntry(key).await().or(Option.<KeyValue>none()).map(KeyValue::version).or(fallback);
+        return engine.getEntry(key).await().or(Option.<KeyValue>none()).map(kv -> readingOf(kv.version())).or(fallback);
     }
 
     private static Option<KeyValue> prior(byte[] key, byte[] value, Random random) {
         return switch (random.nextInt(3)) {
             case 0 -> Option.none();
-            case 1 -> Option.some(new KeyValue(key, value, BASE - 100, 0L, 0L, 0L));
-            default -> Option.some(new KeyValue(key, new byte[0], BASE - 100, 0L, 0L, 0L, true));
+            case 1 -> Option.some(new KeyValue(key, value, writeVersionAt(BASE - 100), 0L, 0L, 0L));
+            default -> Option.some(new KeyValue(key, new byte[0], writeVersionAt(BASE - 100), 0L, 0L, 0L, true));
         };
     }
 
@@ -186,11 +188,11 @@ class MemoryStorageEngineAccountingTest {
     void aTombstoneWrite_releasesTheLiveBytes_andCountsKeyLengthPlusOverhead_untilCollected() {
         var key = bytes("stream-segments/block-1");
 
-        engine.putVersioned(key, payload(100), BASE).await();
+        engine.putVersioned(key, payload(100), writeVersionAt(BASE)).await();
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(100L);
         assertThat(engine.tombstoneBytes("stream-segments")).isZero();
 
-        engine.removeVersioned(key, BASE + 1, 0L, 0L, 0L).await();
+        engine.removeVersioned(key, writeVersionAt(BASE + 1), 0L, 0L, 0L).await();
 
         assertThat(engine.usedBytes("stream-segments")).as("the value is gone").isZero();
         assertThat(engine.tombstoneBytes("stream-segments")).isEqualTo(key.length + TOMBSTONE_OVERHEAD);
@@ -205,14 +207,14 @@ class MemoryStorageEngineAccountingTest {
     void aReplacement_countsNewMinusOld_andAnIdempotentRePutAddsNothing() {
         var key = bytes("stream-segments/block-1");
 
-        engine.putVersioned(key, payload(100), BASE).await();
-        engine.putVersioned(key, payload(100), BASE).await();
+        engine.putVersioned(key, payload(100), writeVersionAt(BASE)).await();
+        engine.putVersioned(key, payload(100), writeVersionAt(BASE)).await();
         assertThat(engine.usedBytes("stream-segments")).as("same version, same bytes").isEqualTo(100L);
 
-        engine.putVersioned(key, payload(130), BASE + 1).await();
+        engine.putVersioned(key, payload(130), writeVersionAt(BASE + 1)).await();
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(130L);
 
-        engine.putVersioned(key, payload(10), BASE + 2).await();
+        engine.putVersioned(key, payload(10), writeVersionAt(BASE + 2)).await();
         assertThat(engine.usedBytes("stream-segments")).isEqualTo(10L);
     }
 

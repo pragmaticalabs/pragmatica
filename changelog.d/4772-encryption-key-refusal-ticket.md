@@ -1,0 +1,2 @@
+### Changed (2026-12-26 — #4772: the refusal of `encryption_key_id` names the open ticket)
+- **The refusal of `encryption_key_id` in a `[streams.X]` section named #253, which is closed.** That ticket delivered encryption of the storage tier, not a key per stream. The text now names #4772. The key is still refused, under the same rule. [verified: aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/BlueprintStreamImmutableRefusalTest.java]

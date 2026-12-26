@@ -55,7 +55,7 @@ public final class AlertRoutes implements RouteSource {
 
     record ThresholdRequest(String metric, Double warning, Double critical) {}
 
-    record InjectRequest(String name, String severity, String message, String metric, Double value) {}
+    record InjectRequest(String name, String severity, String message, Option<String> metric, Option<Double> value) {}
 
     @Override
     public Stream<Route<?>> routes() {
@@ -76,11 +76,7 @@ public final class AlertRoutes implements RouteSource {
     }
 
     private Promise<AlertInjectResponse> handleInjectAlert(InjectRequest req) {
-        return alertManager.inject(req.name(),
-                                   req.severity(),
-                                   req.message(),
-                                   Option.option(req.metric()),
-                                   Option.option(req.value()));
+        return alertManager.inject(req.name(), req.severity(), req.message(), req.metric(), req.value());
     }
 
     private Promise<ThresholdSetResponse> handleSetThreshold(ThresholdRequest req) {
