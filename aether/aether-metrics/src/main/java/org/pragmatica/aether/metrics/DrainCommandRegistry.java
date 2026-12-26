@@ -6,6 +6,7 @@ package org.pragmatica.aether.metrics;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -72,6 +73,7 @@ public final class DrainCommandRegistry {
 
     private final AtomicReference<Published> published = new AtomicReference<>(Published.EMPTY);
     private final AtomicLong sequence = new AtomicLong();
+    private final Map<NodeId, Long> orderedAt = new ConcurrentHashMap<>();
 
     private final AtomicReference<LongSupplier> leadershipTerm = new AtomicReference<>(() -> DrainPins.NO_TERM);
 
@@ -175,7 +177,15 @@ public final class DrainCommandRegistry {
                             .or(() -> newPin(head)));
     }
 
+    /// When this process last began to command a drain of `node`. Kept after the pin is dropped, which happens as soon as
+    /// membership holds the node Dead, while its drain may still be running (#4761).
+    public Option<Long> orderedAt(NodeId node) {
+        return Option.option(orderedAt.get(node));
+    }
+
     private DrainPin newPin(Head head) {
+        orderedAt.put(head.node(), System.currentTimeMillis());
+
         return DrainPin.drainPin(DrainId.drainId(head.node(), sequence.incrementAndGet()),
                                  head.processToken(),
                                  head.incarnation());

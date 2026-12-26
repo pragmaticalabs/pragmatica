@@ -170,6 +170,7 @@ class CoreRetirementCallSiteTest {
                                                                                                   () -> Set.of(SELF, VOTER_B, YOUNG, MATURE),
                                                                                                   replacements,
                                                                                                   mock(ClusterSyncCollector.class),
+                                                                                                  org.pragmatica.aether.metrics.DrainCommandRegistry.drainCommandRegistry(),
                                                                                                   () -> true,
                                                                                                   h.writer(),
                                                                                                   () -> Option.some(clusterConfig),

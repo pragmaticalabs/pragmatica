@@ -276,6 +276,12 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
+    /// #4761: true while `node` was ordered to drain, has not reported the end of it and the drain's time limit has not
+    /// passed. No automatic deletion of its machine goes ahead meanwhile.
+    default org.pragmatica.lang.Unit setDrainMayStillRun(java.util.function.Predicate<NodeId> ordered) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
     /// E4 (#3413): where the manager reads the committed drain ledger. Unset, no ledger is read and E4 reads nothing.
     default org.pragmatica.lang.Unit setDrainLedgerReader(Supplier<Option<DrainLedger>> reader) {
         return org.pragmatica.lang.Unit.unit();

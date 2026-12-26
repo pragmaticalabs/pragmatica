@@ -385,7 +385,7 @@ public final class NodeReplacementWiring {
 
     /// How long after RETIRING_OLD the old node's drain counts as over without its report: the drain's own limit plus a margin
     /// for the delivery of the DRAIN and the halt. [taste, marked: the 10 s margin is chosen, not measured]
-    static final long DRAIN_BOUND_MS = DrainProcedure.DEFAULT_DRAIN_TIMEOUT.millis() + 10_000;
+    public static final long DRAIN_BOUND_MS = DrainProcedure.DEFAULT_DRAIN_TIMEOUT.millis() + 10_000;
 
     private record Retirement(NodeId original, NodeId replacement) {}
 

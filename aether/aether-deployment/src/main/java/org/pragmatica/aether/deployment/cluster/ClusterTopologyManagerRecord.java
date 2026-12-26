@@ -143,6 +143,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<Option<CommunityPlacementReconciler>> communityPlacement,
                                     AtomicReference<Supplier<List<NodeId>>> genesisVoters,
                                     AtomicReference<Function<NodeId, Option<String>>> retirementRefusal,
+                                    AtomicReference<Predicate<NodeId>> drainMayStillRun,
                                     AtomicReference<NodeReplacementIndex> nodeReplacements,
                                     AtomicReference<HierarchyStateWriter> hierarchyWriter,
                                     ConcurrentHashMap<NodeId, DrainAttempt> pendingDrains,
@@ -380,6 +381,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(Option.none()),
                                                 new AtomicReference<>(List::of),
                                                 new AtomicReference<>(_ -> Option.some(NO_RETIREMENT_CHECK)),
+                                                new AtomicReference<>(_ -> false),
                                                 new AtomicReference<>(NodeReplacementIndex.nodeReplacementIndex()),
                                                 new AtomicReference<>(HierarchyStateWriter.unavailable()),
                                                 new ConcurrentHashMap<>(),
@@ -463,6 +465,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         retirementRefusal.set(refusal);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    public Unit setDrainMayStillRun(Predicate<NodeId> ordered) {
+        drainMayStillRun.set(ordered);
+
+        return Unit.unit();
     }
 
     @Override
@@ -3711,12 +3720,26 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return;
         }
+        // #4761: an ordered drain that may still be running holds every way to this deletion.
+        if (drainMayStillRun.get().test(nodeId)) {
+            awaitDrainEnd(nodeId, e, carried);
+
+            return;
+        }
         // The cluster's own reap begins here: any directed origin an earlier drain of this node left no longer describes it.
         directedReaps.remove(nodeId);
         retirementRefusal.get()
                          .apply(nodeId)
                          .onPresent(reason -> parkRefusedReap(nodeId, reason, e, carried))
                          .onEmpty(() -> terminateRetired(nodeId, e, carried));
+    }
+
+    /// Asked again at the reap's own re-check interval until the drain's report is in or its time limit has passed.
+    @Contract
+    private void awaitDrainEnd(NodeId nodeId, long epoch, Attempt carried) {
+        log.info("CTM: reap of {} waits — it was ordered to drain and no end of the drain is proven yet", nodeId);
+        SharedScheduler.schedule(() -> recheckDeferredReap(nodeId, epoch, carried, REAP_LIVENESS_RECHECKS),
+                                 reapRecheckInterval());
     }
 
     /// #1038: whether an AUTOMATIC deletion of `nodeId` may go ahead. Auto-heal enabled: it may, and a reap this leader held earlier is

@@ -3333,6 +3333,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                              stableCdmReadyNodesSupplier,
                                                                                                              nodeReplacements,
                                                                                                              metricsCollector,
+                                                                                                             drainCommandRegistry,
                                                                                                              isLeaderSupplier,
                                                                                                              drainLedgerWriter,
                                                                                                              clusterConfigReader,

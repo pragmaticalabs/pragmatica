@@ -208,6 +208,7 @@ public sealed interface TopologyAssembly {
                                  Supplier<Set<NodeId>> stableCdmReadyNodesSupplier,
                                  NodeReplacementIndex nodeReplacements,
                                  ClusterSyncCollector metricsCollector,
+                                 DrainCommandRegistry drainCommandRegistry,
                                  BooleanSupplier isLeaderSupplier,
                                  DrainLedgerWriter drainLedgerWriter,
                                  Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
@@ -321,6 +322,9 @@ public sealed interface TopologyAssembly {
                                                                               readyCoreCandidates(stableCdmReadyNodesSupplier.get(),
                                                                                                   membershipFsmRef::get),
                                                                               node));
+        clusterTopologyManager.setDrainMayStillRun(node -> drainMayStillRun(in.drainCommandRegistry(),
+                                                                            in.metricsCollector(),
+                                                                            node));
         wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
         // #1526: configured cores are bootstrap identities and keep core admission intent after a fresh
         // genesis that did not include them (a cold restart forms genesis from the cores present), so a
@@ -613,6 +617,14 @@ public sealed interface TopologyAssembly {
                                                                                  .get(id))
                                                                        .filter(NodeReportedState::isDraining)
                                                                        .isPresent();
+    }
+
+    /// #4761: the order alone, not the node's state at the leader: a node that lost the leader's view still finishes its
+    /// drain. A crash after the order waits the bound out as well.
+    static boolean drainMayStillRun(DrainCommandRegistry registry, ClusterSyncCollector collector, NodeId node) {
+        return !collector.reportedSettled(node) && registry.orderedAt(node)
+                                                          .filter(at -> System.currentTimeMillis() - at < NodeReplacementWiring.DRAIN_BOUND_MS)
+                                                          .isPresent();
     }
 
     /// The leader reconciler with its suppliers, the replacement and upgrade-run wiring and their deferred ticks.
