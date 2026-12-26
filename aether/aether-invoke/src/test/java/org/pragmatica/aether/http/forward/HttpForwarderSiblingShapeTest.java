@@ -88,15 +88,16 @@ class HttpForwarderSiblingShapeTest {
                                                  .isSubsetOf(B, D);
     }
 
-    /// #3941: B, the only node of `/orders/admin/`, withdraws it while the first attempt is in flight. The retry has no
-    /// candidate: A serves the broader `/orders/`, another slice under another policy.
+    /// #3941: B and D, the only nodes of `/orders/admin/`, withdraw it while the first attempt is in flight. The retry has
+    /// no candidate: A serves the broader `/orders/`, another slice under another policy. Two nodes, because a route with one
+    /// candidate gets no retry.
     @Test
     void aRetryAfterTheLastNodeOfTheRouteLeft_neverReachesTheBroaderRoutesNodes() {
         var registry = HttpRouteRegistry.httpRouteRegistry();
         registry.onNodeRoutesPut(put(A, "org.example:orders-public:1.0.0", 1, List.of()));
         registry.onNodeRoutesPut(putAt("/orders/admin/", B, "org.example:orders-admin:1.0.0", 1, List.of()));
-        var network = new RecordingClusterNetwork(Set.of(A, B),
-                                                  () -> registry.onNodeRoutesPut(put(B, "org.example:orders-admin:1.0.0", List.of())));
+        registry.onNodeRoutesPut(putAt("/orders/admin/", D, "org.example:orders-admin:1.0.0", 1, List.of()));
+        var network = new RecordingClusterNetwork(Set.of(A, B, D), () -> withdrawAdmin(registry));
         var forwarder = HttpForwarder.httpForwarder(SELF,
                                                     registry,
                                                     network,
@@ -105,7 +106,7 @@ class HttpForwarderSiblingShapeTest {
                                                     timeSpan(50).millis(),
                                                     50L,
                                                     5,
-                                                    () -> Set.of(SELF, A, B),
+                                                    () -> Set.of(SELF, A, B, D),
                                                     group -> org.pragmatica.aether.slice.delegation.TaskAssignmentError.notAssigned(group).result(),
                                                     HttpForwarder.NO_LEADER_RESOLVER,
                                                     AccessibilityFilter.IDENTITY);
@@ -114,8 +115,13 @@ class HttpForwarderSiblingShapeTest {
         var outcome = forwarder.forward(ctx, admin, "req-left").await();
 
         assertThat(outcome.isFailure()).isTrue();
-        assertThat(network.sendTargets()).as("CONTROL: the first attempt was sent").isNotEmpty();
-        assertThat(network.distinctSendTargets()).containsExactly(B);
+        assertThat(network.sendTargets()).as("the first attempt, and no retry elsewhere").hasSize(1);
+        assertThat(network.distinctSendTargets()).isSubsetOf(B, D);
+    }
+
+    private static void withdrawAdmin(HttpRouteRegistry registry) {
+        registry.onNodeRoutesPut(put(B, "org.example:orders-admin:1.0.0", List.of()));
+        registry.onNodeRoutesPut(put(D, "org.example:orders-admin:1.0.0", List.of()));
     }
 
     private static ValuePut<NodeRoutesKey, NodeRoutesValue> put(NodeId node, String artifact, int arity, List<String> spacers) {
