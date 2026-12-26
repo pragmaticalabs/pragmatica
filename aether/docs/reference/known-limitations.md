@@ -302,9 +302,8 @@ margin (40 s together) has passed since the drain was accepted. Only the leader 
 - **A new leader that still sees the node** starts the 40 s again. The deletion is later, not earlier.
 - **A new leader that no longer sees the node** never saw the order. It deletes the machine after the provisioning window (60 s by
   default), so with that default the drain has had its time. With a window under 40 s the deletion can come before the drain has
-  ended. Requests still running on that node are then cut off, and their callers see a failed or timed-out request.
-- **What to do.** Keep the provisioning window at or above 40 s, avoid changing leaders while a node drains, and retry requests that
-  fail at such a moment only if the operation is safe to repeat.
+  ended: the machine of a core whose drain is still running is then deleted.
+- **What to do.** Keep the provisioning window at or above 40 s, and avoid changing leaders while a node drains.
 
 ## Cluster timeouts in a config file do not reach the node
 
