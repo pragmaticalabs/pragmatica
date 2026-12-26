@@ -51,7 +51,7 @@ class JdbcJooqRowConversionTextTest {
     void mapException_conversionFailureCausedByATimeout_isATimeoutWithoutTheText() {
         var cause = JdbcJooqConnector.mapException(new DataTypeException(STORED, new SQLTimeoutException(STORED)), SQL);
 
-        assertThat(cause).isInstanceOf(DatabaseConnectorError.Timeout.class);
+        assertThat(cause).isEqualTo(DatabaseConnectorError.timeout(SQL));
         assertThat(cause.toString()).doesNotContain(STORED);
     }
 
