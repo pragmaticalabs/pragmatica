@@ -82,13 +82,16 @@ class DrainSetReadersTripwireTest {
     /// was stale from G37 (f0a78a8e97) on: the count was 8 to G39, and G44 F4 took 2 (the projection now carries the entry, so `mirrorAs` and the
     /// stored-entry `requesterOf` no longer name the type); #3980 D1 INV-P put it back at 8: `projection` names it twice (the `Head` return type and its factory);
     /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more.
+    /// #4715 added `TopologyAssembly`, a read-only reader: the replacement wiring asks `isDrainRequested` to learn since when an old
+    /// node may be draining, before it lets the old machine be deleted.
     @Test
     void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
                                                                      Map.entry("DrainAssembly.java", 2),
                                                                      Map.entry("DrainCommandRegistry.java", 4),
                                                                      Map.entry("DrainLedgerWriter.java", 9),
-                                                                     Map.entry("MembershipAssembly.java", 2));
+                                                                     Map.entry("MembershipAssembly.java", 2),
+                                                                     Map.entry("TopologyAssembly.java", 2));
     }
 
     /// P10b: exactly the collector's ping handler and the leader's stamp offer a view to the holder (r3:201-206, a pinned limit: the
