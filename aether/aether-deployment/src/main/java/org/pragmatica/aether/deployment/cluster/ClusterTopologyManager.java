@@ -35,6 +35,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -134,7 +135,8 @@ public interface ClusterTopologyManager extends TopologyManager {
 
     /// Whether the committed cluster configuration declares `source` (a `[source.*]` table, or a source of its desired topology), as this
     /// node has applied it. The reset route refuses an undeclared source rather than silently resetting nothing.
-    boolean declaresSource(SourceName source);
+    /// Fails with the parse error when the stored configuration cannot be read and this leadership has seen no readable one (#4398).
+    Result<Boolean> declaresSource(SourceName source);
     /// #685 — the operator's auto-heal disable/enable is a durable cluster fact stored in consensus
     /// KV (`AetherKey.AutoHealStateKey`), never a leader's in-memory mood: a read reflects the log
     /// applied LOCALLY, so the flag becomes visible on a node when that node applies the committed
@@ -174,13 +176,13 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// Whether a node of `role` from the source named `sourceName` is CLOUD-backed in the committed configuration. Cloud node ids carry no
     /// cluster (the server name `<cluster>-<nodeId>` does), Docker ids do: the id shape of a replacement follows the source of the node
     /// being replaced, never the cluster as a whole. A blank or unknown source name falls back to the first cloud source declaring `role`.
-    /// False without a parsed configuration.
-    default boolean nodeIsCloudBacked(NodeRole role, String sourceName) {
-        return false;
+    /// False when no configuration is stored; the parse error when the stored one cannot be read and no readable one was seen (#4398).
+    default Result<Boolean> nodeIsCloudBacked(NodeRole role, String sourceName) {
+        return Result.success(false);
     }
 
     /// Whether the committed configuration backs the CORE role with a CLOUD source (the case of a core replacement, which has no worker source).
-    default boolean coresAreCloudBacked() {
+    default Result<Boolean> coresAreCloudBacked() {
         return nodeIsCloudBacked(NodeRole.CORE, "");
     }
 
@@ -253,7 +255,10 @@ public interface ClusterTopologyManager extends TopologyManager {
     ///
     /// Drain is delivered as a heartbeat command (spec §7.5.4) and is heartbeat-reported /
     /// leader-cached — there is no KV drain record and no node-state KV write on this path.
-    boolean usesExplicitCommunities();
+    ///
+    /// Whether the configuration in force declares communities, which then own the worker capacity. Fails with the parse error when the
+    /// stored configuration cannot be read and no readable one was seen (#4398): the caller then changes no worker capacity.
+    Result<Boolean> usesExplicitCommunities();
     void installCommunityPlacement(CommunityPlacementReconciler reconciler);
 
     /// The community placement reconciler installed on this manager, if any. Read-only, for the boot test that pins the node's wiring.
@@ -626,7 +631,9 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// resolved the answer is the LONGEST ceiling over every source declaring the role, so no replacement of a declaring source is
     /// abandoned before that source's ceiling. The leader asks it for the bound while a create is in flight and for an inherited entry;
     /// a dispatched entry keeps the ceiling its [ProvisionDisposition.Dispatched] carries, read in the same call that dispatched it.
-    TimeSpan replacementCeiling(NodeRole intendedRole, Option<NodeId> departed);
+    /// None when the stored configuration cannot be read and this leadership has seen no readable one (#4398): the ceiling is not known, and
+    /// nothing expires by it.
+    Option<TimeSpan> replacementCeiling(NodeRole intendedRole, Option<NodeId> departed);
     /// Membership v2 / E2 — reconcile current cluster membership against configured size
     /// (spec §7.4). Derives action from the SWIM-converged member count plus the KV
     /// configured count: shortfall → `provisionReplacement` per missing slot; surplus →

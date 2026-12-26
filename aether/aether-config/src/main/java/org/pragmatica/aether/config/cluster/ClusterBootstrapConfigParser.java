@@ -73,8 +73,9 @@ public final class ClusterBootstrapConfigParser {
 
     /// The parse of a text the server holds (the committed configuration): the same verdict as [#parse], with a refusal that names
     /// `section.key` and the expectation in BOTH texts and never the value, because the server's callers put `message()` into logs,
-    /// operator warnings and records.
-    public static Result<ClusterBootstrapConfig> parseStored(String content) {
+    /// operator warnings and records. Package-private: a reader of the stored text goes through [StoredClusterConfig], which does not let
+    /// it take a text that does not parse for an absent one (#4398).
+    static Result<ClusterBootstrapConfig> parseStored(String content) {
         return parse(content).mapError(ClusterConfigError.ParseFailed::withoutQuote);
     }
 

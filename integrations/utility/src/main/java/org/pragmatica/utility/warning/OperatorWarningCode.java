@@ -1232,6 +1232,16 @@ public enum OperatorWarningCode {
                                      "deployment",
                                      WarningLevel.INFO,
                                      CORE_REPLACEMENT_SOURCE_UNRESOLVED),
+    /// The stored cluster configuration text cannot be parsed (#4398). Nothing is provisioned from it; workers and communities are kept to
+    /// the last readable configuration the leader has seen, and nothing is retired or resized when it has seen none. Raised once per
+    /// unreadable text by each reader that acts on it, again after a leadership change; the subject names the reader. Closed by
+    /// [#STORED_CLUSTER_CONFIG_READABLE].
+    STORED_CLUSTER_CONFIG_UNREADABLE("stored-cluster-config-unreadable", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#STORED_CLUSTER_CONFIG_UNREADABLE], same subject (#4398): the stored cluster configuration can be read again.
+    STORED_CLUSTER_CONFIG_READABLE("stored-cluster-config-readable",
+                                   "deployment",
+                                   WarningLevel.INFO,
+                                   STORED_CLUSTER_CONFIG_UNREADABLE),
     /// A workflow exhausted its attempt, elapsed-time or effect budget and stopped as ESCALATED (rc6 §4.4). The subject is the
     /// workflow id; the message names the budget, the postcondition that was not observed and the recovery verbs (resume or
     /// abandon). The workflow keeps its conflict-key claims until an operator resolves it, because the effect it issued last may

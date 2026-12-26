@@ -3278,6 +3278,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.PROVISION_ADMISSION_RESUMED,
                 OperatorWarningCode.CORE_CAPACITY_DURABLE_RESOLVED,
                 OperatorWarningCode.CORE_REPLACEMENT_SOURCE_RESOLVED,
+                OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE,
                 OperatorWarningCode.WORKFLOW_RESOLVED,
                 OperatorWarningCode.OBSERVER_CONSENSUS_RESUMED,
                 OperatorWarningCode.CORE_VOTER_SYNCING_ENDED,

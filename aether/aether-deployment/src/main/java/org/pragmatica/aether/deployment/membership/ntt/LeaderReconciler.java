@@ -591,7 +591,7 @@ public final class LeaderReconciler {
     /// and dispatched, since the reconciler mints an id only to dispatch it. Its absence count starts at zero
     /// and its first-listing floor at inheritance: this leader counts only listings it has seen itself, so no
     /// part of a prior leader's history can shorten the observation.
-    private static InFlightEntry inheritedEntry(NodeId id, long nowNanos, TimeSpan ceiling, int generation) {
+    private static InFlightEntry inheritedEntry(NodeId id, long nowNanos, Option<TimeSpan> ceiling, int generation) {
         return InFlightEntry.inFlightEntry(nowNanos - timeSpan(mintAgeMs(id)).millis().nanos(),
                                            ceiling,
                                            InFlightState.UNCONFIRMED,
@@ -2322,7 +2322,8 @@ public final class LeaderReconciler {
     /// #1049 — drop every in-flight entry older than its own per-source ceiling. The one time bound left,
     /// applied whatever the provider reports, so neither an instance stuck booting nor a provider that
     /// cannot answer holds a slot forever. Cheap (no provider call), so it runs on every reconcile pass
-    /// as well as on the sweep tick.
+    /// as well as on the sweep tick. An entry whose ceiling was not known when it was stamped (the stored cluster configuration could not be
+    /// read, #4398) is asked for it again here, and is kept while the answer is still not known.
     @Contract
     private void evictInFlightPastCeiling(OwnerLifetime life, long nowNanos) {
         if (!mayAct(life)) {
@@ -2336,16 +2337,19 @@ public final class LeaderReconciler {
     }
 
     private boolean isPastCeilingLogged(long nowNanos, NodeId id, InFlightEntry entry) {
-        if (!entry.isPastCeiling(nowNanos)) {
-            return false;
-        }
+        return entry.ceiling().orElse(() -> ctm.replacementCeiling(NodeRole.CORE, entry.departed()))
+                    .filter(ceiling -> entry.isOlderThan(nowNanos, ceiling))
+                    .map(ceiling -> dropPastCeiling(id, entry, ceiling))
+                    .or(false);
+    }
 
+    private boolean dropPastCeiling(NodeId id, InFlightEntry entry, TimeSpan ceiling) {
         log.info("LeaderReconciler dropping in-flight replacement {}: still unjoined after its {} ms replacement ceiling (state={}) — the deficit re-opens",
                  id,
-                 entry.ceiling().millis(),
+                 ceiling.millis(),
                  entry.state());
         reapDropped(id,
-                    "still unjoined after its " + entry.ceiling().millis()
+                    "still unjoined after its " + ceiling.millis()
                    + " ms replacement ceiling (state=" + entry.state()
                    + ")",
                     knownInstance(entry.state() == InFlightState.CONFIRMED));
@@ -2733,25 +2737,25 @@ public final class LeaderReconciler {
     }
 
     /// #1049 — one in-flight replacement: the [`#timeSource`] instant its ceiling runs from (dispatch, or for
-    /// an inherited entry its mint time — see [`#inheritedEntry`]), the per-source ceiling, its
+    /// an inherited entry its mint time — see [`#inheritedEntry`]), the per-source ceiling (none while it is not known, #4398), its
     /// [`InFlightState`], the instant it became pollable (meaningful once it has left DISPATCHING: its create
     /// call resolved, or a new leader inherited it), and how many successful listings have omitted it since.
     private record InFlightEntry(long sinceNanos,
-                                 TimeSpan ceiling,
+                                 Option<TimeSpan> ceiling,
                                  InFlightState state,
                                  long pollableSinceNanos,
                                  int absentListings,
                                  int generation,
                                  Option<NodeId> departed) {
         static InFlightEntry inFlightEntry(long sinceNanos,
-                                           TimeSpan ceiling,
+                                           Option<TimeSpan> ceiling,
                                            InFlightState state,
                                            long pollableSinceNanos) {
             return inFlightEntry(sinceNanos, ceiling, state, pollableSinceNanos, 0);
         }
 
         static InFlightEntry inFlightEntry(long sinceNanos,
-                                           TimeSpan ceiling,
+                                           Option<TimeSpan> ceiling,
                                            InFlightState state,
                                            long pollableSinceNanos,
                                            int generation) {
@@ -2760,7 +2764,7 @@ public final class LeaderReconciler {
 
         /// #2115 — `departed` is the node this placeholder replaces, kept so a later pass does not pair it with a second placeholder.
         static InFlightEntry inFlightEntry(long sinceNanos,
-                                           TimeSpan ceiling,
+                                           Option<TimeSpan> ceiling,
                                            InFlightState state,
                                            long pollableSinceNanos,
                                            int generation,
@@ -2774,7 +2778,7 @@ public final class LeaderReconciler {
 
         InFlightEntry dispatchedWith(TimeSpan dispatchedCeiling, long nowNanos) {
             return new InFlightEntry(sinceNanos,
-                                     dispatchedCeiling,
+                                     Option.some(dispatchedCeiling),
                                      InFlightState.UNCONFIRMED,
                                      nowNanos,
                                      0,
@@ -2809,8 +2813,8 @@ public final class LeaderReconciler {
             return ! isDiscounted(nowNanos, grace);
         }
 
-        boolean isPastCeiling(long nowNanos) {
-            return nowNanos - sinceNanos > ceiling.nanos();
+        boolean isOlderThan(long nowNanos, TimeSpan bound) {
+            return nowNanos - sinceNanos > bound.nanos();
         }
 
         boolean isPollableFor(long nowNanos, TimeSpan span) {
