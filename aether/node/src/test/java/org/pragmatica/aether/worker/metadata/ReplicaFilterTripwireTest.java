@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
@@ -21,7 +22,9 @@ import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.ReplicaIncarnationSource;
 import org.pragmatica.aether.node.assembly.ReplicaFeedAssembly;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
@@ -43,9 +46,13 @@ import org.pragmatica.cluster.replica.ReplicaReadiness;
 import org.pragmatica.cluster.state.kvstore.CommitRing;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderAuthorized;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -262,7 +269,7 @@ class ReplicaFilterTripwireTest {
         assertNoCursorCheckpoint(replicaFromEntries(streamKeys()));
     }
 
-    private static void assertNoCursorCheckpoint(Set<AetherKey> replica) {
+    private static void assertNoCursorCheckpoint(Set<StructuredKey> replica) {
         assertThat(replica).as("cursor checkpoints are excluded from the worker replica (owner ruling): declarative consumers are core-only, programmatic ones read through forwarded batches")
                            .noneMatch(key -> key instanceof AetherKey.StreamCursorCheckpointKey);
         assertThat(replica).as("the consumer assignment and the registration stay in the replica")
@@ -271,7 +278,7 @@ class ReplicaFilterTripwireTest {
     }
 
     /// The keys a worker's replica holds when a core committed `keys` before the worker subscribed: they travel in the snapshot.
-    private static Set<AetherKey> replicaFromSnapshot(Collection<AetherKey> keys) {
+    private static Set<StructuredKey> replicaFromSnapshot(Collection<AetherKey> keys) {
         var replica = new WorkerReplica();
 
         replica.commit(keys);
@@ -281,7 +288,7 @@ class ReplicaFilterTripwireTest {
     }
 
     /// The keys a worker's replica holds when a core commits `keys` after the worker's snapshot is installed: they travel as live entries.
-    private static Set<AetherKey> replicaFromEntries(Collection<AetherKey> keys) {
+    private static Set<StructuredKey> replicaFromEntries(Collection<AetherKey> keys) {
         var replica = new WorkerReplica();
 
         replica.subscribe();
@@ -295,8 +302,8 @@ class ReplicaFilterTripwireTest {
     /// transport is replaced: a message is handed to the other side directly.
     private static final class WorkerReplica {
         private static final AetherKey LAST = new AetherKey.LogLevelKey("committed.last");
-        private static final AetherValue ANY_VALUE = AetherValue.LogLevelValue.logLevelValue("org.example", "DEBUG");
-        private static final AetherValue GENESIS = AetherValue.ClusterIncarnationValue.genesis("lineage", "id-A");
+        private static final LeaderValue LEADER = LeaderValue.leaderValue(CORE, 1L);
+        private static final Epoch ASSIGNED = new Epoch(1L, 1L, 1L);
 
         private final KVStore<AetherKey, AetherValue> core = store();
         private final KVStore<AetherKey, AetherValue> worker = store();
@@ -312,7 +319,14 @@ class ReplicaFilterTripwireTest {
         private long revision;
 
         private WorkerReplica() {
+            apply(List.of(election()));
             commit(List.of(new AetherKey.ClusterIncarnationKey()));
+        }
+
+        /// The leader is a row of the same store, under a key that is not an `AetherKey`.
+        @SuppressWarnings("unchecked")
+        private static KVCommand<AetherKey> election() {
+            return (KVCommand<AetherKey>) (KVCommand<?>) new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER);
         }
 
         private static KVStore<AetherKey, AetherValue> store() {
@@ -344,16 +358,94 @@ class ReplicaFilterTripwireTest {
                                                        new ReplicaFeedClient.GovernorArm(() -> false, Option::none));
         }
 
+        /// Commits each key the way production writes it: a [LeaderAuthorized] value in a leader transaction, any other by a plain put. The store
+        /// drops a write it does not admit without a word, and a key the core never held would pass for one the filter left out, hence the control.
         void commit(Collection<AetherKey> keys) {
-            var puts = keys.stream().<KVCommand<AetherKey>>map(key -> new KVCommand.Put<AetherKey, AetherValue>(key, valueOf(key))).toList();
+            var rows = keys.stream().flatMap(WorkerReplica::withMate).toList();
+            var puts = rows.stream().filter(key -> !leaderWrites(key)).map(WorkerReplica::put);
+            var byLeader = rows.stream().filter(WorkerReplica::leaderWrites).toList();
+            var transactions = byLeader.isEmpty() ? Stream.<KVCommand<AetherKey>>empty() : Stream.of(transaction(byLeader));
 
+            apply(Stream.concat(puts, transactions).toList());
+            assertThat(Set.<StructuredKey>copyOf(core.snapshot().keySet())).as("control: the core's store holds every committed key").containsAll(keys);
+        }
+
+        private void apply(List<KVCommand<AetherKey>> commands) {
             revision++;
-            core.processCommitted(core.createBatch(puts), revision);
+            core.processCommitted(core.createBatch(commands), revision);
             core.onPhaseCompleted(revision);
         }
 
+        /// A key with the row the store admits it only beside: a receipt enters in the transaction that issues the directive, a cursor checkpoint
+        /// is written by the committed assignee of its group.
+        private static Stream<AetherKey> withMate(AetherKey key) {
+            return switch (key) {
+                case AetherKey.DirectiveReceiptKey receipt -> Stream.of(new AetherKey.ActivationDirectiveKey(receipt.nodeId()), receipt);
+                case AetherKey.StreamCursorCheckpointKey cursor -> Stream.of(new AetherKey.ConsumerAssignmentKey(cursor.streamName(),
+                                                                                                                cursor.partitionIndex(),
+                                                                                                                cursor.consumerGroup()),
+                                                                             cursor);
+                default -> Stream.of(key);
+            };
+        }
+
+        private static boolean leaderWrites(AetherKey key) {
+            return key instanceof AetherKey.ActivationDirectiveKey || valueOf(key) instanceof LeaderAuthorized;
+        }
+
+        private static KVCommand<AetherKey> put(AetherKey key) {
+            return new KVCommand.Put<>(key, valueOf(key));
+        }
+
+        private static KVCommand<AetherKey> transaction(List<AetherKey> rows) {
+            var mutations = rows.stream()
+                                .map(key -> new KVCommand.Mutation<>(key, Option.none(), Option.some(valueOf(key))))
+                                .toList();
+
+            return new KVCommand.LeaderTransaction<>(mutations.getFirst().key(), "replica-filter-test", LEADER, List.of(), mutations);
+        }
+
+        /// A value of the key's own type: the store refuses any other.
         private static AetherValue valueOf(AetherKey key) {
-            return key instanceof AetherKey.ClusterIncarnationKey ? GENESIS : ANY_VALUE;
+            return switch (key) {
+                case AetherKey.DeploymentOutcomeKey _ -> AetherValue.DeploymentOutcomeValue.succeeded(1L);
+                case AetherKey.ArtifactVersionsKey _ -> AetherValue.ArtifactVersionsValue.empty();
+                case AetherKey.ArtifactContentKey _ -> new AetherValue.ArtifactContentValue(1L, "md5", "sha1", "sha256", 1L, new byte[]{1});
+                case AetherKey.DeploymentKey deployment -> deployment(deployment.deploymentId());
+                case AetherKey.ApiKeyAuditKey _ -> AetherValue.ApiKeyAuditValue.apiKeyAuditValue("key-1", AetherValue.ApiKeyAuditValue.ACTION_CREATED, "operator");
+                case AetherKey.ClusterConfigKey _ -> AetherValue.ClusterConfigValue.bootstrapSeed("cluster", "1.0.0", List.of(), 3, 5, "local", 1L);
+                case AetherKey.ClusterIncarnationKey _ -> AetherValue.ClusterIncarnationValue.genesis("lineage", "id-A");
+                case AetherKey.DhtReplicationChangeKey _ -> new AetherValue.DhtReplicationChangeValue(1L, 3, 2, 2, 2, 3, AetherValue.DhtReplicationStage.APPLYING, 1L, false);
+                case AetherKey.DhtReplicationReportKey _ -> new AetherValue.DhtReplicationReportValue(1L, 1L, true);
+                case AetherKey.StreamPartitionRecoveryKey _ -> new AetherValue.StreamPartitionRecoveryValue(AetherValue.PartitionRecoveryState.CONSISTENT, Set.of());
+                case AetherKey.CapacityLedgerKey _ -> new AetherValue.CapacityLedgerValue(1, 1L, true);
+                case AetherKey.CapacityReservationKey _ -> new AetherValue.CapacityReservationValue("source-1", "binding", "core", AetherValue.CapacityReservationPhase.DISPATCHED);
+                case AetherKey.NodeReplacementKey _ -> new AetherValue.NodeReplacementValue(WORKER, "core", AetherValue.NodeReplacementPhase.PROVISIONING, 1L);
+                case AetherKey.UpgradeRunKey _ -> new AetherValue.UpgradeRunValue("1.0.1", List.of(CORE), 0, "", AetherValue.UpgradeRunState.RUNNING, AetherValue.UpgradeStop.NONE, "", 1L, 1L, 1L);
+                case AetherKey.UnconfirmedTerminationKey _ -> new AetherValue.UnconfirmedTerminationValue("timeout", false, false);
+                case AetherKey.CapacityAdmissionKey _ -> new AetherValue.CapacityAdmissionValue(1L);
+                case AetherKey.CommunityPlacementAvailabilityKey _ -> new AetherValue.CommunityPlacementAvailabilityValue("policy", "binding", WORKER, 1L, 1);
+                case AetherKey.ProvisioningSlotKey _ -> AetherValue.ProvisioningSlotValue.provisioningSlotValue(1L);
+                case AetherKey.AutoHealStateKey _ -> AetherValue.AutoHealStateValue.autoHealStateValue(true, "enabled");
+                case AetherKey.NodeIdHighWaterKey _ -> new AetherValue.NodeIdHighWaterValue(1);
+                case AetherKey.NodeLeaseKey _ -> AetherValue.NodeLeaseValue.nodeLeaseValue(1L);
+                case AetherKey.DirectiveReceiptKey _ -> AetherValue.DirectiveReceiptValue.directiveReceiptValue(AetherValue.ActivationDirectiveValue.CORE);
+                case AetherKey.ActivationDirectiveKey _ -> AetherValue.ActivationDirectiveValue.core();
+                case AetherKey.NodeArtifactKey _ -> AetherValue.NodeArtifactValue.nodeArtifactValue(SliceState.ACTIVE);
+                case AetherKey.StreamRegistrationKey _ -> AetherValue.StreamRegistrationValue.streamRegistrationValue(WORKER, "billing", false, "Order");
+                case AetherKey.ConsumerAssignmentKey _ -> assignment();
+                case AetherKey.StreamCursorCheckpointKey _ -> AetherValue.StreamCursorCheckpointValue.streamCursorCheckpointValue(1L, assignment().token());
+                case AetherKey.LogLevelKey _ -> AetherValue.LogLevelValue.logLevelValue("org.example", "DEBUG");
+                default -> throw new AssertionError("no value for this key: " + key);
+            };
+        }
+
+        private static AetherValue deployment(String id) {
+            return AetherValue.DeploymentValue.deploymentValue(id, BLUEPRINT.asString(), "1.0.0", "1.0.1", "ROLLING", "DEPLOYING", "1:1", List.of(), List.of(), "", "", ARTIFACT.asString(), 1, 1L, 1L);
+        }
+
+        private static AetherValue.ConsumerAssignmentValue assignment() {
+            return AetherValue.ConsumerAssignmentValue.consumerAssignmentValue(CORE, ASSIGNED, 1L, HlcTimestamp.ZERO, Option.none());
         }
 
         void subscribe() {
@@ -363,7 +455,7 @@ class ReplicaFilterTripwireTest {
         }
 
         /// Commits one more key and waits for it: the feed applies commits in order, so everything committed before it was fed or left out by then.
-        Set<AetherKey> keys() {
+        Set<StructuredKey> keys() {
             commit(List.of(LAST));
             await().atMost(Duration.ofSeconds(10)).until(() -> {
                 server.tick();
@@ -372,7 +464,7 @@ class ReplicaFilterTripwireTest {
             });
             assertThat(client.counters()).as("no second snapshot: what was committed after the first came as entries").containsEntry("replica_snapshots_installed_total", 1L);
 
-            return worker.snapshot().keySet();
+            return Set.copyOf(worker.snapshot().keySet());
         }
 
         private void toWorker(NodeId peer, ProtocolMessage message) {
