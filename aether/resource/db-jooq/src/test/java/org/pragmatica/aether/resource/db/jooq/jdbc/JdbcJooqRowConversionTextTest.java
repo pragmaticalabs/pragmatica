@@ -40,7 +40,8 @@ class JdbcJooqRowConversionTextTest {
 
     @Test
     void mapException_foreignExceptionCausedByASqlException_keepsItsSqlStateWithoutTheText() {
-        var cause = JdbcJooqConnector.mapException(new IllegalStateException(STORED, new SQLException(STORED, "23505")), SQL);
+        var cause = JdbcJooqConnector.mapException(new IllegalStateException(STORED, new SQLException(STORED, "23505")),
+                                                   SQL);
 
         assertThat(cause).isInstanceOfSatisfying(DatabaseConnectorError.ConstraintViolation.class,
                                                  violation -> assertThat(violation.sqlState()).isEqualTo(some("23505")));
@@ -57,8 +58,12 @@ class JdbcJooqRowConversionTextTest {
 
     @Test
     void mapException_driverFailureWithoutASqlState_keepsTheDriverText() {
-        assertThat(JdbcJooqConnector.mapException(new SQLException("pool is closed"), SQL)
-                                    .message()).contains("pool is closed");
+        assertThat(JdbcJooqConnector.mapException(new SQLException("pool is closed"), SQL).message()).contains("pool is closed");
+    }
+
+    @Test
+    void mapException_driverFailureCausedByADriverFailure_keepsTheDriverText() {
+        assertThat(JdbcJooqConnector.mapException(new SQLException("pool is closed", new SQLException("socket")), SQL).message()).contains("pool is closed");
     }
 
     private static void assertClassOnly(Throwable error, String errorClass) {
