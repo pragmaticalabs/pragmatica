@@ -4,10 +4,12 @@
 package org.pragmatica.aether.environment.gcp;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.CloudConfig;
+import org.pragmatica.aether.environment.CloudSection;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
@@ -16,7 +18,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 
-import static org.pragmatica.aether.environment.gcp.GcpEnvironmentConfig.GcpNegConfig.gcpNegConfig;
 import static org.pragmatica.aether.environment.gcp.GcpEnvironmentConfig.gcpEnvironmentConfig;
 
 
@@ -78,39 +79,45 @@ public record GcpEnvironmentIntegrationFactory() implements EnvironmentIntegrati
                                     compute.getOrDefault("source_image", ""),
                                     compute.getOrDefault("network", ""),
                                     compute.getOrDefault("subnetwork", ""),
-                                    compute.getOrDefault("user_data", "")).map(envConfig -> applyLoadBalancer(envConfig,
-                                                                                                              config.loadBalancer()))
-                                   .map(envConfig -> applyDiscovery(envConfig,
-                                                                    config.discovery()))
+                                    compute.getOrDefault("user_data", "")).flatMap(envConfig -> applyLoadBalancer(envConfig,
+                                                                                                                  CloudSection.loadBalancer(config)))
+                                   .flatMap(envConfig -> applyDiscovery(envConfig,
+                                                                        CloudSection.discovery(config)))
                                    .map(envConfig -> applyCertificatePrefix(envConfig,
                                                                             config.security()));
     }
 
-    private static GcpEnvironmentConfig applyLoadBalancer(GcpEnvironmentConfig envConfig, Map<String, String> lbMap) {
-        var negName = lbMap.getOrDefault("neg_name", "");
-        var portStr = lbMap.getOrDefault("port", "");
-
-        if (negName.isEmpty() || portStr.isEmpty()) {
-            return envConfig;
-        }
-
-        return Result.lift(() -> Integer.parseInt(portStr))
-                     .flatMap(port -> gcpNegConfig(negName, port))
-                     .map(neg -> withNetworkEndpointGroup(envConfig, neg))
-                     .or(envConfig);
+    private static Result<GcpEnvironmentConfig> applyLoadBalancer(GcpEnvironmentConfig envConfig,
+                                                                  CloudSection balancer) {
+        return Result.all(balancer.allOrNone(List.of("neg_name", "port")),
+                          balancer.intValue("port"))
+                     .flatMap((_, port) -> withEndpointGroup(envConfig,
+                                                             balancer.text("neg_name"),
+                                                             port));
     }
 
-    private static GcpEnvironmentConfig applyDiscovery(GcpEnvironmentConfig envConfig,
-                                                       Map<String, String> discoveryMap) {
-        var clusterName = ClusterName.maybeClusterName(discoveryMap.get("cluster_name"));
-        var pollInterval = discoveryMap.getOrDefault("poll_interval_ms", "");
-        var result = clusterName.map(envConfig::withDiscovery).or(envConfig);
+    private static Result<GcpEnvironmentConfig> withEndpointGroup(GcpEnvironmentConfig envConfig,
+                                                                  Option<String> negName,
+                                                                  Option<Integer> port) {
+        return Option.all(negName, port)
+                     .map(GcpEnvironmentConfig.GcpNegConfig::gcpNegConfig)
+                     .fold(() -> Result.success(envConfig),
+                           neg -> neg.map(config -> withNetworkEndpointGroup(envConfig, config)));
+    }
 
-        return pollInterval.isEmpty()
-               ? result
-               : Result.lift(() -> Long.parseLong(pollInterval))
-                       .map(result::withDiscoveryPollInterval)
-                       .or(result);
+    private static Result<GcpEnvironmentConfig> applyDiscovery(GcpEnvironmentConfig envConfig, CloudSection discovery) {
+        return Result.all(discovery.clusterName(),
+                          discovery.longValue("poll_interval_ms"))
+                     .map((clusterName, pollInterval) -> withDiscovery(envConfig, clusterName, pollInterval));
+    }
+
+    private static GcpEnvironmentConfig withDiscovery(GcpEnvironmentConfig envConfig,
+                                                      Option<ClusterName> clusterName,
+                                                      Option<Long> pollInterval) {
+        var named = clusterName.map(envConfig::withDiscovery).or(envConfig);
+
+        return pollInterval.map(named::withDiscoveryPollInterval)
+                           .or(named);
     }
 
     private static GcpEnvironmentConfig applyCertificatePrefix(GcpEnvironmentConfig envConfig,

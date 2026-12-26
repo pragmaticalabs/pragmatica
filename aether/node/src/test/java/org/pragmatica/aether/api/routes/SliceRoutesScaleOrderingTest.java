@@ -37,8 +37,7 @@ import static org.pragmatica.aether.api.routes.SliceRoutesScaleFloorTest.SLICE;
 /// The route reads the target and writes the scaled value. The write is held here while a racing change commits into the real
 /// `KVStore`, then the held write commits after it — the reverse of the order the two were decided in. A plain put lands either way:
 /// after a blueprint delete it re-creates the deleted blueprint's target (an orphan), after a republish it reverts the target to the
-/// version it read (the stale value wins), and over a target the blueprint wrote meanwhile its creation drops the owner. The fenced
-/// write is refused in each case, and its rebuild reads what committed.
+/// version it read (the stale value wins). The fenced write is refused in each case, and its rebuild reads what committed.
 class SliceRoutesScaleOrderingTest {
     private static final Artifact V2 = Artifact.artifact("org.example:svc-a:2.0.0").unwrap();
     private static final SliceTargetKey TARGET_KEY = SliceTargetKey.sliceTargetKey(SLICE.base());
@@ -146,46 +145,6 @@ class SliceRoutesScaleOrderingTest {
         assertThat(status(response)).as("the request lost to the delete").isEqualTo(HttpStatus.CONFLICT);
     }
 
-    /// No target yet, so the route creates one (a register-only blueprint's slice). The blueprint is deleted before the creation commits:
-    /// the creation must not leave an unowned target that no delete will ever sweep.
-    @Test
-    void scaleCreate_deleteCommitsFirst_createsNoTarget() {
-        var response = scaleTo(4);
-
-        commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
-        commitAllAsTheyArrive();
-
-        assertThat(committedTarget()).as("no unowned target outlives the deleted blueprint").isEqualTo(Option.none());
-        assertThat(status(response)).isEqualTo(HttpStatus.CONFLICT);
-    }
-
-    /// No target yet; the blueprint's own target put commits before the creation. The creation must not replace it (dropping its owner):
-    /// its rebuild scales the committed target instead.
-    @Test
-    void scaleCreate_blueprintTargetCommitsFirst_scalesItAndKeepsTheOwner() {
-        var response = scaleTo(4);
-
-        commit(new KVCommand.Put<>(TARGET_KEY, ownedTarget(SLICE, 3)));
-        commitAllAsTheyArrive();
-
-        var committed = committedTarget().unwrap();
-
-        assertThat(committed.owningBlueprint()).as("the blueprint's ownership survives").isEqualTo(Option.some(BLUEPRINT_ID));
-        assertThat(committed.targetInstances()).isEqualTo(4);
-        assertThat(status(response)).isEqualTo(HttpStatus.OK);
-    }
-
-    /// Control of the creation: with nothing racing, the slice's first target is created, unowned, as before.
-    @Test
-    void scaleCreate_nothingRaces_createsTheUnownedTarget() {
-        var response = scaleTo(4);
-
-        commitAllAsTheyArrive();
-
-        assertThat(status(response)).isEqualTo(HttpStatus.OK);
-        assertThat(committedTarget().map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(Option.none()));
-    }
-
     private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> scaleTo(int instances) {
         var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node(), instances));
 
@@ -252,7 +211,7 @@ class SliceRoutesScaleOrderingTest {
     }
 
     private static SliceTargetValue ownedTarget(Artifact slice, int instances, int minimum) {
-        return SliceTargetValue.sliceTargetValue(slice.version(), instances, minimum, Option.some(BLUEPRINT_ID), Option.none(), Option.none(), Option.none());
+        return SliceTargetValue.sliceTargetValue(slice.version(), instances, minimum, BLUEPRINT_ID, Option.none(), Option.none(), Option.none());
     }
 
     private static AppBlueprintValue blueprintOf(Artifact slice) {

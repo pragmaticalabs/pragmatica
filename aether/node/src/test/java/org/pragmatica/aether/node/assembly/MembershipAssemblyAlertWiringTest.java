@@ -143,6 +143,7 @@ class MembershipAssemblyAlertWiringTest {
 
         return new MembershipAssembly.MembershipJournalInputs(config,
                                                               wiredRouter(),
+                                                              (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class),
                                                               (WorkerNode<KVCommand<AetherKey>>) clusterNode,
                                                               Mockito.mock(HlcClock.class),
                                                               Mockito.mock(GenerationSnapshotSource.class),

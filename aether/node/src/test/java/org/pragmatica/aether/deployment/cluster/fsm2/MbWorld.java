@@ -141,7 +141,7 @@ final class MbWorld {
         var target = new SliceTargetValue(artifact.version(),
                                           instances,
                                           1,
-                                          Option.none(),
+                                          TARGET_OWNER,
                                           placement,
                                           FsmHarness.START_WALL,
                                           Option.none(),

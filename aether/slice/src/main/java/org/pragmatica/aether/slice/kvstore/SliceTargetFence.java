@@ -6,11 +6,13 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
@@ -33,7 +35,7 @@ import org.pragmatica.lang.Unit;
 /// A writer that read a target, derived a new value from it and issued a plain `Put` could commit after the owning blueprint was deleted
 /// and its target removed (the put re-created the target, owned by a blueprint that no longer exists), or after a republish moved the
 /// target (the derived value reverted it). Each write is now ONE [LeaderTransaction], as `RollbackManager` writes the rollback: every target
-/// mutation expects exactly the value the writer read, and a target that names an owner carries a [ReadWitness] on that owner's
+/// mutation expects exactly the value the writer read, and every target carries a [ReadWitness] on its owner's
 /// `AppBlueprintKey` at the value committed when the write was built. The applier refuses the transaction if either moved, whatever the
 /// commit order.
 ///
@@ -46,7 +48,7 @@ public sealed interface SliceTargetFence {
     /// Rebuilds after the first refused submission: the first submission and 5 rebuilds, the budget of #2634's writers.
     int MAX_REBUILDS = 5;
 
-    /// One target's share of a transaction: the mutation that expects the value read, and the witness on its owner if it has one.
+    /// One target's share of a transaction: the mutation that expects the value read, and the witness on its owner.
     record TargetWrite(Mutation<AetherKey, AetherValue> mutation, List<ReadWitness<AetherKey>> guards) {
         public TargetWrite {
             guards = List.copyOf(guards);
@@ -60,7 +62,7 @@ public sealed interface SliceTargetFence {
             INSTANCE;
             @Override
             public String message() {
-                return "No core leader is committed yet; the slice target was not written. Retry shortly.";
+                return "No core leader is committed yet; nothing was written. Retry shortly.";
             }
         }
 
@@ -68,8 +70,9 @@ public sealed interface SliceTargetFence {
         record TargetAbsent(ArtifactBase base) implements SliceTargetFenceError {
             @Override
             public String message() {
-                return "Slice target of " + base.asString()
-                     + " is not committed (removed, or not written yet); it was not written";
+                return "Slice " + base.asString()
+                     + " is not deployed, so it has no target; nothing was written. "
+                     + "Deploy the blueprint that declares the slice, then retry.";
             }
         }
 
@@ -128,8 +131,8 @@ public sealed interface SliceTargetFence {
         return committedTarget(store, key).toResult(new SliceTargetFenceError.TargetAbsent(key.artifactBase()));
     }
 
-    /// The write of `replacement` over `read`. The mutation expects `read` exactly. When `replacement` names an owner, the owner's blueprint
-    /// must be committed now, and the write carries a witness on it at that value; an owner that is not committed fails with
+    /// The write of `replacement` over `read`. The mutation expects `read` exactly. The blueprint `replacement` names as its owner must be
+    /// committed now, and the write carries a witness on it at that value; an owner that is not committed fails with
     /// [SliceTargetFenceError.OrphanTarget].
     static Result<TargetWrite> targetWrite(KVStore<AetherKey, AetherValue> store,
                                            SliceTargetKey key,
@@ -139,7 +142,7 @@ public sealed interface SliceTargetFence {
                                                             read.map(AetherValue.class::cast),
                                                             Option.some(replacement));
 
-        return ownerGuards(store, key, replacement.owningBlueprint()).map(guards -> new TargetWrite(mutation, guards));
+        return ownerGuard(store, key, replacement.owningBlueprint()).map(guards -> new TargetWrite(mutation, guards));
     }
 
     /// The creation of `created` where no target is committed. The mutation expects the target absent, and the write carries a witness on
@@ -158,13 +161,6 @@ public sealed interface SliceTargetFence {
                     .map(committed -> new TargetWrite(mutation,
                                                       List.of(new ReadWitness<AetherKey>(blueprintKey,
                                                                                          Option.some(committed)))));
-    }
-
-    private static Result<List<ReadWitness<AetherKey>>> ownerGuards(KVStore<AetherKey, AetherValue> store,
-                                                                    SliceTargetKey key,
-                                                                    Option<BlueprintId> owner) {
-        return owner.fold(() -> Result.success(List.of()),
-                          id -> ownerGuard(store, key, id));
     }
 
     private static Result<List<ReadWitness<AetherKey>>> ownerGuard(KVStore<AetherKey, AetherValue> store,
@@ -189,7 +185,7 @@ public sealed interface SliceTargetFence {
                     .map(leader -> transaction(leader,
                                                List.of(),
                                                writes,
-                                               others));
+                                               withActivations(store, writes, others)));
     }
 
     /// As [#transaction(KVStore, List, List)], with the mutations `before` ahead of the target writes. Subscribers are notified in the order
@@ -200,7 +196,43 @@ public sealed interface SliceTargetFence {
                                                                          List<Mutation<AetherKey, AetherValue>> after) {
         return store.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
                     .toResult(SliceTargetFenceError.NoCommittedLeader.INSTANCE)
-                    .map(leader -> transaction(leader, before, writes, after));
+                    .map(leader -> transaction(leader,
+                                               before,
+                                               writes,
+                                               withActivations(store, writes, after)));
+    }
+
+    /// `others`, then the owner of every written target put as [AppBlueprintValue#activated] where it was only registered: a version that owns
+    /// a target runs, so its row says so from the same commit on. The puts go last, so a subscriber reads them against the new targets. A row
+    /// `others` writes is left to that write.
+    private static List<Mutation<AetherKey, AetherValue>> withActivations(KVStore<AetherKey, AetherValue> store,
+                                                                          List<TargetWrite> writes,
+                                                                          List<Mutation<AetherKey, AetherValue>> others) {
+        return Stream.concat(others.stream(),
+                             writes.stream()
+                                   .flatMap(write -> write.mutation()
+                                                          .replacement()
+                                                          .stream())
+                                   .filter(SliceTargetValue.class::isInstance)
+                                   .map(SliceTargetValue.class::cast)
+                                   .map(SliceTargetValue::owningBlueprint)
+                                   .distinct()
+                                   .filter(owner -> others.stream()
+                                                          .noneMatch(other -> other.key()
+                                                                                   .equals(AppBlueprintKey.appBlueprintKey(owner))))
+                                   .flatMap(owner -> activation(store, owner).stream()))
+                     .toList();
+    }
+
+    private static Option<Mutation<AetherKey, AetherValue>> activation(KVStore<AetherKey, AetherValue> store,
+                                                                       BlueprintId owner) {
+        var key = AppBlueprintKey.appBlueprintKey(owner);
+
+        return store.getTyped(key, AppBlueprintValue.class)
+                    .filter(AppBlueprintValue::registerOnly)
+                    .map(row -> new Mutation<AetherKey, AetherValue>(key,
+                                                                     Option.some(row),
+                                                                     Option.some(row.activated())));
     }
 
     private static LeaderTransaction<AetherKey, AetherValue> transaction(LeaderValue leader,

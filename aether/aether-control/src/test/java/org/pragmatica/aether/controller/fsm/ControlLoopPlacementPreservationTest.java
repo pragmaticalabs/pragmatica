@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
@@ -22,6 +23,7 @@ import org.pragmatica.aether.controller.ControllerConfig;
 import org.pragmatica.aether.controller.ScalingConfig;
 import org.pragmatica.aether.controller.ScalingEvent;
 import org.pragmatica.aether.controller.ScalingMetric;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -49,7 +51,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// event, with no command, event or log saying so. The consumer half (the legacy cluster-deployment
 /// leader allocation path) was removed with the legacy deployment engine (#2768); this class pins the
 /// producer.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopPlacementPreservationTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
     private static final Artifact SLICE = Artifact.artifact("org.example:placed-slice:1.0.0").unwrap();
@@ -107,7 +111,7 @@ class ControlLoopPlacementPreservationTest {
     /// Registers the slice through the production feeder, from a `SliceTargetValue` carrying the
     /// operator's placement exactly as `SliceRoutes.applyScaleToExisting` writes it.
     private void deploy(String placement) {
-        controlLoop.onSliceTargetPut(valuePut(SliceTargetValue.sliceTargetValue(SLICE.version(), 2, 1)
+        controlLoop.onSliceTargetPut(valuePut(SliceTargetValue.sliceTargetValue(SLICE.version(), 2, 1, TARGET_OWNER)
                                                               .withPlacement(placement)));
     }
 
@@ -138,7 +142,7 @@ class ControlLoopPlacementPreservationTest {
                                        new ControlLoopContextAttributionTest.StubMetricsCollector(),
                                        Option.none(),
                                        cluster,
-                                       FencedTargetWrites.fencedStore(SELF),
+                                       FencedTargetWrites.fencedStore(SELF, TARGET_OWNER),
                                        TimeSpan.timeSpan(5_000).millis(),
                                        ControllerConfig.DEFAULT.withScalingConfig(smallWindowConfig()),
                                        sink);

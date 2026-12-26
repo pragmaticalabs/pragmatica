@@ -89,7 +89,7 @@ class HttpRoutePublisherSiblingRoutePolicyTest {
 
         assertThat(publisher.resolveLocal("GET", "/orders/5/admin").isPresent()).as("forwarded, not resolved locally").isFalse();
         assertThat(publisher.resolveLocal("GET", "/orders/5").isPresent()).as("CONTROL: the public sibling is local").isTrue();
-        assertThat(publisher.localShapeKeys("GET", "/orders/").or(Set.of())).containsExactly(HttpRouteRegistry.RouteInfo.shapeKeyOf(1, List.of()));
+        assertThat(publisher.localShapeKeys("GET", "/orders/").or(Set.of())).containsExactly(HttpRouteRegistry.RouteInfo.shapeKeyOf(1, List.of(), List.of()));
     }
 
     /// The #1678 ruling's condition: ONE resolution for authorization and dispatch. Two slices share `/orders/`,
