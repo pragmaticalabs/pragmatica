@@ -57,8 +57,9 @@ import static org.mockito.Mockito.when;
 /// acceptors have no other peer and send nothing else, so a zero count means the refused dialer got no answer. That does not
 /// depend on whether a Hello and a close reach the dialer together.
 ///
-/// Mutations that redden it: answer the Hello before the attach (the refusal tests); answer it after the attach has returned
-/// and the acceptor's own buffer has drained (the full-buffer test).
+/// Mutation that reddens it: answer the Hello before the attach (the refusal tests). Answering it after the transition is
+/// announced does not: the acceptor's own buffer drains only once the attach has returned. That order is pinned by
+/// `PeerStateTest.attach_runsOnBoundBeforeTheAnnouncement_andOnlyForAKeptLink`.
 @Timeout(240)
 class AcceptorVerdictTripwireTest {
     private static final NodeId LOW = new NodeId("aaa-verdict");
