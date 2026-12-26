@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.MachineDeleteRefusal;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.InstanceId;
@@ -235,6 +236,7 @@ class CapacityLifecycleGoldenTest {
         listings();
         delegations();
         admissions();
+        machineDelete();
         var ids = new TreeSet<String>();
         for (var row : rows) {
             assertThat(ids.add(row.substring(0, row.indexOf(" | ")))).as("duplicate row id in %s", row).isTrue();
@@ -698,6 +700,37 @@ class CapacityLifecycleGoldenTest {
         }
     }
 
+    private void machineDelete() {
+        for (var lead : LEADING) {
+            for (var start : ALL) {
+                for (var answer : List.of(Answer.EMPTY, Answer.FOUND)) {
+                    run("deleteMachine/" + answer + "/" + start, lead, r -> {
+                        r.boundInstances = true;
+                        r.answer = answer;
+                        r.start(start);
+                        r.step("deleteMachine(node,allowed)", () -> r.lc.deleteMachine(X, () -> Promise.success(Unit.unit())));
+                        r.step("deleteMachine(node,allowed)-repeat", () -> r.lc.deleteMachine(X, () -> Promise.success(Unit.unit())));
+                    });
+                }
+            }
+            run("deleteMachine/OBSERVED+refused", lead, r -> {
+                r.boundInstances = true;
+                r.answer = Answer.FOUND;
+                r.start(Start.OBSERVED);
+                r.step("deleteMachine(node,refused)",
+                       () -> r.lc.deleteMachine(X,
+                                                () -> MachineDeleteRefusal.Refused.refused(X, MachineDeleteRefusal.Reason.LIVE).promise()));
+            });
+            run("deleteMachine/OBSERVED+commit-rejected", lead, r -> {
+                r.boundInstances = true;
+                r.answer = Answer.FOUND;
+                r.start(Start.OBSERVED);
+                r.rejectFrom = 1;
+                r.step("deleteMachine(node,allowed)", () -> r.lc.deleteMachine(X, () -> Promise.success(Unit.unit())));
+            });
+        }
+    }
+
     private void externalRelease() {
         for (var lead : LEADING) {
             for (var start : List.of(Start.ABSENT, Start.EXT_EMPTY, Start.EXT_UNCOUNTED, Start.OBSERVED)) {
@@ -875,6 +908,8 @@ class CapacityLifecycleGoldenTest {
         final AtomicInteger stepNo = new AtomicInteger();
         Create create = Create.AMBIGUOUS;
         Answer answer = Answer.EMPTY;
+        /// Opt-in: the operator delete rows resolve and terminate by instance id; the other rows keep the interface defaults.
+        boolean boundInstances;
         List<String> listed = List.of();
         boolean listFails;
         int limit = 10;
@@ -1193,6 +1228,17 @@ class CapacityLifecycleGoldenTest {
                 @Override public Promise<List<InstanceInfo>> instancesForNode(NodeId node) {
                     calls.add("lookup(" + node.id() + ")");
                     return lookup(node);
+                }
+                @Override public Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName source, String binding) {
+                    return boundInstances ? instancesForNode(node, source)
+                                          : NodeLifecycleManager.super.ownInstancesOf(node, source, binding);
+                }
+                @Override public Promise<Unit> terminateInstance(InstanceId instanceId, SourceName source, String binding) {
+                    if (!boundInstances) {
+                        return NodeLifecycleManager.super.terminateInstance(instanceId, source, binding);
+                    }
+                    calls.add("terminateInstance(" + instanceId.value() + ")");
+                    return Promise.unitPromise();
                 }
                 @Override public Promise<Unit> terminateNode(NodeId node, SourceName source, String binding) { return terminateNode(node); }
                 @Override public Promise<Unit> terminateNode(NodeId node) {
