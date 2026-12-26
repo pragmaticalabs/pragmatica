@@ -262,7 +262,7 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDrainCommandHandler(Runnable handler) {}
 
-    /// #4715 — run each time this node has answered a ping with `SETTLED` and the transport took the frame. The drain waits
+    /// #4715 — run each time this node has answered a ping of the leader with `SETTLED` and the transport took the frame. The drain waits
     /// for it before it halts, so that the leader can have the report.
     default void setSettledAnsweredListener(Runnable listener) {}
 
@@ -735,17 +735,18 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
             acceptAuthoritativeView(ping);
         }
 
-        answerPing(ping);
+        answerPing(ping, authorized);
         if (authorized) {
             handleDrainCommand(ping);
         }
     }
 
-    private void answerPing(ClusterSyncPing ping) {
+    private void answerPing(ClusterSyncPing ping, boolean fromLeader) {
         var pong = buildPong(ping.observedDirectoryGeneration());
         var sent = network.send(ping.sender(), pong);
 
-        if (NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+        // #4715: only the leader decides about this machine; a report another node took releases nothing.
+        if (fromLeader && NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
             sent.onSuccess(this::settledAnswered);
         }
     }

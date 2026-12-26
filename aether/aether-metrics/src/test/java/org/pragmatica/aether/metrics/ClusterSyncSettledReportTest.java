@@ -31,14 +31,28 @@ class ClusterSyncSettledReportTest {
 
         collector.setNodeReportedStateSupplier(state::get);
         collector.setSettledAnsweredListener(answered::incrementAndGet);
-        collector.onClusterSyncPing(ping(CORE, 5, false, DirectoryVersion.NONE, Option.none()));
+        collector.setPingAuthority(_ -> true, LEADER::equals);
+        collector.onClusterSyncPing(ping(LEADER, 5, true, DirectoryVersion.NONE, Option.none()));
 
         assertThat(answered.get()).isZero();
 
         state.set(NodeReportedState.SETTLED);
-        collector.onClusterSyncPing(ping(CORE, 5, false, DirectoryVersion.NONE, Option.none()));
+        collector.onClusterSyncPing(ping(LEADER, 5, true, DirectoryVersion.NONE, Option.none()));
 
         assertThat(answered.get()).isEqualTo(1);
+    }
+
+    @Test
+    void aSettledAnswerToANodeThatIsNotTheLeader_doesNotRunTheListener() {
+        var answered = new AtomicInteger();
+
+        collector.setNodeReportedStateSupplier(() -> NodeReportedState.SETTLED);
+        collector.setSettledAnsweredListener(answered::incrementAndGet);
+        collector.setPingAuthority(_ -> true, LEADER::equals);
+        collector.onClusterSyncPing(ping(CORE, 5, false, DirectoryVersion.NONE, Option.none()));
+
+        assertThat(network.sentTo(CORE, ClusterSyncPong.class)).hasSize(1);
+        assertThat(answered.get()).isZero();
     }
 
     @Test
