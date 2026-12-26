@@ -257,6 +257,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// peers. Used by the in-process Ember chaos substrate to reproduce — on the fast loop — the
     /// silent-death failure-detection bug otherwise only observable on Docker.
     private volatile boolean blackholed = false;
+    /// Test-only fault injection, see [#sever]: kept here so that a server or client built later (start, rotation) is cut too.
+    private volatile boolean severed = false;
 
     /// Per-peer eviction-driven reconnect backoff. Without this, an eviction storm at the
     /// 1Hz consensus heartbeat tempo (writeToStream → evictStaleConnection → connectPeer →
@@ -832,6 +834,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                      bootTokens,
                                                      this::onLaneStreamEvent);
         builtObserver.accept(server, client);
+        if (severed) {
+            applyCut(true);
+        }
         // #1461: a stop() that overtook this start (after the check above) may have read `server`/`client`
         // before they were assigned and released nothing. Re-checked after the assignment, this start then
         // releases what it just created itself.
@@ -1339,6 +1344,28 @@ public class QuicClusterNetwork implements ClusterNetwork {
                  : "FLOWING");
     }
 
+    /// Test-only: a cut cable. Every UDP datagram of this node's QUIC sockets is dropped, in both directions, without a
+    /// refusal: dials from and to it end by their timeout and no Hello arrives. Unlike [#blackhole], which discards messages but
+    /// lets a handshake through (so an evicted link is back at once), an evicted link stays down until the cut is taken off.
+    @Override
+    @Contract
+    public void sever(boolean enabled) {
+        severed = enabled;
+        applyCut(enabled);
+        log.warn("QUIC transport for {} severed={} (all datagrams {})",
+                 self.id(),
+                 enabled,
+                 enabled
+                 ? "DROPPED"
+                 : "FLOWING");
+    }
+
+    @Contract
+    private void applyCut(boolean enabled) {
+        Option.option(server).onPresent(current -> current.sever(enabled));
+        Option.option(client).onPresent(current -> current.sever(enabled));
+    }
+
     /// Test-only: whether silent-death fault injection is currently active.
     public boolean isBlackholed() {
         return blackholed;
@@ -1507,6 +1534,10 @@ public class QuicClusterNetwork implements ClusterNetwork {
         }
 
         builtObserver.accept(server, client);
+        if (severed) {
+            applyCut(true);
+        }
+
         if (closed.get()) {
             return releaseAndReportStopped();
         }
