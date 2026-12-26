@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.swim.SwimConfig.swimConfig;
 
-/// #4797: a ping, a relayed ping and an ack sent to a node the sender holds SUSPECT carry that suspicion beyond
+/// #4797: a ping, a relayed ping, an ack and a forwarded ack sent to a node the sender holds SUSPECT carry that suspicion beyond
 /// `maxPiggyback` and inside the byte budget, where another entry gives way. The suspicion is put into the member map
 /// only, never into the gossip buffer, as at a holder that learned it by gossip. The protocol is not started,
 /// and its probe timeout is an hour: a probe that timed out inside a test would make the target a suspect by itself.
@@ -185,6 +185,99 @@ class SwimSuspicionCarriedTest {
         assertThat(relayToNodeA(requester)).singleElement().matches(SwimSuspicionCarriedTest::isSuspicionOfA);
     }
 
+    /// The relayer is the only node this requester hears in the window: the forwarded ack is an answer too.
+    @Test
+    void forwardedAck_toASuspectRequester_carriesTheSuspicionBeyondAFullMessage() {
+        hold(NODE_A, ADDR_A, MemberState.SUSPECT);
+        hold(NODE_B, ADDR_B, MemberState.ALIVE);
+
+        var fromTarget = Stream.concat(Stream.of(NODE_B),
+                                       IntStream.range(1, MAX_PIGGYBACK).mapToObj(i -> new NodeId("filler-" + i)))
+                               .map(SwimSuspicionCarriedTest::aliveOf)
+                               .toList();
+        var piggyback = forwardedAckToNodeA(NODE_B, fromTarget);
+
+        assertThat(piggyback).hasSize(MAX_PIGGYBACK + 1).startsWith(fromTarget.toArray(MembershipUpdate[]::new));
+        assertThat(piggyback.getLast()).matches(SwimSuspicionCarriedTest::isSuspicionOfA);
+    }
+
+    /// The forwarded ack names the target as its sender, so the budget is the target's: with a 300-character id the
+    /// identity and the gossip (957 of 1004 bytes) leave no room for the suspicion, by the relayer's own budget they do.
+    @Test
+    void forwardedAck_overTheTargetsBudget_gossipGivesWay() {
+        var target = longId('t', 300);
+
+        hold(NODE_A, ADDR_A, MemberState.SUSPECT);
+        hold(target, ADDR_B, MemberState.ALIVE);
+
+        var piggyback = forwardedAckToNodeA(target, List.of(aliveOf(target), aliveOf(longId('x', 543))));
+
+        assertThat(piggyback).extracting(MembershipUpdate::nodeId).containsExactly(target, NODE_A);
+        assertThat(bytesOf(piggyback)).isLessThanOrEqualTo(PiggybackBuffer.piggybackBudgetFor(target));
+    }
+
+    /// Identity and suspicion alone exceed the budget of a 600-character id: both are sent all the same.
+    @Test
+    void forwardedAck_identityAndSuspicionOverBudget_theTargetsIdentityStays() {
+        var target = longId('t', 600);
+
+        hold(NODE_A, ADDR_A, MemberState.SUSPECT);
+        hold(target, ADDR_B, MemberState.ALIVE);
+
+        assertThat(forwardedAckToNodeA(target, List.of(aliveOf(target)))).extracting(MembershipUpdate::nodeId)
+                                                                         .containsExactly(target, NODE_A);
+    }
+
+    /// The older entry about this node is the first of the buffer, the refutation is behind a full message.
+    @Test
+    void ack_ofANodeJustTold_leadsWithItsCurrentIncarnation() {
+        announceSelf();
+        assertThat(ackToNodeA(List.of(suspicionOfSelf(1L))).getFirst()).as("control: first refutation")
+                                                                       .matches(update -> isSelfAt(update, 2L));
+        fillGossip();
+
+        var piggyback = ackToNodeA(List.of(suspicionOfSelf(2L)));
+
+        assertThat(piggyback.getFirst()).matches(update -> isSelfAt(update, 3L));
+        assertThat(piggyback).filteredOn(update -> update.nodeId().equals(SELF_ID)).hasSize(1);
+    }
+
+    /// Two gossip entries of 627 estimated bytes fit a message, not beside a suspicion. The one left out was not sent,
+    /// so it is the first of the next message; counted as sent it would be behind the other.
+    @Test
+    void gossipCutForTheSuspicion_isFirstInTheNextMessage() {
+        gossip(aliveOf(longId('x', 570)), aliveOf(longId('y', 570)));
+        hold(NODE_A, ADDR_A, MemberState.SUSPECT);
+
+        assertThat(gossipIn(probeNodeA())).as("ping").containsExactly(longId('x', 570));
+        assertThat(gossipIn(ackToNodeA(List.of()))).as("ack").containsExactly(longId('y', 570));
+        assertThat(gossipIn(ackToNodeA(List.of()))).as("next ack").containsExactly(longId('x', 570));
+    }
+
+    @Test
+    void gossipCutForTheRequester_isFirstInTheNextMessage() {
+        gossip(aliveOf(longId('x', 570)), aliveOf(longId('y', 570)));
+        hold(NODE_A, ADDR_A, MemberState.ALIVE);
+        hold(NODE_B, ADDR_B, MemberState.ALIVE);
+
+        assertThat(gossipIn(relayToNodeA(NODE_B))).containsExactly(longId('x', 570));
+        assertThat(gossipIn(relayToNodeA(NODE_B))).containsExactly(longId('y', 570));
+    }
+
+    @Test
+    void gossipCutForTheOwnIdentity_isFirstInTheNextMessage() {
+        announceSelf();
+        gossip(aliveOf(longId('x', 570)), aliveOf(longId('y', 570)));
+        hold(NODE_A, ADDR_A, MemberState.ALIVE);
+
+        assertThat(gossipIn(ackToNodeA(List.of()))).containsExactly(longId('x', 570));
+        assertThat(gossipIn(ackToNodeA(List.of()))).containsExactly(longId('y', 570));
+    }
+
+    private void announceSelf() {
+        protocol.announceJoin(NodeInfo.nodeInfo(SELF_ID, new NodeAddress("127.0.0.1", 9000)), "", 1L, 0x5E1FL, List.of());
+    }
+
     /// Eight gossip entries, one full message.
     private void fillGossip() {
         gossip(IntStream.range(0, MAX_PIGGYBACK)
@@ -223,6 +316,14 @@ class SwimSuspicionCarriedTest {
         return last(Ack.class).piggyback();
     }
 
+    /// NODE_A asks for `target`, which answers the relayed ping with `entries`.
+    private List<MembershipUpdate> forwardedAckToNodeA(NodeId target, List<MembershipUpdate> entries) {
+        protocol.onMessage(ADDR_A, new PingReq(NODE_A, target, 9L));
+        protocol.onMessage(ADDR_B, Ack.ack(target, last(Ping.class).sequence(), entries));
+
+        return last(Ack.class).piggyback();
+    }
+
     private <T> T last(Class<T> type) {
         return transport.sentMessages.stream()
                                      .filter(type::isInstance)
@@ -233,6 +334,22 @@ class SwimSuspicionCarriedTest {
 
     private static boolean isSuspicionOfA(MembershipUpdate update) {
         return update.nodeId().equals(NODE_A) && update.state() == MemberState.SUSPECT && update.incarnation() == 0L;
+    }
+
+    private static MembershipUpdate suspicionOfSelf(long incarnation) {
+        return MembershipUpdate.membershipUpdate(SELF_ID, MemberState.SUSPECT, incarnation, SELF_ADDR, 0L);
+    }
+
+    private static boolean isSelfAt(MembershipUpdate update, long incarnation) {
+        return update.nodeId().equals(SELF_ID) && update.state() == MemberState.ALIVE && update.incarnation() == incarnation;
+    }
+
+    /// The long-id entries: everything but this node, the receiver and the requester.
+    private static List<NodeId> gossipIn(List<MembershipUpdate> piggyback) {
+        return piggyback.stream()
+                        .map(MembershipUpdate::nodeId)
+                        .filter(id -> id.id().length() == 570)
+                        .toList();
     }
 
     private static MembershipUpdate aliveOf(NodeId id) {
