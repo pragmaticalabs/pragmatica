@@ -831,7 +831,7 @@ public final class NodeReplacementWiring {
             var source = descriptor.map(d -> d.source()).or("");
             var external = chosen.isPresent();
 
-            return chosen.fold(() -> replacementIdPrefix(in, role, source).map(NodeId::randomNodeId),
+            return chosen.fold(() -> replacementIdPrefix(in, role, source).map(prefix -> NodeId.randomNodeId(prefix)),
                                Result::success)
                          .async()
                          .flatMap(replacement -> beginReplacement(original,
