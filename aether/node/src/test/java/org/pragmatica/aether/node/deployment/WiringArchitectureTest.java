@@ -187,4 +187,15 @@ class WiringArchitectureTest {
                                     + "clusterNode.network()::connectedPeers,clusterNode.network()::send,delegateRouter::route),"
                                     + "FsmTimers.sharedScheduler());");
     }
+
+    /// #2221, text-level by design like the level-heal's pin: the observer's entry edge is gated by the node's own `runtimeReady(clusterNode)`.
+    /// The route itself is pinned by `Fsm2SystemTest`; which predicate the node hands over is visible only here.
+    @Test
+    void theObserverEntrysConsensusPredicate_isTheNodesRuntimeReady() throws IOException {
+        var source = Files.readString(MAIN.resolve(Path.of("org", "pragmatica", "aether", "node", "AetherNode.java")), StandardCharsets.UTF_8)
+                          .replaceAll("\\s+", "");
+
+        assertThat(source).containsOnlyOnce("collectRouteEntries(kvStore,deploymentWiring,()->runtimeReady(clusterNode),")
+                          .containsOnlyOnce("deploymentWiring.registerEntries(entries,consensusReady);");
+    }
 }

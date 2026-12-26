@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.InstanceId;
+import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.MarketOptions;
@@ -491,8 +492,8 @@ class AwsComputeProviderTest {
         }
 
         @Test
-        void mapStatus_shuttingDown_returnsTerminated() {
-            assertThat(AwsComputeProvider.mapStatus("shutting-down")).isEqualTo(InstanceStatus.TERMINATED);
+        void mapStatus_shuttingDown_returnsStopping() {
+            assertThat(AwsComputeProvider.mapStatus("shutting-down")).isEqualTo(InstanceStatus.STOPPING);
         }
 
         @Test
@@ -507,7 +508,7 @@ class AwsComputeProviderTest {
         void mapStatus_everyDocumentedState_andAnUnrecognisedOne_mapExhaustively() {
             var expected = Map.ofEntries(Map.entry("pending", InstanceStatus.PROVISIONING),
                                          Map.entry("running", InstanceStatus.RUNNING),
-                                         Map.entry("shutting-down", InstanceStatus.TERMINATED),
+                                         Map.entry("shutting-down", InstanceStatus.STOPPING),
                                          Map.entry("terminated", InstanceStatus.TERMINATED),
                                          Map.entry("stopping", InstanceStatus.STOPPING),
                                          Map.entry("stopped", InstanceStatus.STOPPING),
@@ -518,7 +519,7 @@ class AwsComputeProviderTest {
         }
 
         /// #3413 P8a (R8 provider side) — `poweredOff` is set only for EC2's `terminated`: during
-        /// `shutting-down` the guest OS, and so the JVM, may still run, though both map to TERMINATED.
+        /// `shutting-down` the guest OS, and so the JVM, may still run.
         @Test
         void toInstanceInfo_poweredOff_onlyForTerminated_notShuttingDown() {
             var expected = Map.ofEntries(Map.entry("pending", false),
@@ -535,11 +536,26 @@ class AwsComputeProviderTest {
         }
 
         @Test
-        void toInstanceInfo_shuttingDown_isTerminatedButNotPoweredOff() {
+        void toInstanceInfo_shuttingDown_isStoppingAndNotPoweredOff() {
             var info = AwsComputeProvider.toInstanceInfo(instanceIn("shutting-down"));
 
-            assertThat(info.status()).isEqualTo(InstanceStatus.TERMINATED);
+            assertThat(info.status()).isEqualTo(InstanceStatus.STOPPING);
             assertThat(info.poweredOff()).isFalse();
+        }
+
+        /// #4478: the guest of a machine in `shutting-down` may still run, so neither read a capacity release stands on (the listing, the read by id)
+        /// may say TERMINATED before EC2 does.
+        @Test
+        void aMachineShuttingDown_isStoppingInTheListingAndById_andTerminatedOnlyWhenEc2SaysSo() {
+            for (var expected : List.of(Map.entry("shutting-down", InstanceStatus.STOPPING), Map.entry("terminated", InstanceStatus.TERMINATED))) {
+                testClient.describeResponse = Promise.success(TestAwsClient.describeResponseWith(List.of(instanceIn(expected.getKey()))));
+
+                assertThat(provider.instanceStatus(new InstanceId("i-1")).await().unwrap().status()).as("by id, %s", expected.getKey())
+                                                                                                    .isEqualTo(expected.getValue());
+                assertThat(provider.listInstances().await().unwrap()).as("listed, %s", expected.getKey())
+                                                                     .extracting(InstanceInfo::status)
+                                                                     .containsExactly(expected.getValue());
+            }
         }
 
         private static Instance instanceIn(String state) {
