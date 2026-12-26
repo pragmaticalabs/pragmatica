@@ -117,7 +117,9 @@ public sealed interface DurableRolloutCheck {
         var newSide = use(store,
                           blueprint,
                           base.withVersion(versions.newVersion()));
-        var oldSide = replaced(store, blueprint, base).map(running -> use(store, running.owner(), running.artifact()));
+        var oldSide = replaced(store, blueprint, base).map(running -> use(store,
+                                                                          running.owner(),
+                                                                          running.replacedBy(versions)));
         var unchanged = !versions.isChanged() && oldSide.filter(old -> old.isSameAs(newSide)).isPresent();
 
         return unchanged
@@ -125,9 +127,8 @@ public sealed interface DurableRolloutCheck {
                : Stream.concat(oldSide.stream(), Stream.of(newSide));
     }
 
-    /// The slice the rollout replaces: the version the target names, as the blueprint that owns the target declares it. A publish can move a
-    /// slice on while a rollout of it is open, so that version is read from the target, not from the rollout. A target the rollout itself
-    /// created, or none, replaces nothing: the slice is declared by the new blueprint only.
+    /// The slice the rollout replaces, as the blueprint that owns the target declares it. A target the rollout itself created, or none,
+    /// replaces nothing: the slice is declared by the new blueprint only.
     private static Option<RunningSlice> replaced(KVStore<AetherKey, AetherValue> store,
                                                  BlueprintId blueprint,
                                                  ArtifactBase base) {
@@ -190,6 +191,15 @@ public sealed interface DurableRolloutCheck {
 
         Artifact artifact() {
             return base.withVersion(target.currentVersion());
+        }
+
+        /// The rollout writes its new version into the target, so the replaced one is then the rollout's old version. Any other version the
+        /// target names is the one running: a publish can move a slice on while a rollout of it is open.
+        Artifact replacedBy(SliceVersions versions) {
+            return target.currentVersion()
+                         .equals(versions.newVersion())
+                   ? base.withVersion(versions.oldVersion())
+                   : artifact();
         }
     }
 
