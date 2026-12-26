@@ -35,6 +35,10 @@ import static org.pragmatica.lang.Unit.unit;
 /// It also knows the provider calls of an entry that have no answer yet, and the one chain that decides for the entry ([#begins]): a node whose call
 /// is unanswered, or was refused in this chain, holds its own slot and no other.
 ///
+/// Every mark that waits for an answer carries the time it was set and lapses after the join limit of its source, the time a machine of that source
+/// gets to become a worker: a chain that took no step for so long is replaced, and a call without an answer for so long is a refused one from the
+/// next chain on.
+///
 /// Leader memory, dropped at activation: a new leader gives every unjoined worker the full limit again and may create one more replacement for a
 /// slot that was held. Nothing here is committed.
 final class WorkerJoinWatch {
@@ -100,10 +104,10 @@ final class WorkerJoinWatch {
         private final Set<NodeId> existed = new HashSet<>();
         /// Surplus workers whose termination was asked for: they need no replacement.
         private final Set<NodeId> dismissed = new HashSet<>();
-        /// Calls without an answer; they outlive the chain that made them.
-        private final Set<NodeId> creating = new HashSet<>();
-        private final Set<NodeId> terminating = new HashSet<>();
-        /// Nodes the running chain has already acted on, and those of them it terminated.
+        /// Calls without an answer, to the time each was asked; they outlive the chain that made them, and lapse ([#lapse]).
+        private final Map<NodeId, Long> creating = new HashMap<>();
+        private final Map<NodeId, Long> terminating = new HashMap<>();
+        /// Nodes the running chain has already acted on, so it acts on none twice, and those of them it terminated.
         private final Set<NodeId> asked = new HashSet<>();
         private final Set<NodeId> gone = new HashSet<>();
         /// The kept workers the operator has been told about: each is told once, and once again when it is no longer kept.
@@ -133,10 +137,25 @@ final class WorkerJoinWatch {
             gone.clear();
         }
 
+        /// A call without an answer for longer than the limit counts as refused: the worker of a termination may be asked for again, by the next
+        /// chain, and a create is known only by its reservation and the listing, so its slot is filled again when there is neither.
+        @Contract
+        private void lapse(long nowMs, long limitMs) {
+            creating.values().removeIf(askedMs -> nowMs - askedMs > limitMs);
+            var lapsed = terminating.entrySet()
+                                    .stream()
+                                    .filter(call -> nowMs - call.getValue() > limitMs)
+                                    .map(Map.Entry::getKey)
+                                    .toList();
+
+            lapsed.forEach(terminating::remove);
+            lapsed.forEach(dismissed::remove);
+        }
+
         private Set<NodeId> present(Sighting sighting) {
             var present = sighting.present();
 
-            present.addAll(creating);
+            present.addAll(creating.keySet());
             present.addAll(asked);
 
             return present;
@@ -217,7 +236,7 @@ final class WorkerJoinWatch {
         }
 
         private boolean unanswered(NodeId node) {
-            return creating.contains(node) || terminating.contains(node) || asked.contains(node);
+            return creating.containsKey(node) || terminating.containsKey(node) || asked.contains(node);
         }
 
         private Standing standing(NodeId node, Sighting sighting, long nowMs, long limitMs) {
@@ -283,9 +302,19 @@ final class WorkerJoinWatch {
         }
     }
 
+    /// One run of the chain of a subject, compared by identity: a chain that was replaced, by a later one or by a new tenure, neither goes on nor ends
+    /// its successor. Guarded by the watch.
+    static final class Chain {
+        private long lastStepMs;
+
+        private Chain(long lastStepMs) {
+            this.lastStepMs = lastStepMs;
+        }
+    }
+
     private final Map<String, Slots> subjects = new HashMap<>();
-    /// The tenure of the chain that decides for a subject, while it runs.
-    private final Map<String, Long> chains = new HashMap<>();
+    /// The chain that decides for a subject, while it runs.
+    private final Map<String, Chain> chains = new HashMap<>();
 
     private WorkerJoinWatch() {}
 
@@ -307,20 +336,37 @@ final class WorkerJoinWatch {
         return unit();
     }
 
-    /// Whether the caller is now the only chain of `subject`; it must call [#ends] when its last step is over, not when its caller stops waiting.
-    synchronized boolean begins(String subject, long epoch) {
-        if (chains.putIfAbsent(subject, epoch) != null) {
+    /// The caller's chain if it is now the only one of `subject`, none while another one took a step within the limit. The caller must call [#goesOn]
+    /// before each step, and [#ends] when its last step is over, not when its caller stops waiting.
+    synchronized Option<Chain> begins(String subject, long nowMs, long limitMs) {
+        var running = Option.option(chains.get(subject)).filter(chain -> nowMs - chain.lastStepMs <= limitMs);
+
+        if (running.isPresent()) {
+            return Option.none();
+        }
+
+        var chain = new Chain(nowMs);
+
+        chains.put(subject, chain);
+        Option.option(subjects.get(subject)).onPresent(Slots::begin);
+
+        return Option.some(chain);
+    }
+
+    /// Whether `chain` is still the one that decides for `subject`: only then may it take its next step.
+    synchronized boolean goesOn(String subject, Chain chain, long nowMs) {
+        if (chains.get(subject) != chain) {
             return false;
         }
 
-        Option.option(subjects.get(subject)).onPresent(Slots::begin);
+        chain.lastStepMs = nowMs;
 
         return true;
     }
 
-    /// A chain of an earlier tenure ends nothing of this one.
-    synchronized Unit ends(String subject, long epoch) {
-        chains.remove(subject, epoch);
+    /// A chain that was replaced ends nothing.
+    synchronized Unit ends(String subject, Chain chain) {
+        chains.remove(subject, chain);
 
         return unit();
     }
@@ -335,6 +381,7 @@ final class WorkerJoinWatch {
         var slots = subjects.computeIfAbsent(subject, _ -> new Slots(configuration));
 
         slots.configured(configuration);
+        slots.lapse(nowMs, limitMs);
         var present = slots.present(sighting);
 
         slots.retain(present, sighting);
@@ -389,18 +436,24 @@ final class WorkerJoinWatch {
                      .isPresent();
     }
 
-    /// The termination of an expired worker is about to be asked for.
-    synchronized Unit terminating(String subject, NodeId node) {
-        Option.option(subjects.get(subject)).onPresent(slots -> slots.terminating.add(node));
+    /// The termination of an expired worker is about to be asked for, at `askedMs`: by this chain only once.
+    synchronized Unit terminating(String subject, NodeId node, long askedMs) {
+        Option.option(subjects.get(subject)).onPresent(slots -> terminate(slots, node, askedMs));
 
         return unit();
     }
 
+    @Contract
+    private static void terminate(Slots slots, NodeId node, long askedMs) {
+        slots.terminating.put(node, askedMs);
+        slots.asked.add(node);
+    }
+
     /// The termination of a surplus worker is about to be asked for: it earns no replacement.
-    synchronized Unit dismissing(String subject, NodeId node) {
+    synchronized Unit dismissing(String subject, NodeId node, long askedMs) {
         Option.option(subjects.get(subject)).onPresent(slots -> slots.dismissed.add(node));
 
-        return terminating(subject, node);
+        return terminating(subject, node, askedMs);
     }
 
     /// The retirement of a joined worker is about to be asked for: it serves until its retirement is done, and is not chosen again by this chain.
@@ -411,10 +464,11 @@ final class WorkerJoinWatch {
     }
 
     /// The provider answered a termination. Accepted for an expired worker: a later create of `subject` is its one replacement; a worker still
-    /// listed after that is terminated again and earns no second one. Refused: the worker holds its slot until this chain is over.
-    synchronized Unit terminationAnswered(String subject, NodeId node, boolean accepted) {
+    /// listed after that is terminated again and earns no second one. Refused: the worker holds its slot until this chain is over. The answer to a
+    /// call that lapsed is no answer to the one asked after it: `askedMs` tells them apart.
+    synchronized Unit terminationAnswered(String subject, NodeId node, long askedMs, boolean accepted) {
         Option.option(subjects.get(subject))
-              .filter(slots -> slots.terminating.remove(node))
+              .filter(slots -> slots.terminating.remove(node, askedMs))
               .onPresent(slots -> answered(slots, node, accepted));
 
         return unit();
@@ -429,6 +483,7 @@ final class WorkerJoinWatch {
             return;
         }
 
+        slots.asked.remove(node);
         slots.gone.add(node);
         if (slots.terminated.add(node) && !slots.dismissed.contains(node) && !slots.joinedOnce.contains(node)) {
             slots.awaitReplacement(node);
@@ -445,7 +500,7 @@ final class WorkerJoinWatch {
 
     @Contract
     private static void create(Slots slots, NodeId minted, long nowMs) {
-        slots.creating.add(minted);
+        slots.creating.put(minted, nowMs);
         slots.asked.add(minted);
         slots.firstSeen.put(minted, nowMs);
         Option.option(slots.awaitingReplacement.pollFirst()).onPresent(original -> slots.replacementOf.put(minted,
@@ -459,11 +514,15 @@ final class WorkerJoinWatch {
         return unit();
     }
 
-    /// Whether `node` holds a slot: kept for inspection, or lost before it joined.
-    synchronized boolean keeps(NodeId node) {
-        return subjects.values()
-                       .stream()
-                       .anyMatch(slots -> slots.kept.contains(node) || slots.lost.containsKey(node));
+    /// The subject in which `node` holds a slot: kept for inspection, or lost before it joined.
+    synchronized Option<String> holds(NodeId node) {
+        return Option.from(subjects.entrySet()
+                                   .stream()
+                                   .filter(subject -> subject.getValue().kept
+                                                             .contains(node) || subject.getValue().lost
+                                                                                       .containsKey(node))
+                                   .map(Map.Entry::getKey)
+                                   .findFirst());
     }
 
     /// An operator cleared `node`: a slot it held is open again, and it is not terminated or counted unless it joins.
