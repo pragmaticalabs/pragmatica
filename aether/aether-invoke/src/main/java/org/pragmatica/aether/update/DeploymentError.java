@@ -255,8 +255,8 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
             return "No rollout of blueprint '" + blueprint.asString()
                  + "' was started: the apply of blueprint " + applying.asString()
                  + " is open (opened at " + Instant.ofEpochMilli(openedAt)
-                 + "). Start the rollout again once this apply has ended, or end it with: aether blueprints abort "
-                 + applying.asString() + " --attempt " + attemptId;
+                 + "). Start the rollout again once this apply has ended, or end it with: aether blueprints abort " + applying.asString()
+                 + " --attempt " + attemptId;
         }
 
         @Override

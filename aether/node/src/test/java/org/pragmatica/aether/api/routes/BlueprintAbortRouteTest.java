@@ -12,11 +12,12 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.api.ManagementApiResponses.BlueprintAbortResponse;
-import org.pragmatica.aether.api.ManagementServerImpl;
+import org.pragmatica.aether.api.ManagementRoutePermissions;
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.deployment.cluster.AbortResult;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.http.handler.security.AuthorizationRole;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -26,7 +27,6 @@ import org.pragmatica.http.ContentType;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.server.ResponseWriter;
-import org.pragmatica.http.security.AuthorizationRole;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -52,7 +52,9 @@ class BlueprintAbortRouteTest {
         var answer = accepted(AbortResult.Aborted.aborted(SHOP_V2, ATTEMPT, Option.some(SHOP)));
 
         assertThat(answer.httpStatus()).isEqualTo(HttpStatus.OK);
-        assertThat(answer).isEqualTo(BlueprintAbortResponse.aborted(SHOP_V2.asString(), ATTEMPT, Option.some(SHOP.asString())));
+        assertThat(answer).isEqualTo(BlueprintAbortResponse.aborted(SHOP_V2.asString(),
+                                                                    ATTEMPT,
+                                                                    Option.some(SHOP.asString())));
         assertThat(events).singleElement().isInstanceOf(OperationalEvent.BlueprintAborted.class);
     }
 
@@ -119,22 +121,24 @@ class BlueprintAbortRouteTest {
 
     @Test
     void missingAttempt_is400() {
-        var written = write(handle(Promise.success(AbortResult.UnknownBlueprint.unknownBlueprint(SHOP)), Option.none()));
+        var written = write(handle(Promise.success(AbortResult.UnknownBlueprint.unknownBlueprint(SHOP)),
+                                   Option.none()));
 
         assertThat(written.status.get()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test
     void role_viewerIsRefused_operatorIsAllowed() {
-        var permission = ManagementServerImpl.resolvePermission("POST", "/api/v1/blueprints/abort/" + SHOP.asString());
+        var permission = ManagementRoutePermissions.permissionFor(ManagementRoute.BLUEPRINT_ABORT);
 
         assertThat(permission.allows(AuthorizationRole.VIEWER)).isFalse();
         assertThat(permission.allows(AuthorizationRole.OPERATOR)).isTrue();
     }
 
     private BlueprintAbortResponse accepted(AbortResult result) {
-        return (BlueprintAbortResponse) handle(Promise.success(result), Option.some(ATTEMPT)).await()
-                                                                                           .unwrap();
+        return (BlueprintAbortResponse) handle(Promise.success(result),
+                                               Option.some(ATTEMPT)).await()
+                                              .unwrap();
     }
 
     private RecordingWriter refused(Promise<AbortResult> result) {
@@ -145,8 +149,7 @@ class BlueprintAbortRouteTest {
         var cause = new AtomicReference<Cause>();
         var writer = new RecordingWriter();
 
-        answer.await()
-              .onFailure(cause::set);
+        answer.await().onFailure(cause::set);
         ProblemResponses.writeProblem(writer, cause.get(), "/api/v1/blueprints/abort", "request-1");
 
         return writer;
@@ -164,25 +167,28 @@ class BlueprintAbortRouteTest {
     }
 
     private ManageableNode node(Promise<AbortResult> result) {
-        var service = proxy(BlueprintService.class, (_, method, _) -> "abort".equals(method.getName())
-                                                                      ? result
-                                                                      : unsupported(method.getName()));
+        var service = proxy(BlueprintService.class,
+                            (_, method, _) -> "abort".equals(method.getName())
+                                              ? result
+                                              : unsupported(method.getName()));
 
-        return proxy(ManageableNode.class, (_, method, args) -> switch (method.getName()) {
-            case "blueprintService" -> service;
-            case "route" -> events.add(args[0]);
-            default -> unsupported(method.getName());
-        });
+        return proxy(ManageableNode.class,
+                     (_, method, args) -> switch (method.getName()) {
+                         case "blueprintService" -> service;
+                         case "route" -> events.add(args[0]);
+                         default -> unsupported(method.getName());
+                     });
     }
 
     private static RequestContext context(Option<String> attempt) {
-        return proxy(RequestContext.class, (self, method, args) -> switch (method.getName()) {
-            case "pathParams" -> List.of(SHOP.asString());
-            case "fromJson" -> Result.success(new SliceRoutes.BlueprintAbortRequest(attempt));
-            default -> method.isDefault()
-                           ? InvocationHandler.invokeDefault(self, method, args)
-                           : unsupported(method.getName());
-        });
+        return proxy(RequestContext.class,
+                     (self, method, args) -> switch (method.getName()) {
+                         case "pathParams" -> List.of(SHOP.asString());
+                         case "fromJson" -> Result.success(new SliceRoutes.BlueprintAbortRequest(attempt));
+                         default -> method.isDefault()
+                                    ? InvocationHandler.invokeDefault(self, method, args)
+                                    : unsupported(method.getName());
+                     });
     }
 
     private static <T> T proxy(Class<T> type, InvocationHandler handler) {

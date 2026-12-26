@@ -5,12 +5,6 @@
 package org.pragmatica.aether.api.routes;
 
 import java.util.stream.Collectors;
-import org.pragmatica.aether.artifact.ArtifactBase;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
-import org.pragmatica.aether.slice.kvstore.OpenApply;
-import org.pragmatica.aether.slice.kvstore.CommittedReads;
-import org.pragmatica.aether.deployment.cluster.AbortResult;
-import org.pragmatica.aether.api.ManagementApiResponses.BlueprintAbortResponse;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -20,6 +14,12 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
+import org.pragmatica.aether.slice.kvstore.CommittedReads;
+import org.pragmatica.aether.deployment.cluster.AbortResult;
+import org.pragmatica.aether.api.ManagementApiResponses.BlueprintAbortResponse;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.api.RequestOrigin;
@@ -631,7 +631,8 @@ public final class SliceRoutes implements RouteSource {
     private Option<String> openAttempt(BlueprintId blueprintId) {
         return OpenApply.openApply(CommittedReads.committedReads(nodeSupplier.get().kvStore()),
                                    blueprintId.base())
-                        .filter(apply -> apply.blueprintId().equals(blueprintId))
+                        .filter(apply -> apply.blueprintId()
+                                              .equals(blueprintId))
                         .map(DeploymentApplyValue::attemptId);
     }
 
@@ -639,35 +640,34 @@ public final class SliceRoutes implements RouteSource {
         var origin = RequestOrigin.current();
 
         return Result.all(RequestParse.asRequest(BlueprintId.blueprintId(id)),
-                          request.attempt()
-                                 .filter(attempt -> !attempt.isBlank())
-                                 .toResult(MISSING_ATTEMPT))
+                          request.attempt().filter(attempt -> !attempt.isBlank()).toResult(MISSING_ATTEMPT))
                      .async()
                      .flatMap((blueprintId, attempt) -> abortBlueprint(blueprintId, attempt, origin));
     }
 
-    private Promise<BlueprintAbortResponse> abortBlueprint(BlueprintId blueprintId, String attempt, RequestOrigin origin) {
+    private Promise<BlueprintAbortResponse> abortBlueprint(BlueprintId blueprintId,
+                                                           String attempt,
+                                                           RequestOrigin origin) {
         return nodeSupplier.get()
                            .blueprintService()
                            .abort(blueprintId, attempt)
                            .onSuccess(result -> auditAndEmitAccepted(result, origin))
                            .flatMap(result -> abortAnswer(blueprintId, attempt, result).async())
-                           .onFailure(cause -> log.warn("Blueprint abort failed: {}", cause.message()));
+                           .onFailure(cause -> log.warn("Blueprint abort failed: {}",
+                                                        cause.message()));
     }
 
     private void auditAndEmitAccepted(AbortResult result, RequestOrigin origin) {
         switch (result) {
             case AbortResult.Aborted aborted -> auditAndEmitBlueprintAborted(aborted.id(), aborted.attempt(), origin);
             case AbortResult.Pending pending -> auditAndEmitBlueprintAborted(pending.id(), pending.attempt(), origin);
-            case AbortResult.AlreadyAborted _, AbortResult.StaleAttempt _, AbortResult.NothingOpen _,
-                 AbortResult.UnknownBlueprint _ -> {}
+            case AbortResult.AlreadyAborted _, AbortResult.StaleAttempt _, AbortResult.NothingOpen _, AbortResult.UnknownBlueprint _ -> {}
         }
     }
 
     private void auditAndEmitBlueprintAborted(BlueprintId blueprintId, String attempt, RequestOrigin origin) {
         AuditLog.blueprintAborted(blueprintId.asString(), attempt);
-        nodeSupplier.get()
-                    .route(OperationalEvent.BlueprintAborted.blueprintAborted(blueprintId.asString(), origin));
+        nodeSupplier.get().route(OperationalEvent.BlueprintAborted.blueprintAborted(blueprintId.asString(), origin));
     }
 
     private static Result<BlueprintAbortResponse> abortAnswer(BlueprintId blueprintId,
@@ -702,25 +702,30 @@ public final class SliceRoutes implements RouteSource {
                : "the rolling updates of " + rollingUpdates.stream()
                                                            .map(ArtifactBase::asString)
                                                            .collect(Collectors.joining(", "))
-                 + " to end";
+                + " to end";
     }
 
     private static Cause staleRefusal(BlueprintId blueprintId, String attempt, AbortResult.StaleAttempt stale) {
-        return conflict("Attempt " + attempt + " of blueprint " + blueprintId.asString()
-                        + " is not the open deployment; nothing was changed. The open one is blueprint "
-                        + stale.openId().asString() + ", attempt " + stale.openAttempt()
-                        + ". To end it: aether blueprints abort " + stale.openId().asString()
-                        + " --attempt " + stale.openAttempt());
+        return conflict("Attempt " + attempt
+                       + " of blueprint " + blueprintId.asString()
+                       + " is not the open deployment; nothing was changed. The open one is blueprint " + stale.openId()
+                                                                                                               .asString()
+                       + ", attempt " + stale.openAttempt()
+                       + ". To end it: aether blueprints abort " + stale.openId()
+                                                                        .asString()
+                       + " --attempt " + stale.openAttempt());
     }
 
     private static Cause nothingOpenRefusal(BlueprintId blueprintId,
                                             String attempt,
                                             Option<DeploymentOutcomeValue> ended) {
-        var how = ended.map(outcome -> "ended as " + outcome.status().name())
-                       .or("has no known outcome");
+        var how = ended.map(outcome -> "ended as " + outcome.status()
+                                                            .name()).or("has no known outcome");
 
-        return conflict("No deployment of blueprint " + blueprintId.asString() + " is open; nothing was changed. Attempt "
-                        + attempt + " " + how + ".");
+        return conflict("No deployment of blueprint " + blueprintId.asString()
+                       + " is open; nothing was changed. Attempt " + attempt
+                       + " " + how
+                       + ".");
     }
 
     private static Cause conflict(String message) {
