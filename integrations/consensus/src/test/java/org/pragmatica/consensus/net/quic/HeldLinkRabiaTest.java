@@ -63,7 +63,8 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.infoOf
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.serverSsl;
 
 /// #4801 with the real consumer of "not sent": two Rabia engines (a quorum of three voters, the third is absent) over real QUIC.
-/// The acceptor proposes while the dialer has not taken the link yet.
+/// The acceptor proposes while the dialer has not taken the link yet: the batch announcement is never buffered, so it is reported
+/// as not sent and lost; the proposal carries the same batch and waits in the buffer, as every repeat of it does.
 @Timeout(120)
 class HeldLinkRabiaTest {
     private static final NodeId LOW = new NodeId("aaa-held");
@@ -88,7 +89,7 @@ class HeldLinkRabiaTest {
     }
 
     @Test
-    void proposalMadeDuringTheHold_isReportedNotSent_isRepeated_andIsDecidedOnBothNodes() {
+    void writeProposedDuringTheHold_isAnnouncedAsNotSent_isRepeated_andIsDecidedOnBothNodes() {
         var parked = new AtomicBoolean();
         var release = Promise.<Unit>promise();
         var acceptorRouter = MessageRouter.mutable();
@@ -109,8 +110,8 @@ class HeldLinkRabiaTest {
         assertThat(batchOutcomes).as("the batch announcement during the hold")
                   .isNotEmpty()
                   .allMatch(WriteOutcome.ConnectionDead.class::isInstance);
-        assertThat(proposalOutcomes).as("the proposal and its repeats during the hold")
-                  .allMatch(WriteOutcome.ConnectionDead.class::isInstance);
+        assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("the proposal and its repeat wait in the buffer")
+                  .isGreaterThanOrEqualTo(2);
         assertThat(acceptorWrites.applied).as("control: nothing is decided without the dialer").isEmpty();
 
         release.succeed(Unit.unit());
