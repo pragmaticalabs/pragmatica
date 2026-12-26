@@ -49,7 +49,7 @@ class NodeFsmFailedStepRecoveryTest {
     private static void aGoalStepFails(NodeRig rig) {
         rig.enter();
         rig.permit(ORDERS).settle();
-        rig.failNextSink();
+        rig.failSinkOf("DesiredPut");
         rig.goal(ORDERS, SliceGoal.ACTIVE);
         rig.awaitThat(() -> warned(rig, FAILED) == 1);
         rig.settle();

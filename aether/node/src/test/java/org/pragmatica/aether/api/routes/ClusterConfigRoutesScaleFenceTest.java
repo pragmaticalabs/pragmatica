@@ -63,7 +63,7 @@ class ClusterConfigRoutesScaleFenceTest {
     @Test
     void handleScale_populatedConfigWithZeroExpectedVersion_isRefusedAsUnfencedOverwrite_beforeAnyWrite() {
         var store = storeWith(committedConfig(1));
-        var result = scale(store, new ScaleRequest("eu", "core", 5, 0));
+        var result = scale(store, new ScaleRequest(Option.some("eu"), Option.some("core"), 5, 0));
 
         assertThat(result.isFailure()).as("expectedVersion=0 against a populated config must be refused, got: " + result)
                   .isTrue();
@@ -82,7 +82,7 @@ class ClusterConfigRoutesScaleFenceTest {
     @Test
     void handleScale_storedVersionZero_unreachableHere_pinsThePredicatesStoredOperand() {
         var store = storeWith(committedConfig(0));
-        var response = scaleSucceeds(store, new ScaleRequest("eu", "core", 5, 0));
+        var response = scaleSucceeds(store, new ScaleRequest(Option.some("eu"), Option.some("core"), 5, 0));
 
         assertThat(response.previousCount()).isEqualTo(3);
         assertThat(response.newCount()).isEqualTo(5);
@@ -92,7 +92,7 @@ class ClusterConfigRoutesScaleFenceTest {
     @Test
     void handleScale_populatedConfigWithMatchingExpectedVersion_isAllowed() {
         var store = storeWith(committedConfig(1));
-        var response = scaleSucceeds(store, new ScaleRequest("eu", "core", 5, 1));
+        var response = scaleSucceeds(store, new ScaleRequest(Option.some("eu"), Option.some("core"), 5, 1));
 
         assertThat(response.newCount()).isEqualTo(5);
         assertThat(response.configVersion()).isEqualTo(2);
@@ -102,7 +102,7 @@ class ClusterConfigRoutesScaleFenceTest {
     @Test
     void handleScale_populatedConfigWithStaleExpectedVersion_isRefusedAsVersionConflict() {
         var store = storeWith(committedConfig(2));
-        var result = scale(store, new ScaleRequest("eu", "core", 5, 1));
+        var result = scale(store, new ScaleRequest(Option.some("eu"), Option.some("core"), 5, 1));
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> {
@@ -120,7 +120,7 @@ class ClusterConfigRoutesScaleFenceTest {
     @Test
     void handleScale_populatedConfigWithZeroExpectedVersion_validatorRefusalStillWins() {
         var store = storeWith(committedConfig(1));
-        var result = scale(store, new ScaleRequest("eu", "core", 1, 0));
+        var result = scale(store, new ScaleRequest(Option.some("eu"), Option.some("core"), 1, 0));
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.QuorumSafetyViolation.class));

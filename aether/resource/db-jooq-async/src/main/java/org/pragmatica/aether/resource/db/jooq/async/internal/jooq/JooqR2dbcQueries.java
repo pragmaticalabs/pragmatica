@@ -19,6 +19,7 @@ package org.pragmatica.aether.resource.db.jooq.async.internal.jooq;
 import java.util.List;
 
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.R2dbcError;
 import org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.ReactiveOperations;
 
@@ -97,8 +98,8 @@ public interface JooqR2dbcQueries {
         return ReactiveOperations.<Record> collectFromPublisher(copyOf(ctx, query, params),
                                                                 e -> R2dbcError.fromException(e,
                                                                                               query.getSQL()))
-                                 .map(rows -> asRecordType(rows,
-                                                           query.getRecordType()));
+                                 .flatMap(rows -> recordsOf(rows,
+                                                            query.getRecordType()));
     }
 
     private static Promise<Integer> executeCopy(Connection connection, SQLDialect dialect, RowCountQuery query) {
@@ -124,6 +125,10 @@ public interface JooqR2dbcQueries {
         return query.fields().length == 0
                ? copy
                : copy.coerce(query.fields());
+    }
+
+    private static <R extends Record> Promise<List<R>> recordsOf(List<Record> rows, Class<? extends R> type) {
+        return Result.<List<R>> lift(R2dbcError::withoutText, () -> asRecordType(rows, type)).async();
     }
 
     private static <R extends Record> List<R> asRecordType(List<Record> rows, Class<? extends R> type) {

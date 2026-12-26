@@ -46,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ClusterConfigRoutesScaleNoConfigTest {
     @Test
     void handleScale_noStoredConfig_refusesWithTypedConflict_namingBootstrapRecovery() {
-        var result = scale(new TestKVStore(), new ScaleRequest("hetzner", "core", 5, 0));
+        var result = scale(new TestKVStore(), new ScaleRequest(Option.some("hetzner"), Option.some("core"), 5, 0));
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> {
@@ -64,7 +64,7 @@ class ClusterConfigRoutesScaleNoConfigTest {
     /// role) — the recovery command must not suggest a flag the operator never supplied.
     @Test
     void handleScale_noStoredConfig_absentSource_omitsSourceFlagFromRecoveryCommand() {
-        var result = scale(new TestKVStore(), new ScaleRequest("", "worker", 2, 0));
+        var result = scale(new TestKVStore(), new ScaleRequest(Option.some(""), Option.some("worker"), 2, 0));
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause.message()).doesNotContain("--source")
@@ -77,7 +77,7 @@ class ClusterConfigRoutesScaleNoConfigTest {
     void handleScale_storedConfig_scalesNormally_unaffectedByTheNoConfigGuard() {
         var store = storeWith(topology(new TopologyEntry("eu", "core", 3)));
 
-        var result = scale(store, new ScaleRequest("eu", "core", 5, 1));
+        var result = scale(store, new ScaleRequest(Option.some("eu"), Option.some("core"), 5, 1));
 
         assertThat(result.isSuccess()).isTrue();
         var response = result.unwrap();

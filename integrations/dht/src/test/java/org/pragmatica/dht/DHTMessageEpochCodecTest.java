@@ -16,6 +16,7 @@
 
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.ConsensusCodecs;
@@ -47,14 +48,14 @@ class DHTMessageEpochCodecTest {
     @Test
     void putRequest_roundTrip_preservesEpochPrimitives() {
         var codec = codec();
-        var original = new DHTMessage.PutRequest("req-1", new NodeId("n1"), bytes("k"), bytes("v"), 4242L, 0L, 7L, 3L, 9L);
+        var original = new DHTMessage.PutRequest("req-1", new NodeId("n1"), bytes("k"), bytes("v"), writeVersionAt(4242L), 0L, 7L, 3L, 9L);
         var buf = Unpooled.buffer();
 
         try {
             codec.write(buf, original);
             DHTMessage.PutRequest decoded = codec.read(buf);
 
-            assertThat(decoded.version()).isEqualTo(4242L);
+            assertThat(decoded.version()).isEqualTo(writeVersionAt(4242L));
             assertThat(decoded.replicationVersion()).as("#1777 R1c: the replication-change stamp survives the wire").isEqualTo(9L);
             assertThat(decoded.epochTerm()).isEqualTo(7L);
             assertThat(decoded.epochCounter()).isEqualTo(3L);
@@ -119,7 +120,7 @@ class DHTMessageEpochCodecTest {
     void migrationDataResponse_roundTrip_preservesThePushersLeavingSet() {
         var codec = codec();
         var leaving = List.of(new NodeId("pusher"), new NodeId("co-drainer"));
-        var entry = new DHTMessage.KeyValue(bytes("mk"), bytes("mv"), 99L, 0L, 12L, 5L);
+        var entry = new DHTMessage.KeyValue(bytes("mk"), bytes("mv"), writeVersionAt(99L), 0L, 12L, 5L);
         var view = List.of(new NodeId("pusher"), new NodeId("co-drainer"), new NodeId("newcomer"));
         var original = new DHTMessage.MigrationDataResponse("push-1", new NodeId("pusher"), List.of(entry), true, leaving, view);
         var buf = Unpooled.buffer();
@@ -140,14 +141,14 @@ class DHTMessageEpochCodecTest {
     @Test
     void keyValue_roundTrip_preservesEpochPrimitives() {
         var codec = codec();
-        var original = new DHTMessage.KeyValue(bytes("mk"), bytes("mv"), 99L, 0L, 12L, 5L);
+        var original = new DHTMessage.KeyValue(bytes("mk"), bytes("mv"), writeVersionAt(99L), 0L, 12L, 5L);
         var buf = Unpooled.buffer();
 
         try {
             codec.write(buf, original);
             DHTMessage.KeyValue decoded = codec.read(buf);
 
-            assertThat(decoded.version()).isEqualTo(99L);
+            assertThat(decoded.version()).isEqualTo(writeVersionAt(99L));
             assertThat(decoded.epochTerm()).isEqualTo(12L);
             assertThat(decoded.epochCounter()).isEqualTo(5L);
             assertThat(decoded.key()).isEqualTo(bytes("mk"));
