@@ -9,11 +9,11 @@
  */
 package org.pragmatica.consensus.net.quic;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.LockSupport;
 import java.util.stream.IntStream;
 
 import org.pragmatica.consensus.NodeId;
@@ -27,6 +27,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
+import org.pragmatica.testing.Pause;
 
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.quic.QuicChannel;
@@ -68,7 +69,7 @@ class AcceptorVerdictTripwireTest {
     private static final NodeId HIGH = new NodeId("zzz-verdict");
     private static final int FRAMES = 20;
     private static final TimeSpan SHORT_PING = TimeSpan.timeSpan(500).millis();
-    private static final long PARKED_NANOS = 500_000_000L;
+    private static final Duration PARKED = Duration.ofMillis(500);
 
     private final List<QuicClusterNetwork> networks = new ArrayList<>();
     private final List<LaneProbe> received = new CopyOnWriteArrayList<>();
@@ -282,7 +283,7 @@ class AcceptorVerdictTripwireTest {
         dialer.dialForTests(infoOf(HIGH, acceptor), false);
         awaitTrue(parked::get, AWAIT, "the acceptor's Hello is parked at the dialer");
         assertThat(connected(acceptor, LOW)).as("control: the acceptor bound the link").isTrue();
-        LockSupport.parkNanos(PARKED_NANOS);
+        Pause.pause(PARKED);
         assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames the acceptor holds while the dialer decides").isEqualTo(FRAMES);
 
         release.succeed(Unit.unit());
@@ -397,7 +398,7 @@ class AcceptorVerdictTripwireTest {
         dialer.blackhole(true);
         dialer.dialForTests(infoOf(HIGH, acceptor), false);
         awaitTrue(() -> connected(dialer, HIGH) && connected(acceptor, LOW), AWAIT, "control: both ends bound the link");
-        LockSupport.parkNanos(PARKED_NANOS);
+        Pause.pause(PARKED);
         assertThat(acceptor.offlineBufferSizeForTests(LOW)).as("frames held without a signal").isEqualTo(FRAMES);
 
         dialer.blackhole(false);
