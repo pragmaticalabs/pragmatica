@@ -58,7 +58,7 @@ class ReplicaWireBaselineTripwireTest {
                                    .containsExactlyInAnyOrder("2185", "2186", "2187", "2188", "2189", "2190");
     }
 
-    @Disabled("W5: enable when the projection tags are RETIRED pins (the replica feed's tags are recorded since W2); the exact retired-section layout is decided by the PR that introduces it")
+    @Disabled("#2468: enable when the projection tags are recorded as retired")
     @Test
     void baseline_keepsTheProjectionTagsRetired_andRecordsTheReplicaTags() {
         var lines = baselineLines();

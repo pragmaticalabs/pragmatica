@@ -143,7 +143,7 @@ class ColumnNullabilityTest {
         assertThat(result.isFailure()).isTrue();
     }
 
-    @Disabled("the grammar does not parse PRIMARY KEY USING INDEX; the tripwire above fails when it does")
+    @Disabled("#4782: enable when the grammar parses PRIMARY KEY USING INDEX")
     @Test
     void primaryKeyUsingIndex_makesTheIndexedColumnsNotNull() {
         var script = "CREATE TABLE t (a bigint, note text); CREATE UNIQUE INDEX t_ids ON t (a); " + ADD_USING_INDEX;
