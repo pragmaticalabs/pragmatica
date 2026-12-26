@@ -85,6 +85,22 @@ class RefusedRepublishTest {
         assertThat(running(h)).as("the instances").hasSize(3);
     }
 
+    /// The refused version declares another route, and the rollback that gives the running version back has not committed yet. Red when: the leader
+    /// compares the route rows with the refused version meanwhile, so the route of the instances that run is removed.
+    @Test
+    void aChangedRoute_whileTheRollbackIsInFlight_theRouteOfTheRunningVersionStaysLive() {
+        var h = running(ROUTE);
+
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        refuse(h, NEW_ROUTE);
+        follow(h, 2);
+
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("control: the rollback is sent").hasSize(1);
+        assertThat(stored(h)).as("control: it has not committed").isEqualTo(Option.some(republished(NEW_ROUTE)));
+        assertThat(routes(h)).as("the routes").isEqualTo("/orders: Published at " + ATTEMPT + ", /orders/{id}: none");
+        assertThat(running(h)).as("the instances").hasSize(3);
+    }
+
     /// The slice and its route are the same in both versions, so nothing that runs is replaced or removed.
     @Test
     void anUnchangedRoute_leavesRowsGoalsAndInstancesAlone() {
