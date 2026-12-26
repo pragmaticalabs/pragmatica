@@ -1,5 +1,11 @@
 package org.pragmatica.aether.resource.db.jooq.jdbc;
 
+import org.pragmatica.aether.resource.db.DatabaseConnectorError;
+import org.pragmatica.aether.resource.db.DatabaseType;
+import org.pragmatica.aether.resource.db.jooq.JooqConnector;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Promise;
+
 import org.h2.jdbcx.JdbcDataSource;
 import org.jooq.Converter;
 import org.jooq.Field;
@@ -12,25 +18,23 @@ import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.resource.db.DatabaseConnectorError;
-import org.pragmatica.aether.resource.db.DatabaseType;
-import org.pragmatica.aether.resource.db.jooq.JooqConnector;
-import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Promise;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 
 
 /// A stored value must not appear anywhere in the cause chain of a fetch whose row could not be read.
+@SuppressWarnings("JBCT-EX-01")  // a jOOQ converter can only fail by throwing
 class JdbcJooqReadFailureTest {
     private static final String STORED = "s3cr3t-value";
     private static final Table<?> ITEMS = DSL.table("items");
+
     private static final Field<String> REJECTED = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(rejecting()));
-    private static final Field<String> MISTYPED = DSL.field("name",
-                                                            SQLDataType.VARCHAR.asConvertedDataType(mistyped()));
+
+    private static final Field<String> MISTYPED = DSL.field("name", SQLDataType.VARCHAR.asConvertedDataType(mistyped()));
+
     private static final Field<Integer> AS_NUMBER = DSL.field("name", Integer.class);
 
     private JooqConnector connector;
@@ -54,14 +58,14 @@ class JdbcJooqReadFailureTest {
     @BeforeEach
     void freshTable() {
         var dataSource = new JdbcDataSource();
-        dataSource.setURL("jdbc:h2:mem:read_failures;DB_CLOSE_DELAY=-1");
 
+        dataSource.setURL("jdbc:h2:mem:read_failures;DB_CLOSE_DELAY=-1");
         var config = databaseConnectorConfigBuilder().withName("read-failures")
-                                                     .withHost("localhost")
-                                                     .withDatabase("read_failures")
-                                                     .withType(DatabaseType.H2)
-                                                     .build()
-                                                     .unwrap();
+                                                   .withHost("localhost")
+                                                   .withDatabase("read_failures")
+                                                   .withType(DatabaseType.H2)
+                                                   .build()
+                                                   .unwrap();
 
         connector = JdbcJooqConnector.jdbcJooqConnector(config, dataSource, SQLDialect.H2);
         success(connector.execute(connector.dsl().query("DROP TABLE IF EXISTS items")));
@@ -88,7 +92,9 @@ class JdbcJooqReadFailureTest {
     @Test
     void fetch_returningConverterFailure_keepsTheValueOutOfTheChain() {
         var insert = connector.dsl()
-                              .insertInto(ITEMS, DSL.field("id", Integer.class), DSL.field("name", String.class))
+                              .insertInto(ITEMS,
+                                          DSL.field("id", Integer.class),
+                                          DSL.field("name", String.class))
                               .values(2, STORED)
                               .returningResult(REJECTED);
 
@@ -102,9 +108,12 @@ class JdbcJooqReadFailureTest {
 
     @Test
     void transactionalFetch_converterFailure_keepsTheValueOutOfTheChain() {
-        assertReadFailure(connector.transactional(tx -> tx.fetch(select(REJECTED))), "IllegalStateException");
-        assertReadFailure(connector.transactional(tx -> tx.fetchOne(select(REJECTED))), "IllegalStateException");
-        assertReadFailure(connector.transactional(tx -> tx.fetchOptional(select(REJECTED))), "IllegalStateException");
+        assertReadFailure(connector.transactional(tx -> tx.fetch(select(REJECTED))),
+                          "IllegalStateException");
+        assertReadFailure(connector.transactional(tx -> tx.fetchOne(select(REJECTED))),
+                          "IllegalStateException");
+        assertReadFailure(connector.transactional(tx -> tx.fetchOptional(select(REJECTED))),
+                          "IllegalStateException");
     }
 
     @Test
@@ -138,7 +147,9 @@ class JdbcJooqReadFailureTest {
     }
 
     private static <T> ResultQuery<Record1<T>> select(Field<T> field) {
-        return DSL.using(SQLDialect.H2).select(field).from(ITEMS);
+        return DSL.using(SQLDialect.H2)
+                  .select(field)
+                  .from(ITEMS);
     }
 
     private static void assertReadFailure(Promise<?> promise, String errorClass) {
@@ -150,18 +161,21 @@ class JdbcJooqReadFailureTest {
     private static String chainOf(Cause cause) {
         var chain = new StringBuilder(cause.toString());
 
-        cause.iterate(link -> chain.append(" <- ").append(link.message()));
+        cause.iterate(link -> chain.append(" <- ")
+                                   .append(link.message()));
 
         return chain.toString();
     }
 
     private static <T> Cause failure(Promise<T> promise) {
         return promise.await(timeSpan(10).seconds())
-                      .fold(cause -> cause, value -> fail("expected a failure but got " + value));
+                      .fold(cause -> cause,
+                            value -> fail("expected a failure but got " + value));
     }
 
     private static <T> T success(Promise<T> promise) {
         return promise.await(timeSpan(10).seconds())
-                      .fold(cause -> fail("expected success but got " + cause.message()), value -> value);
+                      .fold(cause -> fail("expected success but got " + cause.message()),
+                            value -> value);
     }
 }

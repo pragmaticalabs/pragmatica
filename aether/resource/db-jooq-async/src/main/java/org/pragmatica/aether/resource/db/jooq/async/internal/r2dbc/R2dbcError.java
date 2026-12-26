@@ -16,6 +16,8 @@
  */
 package org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc;
 
+import java.sql.SQLException;
+
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.SqlStates;
@@ -154,6 +156,36 @@ public sealed interface R2dbcError extends Cause {
     @SuppressWarnings("unused")
     static R2dbcError fromException(Throwable throwable, String ignored) {
         return classify(driverException(throwable), throwable, true);
+    }
+
+    /// Maps the failure of a row-returning query. What fails while jOOQ reads a column may quote the stored value, so
+    /// it is answered by the class of the innermost cause only; a failure of the statement itself is mapped as by
+    /// [#fromException(Throwable, String)].
+    ///
+    /// @param throwable Exception raised by the row stream
+    /// @param sql Statement text, not reported
+    ///
+    /// @return Corresponding R2dbcError
+    static R2dbcError fromRowStream(Throwable throwable, String sql) {
+        return fieldReadFailure(throwable).map(failure -> conversionFailed(rootCause(failure)))
+                               .or(() -> fromException(throwable, sql));
+    }
+
+    /// jOOQ wraps a column read failure in an `SQLException` of its own, above whatever the converter or the driver
+    /// raised. A statement failure has the driver's `R2dbcException` above any `SQLException`. This relies on how jOOQ
+    /// wraps, and is pinned by a test that fetches from a real database.
+    private static Option<Throwable> fieldReadFailure(Throwable throwable) {
+        return switch (throwable) {
+            case R2dbcException _ -> Option.none();
+            case SQLException e -> Option.some(e);
+            default -> Option.option(throwable.getCause()).flatMap(R2dbcError::fieldReadFailure);
+        };
+    }
+
+    private static Throwable rootCause(Throwable throwable) {
+        return Option.option(throwable.getCause())
+                     .map(R2dbcError::rootCause)
+                     .or(throwable);
     }
 
     /// The R2DBC exception a failure carries: the failure itself, or the one a wrapping layer (jOOQ's

@@ -96,7 +96,7 @@ public interface JooqR2dbcQueries {
                                                                 ResultQuery<R> query,
                                                                 List<Param<?>> params) {
         return ReactiveOperations.<Record> collectFromPublisher(copyOf(ctx, query, params),
-                                                                e -> R2dbcError.fromException(e,
+                                                                e -> R2dbcError.fromRowStream(e,
                                                                                               query.getSQL()))
                                  .flatMap(rows -> recordsOf(rows,
                                                             query.getRecordType()));

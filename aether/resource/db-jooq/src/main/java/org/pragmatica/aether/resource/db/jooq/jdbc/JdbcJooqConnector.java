@@ -15,6 +15,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.jooq.JooqConnector;
+import org.pragmatica.aether.resource.db.jooq.jdbc.RowReadListener.RowReadFailure;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -22,6 +23,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import org.jooq.DSLContext;
+import org.jooq.ExecuteListenerProvider;
 import org.jooq.Query;
 import org.jooq.Record;
 import org.jooq.ResultQuery;
@@ -29,7 +31,9 @@ import org.jooq.SQLDialect;
 import org.jooq.exception.DataTypeException;
 import org.jooq.exception.MappingException;
 import org.jooq.impl.DSL;
+import org.jooq.impl.DefaultExecuteListenerProvider;
 
+import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Unit.unit;
@@ -39,6 +43,8 @@ import static org.pragmatica.lang.Unit.unit;
 public final class JdbcJooqConnector implements JooqConnector {
     private static final String TRANSACTION = "TRANSACTION";
     private static final System.Logger LOG = System.getLogger(JdbcJooqConnector.class.getName());
+
+    private static final ExecuteListenerProvider ROW_READS = new DefaultExecuteListenerProvider(new RowReadListener());
 
     private final DatabaseConnectorConfig config;
     private final DataSource dataSource;
@@ -119,26 +125,34 @@ public final class JdbcJooqConnector implements JooqConnector {
 
     private <R extends Record> Result<R> doFetchOne(ResultQuery<R> query) throws Exception {
         try (var conn = dataSource.getConnection()) {
-            return JooqConnector.extractSingleResult(DSL.using(conn, dialect).fetch(query));
+            return JooqConnector.extractSingleResult(context(conn, dialect).fetch(query));
         }
     }
 
     private <R extends Record> Option<R> doFetchOptional(ResultQuery<R> query) throws Exception {
         try (var conn = dataSource.getConnection()) {
-            return JooqConnector.extractOptionalResult(DSL.using(conn, dialect).fetch(query));
+            return JooqConnector.extractOptionalResult(context(conn, dialect).fetch(query));
         }
     }
 
     private <R extends Record> List<R> doFetch(ResultQuery<R> query) throws Exception {
         try (var conn = dataSource.getConnection()) {
-            return DSL.using(conn, dialect).fetch(query);
+            return context(conn, dialect).fetch(query);
         }
     }
 
     private int doExecute(Query query) throws Exception {
         try (var conn = dataSource.getConnection()) {
-            return DSL.using(conn, dialect).execute(query);
+            return context(conn, dialect).execute(query);
         }
+    }
+
+    /// The context of every statement run on a connection: it marks row read failures, see [RowReadListener].
+    private static DSLContext context(Connection conn, SQLDialect dialect) {
+        return DSL.using(conn, dialect)
+                  .configuration()
+                  .derive(ROW_READS)
+                  .dsl();
     }
 
     private <T> Result<T> runTransaction(TransactionCallback<T> callback) throws Exception {
@@ -192,8 +206,42 @@ public final class JdbcJooqConnector implements JooqConnector {
     }
 
     static DatabaseConnectorError mapException(Throwable throwable, String sql) {
+        return throwable instanceof RowReadFailure failure
+               ? rowReadFailed(failure.origin(), sql)
+               : statementFailed(throwable, sql);
+    }
+
+    private static DatabaseConnectorError statementFailed(Throwable throwable, String sql) {
         return sqlException(throwable).map(e -> mapSqlException(e, sql))
                            .or(() -> driverless(throwable, sql));
+    }
+
+    /// A failure raised while reading rows is answered by class and SQLSTATE only: its text may quote a stored value.
+    /// The class is that of the innermost cause, the converter's or the driver's own exception.
+    private static DatabaseConnectorError rowReadFailed(Throwable origin, String sql) {
+        return statedException(origin).map(e -> mapReadException(e, sql))
+                              .or(() -> DatabaseConnectorError.readFailed(sql,
+                                                                          rootCause(origin)));
+    }
+
+    private static Option<SQLException> statedException(Throwable throwable) {
+        return throwable instanceof SQLException e && (e instanceof SQLTimeoutException || option(e.getSQLState()).isPresent())
+               ? some(e)
+               : option(throwable.getCause()).flatMap(JdbcJooqConnector::statedException);
+    }
+
+    private static DatabaseConnectorError mapReadException(SQLException e, String sql) {
+        return e instanceof SQLTimeoutException
+               ? DatabaseConnectorError.timeout(sql)
+               : DatabaseConnectorError.fromSqlState(option(e.getSQLState()),
+                                                     sql,
+                                                     e.getClass().getSimpleName(),
+                                                     none());
+    }
+
+    private static Throwable rootCause(Throwable throwable) {
+        return option(throwable.getCause()).map(JdbcJooqConnector::rootCause)
+                     .or(throwable);
     }
 
     /// A row conversion failure may quote the stored value, so it is answered by the error's class only.
@@ -225,7 +273,7 @@ public final class JdbcJooqConnector implements JooqConnector {
     private record TransactionalJooqConnector(DatabaseConnectorConfig config, Connection conn, SQLDialect dialect) implements JooqConnector {
         @Override
         public DSLContext dsl() {
-            return DSL.using(conn, dialect);
+            return context(conn, dialect);
         }
 
         @Override
@@ -243,14 +291,12 @@ public final class JdbcJooqConnector implements JooqConnector {
 
         @Override
         public <R extends Record> Promise<List<R>> fetch(ResultQuery<R> query) {
-            return Promise.lift(e -> mapException(e, query.getSQL()),
-                                () -> DSL.using(conn, dialect).fetch(query));
+            return Promise.lift(e -> mapException(e, query.getSQL()), () -> context(conn, dialect).fetch(query));
         }
 
         @Override
         public Promise<Integer> execute(Query query) {
-            return Promise.lift(e -> mapException(e, query.getSQL()),
-                                () -> DSL.using(conn, dialect).execute(query));
+            return Promise.lift(e -> mapException(e, query.getSQL()), () -> context(conn, dialect).execute(query));
         }
 
         @Override
@@ -266,11 +312,11 @@ public final class JdbcJooqConnector implements JooqConnector {
         }
 
         private <R extends Record> Result<R> txFetchOne(ResultQuery<R> query) {
-            return JooqConnector.extractSingleResult(DSL.using(conn, dialect).fetch(query));
+            return JooqConnector.extractSingleResult(context(conn, dialect).fetch(query));
         }
 
         private <R extends Record> Option<R> txFetchOptional(ResultQuery<R> query) {
-            return JooqConnector.extractOptionalResult(DSL.using(conn, dialect).fetch(query));
+            return JooqConnector.extractOptionalResult(context(conn, dialect).fetch(query));
         }
     }
 }
