@@ -881,6 +881,15 @@ public enum OperatorWarningCode {
     /// it again when there is something to do. INFO, published only after a published held event for the subject (#752 mechanism). Raised by
     /// the leader that held it.
     AUTO_HEAL_SCALING_RESUMED("auto-heal-scaling-resumed", "deployment", WarningLevel.INFO, AUTO_HEAL_SCALING_HELD),
+    /// A worker the cluster created did not join within its source's `replacement_ceiling`, or disappeared before it joined, and neither did its one
+    /// replacement join (#2360). The slot is held: no further worker is created for it. A replacement that still exists is kept for inspection, and the slot
+    /// opens when it joins, when its instance is removed or when an operator clears it (with force while the instance runs); one that disappeared holds the
+    /// slot until an operator clears it or other workers fill the count. A change of the topology entry, its worker count included, or of the
+    /// configuration of the source opens either. Subject is the replacement; the message names both. Raised once per replacement and leader.
+    WORKER_NEVER_JOINED("worker-never-joined", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#WORKER_NEVER_JOINED]: the replacement joined, is gone, was cleared by an operator, other workers filled the count, or its
+    /// topology entry or the configuration of its source changed, so it holds no slot (#2360).
+    WORKER_NEVER_JOINED_RESOLVED("worker-never-joined-resolved", "deployment", WarningLevel.INFO, WORKER_NEVER_JOINED),
     /// An upload was refused 429 because this node's `[app-http.upload] max_concurrent` was reached (#2410): the node is holding
     /// as many upload bodies as it allows. Subject is the node. Raised once, on the transition into saturation, per node, not
     /// per refused request; a refusal for one principal's own cap is a client error and raises nothing. Closed by

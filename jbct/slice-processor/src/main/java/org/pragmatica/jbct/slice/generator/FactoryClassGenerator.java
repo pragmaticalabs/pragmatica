@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice.generator;
 
+import javax.lang.model.type.TypeMirror;
 import javax.annotation.processing.Filer;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.util.Elements;
@@ -28,6 +29,8 @@ import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
 import org.pragmatica.jbct.slice.model.ResolvedTopicConstant;
 import org.pragmatica.jbct.slice.model.SliceModel;
+import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -89,6 +92,11 @@ public class FactoryClassGenerator {
 
     public Result<Unit> generate(SliceModel model) {
         return generate(model, Map.of());
+    }
+
+    /// The written format of a message type of `address`, see [CodecOverrideGenerator#messageFormat].
+    public MessageFormat messageFormat(SliceModel model, String address, Option<TypeMirror> type) {
+        return codecs.messageFormat(model, address, type);
     }
 
     /// Every resource the generated factory provisions for `model`: slice factory parameters, plain-interface step

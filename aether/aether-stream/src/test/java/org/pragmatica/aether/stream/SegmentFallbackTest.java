@@ -38,6 +38,7 @@ import static org.pragmatica.aether.stream.HotWindowFixture.declaredHot;
 import static org.pragmatica.aether.stream.PartitionedStreamAccess.streamAccess;
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
 import static org.pragmatica.aether.stream.segment.SegmentSealer.segmentSealer;
+import static org.pragmatica.aether.stream.segment.ShortRunAgeSealer.shortRunAgeSealer;
 import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSegmentSink;
 import static org.pragmatica.aether.stream.segment.TieredStreamReader.tieredStreamReader;
 
@@ -72,7 +73,7 @@ class SegmentFallbackTest {
         index = new SegmentIndex();
         sink = storageSegmentSink(storage, index);
         tieredReader = tieredStreamReader(index, storage);
-        sealer = segmentSealer(SealReleaseLag.laggingRelease(sink));
+        sealer = shortRunAgeSealer(SealReleaseLag.laggingRelease(sink));
 
         // Wire SegmentSealer as the eviction listener so evicted events get sealed
         partitionManager = streamPartitionManager(Long.MAX_VALUE, sealer);

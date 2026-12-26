@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.config.SecurityMode;
+import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
 import org.pragmatica.aether.node.BootstrapAdminKeyLeg;
 import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
@@ -85,19 +86,32 @@ class EmberConfigAdminKeyRecoveryTest {
     @TempDir
     Path temp;
 
+    /// The default budgets with one change: the replacement's canary wait is 3 s instead of 30 s, as in the other classes that
+    /// complete replacements. This class is about the keys, not about how long a replacement is watched.
+    private static final String TIMINGS_PROPERTY = NodeReplacementPlanner.Timings.OVERRIDE_PROPERTY;
+    private static final String SHORT_CANARY_TIMINGS = "120000,600000,180000,120000,3000,600000,300000";
+
     private EmberCluster cluster;
     private LogCapture capture;
+    private String priorTimings;
 
     private record Response(int status, String body) {}
 
     @BeforeEach
     void setUp() {
+        priorTimings = System.getProperty(TIMINGS_PROPERTY);
+        System.setProperty(TIMINGS_PROPERTY, SHORT_CANARY_TIMINGS);
         capture = LogCapture.capture(BootstrapAdminKeyLeg.class.getName(), Level.WARN, false);
         git("init", "--quiet", "--bare", remote().toString());
     }
 
     @AfterEach
     void tearDown() {
+        if (priorTimings == null) {
+            System.clearProperty(TIMINGS_PROPERTY);
+        } else {
+            System.setProperty(TIMINGS_PROPERTY, priorTimings);
+        }
         capture.close();
         if (cluster != null) {
             stopCluster();

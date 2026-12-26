@@ -64,7 +64,7 @@ class CommunityPlacementParserTest {
 
     /// #1455: a mistyped `minimum` / `weight` took its default (0 / 1) and the placement parsed.
     @Test
-    void parse_mistypedMinimumOrWeight_isRefusedNamingKeyAndValue() {
+    void parse_mistypedMinimumOrWeight_isRefusedNamingTheKeyOnly() {
         assertRefused(POLICY.replace("minimum = 3", "minimum = \"three\""), "minimum", "three");
         assertRefused(POLICY.replace("weight = 2", "weight = \"heavy\""), "weight", "heavy");
     }
@@ -73,7 +73,7 @@ class CommunityPlacementParserTest {
         ClusterBootstrapConfigParser.parse(BASE + policy)
                                     .onSuccess(config -> org.junit.jupiter.api.Assertions.fail(key + " = \"" + raw + "\" must refuse, parsed " + config))
                                     .onFailure(cause -> assertThat(cause.message()).contains(key)
-                                                                                   .contains(raw));
+                                                                                   .doesNotContain(raw));
     }
 
     @Test

@@ -737,6 +737,26 @@ class ClusterEventAggregatorTest {
         assertThat(h.events()).hasSize(1);
     }
 
+    /// The request path may name a configuration key: the record, the summary and the details show its printed form.
+    @Test
+    void accessDenied_masksTheSecretSegmentOfThePath() {
+        var h = Harness.create();
+        var denied = OperationalEvent.AccessDenied.accessDenied("viewer",
+                                                                "DELETE",
+                                                                "/api/config/app-http.api-keys.planted-segment",
+                                                                "VIEWER",
+                                                                "ADMIN",
+                                                                "req-1");
+
+        h.aggregator().onAccessDenied(denied);
+
+        var event = h.events().getFirst();
+
+        assertThat(denied.toString() + event.summary() + event.details()).doesNotContain("planted-segment");
+        assertThat(event.summary()).contains("/api/config/app-http.api-keys.<redacted>");
+        assertThat(event.details()).containsEntry("path", "/api/config/app-http.api-keys.<redacted>");
+    }
+
     private static void assertReachesLogOnce(BooleanSupplier ownership,
                                              Consumer<Harness> raise,
                                              Class<? extends ClusterEvent> type) {
@@ -3300,6 +3320,8 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.DHT_DEPARTURE_HOLD_ENDED,
                 // the unpublish-bound recovery of #3174 (H3b)
                 OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED,
+                // the kept worker that never joined holds its slot no more (#2360)
+                OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED,
                 // the datasource recoveries of #2973: demand back within the server limit, a refused server answering again
                 OperatorWarningCode.DATASOURCE_DEMAND_WITHIN_SERVER_LIMIT,
                 OperatorWarningCode.DATASOURCE_SERVER_ACCEPTING_CONNECTIONS,
@@ -3358,6 +3380,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.STREAM_SEGMENT_DISK_PRESSURE,
                 OperatorWarningCode.PROVISION_ADMISSION_DEFERRED,
                 OperatorWarningCode.AUTO_HEAL_SCALING_HELD,
+                OperatorWarningCode.WORKER_NEVER_JOINED,
                 OperatorWarningCode.CORE_CAPACITY_AWAITING_DURABLE,
                 OperatorWarningCode.CORE_REPLACEMENT_SOURCE_UNRESOLVED,
                 OperatorWarningCode.CORE_VOTER_SYNCING_STUCK,

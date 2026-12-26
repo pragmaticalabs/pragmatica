@@ -71,8 +71,8 @@ class SliceRouterCauseChainLeakTest {
                                                        if (method.getName().equals("writeAsBytes")) {
                                                            return Result.failure(Causes.cause("serializer down"));
                                                        }
-                                                       // The HTTP codec derives its mapper with clientFacing(); the derived mapper must still be this failing one.
-                                                       if (method.getName().equals("clientFacing")) {
+                                                       // The HTTP codec derives its mapper with clientFacing().requestReading(); it must still be this failing one.
+                                                       if (method.getName().equals("clientFacing") || method.getName().equals("requestReading")) {
                                                            return self;
                                                        }
                                                        return method.invoke(real, args);

@@ -92,11 +92,34 @@ public sealed interface QuicClusterServer {
     /// bound.
     Option<EventLoop> loopbackEventLoop();
 
-    /// Callback for new peer connections after Hello handshake completes.
+    /// Callback for new peer connections after an admitted Hello.
     @FunctionalInterface
     interface PeerConnectionHandler {
         @Contract
         void onPeerConnected(QuicPeerConnection connection, NodeAddress peerAddress, Map<String, String> peerLabels);
+
+        /// #4716: an admitted Hello that has not been answered yet. A handler that arbitrates links overrides this and answers
+        /// through `reply` only for a link it keeps; the default keeps every link.
+        @Contract
+        default void onHello(QuicPeerConnection connection,
+                             NodeAddress peerAddress,
+                             Map<String, String> peerLabels,
+                             HelloReply reply) {
+            reply.accept();
+            onPeerConnected(connection, peerAddress, peerLabels);
+        }
+    }
+
+    /// #4716: the acceptor's answer to one Hello, called at most once and on the connection's event loop. The dialer drains its
+    /// offline buffer when it reads the Hello response, so [#accept] is called only for a link that is kept.
+    interface HelloReply {
+        /// Write the Hello response.
+        @Contract
+        void accept();
+
+        /// Tell the dialer that its identity is retired, then close the connection.
+        @Contract
+        void refuseRetired();
     }
 
     /// Callback for incoming messages after Hello handshake completes.
@@ -229,7 +252,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private static final long INITIAL_MAX_DATA = 64_000_000;
     private static final long INITIAL_MAX_STREAM_DATA = 32_000_000;
     private static final long INITIAL_MAX_STREAMS = 64;
-    /// #3635: bound on terminating an owned group after a failed bind (enforced on the loop and, by timeout, caller-side).
+    /// #3635: bound on terminating an owned group after a failed or orphaned bind (enforced on the loop and, by timeout, caller-side).
     private static final long OWNED_GROUP_TERMINATION_MS = 5_000L;
     /// #4645: the owned loop ends with no quiet period and within this bound. A quiet period protects no write: Netty
     /// closes every registered channel when shutdown begins, so peer connections are closed (and their close frames
@@ -271,6 +294,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// #3635 test seam: runs after a failed bind's owned group is released and before the failure is reported, so a test can
     /// attach its observer to the start promise before it can resolve. No-op unless a test installs a hook.
     private volatile Runnable beforeBindFailureReport = () -> {};
+
+    /// #4705 test seam: runs after a start is admitted and before it takes its event loop group, so a test can run a whole
+    /// `stop()` in that window. No-op unless a test installs a hook.
+    private volatile Runnable beforeGroup = () -> {};
 
     /// The bound on a stream's preamble/Hello. A field only so a test can shorten it; production leaves the default.
     private volatile long helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS;
@@ -345,6 +372,12 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         beforeBindFailureReport = hook;
     }
 
+    /// #4705 test seam — see [#beforeGroup].
+    @Contract
+    void beforeGroupForTest(Runnable hook) {
+        beforeGroup = hook;
+    }
+
     @Override
     public Option<Integer> boundPort() {
         return serverChannel.current()
@@ -363,6 +396,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty bootstrap pattern with side-effecting handlers
     private void bindServer(int port, Promise<Unit> promise) {
+        beforeGroup.run();
         var group = resolveEventLoop();
 
         eventLoopGroup = group;
@@ -388,7 +422,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             var bindFailed = QuicTransportError.BindFailed.FACTORY.apply(port,
                                                                          Causes.fromThrowable(future.cause()));
 
-            releaseOwnedGroupAfterFailedBind().onResultRun(() -> reportBindFailure(promise, bindFailed));
+            releaseOwnedGroup().onResultRun(() -> reportBindFailure(promise, bindFailed));
         }
     }
 
@@ -398,7 +432,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         promise.fail(bindFailed);
     }
 
-    private Promise<Unit> releaseOwnedGroupAfterFailedBind() {
+    private Promise<Unit> releaseOwnedGroup() {
         var group = eventLoopGroup;
 
         if (!ownsEventLoop || group == null) {
@@ -455,7 +489,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private void closeOrphanedChannel(Channel orphan, Promise<Unit> promise) {
         log.warn("QUIC cluster server bound on UDP port {} after stop() had already run — closing the orphan (#1456)",
                  ((InetSocketAddress) orphan.localAddress()).getPort());
-        orphan.close().addListener(_ -> promise.fail(QuicTransportError.General.STOPPED_DURING_START));
+        // #4705: a stop() that ran before this start created its group found none to release, so this side releases it, before the
+        // failure is reported. When stop() did find the group, this is a second shutdown request on it, which changes nothing.
+        orphan.close()
+              .addListener(_ -> releaseOwnedGroup().onResultRun(() -> promise.fail(QuicTransportError.General.STOPPED_DURING_START)));
     }
 
     private io.netty.channel.ChannelHandler buildQuicCodec() {
@@ -728,7 +765,6 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                 return;
             }
 
-            sendHelloResponse(ctx);
             registerPeerConnection(ctx, hello);
         }
 
@@ -764,7 +800,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                      hello.sender(),
                      hello.intendedPeer(),
                      selfId);
-            sendHelloResponse(ctx);
+            sendHelloResponse(ctx, encodedHello());
             ctx.executor()
                .schedule(() -> ctx.channel()
                                   .parent()
@@ -781,9 +817,11 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                                                                             "NodeId " + refused.id()
                                                                            + " belongs to a retired process; start with a fresh identity"));
 
-            ctx.writeAndFlush(Unpooled.wrappedBuffer(refusal)).addListener(_ -> ctx.channel()
-                                                                                   .parent()
-                                                                                   .close());
+            ctx.channel()
+               .writeAndFlush(Unpooled.wrappedBuffer(refusal))
+               .addListener(_ -> ctx.channel()
+                                    .parent()
+                                    .close());
         }
 
         private Object decodeMessage(ByteBuf buf) {
@@ -794,19 +832,42 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             return deserializer.decode(bytes);
         }
 
-        private ChannelFuture sendHelloResponse(ChannelHandlerContext ctx) {
-            // Responses flowing back from the acceptor carry NO preamble.
-            var helloBytes = serializer.encode(new NetworkMessage.Hello(selfId,
-                                                                        selfAddress,
-                                                                        selfLabels,
-                                                                        bootTokens.self(),
-                                                                        Option.none(),
-                                                                        bootTokens.offer().map(IdentityFacts::toWire)));
-            var written = ctx.writeAndFlush(Unpooled.wrappedBuffer(helloBytes));
+        private byte[] encodedHello() {
+            return serializer.encode(new NetworkMessage.Hello(selfId,
+                                                              selfAddress,
+                                                              selfLabels,
+                                                              bootTokens.self(),
+                                                              Option.none(),
+                                                              bootTokens.offer().map(IdentityFacts::toWire)));
+        }
+
+        /// Responses flowing back from the acceptor carry NO preamble. Written through the channel: by the time an accepted Hello
+        /// is answered, the data handler has replaced this one in the pipeline.
+        @Contract
+        private void sendHelloResponse(ChannelHandlerContext ctx, byte[] helloBytes) {
+            var _ = ctx.channel().writeAndFlush(Unpooled.wrappedBuffer(helloBytes));
             // #726: PAYLOAD bytes at the lane boundary — same honesty boundary as every other write.
             quicMetrics.onBytesSent(helloBytes.length);
+        }
 
-            return written;
+        /// #4716: the response is encoded here, before the link is bound, so that [HelloReply#accept] only writes.
+        private HelloReply helloReply(ChannelHandlerContext ctx, NetworkMessage.Hello hello) {
+            var helloBytes = encodedHello();
+
+            return new HelloReply() {
+                @Override
+                @Contract
+                public void accept() {
+                    sendHelloResponse(ctx, helloBytes);
+                    log.info("QUIC Hello handshake complete with peer {} (address={})", hello.sender(), hello.address());
+                }
+
+                @Override
+                @Contract
+                public void refuseRetired() {
+                    refuseHello(ctx, hello.sender());
+                }
+            };
         }
 
         private void registerPeerConnection(ChannelHandlerContext ctx, NetworkMessage.Hello hello) {
@@ -827,8 +888,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             ctx.pipeline().replace(this,
                                    "data-handler",
                                    laneRouter.dataHandler(hello.sender(), StreamType.CONTROL));
-            log.info("QUIC Hello handshake complete with peer {} (address={})", hello.sender(), hello.address());
-            connectionHandler.onPeerConnected(peerConnection, hello.address(), hello.labels());
+            connectionHandler.onHello(peerConnection, hello.address(), hello.labels(), helloReply(ctx, hello));
         }
 
         /// Build a [QuicPeerConnection.LaneOpener] that opens a fresh bidirectional stream on

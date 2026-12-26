@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.ConsistentHashRing;
@@ -45,13 +47,13 @@ class DhtCapacityWarningsTest {
     }
 
     private boolean put(String name, int size) {
-        return engine.putVersioned(("stream-segments/" + name).getBytes(StandardCharsets.UTF_8), new byte[size], ++version, 0L, 0L, 0L, false)
+        return engine.putVersioned(("stream-segments/" + name).getBytes(StandardCharsets.UTF_8), new byte[size], writeVersionAt(++version), 0L, 0L, 0L, false)
                      .await()
                      .isSuccess();
     }
 
     private void remove(String name) {
-        engine.removeVersioned(("stream-segments/" + name).getBytes(StandardCharsets.UTF_8), ++version, 0L, 0L, 0L).await();
+        engine.removeVersioned(("stream-segments/" + name).getBytes(StandardCharsets.UTF_8), writeVersionAt(++version), 0L, 0L, 0L).await();
     }
 
     private void collectTombstones() {
@@ -131,5 +133,11 @@ class DhtCapacityWarningsTest {
         put("extra", 10);
 
         assertThat(codes()).containsExactly(OperatorWarningCode.STREAM_SEGMENT_DHT_NEAR_FULL);
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }

@@ -4,6 +4,7 @@
 package org.pragmatica.aether.dht;
 
 import io.netty.buffer.ByteBuf;
+import org.pragmatica.dht.version.WriteVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -94,7 +95,7 @@ class DhtOwnerEpochFenceWiringTest {
             commitOwnership(CURRENT, Epoch.epoch(0L, 8, 0), 2L);
 
             // The deposed owner (still believing it owns "core") writes at its old epoch 7:0.
-            engine.putVersioned(key("k"), value("deposed-write"), 9_999L, 0L, 7L, 0L)
+            engine.putVersioned(key("k"), value("deposed-write"), writeVersionAt(9_999L), 0L, 7L, 0L)
                   .await()
                   .onSuccess(_ -> fail("Deposed owner's stale-epoch write must be rejected at the replica"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -104,7 +105,7 @@ class DhtOwnerEpochFenceWiringTest {
         void putVersioned_currentOwnerEpoch_acceptedAtReplica() {
             commitOwnership(CURRENT, Epoch.epoch(0L, 8, 0), 2L);
 
-            engine.putVersioned(key("k"), value("current-write"), 100L, 0L, 8L, 0L)
+            engine.putVersioned(key("k"), value("current-write"), writeVersionAt(100L), 0L, 8L, 0L)
                   .await()
                   .onFailure(c -> fail("Current owner's write must be accepted: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
@@ -140,13 +141,13 @@ class DhtOwnerEpochFenceWiringTest {
             // Current owner stamps with the source and is accepted.
             var stamp = source.currentEpoch();
 
-            engine.putVersioned(key("k"), value("v1"), 100L, stamp.incarnation(), stamp.rabiaTerm(), stamp.localCounter())
+            engine.putVersioned(key("k"), value("v1"), writeVersionAt(100L), stamp.incarnation(), stamp.rabiaTerm(), stamp.localCounter())
                   .await()
                   .onFailure(c -> fail("Current owner stamp must be accepted: " + c.message()))
                   .onSuccess(written -> assertThat(written).isTrue());
 
             // A deposed owner at the prior epoch is rejected even with a newer HLC version.
-            engine.putVersioned(key("k"), value("v2"), 999L, 0L, 7L, 9L)
+            engine.putVersioned(key("k"), value("v2"), writeVersionAt(999L), 0L, 7L, 9L)
                   .await()
                   .onSuccess(_ -> fail("Deposed stamp must be rejected"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
@@ -161,10 +162,16 @@ class DhtOwnerEpochFenceWiringTest {
             var ownership = DhtPartitionOwnershipValue.dhtPartitionOwnershipValue(CURRENT, CORE, Epoch.epoch(0L, 8, 0), 2L, HlcTimestamp.ZERO);
             highWater.advance(OwnershipDomain.dhtPartition(CORE), ownership.fenceEpoch());
 
-            engine.putVersioned(key("k"), value("stale"), 1L, 0L, 7L, 0L)
+            engine.putVersioned(key("k"), value("stale"), writeVersionAt(1L), 0L, 7L, 0L)
                   .await()
                   .onSuccess(_ -> fail("Stale epoch below the advanced high-water must be rejected"))
                   .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.StaleEpochWrite.class));
         }
+    }
+
+    private static WriteVersion writeVersionAt(long reading) {
+        var writer = new NodeId("test-writer");
+
+        return WriteVersion.writeVersion(new HlcTimestamp(reading, writer), writer);
     }
 }
