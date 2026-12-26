@@ -41,6 +41,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
@@ -396,6 +397,40 @@ class SecondPublishTest {
         assertOrdersRunsUnmarked();
     }
 
+    /// Orders fails, unmarked, while the rollback for stock is on its way, and that rollback does not commit: it is refused, or its leader is lost.
+    /// Red when: no further rollback is derived, or the ones derived do not end, or a later failure of orders under 1.0.0 is not marked.
+    @ParameterizedTest(name = "the leader is lost: {0}")
+    @ValueSource(booleans = {false, true})
+    void sliceFailingWhileTheRollbackIsInFlight_andTheRollbackDoesNotCommit_isRolledBackAndMarkedLater(boolean leaderLost) {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, BILLING);
+        publish(SHOP_V3, ORDERS, BILLING, STOCK);
+        assertOpen(SHOP_V3);
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        reportFailure(STOCK);
+        h.drain();
+        reportFailure(ORDERS);
+        h.drain();
+        assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS))).as("control: orders is not marked").isEqualTo(Option.none());
+        var inFlight = heldOf(ClusterModel.SubmitKind.ROLLBACK);
+        assertThat(inFlight).as("control: rollbacks in flight").hasSize(1);
+        h.holdKinds = Set.of();
+        h.held.clear();
+        if (leaderLost) {
+            changeLeader();
+        } else {
+            inFlight.forEach(submission -> h.settleHeld(submission, h.refused(submission)));
+        }
+        assertOrdersRunsUnmarked();
+        assertThat(statusOf(SHOP_V3)).as("3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("rollbacks sent").hasSize(2);
+        reportFailure(ORDERS);
+        h.drain();
+        assertThat(h.store.getTyped(new ArtifactJudgmentKey(ORDERS), ArtifactJudgmentValue.class)
+                          .filter(ArtifactJudgmentValue::permanentFailure)
+                          .isPresent()).as("a failure under 1.0.0 is marked").isTrue();
+    }
+
     /// Best effort: the mark of orders is on its way when the operator aborts, and commits first. Red when: the rollback commits without the mark.
     @Test
     void abort_whileAMarkIsInFlight_givesTheSliceBackWithoutIt() {
@@ -415,6 +450,7 @@ class SecondPublishTest {
         heldOf(ClusterModel.SubmitKind.ROLLBACK).forEach(this::settleLate);
         assertOrdersRunsUnmarked();
         assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 is aborted").isEqualTo("ROLLED_BACK");
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("rollbacks sent: the refused one and the next").hasSize(2);
     }
 
     /// The same under a leader that never saw the publish. Red when: a new leader does not have the record of the open deployment.
