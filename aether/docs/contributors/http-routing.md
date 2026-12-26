@@ -201,18 +201,18 @@ Response to Client
 
 ## Retry Logic
 
-When a forward request fails (timeout or error), the system retries with a different node:
+When a forward request fails (refused, link reported dead, node left the cluster, still unsent after 5 s, or a failure answer), the system retries with a different node. An application request is not retried after a timeout (#4766):
 
 ```java
 forwardRequestWithRetry(request, response, availableNodes, triedNodes, routeKey, requestId, retriesRemaining)
 ```
 
 **Configuration (`TimeoutsConfig.ForwardingTimeouts`):**
-- `appTimeout` - Timeout per attempt (default: 5s)
+- `appTimeout` - Timeout per attempt (default: 60s), capped by the remaining `request_budget`
 
 **Retry behavior:**
 1. Retry count is derived automatically from connected nodes: `connectedNodes.size() - 1` (try every available node exactly once)
-2. On timeout/failure, select different node from `availableNodes - triedNodes`. A POST, PATCH or CONNECT is re-sent only when the attempt provably was not applied: the transport refused it before writing, the target was not connected, or the target answered `HttpForwardNotApplied` (no local route, wire budget exhausted on arrival, request undecodable). After a timeout or a failure answer from the slice it is not re-sent (#2244)
+2. On such a failure, select different node from `availableNodes - triedNodes`. A POST, PATCH or CONNECT is re-sent only when the attempt provably was not applied: the transport refused it before writing, the target was not connected, or the target answered `HttpForwardNotApplied` (no local route, wire budget exhausted on arrival, request undecodable). After a timeout or a failure answer from the slice it is not re-sent (#2244)
 3. Management forwards are stricter (#4353): a PUT or DELETE is re-sent only when the attempt provably was not applied, like a POST. After a possible delivery the client gets 503 "... NOT retried on another node: outcome unknown, may have been applied", reads the state and decides. This does not say the write was not applied, and it does not cover a client that repeats its own request. GET, HEAD, OPTIONS and TRACE are still re-sent
 4. If no untried nodes remain, return 503: "outcome unknown, may have been applied; retry only an idempotent operation" when any attempt may have been applied, "nothing was applied; safe to retry" when none was (know 14a3606152)
 5. Track tried nodes to avoid repeating failures
@@ -266,7 +266,7 @@ follows. `[mechanism: deployment/cluster/fsm2/Backstop]`
 public record AppHttpConfig(boolean enabled, int port, Map<String, ApiKeyEntry> apiKeys, ...) { }
 public record TimeoutsConfig.ForwardingTimeouts(TimeSpan retryDelay,
                                                 int maxRetries,
-                                                TimeSpan appTimeout,        // default 5s
+                                                TimeSpan appTimeout,        // default 60s
                                                 TimeSpan managementTimeout) // default 5s
 ```
 
@@ -280,7 +280,7 @@ Client          Node A              Node B (dead)      Node C
   │─── Request ───▶│                      │               │
   │                │                      │               │
   │                │── ForwardRequest ───▶│               │
-  │                │       (timeout)      X               │
+  │                │  (left the cluster)  X               │
   │                │                                      │
   │                │──────── ForwardRequest ─────────────▶│
   │                │                                      │

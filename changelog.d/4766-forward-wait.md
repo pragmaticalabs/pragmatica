@@ -6,12 +6,20 @@
 - **One application attempt may use the whole remaining budget**; it is no longer divided by the number of candidate
   nodes. [mechanism: an application hop waits the smaller of `app_timeout` and the remaining budget]
 - **A slow node no longer causes a second send of an application request, whatever the method.** Another node is tried
-  only when the first refused the request, its link ended, it left the cluster, or the request was still unsent after
-  5 s. [mechanism: an application hop's timeout is terminal]
+  only when the first refused the request, its link was reported dead, it left the cluster, or the request was still
+  unsent after 5 s; a GET, HEAD, PUT, DELETE, OPTIONS or TRACE also when the first answered with a failure (as before).
+  [mechanism: an application hop's timeout is terminal]
+- **With both defaults at 60 s the client of a request that is never answered gets a plain `504 Gateway Timeout`, and the
+  connection closes**: the HTTP server's own 60 s starts slightly earlier. It is the same answer as for a request served
+  where it arrived. Set `request_budget` below 60 s to get the 503 that says whether the request may have been applied.
+  [mechanism: the server arms its response timer before the budget is minted; not covered by a test]
 - **A forwarded application request waits at most 5 s unsent for its node's link.** It is then taken back and counts as
   not delivered, so any method goes to the next node. A GET, HEAD, PUT, DELETE, OPTIONS or TRACE whose link is reported
-  dead goes on at once. A request that has moved on is never sent to the first node afterwards. A frame that
-  waits for a lane still opening counts as sent, and the request is not moved.
+  dead goes on at once. A request that was taken back is never sent to the first node afterwards; if a link reported
+  dead returns before that, a GET, HEAD, PUT, DELETE, OPTIONS or TRACE can reach both nodes. A frame that waits for a lane
+  still opening counts as sent, and the request is not moved. So does a frame dropped later without being written: evicted
+  from a full offline buffer or lane-opening queue, or refused by a congested connection when the buffer is sent. The
+  client then waits out the budget; the request is not run twice.
   [mechanism: the forwarder moves on as "not delivered" only after removing the frame from the offline buffer]
 - **A forwarded request, application or management, that ends while its frame is still in the offline buffer is not sent
   when the node returns**, whether it was answered, timed out, moved on or its caller stopped waiting. A frame already
