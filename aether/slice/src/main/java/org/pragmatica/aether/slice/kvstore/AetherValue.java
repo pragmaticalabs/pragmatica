@@ -490,33 +490,39 @@ public sealed interface AetherValue {
     /// `publishedAt` (#4049) orders the publishes of a base and nothing else, so every factory asks for it. Every publish, also of the same
     /// version, takes it anew: the clock of the publishing node, or the newest stored one + 1 when that is later. It can run ahead of the
     /// clock, so it is no time to measure with. A rollback's restore keeps the one of the publish it restores.
+    ///
+    /// `durableResources` (#3919) names the durable resources each artifact of the blueprint uses, read from its slice jar at publish. An
+    /// artifact that uses none has an empty list; an artifact without an entry was not read, which never means that it uses none
+    /// ([#durableResourcesOf]). The convenience forms leave it empty.
     record AppBlueprintValue(ExpandedBlueprint blueprint,
                              boolean registerOnly,
                              String attemptId,
                              Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                             Map<Artifact, List<DurableResource>> durableResources,
                              long publishedAt) implements AetherValue {
         /// The attempt id of a value written without one. Two such values attribute to each other.
         public static final String NO_ATTEMPT = "";
 
         public AppBlueprintValue {
-            declaredRoutes = copyOfRoutes(declaredRoutes);
+            declaredRoutes = copyOfLists(declaredRoutes);
+            durableResources = copyOfLists(durableResources);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint, long publishedAt) {
-            return new AppBlueprintValue(blueprint, false, NO_ATTEMPT, Map.of(), publishedAt);
+            return new AppBlueprintValue(blueprint, false, NO_ATTEMPT, Map.of(), Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
                                                           boolean registerOnly,
                                                           long publishedAt) {
-            return new AppBlueprintValue(blueprint, registerOnly, NO_ATTEMPT, Map.of(), publishedAt);
+            return new AppBlueprintValue(blueprint, registerOnly, NO_ATTEMPT, Map.of(), Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
                                                           boolean registerOnly,
                                                           String attemptId,
                                                           long publishedAt) {
-            return new AppBlueprintValue(blueprint, registerOnly, attemptId, Map.of(), publishedAt);
+            return new AppBlueprintValue(blueprint, registerOnly, attemptId, Map.of(), Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
@@ -524,19 +530,43 @@ public sealed interface AetherValue {
                                                           String attemptId,
                                                           Map<Artifact, List<DeclaredRoute>> declaredRoutes,
                                                           long publishedAt) {
-            return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes, publishedAt);
+            return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes, Map.of(), publishedAt);
+        }
+
+        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
+                                                          boolean registerOnly,
+                                                          String attemptId,
+                                                          Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                                                          Map<Artifact, List<DurableResource>> durableResources,
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint,
+                                         registerOnly,
+                                         attemptId,
+                                         declaredRoutes,
+                                         durableResources,
+                                         publishedAt);
         }
 
         /// This value, no longer only registered: the same publish, so it keeps its attempt and its place in the publish order.
         public AppBlueprintValue activated() {
-            return new AppBlueprintValue(blueprint, false, attemptId, declaredRoutes, publishedAt);
+            return new AppBlueprintValue(blueprint, false, attemptId, declaredRoutes, durableResources, publishedAt);
         }
 
-        private static Map<Artifact, List<DeclaredRoute>> copyOfRoutes(Map<Artifact, List<DeclaredRoute>> routes) {
-            return routes.entrySet()
-                         .stream()
-                         .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
-                                                               entry -> List.copyOf(entry.getValue())));
+        /// This value under another attempt, otherwise unchanged.
+        public AppBlueprintValue underAttempt(String attempt) {
+            return new AppBlueprintValue(blueprint, registerOnly, attempt, declaredRoutes, durableResources, publishedAt);
+        }
+
+        /// The durable resources `artifact` uses; none when the publish did not record them, which says nothing about its use of any.
+        public Option<List<DurableResource>> durableResourcesOf(Artifact artifact) {
+            return Option.option(durableResources.get(artifact));
+        }
+
+        private static <T> Map<Artifact, List<T>> copyOfLists(Map<Artifact, List<T>> lists) {
+            return lists.entrySet()
+                        .stream()
+                        .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
+                                                              entry -> List.copyOf(entry.getValue())));
         }
     }
 
@@ -5593,6 +5623,20 @@ public sealed interface AetherValue {
     record DeclaredRoute(String httpMethod, String pathTemplate) {
         public static DeclaredRoute declaredRoute(String httpMethod, String pathTemplate) {
             return new DeclaredRoute(httpMethod, pathTemplate);
+        }
+    }
+
+    /// One durable resource a slice uses (#3919), the element of [AppBlueprintValue#durableResources]: its `kind` as an operator reads it
+    /// (`entity`, `topic`, `stream`, `projection`), the `section` that declares it, and the `address` it is bound to, by which the same
+    /// artifact in two blueprints is known to use the same resource. The address of an entity or a projection is its section.
+    record DurableResource(String kind, String section, String address) {
+        public static final String ENTITY = "entity";
+        public static final String TOPIC = "topic";
+        public static final String STREAM = "stream";
+        public static final String PROJECTION = "projection";
+
+        public static DurableResource durableResource(String kind, String section, String address) {
+            return new DurableResource(kind, section, address);
         }
     }
 

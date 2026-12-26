@@ -403,16 +403,7 @@ public sealed interface Outcomes {
                            .filter(_ -> !restoredId.equals(id))
                            .filter(committed -> !committed.attemptId()
                                                           .equals(restored.attemptId()))
-                           .filter(committed -> !committed.equals(underAttempt(restored,
-                                                                               committed.attemptId())));
-    }
-
-    private static AppBlueprintValue underAttempt(AppBlueprintValue value, String attempt) {
-        return AppBlueprintValue.appBlueprintValue(value.blueprint(),
-                                                   value.registerOnly(),
-                                                   attempt,
-                                                   value.declaredRoutes(),
-                                                   value.publishedAt());
+                           .filter(committed -> !committed.equals(restored.underAttempt(committed.attemptId())));
     }
 
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,
@@ -473,7 +464,7 @@ public sealed interface Outcomes {
         if (restoredId.equals(id)) {
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
-                                                   Option.some((AetherValue) underAttempt(restored, attempt))));
+                                                   Option.some((AetherValue) restored.underAttempt(attempt))));
         } else {
             if (newer.isEmpty()) {
                 mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(restoredId),
