@@ -120,17 +120,17 @@ class ClusterBootstrapCommandPollTest {
         // The override is process-global; capture and restore to avoid cross-test bleed.
         var saved = readApiKeyOverride();
         try {
-            ClusterHttpClient.setApiKeyOverride(""); // reset to known empty
+            ClusterHttpClient.API_KEY_OVERRIDE.set(null); // reset to known empty
             var result = new ClusterBootstrapOrchestrator.BootstrapResult(
                     clusterName("test-cluster").unwrap(), "http://localhost:9090", "k-secret-xyz",
                     List.of(), "AETHER_TEST_CLUSTER_API_KEY");
 
             invokeApplyApiKeyOverride(result);
 
-            assertEquals("k-secret-xyz", readApiKeyOverride(),
+            assertEquals("k-secret-xyz", readApiKeyOverride().value(),
                          "BootstrapResult.apiKey() must be propagated to ClusterHttpClient.API_KEY_OVERRIDE");
         } finally {
-            ClusterHttpClient.setApiKeyOverride(saved == null ? "" : saved);
+            ClusterHttpClient.API_KEY_OVERRIDE.set(saved);
         }
     }
 
@@ -138,22 +138,22 @@ class ClusterBootstrapCommandPollTest {
     void apiKeyOverride_skipped_whenApiKeyBlank() {
         var saved = readApiKeyOverride();
         try {
-            ClusterHttpClient.setApiKeyOverride("preexisting");
+            ClusterHttpClient.setApiKeyOverride(ApiKey.apiKey("test", "preexisting").unwrap());
             var result = new ClusterBootstrapOrchestrator.BootstrapResult(
                     clusterName("test-cluster").unwrap(), "http://localhost:9090", "  ",
                     List.of(), "AETHER_TEST_CLUSTER_API_KEY");
 
             invokeApplyApiKeyOverride(result);
 
-            assertEquals("preexisting", readApiKeyOverride(),
+            assertEquals("preexisting", readApiKeyOverride().value(),
                          "blank apiKey must not clobber an existing override");
         } finally {
-            ClusterHttpClient.setApiKeyOverride(saved == null ? "" : saved);
+            ClusterHttpClient.API_KEY_OVERRIDE.set(saved);
         }
     }
 
     @SuppressWarnings("JBCT-EX-01")
-    private static String readApiKeyOverride() {
+    private static ApiKey readApiKeyOverride() {
         return ClusterHttpClient.API_KEY_OVERRIDE.get();
     }
 

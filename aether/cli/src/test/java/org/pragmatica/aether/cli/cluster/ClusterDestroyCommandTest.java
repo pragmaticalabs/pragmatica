@@ -449,7 +449,7 @@ class ClusterDestroyCommandTest {
         Path tempHome;
 
         private Function<String, Path> originalResolver;
-        private String originalApiKey;
+        private ApiKey originalApiKey;
         private String originalEndpoint;
         private boolean originalEndpointFromContext;
 
@@ -485,7 +485,7 @@ class ClusterDestroyCommandTest {
 
             install.setAccessible(true);
             install.invoke(null, entry);
-            assertEquals("target-key", ClusterHttpClient.API_KEY_OVERRIDE.get());
+            assertEquals("target-key", ClusterHttpClient.API_KEY_OVERRIDE.get().value());
         }
     }
 

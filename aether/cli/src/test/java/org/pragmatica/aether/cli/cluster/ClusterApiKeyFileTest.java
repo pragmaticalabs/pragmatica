@@ -36,8 +36,8 @@ class ClusterApiKeyFileTest {
     private Supplier<Result<ClusterRegistry>> originalRegistryLoader;
     private Function<String, Path> originalApiKeyPathResolver;
     private String originalEndpoint;
-    private String originalApiKey;
-    private Option<String> originalExplicitApiKey;
+    private ApiKey originalApiKey;
+    private Option<Result<ApiKey>> originalExplicitApiKey;
     private Path keyFile;
 
     @BeforeEach
@@ -95,7 +95,7 @@ class ClusterApiKeyFileTest {
     @Test
     void absentFile_fallsBackToTheRecordedEnvVar() {
         target().onFailure(cause -> fail(cause.message()));
-        assertThat(ClusterHttpClient.API_KEY_OVERRIDE.get()).isEqualTo(System.getenv(RECORDED_ENV));
+        assertThat(ClusterHttpClient.API_KEY_OVERRIDE.get().value()).isEqualTo(System.getenv(RECORDED_ENV));
     }
 
     @Test
