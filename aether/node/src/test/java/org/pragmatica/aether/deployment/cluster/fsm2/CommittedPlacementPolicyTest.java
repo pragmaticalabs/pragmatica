@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
@@ -114,6 +115,57 @@ class CommittedPlacementPolicyTest {
         w.h.deliver(new ClusterInput.WorkerJoin(WORKER, w.admit(WORKER, 21L)));
 
         assertThat(communityOf(w)).isEmpty();
+    }
+
+    /// #4398. Red when: a worker that joined while the policy was unknown is dropped instead of kept pending, so a readable text committed
+    /// under the same leader leaves it without a directive. The control is `workerJoin_joinsAgainAfterTheRepair_isPlaced` below.
+    @Test
+    void workerJoin_policyUnknown_isPlacedOnceTheTextIsReadableAgain() {
+        var w = joinedWhilePolicyUnknown();
+
+        w.h.advanceBySeconds(120);
+        assertThat(communityOf(w)).as("control: retried while unknown, still no guessed community").isEmpty();
+
+        w.h.seed(ClusterConfigKey.CURRENT, config(2L));
+        w.h.advanceBySeconds(120);
+
+        assertThat(CommunityPolicies.unknown(w.h.model())).as("control: the policy is known again").isFalse();
+        assertThat(communityOf(w)).isEqualTo("stable");
+    }
+
+    /// #4398. The worker of the test above, joining a second time after the repair.
+    @Test
+    void workerJoin_joinsAgainAfterTheRepair_isPlaced() {
+        var w = joinedWhilePolicyUnknown();
+
+        w.h.seed(ClusterConfigKey.CURRENT, config(2L));
+        w.h.deliver(new ClusterInput.WorkerJoin(WORKER, w.admit(WORKER, 21L)));
+
+        assertThat(communityOf(w)).isEqualTo("stable");
+    }
+
+    /// #4398. Red when: an unknown policy keeps every join pending, so a superseded core, which gets no directive by design, is retried too.
+    @Test
+    void nodeJoin_supersededCore_policyUnknown_isNotKeptPending() {
+        var w = MbWorld.world(CORE_1, CORE_3).seams(seams -> seams.withSuperseded(Set.of(CORE_3)));
+
+        w.h.seedQuietly(ClusterConfigKey.CURRENT, broken(1L));
+        w.activate();
+        w.h.deliver(new ClusterInput.NodeJoined(CORE_3, w.admit(CORE_3, 21L)));
+
+        assertThat(CommunityPolicies.unknown(w.h.model())).as("control: the policy is unknown").isTrue();
+        assertThat(w.h.model().pendingJoins.containsKey(CORE_3)).isFalse();
+    }
+
+    private static MbWorld joinedWhilePolicyUnknown() {
+        var w = eastWorkerWorld();
+
+        w.h.seedQuietly(ClusterConfigKey.CURRENT, broken(1L));
+        w.activate();
+        w.h.deliver(new ClusterInput.WorkerJoin(WORKER, w.admit(WORKER, 21L)));
+        assertThat(communityOf(w)).as("control: no directive while unknown").isEmpty();
+
+        return w;
     }
 
     private static ClusterConfigValue broken(long version) {

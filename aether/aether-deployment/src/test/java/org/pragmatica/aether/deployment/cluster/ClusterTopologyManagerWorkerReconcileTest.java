@@ -1261,6 +1261,42 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).as("control: the size changed").isFalse();
     }
 
+    /// #4398. Red when: activation keeps what the shared reader holds. A placement pass that was running when the earlier leadership ended
+    /// reads the text after the memory was cleared, and the next leadership acts on a configuration it never read itself.
+    @Test
+    void activate_configReadAfterTheEarlierLeadershipEnded_isNotInForce() {
+        var manager = (ClusterTopologyManagerRecord) ctm;
+        seedConfig(communityToml(1), entry("pool", "core", 3));
+        ctm.activate();
+        ctm.deactivate();
+        manager.storedConfig().exact(configRef.get(), OperatorWarningSink.logOnly()).unwrap();
+
+        seedConfig(BROKEN_TOML, entry("pool", "core", 3));
+        ctm.activate();
+
+        assertThat(ctm.replacementCeiling(NodeRole.CORE, Option.none()).isEmpty()).as("no readable text in this leadership").isTrue();
+
+        seedConfig(communityToml(1), entry("pool", "core", 3));
+        assertThat(ctm.replacementCeiling(NodeRole.CORE, Option.none()).isPresent()).as("control: a readable text gives a ceiling").isTrue();
+    }
+
+    /// #4398. Red when: the questions the management routes ask are answered from the last readable text, so the operator is told "not
+    /// declared", or is given an id shape, instead of the parse error.
+    @Test
+    void routeQuestions_storedConfigStopsParsing_answerWithTheParseError() {
+        seedConfig(communityToml(1), entry("primary", "core", 3));
+        ctm.activate();
+        assertThat(ctm.declaresSource(sourceName("pool")).unwrap()).as("control: readable").isTrue();
+        assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "pool").isSuccess()).as("control: readable").isTrue();
+
+        seedConfig(BROKEN_TOML, entry("primary", "core", 3));
+
+        var parseError = StoredClusterConfig.storedClusterConfig(Option.some(BROKEN_TOML)).readable().fold(Cause::message, _ -> "parsed");
+        assertThat(ctm.declaresSource(sourceName("pool")).fold(Cause::message, String::valueOf)).isEqualTo(parseError);
+        assertThat(ctm.nodeIsCloudBacked(NodeRole.WORKER, "pool").fold(Cause::message, String::valueOf)).isEqualTo(parseError);
+        assertThat(ctm.declaresSource(sourceName("primary")).unwrap()).as("a desired-topology source needs no text").isTrue();
+    }
+
     private void commitText(KVStore<AetherKey, AetherValue> placementStore, long version, String toml) {
         var value = new ClusterConfigValue(Option.some(toml), CLUSTER, "1.0.0", List.of(entry("pool", "core", 3)), 3, 9, "test", version, 0L);
 
