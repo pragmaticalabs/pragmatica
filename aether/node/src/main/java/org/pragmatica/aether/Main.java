@@ -988,7 +988,9 @@ public record Main(String[] args) {
     /// the handler, the sequence numbers and a thread dump before calling this.
     static Unit exitKvDispatcherFailed(String reason, Throwable cause, Runnable flushLogs, IntConsumer haltFn) {
         log.error("FATAL: this node's KV notification dispatcher or a voter-change listener failed ({}): {}. It holds committed state it can "
-                 + "no longer deliver to its own components, so it stops instead of serving it. Exiting with code {}; a restart re-syncs it.",
+                 + "no longer deliver to its own components, so it stops instead of serving it. Exiting with code {}. "
+                 + "While a majority of the cores runs, replace this node under a new NodeId; if every core stopped, start fresh cores and restore "
+                 + "from the KV backup.",
                   reason,
                   cause.toString(),
                   AetherNode.EXIT_KV_DISPATCHER_FAILED);

@@ -578,7 +578,7 @@ public interface AetherNode extends ManageableNode {
 
     private static Unit haltOnDispatcherFailure(String reason, Throwable cause, IntConsumer halt) {
         try {
-            LoggerFactory.getLogger(AetherNode.class).error("FATAL: the KV notification dispatcher failed ({}); halting with code {}",
+            LoggerFactory.getLogger(AetherNode.class).error("FATAL: the KV notification dispatcher or a voter-change listener failed ({}); halting with code {}",
                                                             reason,
                                                             EXIT_KV_DISPATCHER_FAILED,
                                                             cause);
@@ -596,7 +596,7 @@ public interface AetherNode extends ManageableNode {
     }
 
     private static Unit stopInJvm(String reason, Throwable cause, Runnable stopNode) {
-        LoggerFactory.getLogger(AetherNode.class).error("KV notification dispatcher failed ({}); stopping this node only",
+        LoggerFactory.getLogger(AetherNode.class).error("KV notification dispatcher or a voter-change listener failed ({}); stopping this node only",
                                                         reason,
                                                         cause);
         Thread.ofVirtual().name("kv-dispatcher-failed-stop").start(stopNode);

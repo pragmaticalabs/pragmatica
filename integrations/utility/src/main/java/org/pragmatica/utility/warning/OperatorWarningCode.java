@@ -1215,7 +1215,8 @@ public enum OperatorWarningCode {
     /// during a replay burst, the event is suppressed as replayed and that type raises no further one in this process (the
     /// counter still counts every read). [guess: level]
     KV_DISPATCH_READ_AHEAD("kv-dispatch-read-ahead", "kv-store", WarningLevel.INFO),
-    /// The node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner ruling 1): the store is closed, every
+    /// The node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner ruling 1) or a voter-change listener
+    /// threw (#4775): the store is closed, every
     /// waiting write fails as outcome-unknown, and the node stops (the production node halts). The subject is the store; the
     /// node log carries the failure, the batch and a thread dump. No recovery code: a restart is the recovery. The node's operator-warning sink accepts this event (the publish call returns) before the
     /// dispatcher calls `stopNode`; the sink hands it off asynchronously, so its delivery to the cluster event stream is

@@ -2050,8 +2050,8 @@ public class RabiaEngine<C extends Command> {
     /// governs. Slots are strictly sequential — a replica votes only in its current phase
     /// ([#canVoteRound1], [#canVoteRound2], [#canMakeDecision]) — so no replica casts a ballot for R+1
     /// before applying R, and every replica (a lagging one, an observer, a removed voter) switches
-    /// through this same path. A command whose base epoch is not the current one is a deterministic
-    /// no-op that still consumes its slot.
+    /// through this same path. A command whose base epoch is not the current one, or one that changes
+    /// two or more voters, is a deterministic no-op that still consumes its slot.
     private void applyReconfiguration(Phase slot, ReconfigurationCommand command) {
         voters.flatMap(command::successorOf)
               .onPresent(next -> installAppliedChange(slot, next))
