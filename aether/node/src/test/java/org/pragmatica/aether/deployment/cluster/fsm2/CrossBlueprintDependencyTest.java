@@ -2234,7 +2234,12 @@ class CrossBlueprintDependencyTest {
     }
 
     private static AppBlueprintValue publishedAt(AppBlueprintValue value, long publishedAt) {
-        return AppBlueprintValue.appBlueprintValue(value.blueprint(), false, value.attemptId(), value.declaredRoutes(), publishedAt);
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                   false,
+                                                   value.attemptId(),
+                                                   value.declaredRoutes(),
+                                                   value.durableResources(),
+                                                   publishedAt);
     }
 
     private static AppBlueprintValue payments(String attempt) {
@@ -2437,6 +2442,10 @@ class CrossBlueprintDependencyTest {
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
             out.putNextEntry(new ZipEntry("META-INF/dependencies/" + sliceClass));
             out.write(dependencies.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            // A slice manifest that names no resource: the publish records that the slice uses nothing durable.
+            out.putNextEntry(new ZipEntry("META-INF/slice/Slice.manifest"));
+            out.write("slice.name=Slice\n".getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
         }
 

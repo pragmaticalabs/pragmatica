@@ -43,6 +43,7 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationWhileRunning;
+import org.pragmatica.aether.update.DeploymentError.DurableUseUnknown;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
@@ -197,11 +198,48 @@ class RegisteredVersionRolloutTest {
         var key = new AppBlueprintKey(blueprintId(SHOP));
         var row = h.store.getTyped(key, AppBlueprintValue.class).unwrap();
 
-        h.seedQuietly(key, new AppBlueprintValue(row.blueprint(), true, row.attemptId(), row.declaredRoutes(), row.publishedAt()));
+        h.seedQuietly(key,
+                      new AppBlueprintValue(row.blueprint(),
+                                            true,
+                                            row.attemptId(),
+                                            row.declaredRoutes(),
+                                            row.durableResources(),
+                                            row.publishedAt()));
         publishText(dsl(SHOP, ORDERS) + security("strengthen_only", "role:admin"));
 
         assertThat(isRegisterOnly(SHOP)).isFalse();
         assertThat(securityOfTheRoute()).isEqualTo(Option.some("role:admin"));
+    }
+
+    /// The record of the running version does not say what its slice uses, so no rollout may replace it until it is published again.
+    @Test
+    void publishOfTheSameContent_recordsTheMissingDurableUse_andTheNextVersionRollsOut() {
+        register(SHOP_V2);
+        forgetTheDurableUseOf(SHOP);
+
+        var refused = start(SHOP_V2);
+
+        assertThat(refused.isFailure()).as("control: refused while the use is not recorded").isTrue();
+        refused.onFailure(cause -> assertThat(cause).isInstanceOf(DurableUseUnknown.class));
+        publishArtifact(SHOP, false).onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        nodesFollowTheirGoals();
+
+        assertThat(rowOf(SHOP).durableResourcesOf(ORDERS)).isEqualTo(Option.some(List.of()));
+        finish(startAccepted(SHOP_V2));
+        assertV2Runs();
+    }
+
+    @Test
+    void registrationOverTheRunningVersion_withTheDurableUseMissing_isRefusedAndWritesNothing() {
+        forgetTheDurableUseOf(SHOP);
+
+        var before = Map.copyOf(h.store.snapshot());
+        var registered = publishArtifact(SHOP, true);
+
+        assertThat(registered.isFailure()).as("refused").isTrue();
+        registered.onFailure(cause -> assertThat(cause).isInstanceOf(BlueprintRegistrationWhileRunning.class));
+        assertThat(h.store.snapshot()).isEqualTo(before);
     }
 
     @Test
@@ -315,6 +353,22 @@ class RegisteredVersionRolloutTest {
     private void assertV2Runs() {
         assertThat(targetOf(ORDERS)).as(state()).isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(running(ORDERS_V2)).as(state()).isNotEmpty();
+    }
+
+    private AppBlueprintValue rowOf(String id) {
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(id)), AppBlueprintValue.class).unwrap();
+    }
+
+    private void forgetTheDurableUseOf(String id) {
+        var row = rowOf(id);
+
+        h.seedQuietly(new AppBlueprintKey(blueprintId(id)),
+                      new AppBlueprintValue(row.blueprint(),
+                                            row.registerOnly(),
+                                            row.attemptId(),
+                                            row.declaredRoutes(),
+                                            Map.of(),
+                                            row.publishedAt()));
     }
 
     private boolean isRegisterOnly(String id) {
@@ -488,6 +542,10 @@ class RegisteredVersionRolloutTest {
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
             out.putNextEntry(new ZipEntry("META-INF/dependencies/" + sliceClass));
             out.write(dependencies.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            // A slice manifest that names no resource: the publish records that the slice uses nothing durable.
+            out.putNextEntry(new ZipEntry("META-INF/slice/Slice.manifest"));
+            out.write("slice.name=Slice\n".getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
         }
 

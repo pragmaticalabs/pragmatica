@@ -5,7 +5,9 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
@@ -20,6 +22,7 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DurableResource;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
@@ -174,10 +177,14 @@ final class Fixtures {
                                  Option.none());
     }
 
+    /// The record of a publish whose slices use no durable resource.
     static AppBlueprintValue blueprint(String id, boolean registerOnly, String attempt, ResolvedSlice... slices) {
         var expanded = ExpandedBlueprint.expandedBlueprint(blueprintId(id), List.of(slices));
+        var unused = List.of(slices)
+                         .stream()
+                         .collect(Collectors.toMap(ResolvedSlice::artifact, _ -> List.<DurableResource>of(), (first, _) -> first));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt, 1L);
+        return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt, Map.of(), unused, 1L);
     }
 
     static ActivationDirectiveValue worker(String community) {
