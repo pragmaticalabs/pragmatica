@@ -492,7 +492,7 @@ class AcceptorVerdictTripwireTest {
     }
 
     /// Passes every Hello to the real registry, but holds the first verdict back until `release`.
-    private static BootTokens parkingFirstHello(AtomicBoolean parked, Promise<Unit> release) {
+    static BootTokens parkingFirstHello(AtomicBoolean parked, Promise<Unit> release) {
         var tokens = spy(BootTokens.bootTokens(0x0033L));
 
         doAnswer(invocation -> heldBack(invocation, parked, release)).when(tokens).admitOffered(any(), anyLong(), any());
