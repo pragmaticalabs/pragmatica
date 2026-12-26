@@ -31,7 +31,7 @@ class IncarnationGateTripwireTest {
             .doesNotContain(INCARNATION_ID);
     }
 
-    @Disabled("RJ2: rabia.md R-I7b (every Rabia message carries engineIncarnationId so the receiver can discard a foreign one)")
+    @Disabled("#4432: enable when every Rabia message carries the incarnation id of its engine")
     @Test
     void propose_carriesTheIncarnationIdComponent() {
         assertThat(componentNames()).as("Propose must carry the sender's engine incarnation id").contains(INCARNATION_ID);

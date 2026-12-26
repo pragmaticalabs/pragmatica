@@ -63,7 +63,7 @@ class ArtifactStoreRepairTest {
             .contains("named by the pointer is missing");
     }
 
-    @Disabled("PR-2 (writeShared): enable when the identical re-PUT writes the block back")
+    @Disabled("#420: enable when an identical second PUT writes the block back")
     @Test
     void T1_real_identicalRePutReassertsTheBlock() {
         var again = droppedBlockThenIdenticalRePut();
@@ -85,7 +85,7 @@ class ArtifactStoreRepairTest {
             .doesNotContainKey(blockKey(af.bytesA));
     }
 
-    @Disabled("PR-2 (writeShared): enable when a new deploy writes a chunk whose record exists but whose block is gone")
+    @Disabled("#420: enable when a new deploy writes a chunk whose record exists but whose block is gone")
     @Test
     void T2_real_newDeployChunkEqualToADroppedOneIsWrittenToTheSharedTier() {
         droppedChunkThenDeployOfAnotherCoordinateWithTheSameFirstChunk();
