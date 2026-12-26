@@ -480,13 +480,14 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// created from. The overlap comes first: while
     /// the other deployment is active it is the reason for the refusal, also when it has changed the basis. A start rebuilt over other slices
     /// would deploy what the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is
-    /// not running.
+    /// not running. Last, no slice it changes uses a durable resource ([DurableRolloutCheck]).
     private Result<Unit> requireStartable(Deployment deployment, SliceContext context) {
         return requireNoActiveVersion(deployment.blueprintId()).flatMap(_ -> blueprintOf(deployment))
                                      .ensureWith(this::requireNoSharedSlice)
                                      .ensureWith(this::requireNoOpenApply)
                                      .flatMap(this::checkNoSliceHeldUnreadably)
-                                     .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint));
+                                     .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint))
+                                     .flatMap(_ -> DurableRolloutCheck.ensureMayStart(kvStore, deployment));
     }
 
     /// #4395: an apply writes the targets of its blueprint until it ends, and its rollback restores them, so it would undo the rollout.
@@ -624,11 +625,22 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private Result<Deployment> commitPromote(TrackedDeployment before) {
-        return transitionForPromote(before.deployment(), computePromoteRouting(before.deployment())).flatMap(updated -> commitUpdate("deployment-promote",
-                                                                                                                                     before,
-                                                                                                                                     updated,
-                                                                                                                                     () -> promoteTransaction(before,
-                                                                                                                                                              updated)));
+        return transitionForPromote(before.deployment(), computePromoteRouting(before.deployment())).flatMap(updated -> commitPromoted(before,
+                                                                                                                                       updated));
+    }
+
+    private Result<Deployment> commitPromoted(TrackedDeployment before, Deployment updated) {
+        return commitFenced("deployment-promote",
+                            updated,
+                            () -> promoteTransaction(before, updated),
+                            () -> requirePromotable(before));
+    }
+
+    /// Checked at every submission, as [#requireStartable]: a rollout started before this check existed is not advanced over a durable resource.
+    /// A completion and a rollback are never refused for one: they end the rollout.
+    private Result<Unit> requirePromotable(TrackedDeployment before) {
+        return requireUnchanged(before.stored()).flatMap(_ -> DurableRolloutCheck.ensureMayPromote(kvStore,
+                                                                                                   before.deployment()));
     }
 
     private Result<Deployment> transitionForPromote(Deployment deployment, VersionRouting newRouting) {

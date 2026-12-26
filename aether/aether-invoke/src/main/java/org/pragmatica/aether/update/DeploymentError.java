@@ -10,6 +10,7 @@ import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DurableResource;
 import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
@@ -261,6 +262,79 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         public HttpStatus httpStatus() {
             return HttpStatus.CONFLICT;
         }
+    }
+
+    /// 409 — the rollout changes a slice that uses a durable resource, before or after the change; two versions of a slice must not share one.
+    /// `promoted` is the deployment that was not promoted, none when no rollout was started. Nothing was written.
+    record DurableResourceInRollout(BlueprintId blueprint,
+                                    Option<String> promoted,
+                                    ArtifactBase slice,
+                                    DurableResource resource) implements DeploymentError {
+        public static DurableResourceInRollout durableResourceInRollout(BlueprintId blueprint,
+                                                                        Option<String> promoted,
+                                                                        ArtifactBase slice,
+                                                                        DurableResource resource) {
+            return new DurableResourceInRollout(blueprint, promoted, slice, resource);
+        }
+
+        @Override
+        public String message() {
+            return refusedRollout(blueprint, promoted)
+                 + "the rollout changes slice " + slice.asString()
+                 + ", which uses the durable " + resource.kind()
+                 + " [" + resource.section()
+                 + "], and two versions of a slice must not share a durable resource. " + promoted.fold(() -> "Deploy the blueprint with a plain publish.",
+                                                                                                        _ -> endRollout());
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — the committed record of `declaredBy` does not say which durable resources the slice uses, so the rollout may change one that uses
+    /// some. `promoted` is as in [DurableResourceInRollout]. Nothing was written.
+    record DurableUseUnknown(BlueprintId blueprint,
+                             Option<String> promoted,
+                             ArtifactBase slice,
+                             BlueprintId declaredBy) implements DeploymentError {
+        public static DurableUseUnknown durableUseUnknown(BlueprintId blueprint,
+                                                          Option<String> promoted,
+                                                          ArtifactBase slice,
+                                                          BlueprintId declaredBy) {
+            return new DurableUseUnknown(blueprint, promoted, slice, declaredBy);
+        }
+
+        @Override
+        public String message() {
+            return refusedRollout(blueprint, promoted)
+                 + "the stored blueprint '" + declaredBy.asString()
+                 + "' does not say which durable resources slice " + slice.asString()
+                 + " uses. " + promoted.fold(this::publishAgain, _ -> endRollout());
+        }
+
+        private String publishAgain() {
+            return "Publish blueprint '" + declaredBy.asString()
+                 + "' again and retry, or deploy blueprint '" + blueprint.asString()
+                 + "' with a plain publish.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    private static String endRollout() {
+        return "Complete this deployment or roll it back.";
+    }
+
+    private static String refusedRollout(BlueprintId blueprint, Option<String> promoted) {
+        return promoted.fold(() -> "No rollout of blueprint '" + blueprint.asString() + "' was started: ",
+                             id -> "Deployment " + id
+                                  + " of blueprint '" + blueprint.asString()
+                                  + "' was not promoted: ");
     }
 
     /// 409 — a register-only publish over the open apply of the same version, opened at `openedAt`: it would take away the record that the
