@@ -876,6 +876,27 @@ class PeerStateTest {
                              "readmit");
     }
 
+    /// #4716: the acceptor writes its Hello in `onBound`, so nothing the announcement sends on the link can precede it.
+    /// Mutations that redden it: announce the transition before `onBound`; run `onBound` for a link that is not kept.
+    @Test
+    void attach_runsOnBoundBeforeTheAnnouncement_andOnlyForAKeptLink() {
+        var steps = new CopyOnWriteArrayList<String>();
+        var s = PeerState.peerState(PEER, T0, transition -> steps.add(transition.cause()));
+
+        s.attach(liveConnection(), T0 + 1, () -> steps.add("bound"));
+        assertThat(steps).as("accepted").containsExactly("bound", "attach-accepted");
+
+        s.evict(T0 + 2);
+        steps.clear();
+        s.attach(liveConnection(), T0 + 3, () -> steps.add("bound"));
+        assertThat(steps).as("reconnected").containsExactly("bound", "attach-reconnected");
+
+        s.authoritativeRemove(T0 + 4);
+        steps.clear();
+        s.attach(liveConnection(), T0 + 5, () -> steps.add("bound"));
+        assertThat(steps).as("refused by the tombstone").isEmpty();
+    }
+
     @Test
     void noopMutations_emitNoRecords() {
         var records = new CopyOnWriteArrayList<PeerTransitionRecord>();

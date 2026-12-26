@@ -816,7 +816,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                      quicMetrics,
                                                      serverSslContext,
                                                      Option.empty(),
-                                                     this::onPeerConnected,
+                                                     acceptorHandler(),
                                                      this::onMessageReceived,
                                                      bootTokens,
                                                      this::onLaneStreamEvent);
@@ -1166,6 +1166,15 @@ public class QuicClusterNetwork implements ClusterNetwork {
         }
     }
 
+    /// #4716: the new connection lost the arbitration before its Hello was answered. Neither end has written a frame on it, so
+    /// there is nothing to drain, and a drain would put its end marker where the dialer expects the Hello.
+    private void refuseDuplicate(QuicPeerConnection loser) {
+        quicMetrics.onSupersededClose(0);
+        log.info("Refused a second link from peer {}: the existing link is kept; the peer keeps its frames",
+                 loser.peerId());
+        loser.closeRefused();
+    }
+
     /// #2030: finish the loser's lanes and close it when they have flushed or the bound passes; how it ended is
     /// counted and logged so the bound can be tuned from the field.
     private void drainLoser(QuicPeerConnection loser) {
@@ -1482,7 +1491,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                      quicMetrics,
                                                      newServerSsl,
                                                      Option.empty(),
-                                                     this::onPeerConnected,
+                                                     acceptorHandler(),
                                                      this::onMessageReceived,
                                                      bootTokens,
                                                      this::onLaneStreamEvent);
@@ -1873,7 +1882,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     private void onDialCompleted(NodeInfo dialed, QuicPeerConnection connection, long attempt) {
         journalDialerHello(dialed, connection);
         helloLabels.put(connection.peerId(), connection.helloLabels());
-        onPeerConnected(connection, dialed.address(), dialed.labels(), "dial attempt #" + attempt);
+        onPeerConnected(connection, dialed.address(), dialed.labels(), "dial attempt #" + attempt, Option.none());
     }
 
     private void abandonPendingDial(NodeId peerId) {
@@ -1887,7 +1896,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     private void onDialFailed(NodeInfo peer, Cause cause, long attempt) {
         // #1578: an attempt abandoned because the peer is already CONNECTED over another link is not a
         // failure — the connect-failure path would evict, count a handshake failure and report the peer.
-        if (cause instanceof QuicTransportError.DialAbandoned) {
+        // #4716: so is a dial the acceptor refused because the link it dialed to us won: that link is CONNECTED here.
+        if (cause instanceof QuicTransportError.DialAbandoned || refusedWhileConnected(peer.id(), cause)) {
             quicMetrics.onDialAbandoned();
             log.info("Dial journal: attempt #{} to {} abandoned: connected over another link", attempt, peer.id());
 
@@ -1900,6 +1910,15 @@ public class QuicClusterNetwork implements ClusterNetwork {
                 peer.id(),
                 cause.message());
         onConnectFailed(peer, cause);
+        // #4716: a refusal proves the acceptor alive, so the next reconcile tick redials. Any other failure keeps its growing
+        // backoff, a certificate refusal and an unidentified close included.
+        if (cause instanceof QuicTransportError.RefusedByAcceptor) {
+            getOrCreatePeer(peer.id()).resetReconcileBackoff();
+        }
+    }
+
+    private boolean refusedWhileConnected(NodeId peerId, Cause cause) {
+        return cause instanceof QuicTransportError.RefusedByAcceptor && getOrCreatePeer(peerId).phase() == PeerState.Phase.CONNECTED;
     }
 
     /// Feed the PEER transition journal with the completed outbound handshake identity
@@ -2012,18 +2031,43 @@ public class QuicClusterNetwork implements ClusterNetwork {
                            .add(mismatch.address());
     }
 
-    private void onPeerConnected(QuicPeerConnection connection,
-                                 NodeAddress peerAddress,
-                                 Map<String, String> peerLabels) {
-        helloLabels.put(connection.peerId(), Map.copyOf(peerLabels));
-        onPeerConnected(connection, peerAddress, peerLabels, "inbound Hello");
+    /// #4716: the server hands every admitted Hello over unanswered; the attach below decides whether it is answered.
+    private QuicClusterServer.PeerConnectionHandler acceptorHandler() {
+        return new QuicClusterServer.PeerConnectionHandler() {
+            @Override
+            @Contract
+            public void onPeerConnected(QuicPeerConnection connection,
+                                        NodeAddress peerAddress,
+                                        Map<String, String> peerLabels) {
+                onInboundHello(connection, peerAddress, peerLabels, Option.none());
+            }
+
+            @Override
+            @Contract
+            public void onHello(QuicPeerConnection connection,
+                                NodeAddress peerAddress,
+                                Map<String, String> peerLabels,
+                                QuicClusterServer.HelloReply reply) {
+                onInboundHello(connection, peerAddress, peerLabels, Option.some(reply));
+            }
+        };
     }
 
+    private void onInboundHello(QuicPeerConnection connection,
+                                NodeAddress peerAddress,
+                                Map<String, String> peerLabels,
+                                Option<QuicClusterServer.HelloReply> reply) {
+        helloLabels.put(connection.peerId(), Map.copyOf(peerLabels));
+        onPeerConnected(connection, peerAddress, peerLabels, "inbound Hello", reply);
+    }
+
+    /// `reply` is the pending answer to an inbound Hello; none when the Hello exchange is already complete (a dialed link).
     @SuppressWarnings("JBCT-PAT-01")  // Multi-step peer registration with attach outcome dispatch
     private void onPeerConnected(QuicPeerConnection connection,
                                  NodeAddress peerAddress,
                                  Map<String, String> peerLabels,
-                                 String origin) {
+                                 String origin,
+                                 Option<QuicClusterServer.HelloReply> reply) {
         var peerId = connection.peerId();
         // Never register self as a peer — self-connections cause removal cascades
         // (processViewChange REMOVE for self → leader re-election → CDM rebuild)
@@ -2040,7 +2084,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
             log.warn("QUIC refusing to attach retired identity {} (boot-token conflict; refusals={})",
                      peerId,
                      bootTokens.refusals());
-            connection.close();
+            reply.onPresent(QuicClusterServer.HelloReply::refuseRetired).onEmpty(connection::close);
 
             return;
         }
@@ -2085,7 +2129,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var phaseBefore = state.phase();
 
         installActivityKick(connection);
-        var outcome = state.attach(connection, System.nanoTime());
+        var outcome = state.attach(connection,
+                                   System.nanoTime(),
+                                   () -> reply.onPresent(QuicClusterServer.HelloReply::accept));
 
         journalAttach(peerId, origin, phaseBefore, outcome);
         // Adopt-newer: a still-active but aged incumbent was displaced by this fresh handshake.
@@ -2110,13 +2156,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
                          rejections,
                          swimMembershipAllows(peerId),
                          swimLivenessAllows(peerId));
-                connection.close();
+                reply.onPresent(_ -> connection.closeRefused()).onEmpty(connection::close);
 
                 return;
             }
             case PeerState.AttachResult.DUPLICATE -> {
                 log.debug("Duplicate connection from {}, closing new (existing is active)", peerId);
-                closeDuplicate(connection, state);
+                reply.onPresent(_ -> refuseDuplicate(connection)).onEmpty(() -> closeDuplicate(connection, state));
 
                 return;
             }
@@ -4491,7 +4537,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     void onPeerConnectedForTests(QuicPeerConnection connection,
                                  NodeAddress peerAddress,
                                  Map<String, String> peerLabels) {
-        onPeerConnected(connection, peerAddress, peerLabels);
+        onInboundHello(connection, peerAddress, peerLabels, Option.none());
     }
 
     /// Package-private test seam — per-peer count of inbound rejections since the most recent

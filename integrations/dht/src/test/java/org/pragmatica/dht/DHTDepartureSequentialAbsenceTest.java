@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -206,7 +207,7 @@ class DHTDepartureSequentialAbsenceTest {
 
             listener = dhtTopologyListener(drainer.node(), drainer.rebalancer(), drainer.antiEntropy());
             key = soleKeyOn(drainer, primaryInPair);
-            drainer.node().putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await();
+            drainer.node().putLocalVersioned(key, V0, writeVersionAt(1L), 0L, 1L, 1L).await();
         }
 
         private byte[] soleKeyOn(Member drainer, boolean primary) {

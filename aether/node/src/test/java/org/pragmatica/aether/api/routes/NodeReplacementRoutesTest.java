@@ -41,7 +41,7 @@ class NodeReplacementRoutesTest {
 
     @Test
     void replace_withoutId_startsCtmReplacement() {
-        var entry = routes.replace("old-1", new ReplaceNodeRequest(null, "2.0.0")).await().unwrap();
+        var entry = routes.replace("old-1", new ReplaceNodeRequest(Option.none(), Option.some("2.0.0"))).await().unwrap();
 
         assertThat(service.calls).containsExactly("begin old-1 2.0.0");
         assertThat(entry.mode()).isEqualTo(NodeReplacementValue.MODE_CTM);
@@ -49,7 +49,7 @@ class NodeReplacementRoutesTest {
 
     @Test
     void replace_withChosenId_startsExternalReplacementOnThatId() {
-        var entry = routes.replace("old-1", new ReplaceNodeRequest("fresh-9", null)).await().unwrap();
+        var entry = routes.replace("old-1", new ReplaceNodeRequest(Option.some("fresh-9"), Option.none())).await().unwrap();
 
         assertThat(service.calls).containsExactly("beginExternal old-1 fresh-9 ");
         assertThat(entry.replacement()).isEqualTo("fresh-9");
@@ -71,7 +71,7 @@ class NodeReplacementRoutesTest {
     void refusal_reachesTheCallerThroughReplace() {
         service.refuse = new Refusal.ReplacementIdInUse(CHOSEN);
 
-        var result = routes.replace("old-1", new ReplaceNodeRequest("fresh-9", null)).await();
+        var result = routes.replace("old-1", new ReplaceNodeRequest(Option.some("fresh-9"), Option.none())).await();
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(((HttpStatusAware) cause).httpStatus()).isEqualTo(HttpStatus.CONFLICT));
@@ -102,8 +102,8 @@ class NodeReplacementRoutesTest {
     /// A blank id is "no id": the leader provisions the node (CTM), it is not an EXTERNAL replacement of a node called "".
     @Test
     void replace_withABlankId_isTheSameAsNoId_theLeaderProvisions() {
-        routes.replace("old-1", new ReplaceNodeRequest("   ", null)).await();
-        routes.replace("old-1", new ReplaceNodeRequest("", null)).await();
+        routes.replace("old-1", new ReplaceNodeRequest(Option.some("   "), Option.none())).await();
+        routes.replace("old-1", new ReplaceNodeRequest(Option.some(""), Option.none())).await();
 
         assertThat(service.calls).containsExactly("begin old-1 ", "begin old-1 ");
     }
@@ -122,7 +122,7 @@ class NodeReplacementRoutesTest {
     void aNodeWithoutAService_refusesInsteadOfThrowing() {
         var node = mock(ManageableNode.class, org.mockito.Mockito.CALLS_REAL_METHODS);
         var unavailable = NodeReplacementRoutes.nodeReplacementRoutes(() -> node);
-        var result = unavailable.replace("old-1", new ReplaceNodeRequest(null, null)).await();
+        var result = unavailable.replace("old-1", new ReplaceNodeRequest(Option.none(), Option.none())).await();
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isInstanceOf(ManagementServerError.Conflict.class));

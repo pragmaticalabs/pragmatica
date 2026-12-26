@@ -5,7 +5,9 @@
 package org.pragmatica.aether.deployment.wiring;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -122,13 +124,32 @@ final class WiringFixtures {
 
     /// A `ClusterNode` whose `apply` is scripted and recorded; `self()` is [#SELF].
     static final class StubCluster implements ClusterNode<KVCommand<AetherKey>> {
-        final List<List<KVCommand<AetherKey>>> applied = new ArrayList<>();
+        /// Copy-on-write: the FSM's threads append while a test's poll reads.
+        final List<List<KVCommand<AetherKey>>> applied = new CopyOnWriteArrayList<>();
         /// The node FSM's applies, each with the submission id it carried (#4333). They are in `applied` too.
-        final List<Submission> submissions = new ArrayList<>();
+        final List<Submission> submissions = new CopyOnWriteArrayList<>();
         Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> script = _ -> Promise.success(List.of());
         BiFunction<CorrelationId, List<KVCommand<AetherKey>>, Promise<List<Object>>> submissionScript = (_, commands) -> script.apply(commands);
 
         record Submission(CorrelationId id, List<KVCommand<AetherKey>> commands) {}
+
+        /// What each apply was answered with, for the rigs' `settle()`: an outcome is owed once the answer resolved (#4655).
+        final List<Answer> answers = Collections.synchronizedList(new ArrayList<>());
+
+        record Answer(List<KVCommand<AetherKey>> commands, Promise<List<Object>> result, boolean bySubmissionId) {}
+
+        /// The answered applies of one of the two `apply` forms.
+        List<Answer> answered(boolean bySubmissionId) {
+            synchronized (answers) {
+                return answers.stream().filter(answer -> answer.bySubmissionId() == bySubmissionId && answer.result().isResolved()).toList();
+            }
+        }
+
+        private Promise<List<Object>> answer(List<KVCommand<AetherKey>> commands, Promise<List<Object>> result, boolean bySubmissionId) {
+            answers.add(new Answer(List.copyOf(commands), result, bySubmissionId));
+
+            return result;
+        }
 
         @Override
         public NodeId self() {
@@ -155,7 +176,7 @@ final class WiringFixtures {
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
             applied.add(List.copyOf(commands));
 
-            return (Promise<List<R>>)(Promise<?>) script.apply(commands);
+            return (Promise<List<R>>)(Promise<?>) answer(commands, script.apply(commands), false);
         }
 
         @SuppressWarnings("unchecked")
@@ -164,7 +185,7 @@ final class WiringFixtures {
             applied.add(List.copyOf(commands));
             submissions.add(new Submission(submissionId, List.copyOf(commands)));
 
-            return (Promise<List<R>>)(Promise<?>) submissionScript.apply(submissionId, commands);
+            return (Promise<List<R>>)(Promise<?>) answer(commands, submissionScript.apply(submissionId, commands), true);
         }
     }
 

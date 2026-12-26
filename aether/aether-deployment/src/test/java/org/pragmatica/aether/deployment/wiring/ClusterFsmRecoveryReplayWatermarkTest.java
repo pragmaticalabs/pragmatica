@@ -104,7 +104,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
     private static long[] aRecoveryOverADormantFsm() {
         try (var rig = new ClusterRig()) {
             rig.activate();
-            rig.failNextSink();
+            rig.failSinkOf("KvPut", 1);
             rig.target(ORDERS, 1);
             rig.settle();
             rig.interpreter.deactivate();
@@ -149,11 +149,11 @@ class ClusterFsmRecoveryReplayWatermarkTest {
 
             assertThat(rig.countOf("Rebuild")).as("control: the activation's Rebuild").isEqualTo(1);
 
-            rig.failNextSink();
+            rig.failSinkOf("KvPut", 1);
             rig.target(ORDERS, 1);
             rig.settle();
             rig.clock.advance(1_000);
-            rig.failNextSink();
+            rig.failSinkOf("KvPut", 1);
             rig.target(ORDERS, 2);
             rig.settle();
 
@@ -179,7 +179,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
 
             assertThat(rig.countOf("Rebuild")).as("control: the activation's Rebuild").isEqualTo(1);
 
-            rig.failNextSink();
+            rig.failSinkOf("KvPut", 1);
             rig.target(ORDERS, 1);
             rig.settle();
 

@@ -1354,7 +1354,7 @@ public interface AetherNode extends ManageableNode {
     /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
-    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
+    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node (beside it the end of the snapshot writes, #4735, and of the writes in the block directories, #4748) and the KV store's close. Only the synchronous
     /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
     /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
     /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
@@ -2568,8 +2568,40 @@ public interface AetherNode extends ManageableNode {
             }
 
             /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
-            /// ends (the sequence has no step after it but the KV store's close): the node is going down either way.
+            /// ends (the sequence has no step after it but the KV store's close): the node is going down either way. Beside it end the snapshot
+            /// writes ([#snapshotsStopped]) and the changes to the block directories ([#directoryReleased]).
             private Promise<Unit> stopClusterNodeWithinBound() {
+                return NodeStopSequence.allSettled(Stream.concat(Stream.of(clusterNodeStopped()),
+                                                                 storageSetups.entrySet()
+                                                                              .stream()
+                                                                              .flatMap(setup -> Stream.of(snapshotsStopped(setup.getKey(),
+                                                                                                                           setup.getValue()),
+                                                                                                          directoryReleased(setup.getKey(),
+                                                                                                                            setup.getValue()))))
+                                                         .toList());
+            }
+
+            /// #4735: this storage writes no metadata snapshot any more, whoever asks for one, and the write that is running has ended. It is the
+            /// last thing a stop waits for, because the sealer's flush and the storage maintenance still take snapshots of their own, and it runs
+            /// beside the cluster node's stop, under the same bound, so it costs [#STOP_BUDGET] nothing. FER: past the bound the storage is named
+            /// in the report and the stop ends; the write is not interrupted and ends on its own.
+            private static Promise<Unit> snapshotsStopped(String name, StorageFactory.StorageSetup setup) {
+                return NodeStopSequence.settledWithin("metadata snapshot of storage '" + name + "'",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      setup.snapshotManager().stopWriting());
+            }
+
+            /// #4748: `shutdownStorage` closed the block directory of this storage to writes and deletes; this waits until the running ones have
+            /// ended and the directory is given up. It runs beside the cluster node's stop for the reason [#snapshotsStopped] does. FER: past the
+            /// bound the storage is named in the report and the stop ends; as on the stream volume, the directory stays claimed until the last
+            /// writer ends.
+            private static Promise<Unit> directoryReleased(String name, StorageFactory.StorageSetup setup) {
+                return NodeStopSequence.settledWithin("block directory of storage '" + name + "'",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      setup.instance().released());
+            }
+
+            private Promise<Unit> clusterNodeStopped() {
                 return NodeStopSequence.settledWithin("cluster node",
                                                       CLUSTER_NODE_STOP_BOUND,
                                                       Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE)).flatMap(() -> components.clusterNode()

@@ -151,7 +151,7 @@ The per-node addressed forms of the status, slice and in-flight reads are:
 
 ## Request Bodies
 
-An endpoint that reads a JSON body accepts only the members it declares, at the top level and in nested objects. Any other member is answered `400 Bad Request` with `Unknown field '<path>'` (for example `canary.stages[1].observeMinutes`), and nothing is applied: remove or correct the named member and send the request again. An endpoint that reads no body ignores what is sent. Application (slice) routes follow their own JSON options.
+An endpoint that reads a JSON body accepts only the members it declares, at the top level and in nested objects. Any other member is answered `400 Bad Request` with `Unknown field '<path>'` (for example `canary.stages[1].observeMinutes`), and nothing is applied: remove or correct the named member and send the request again. An endpoint that reads no body ignores what is sent. A member that is not text (a number, a boolean, a time) refuses `""`, a blank and `"null"` with `400 Bad Request` naming the member, whether the member is required or optional; a text member keeps them as its value. Application (slice) routes follow their own JSON options.
 
 ---
 
@@ -657,6 +657,8 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `instance-reap-held` (WARNING — auto-heal is disabled, so the cluster did not delete the instance of a node it would otherwise have reaped: a departed node, an orphan the sweep found, a surplus trim, the reap of a never-joined zombie, or the retry or re-check of any of them; `subject` is the node, the message names which. The instance is kept for diagnosis and keeps billing. Raised once per node by the leader that held the reap; enable auto-heal to have it reaped, or terminate it at the provider yourself)
 - `auto-heal-scaling-held` (WARNING — auto-heal is disabled, so the cluster did not provision or terminate workers, begin a community placement operation, or drain a surplus core member on its own initiative; `subject` is `worker <source>/<role>`, `community <id>` or `core` (#3324); raised once per subject for the run of holds. A count or `target_size` changed while disabled, and an operator-directed retirement, are not held; a `worker` subject closes with `auto-heal-scaling-resumed` when its deficit or surplus is gone, and `core` when no surplus core member is left to drain (both the leader's surplus drain and the voter-excluded core retirement must have nothing pending), even while auto-heal stays disabled (#3358); a `community` hold closes only by the exits above, and a subject whose source, role or community was removed from the committed configuration, or whose count or `target_size` was changed, is released at the next core ask, i.e. the next quorum-safe pass of the leader)
 - `auto-heal-scaling-resumed` (INFO — the recovery: auto-heal is enabled again and the paths act on their own again, or nothing is left to change for the subject (#3358); published only after a published `auto-heal-scaling-held` for the same `subject`)
+- `worker-never-joined` (WARNING — a worker of an implicit worker topology (a topology entry placed without `[communities]`) did not join within the `replacement_ceiling` of its source (ten minutes where none is set), or disappeared before it joined, and the one worker created to replace it did not join either (#2360); `subject` is the replacement and the message names both. The leader holds the slot and its worker pass creates no further worker for it. A termination of an expired worker that gets no answer is asked for again on a pass after the same `replacement_ceiling`. The pass does not terminate a replacement that still exists; it is kept for inspection, and the slot opens when it joins, when its instance is removed, or when it is cleared with `POST /api/v1/nodes/unconfirmed/clear/{id}` (with force while the instance still runs). One that disappeared holds the slot until it is cleared or other workers fill the count. A change of the topology entry, the worker count included, or of the configuration of the source opens either; a kept replacement that still has not joined is then past its limit, so it is terminated, and replaced once if the count still needs it. The record is leader memory, not committed state: a new leader gives every unjoined worker, a kept one included, the full limit again, then terminates it if it still has not joined, and may replace once more. Raised once per replacement and leader)
+- `worker-never-joined-resolved` (INFO — the recovery: the replacement no longer holds a slot (#2360); published only by the leader that raised the warning, from its pass over that topology entry: removing the entry, or declaring `[communities]` for a `worker` entry, publishes none)
 - `instance-reap-released` (INFO — the recovery: auto-heal is enabled again and the reap is no longer held (it is then subject to the usual liveness and refusal checks), or the instance was deleted by a directed retirement after the reap was held, or the node joined the cluster again; published only after a published `instance-reap-held` for the same `subject`. Raised by the leader that held the reap, so a leader change in between leaves the held event open)
 - `upload-node-cap-saturated` (WARNING — an upload was refused `429` because the node holds `[app-http.upload] max_concurrent` uploads; `subject` is the node; raised once per episode on the first refusal, not once per refused request; a per-principal refusal raises nothing; issue #2410)
 - `upload-node-cap-restored` (INFO — the recovery: an upload finished and the node accepts uploads again; published only after a published `upload-node-cap-saturated` for the same `subject`)
@@ -2894,7 +2896,7 @@ and global (`*/*`) scopes.
 
 ### POST /api/v1/observability/config
 
-Set a whole config snapshot at a scope (ADMIN). Absent boolean fields are `false` (facet off).
+Set a whole config snapshot at a scope (ADMIN). Every field is required; a `false` turns that facet off.
 
 **Request:**
 ```json
@@ -4097,8 +4099,6 @@ is refused with `409 Conflict` and nothing is written.
 {
   "keyId": "ak_1a2b3c4d",
   "keyHash": "<SHA-256 hex>",
-  "status": "ACTIVE",
-  "expiresAt": -1,
   "gracePeriodMs": 300000
 }
 ```
@@ -4207,9 +4207,12 @@ a supported way to apply it.
 **Request:**
 ```json
 {
-  "immediate": false
+  "immediate": false,
+  "gracePeriodMs": 300000
 }
 ```
+
+Both fields are required; `gracePeriodMs` is ignored when `immediate` is `true`.
 
 **Response:**
 ```json
@@ -5065,9 +5068,11 @@ capacity only when every read showed the instance not live. A node that shows li
 The clear is audited: the cluster raises `instance-termination-cleared` naming the node, the authenticated operator, the instance the operator
 attests, whether the provider check was forced, the provider state seen, the instance id the cluster itself had listed for the node (or `never listed`)
 and the mark's cause; the event closes the open warning cluster-wide, like a confirmation. `400` for a missing `instance` or an id that does not parse;
-`404` when the node has no mark; `409` when the node shows life in the membership (nothing is cleared, forced or not: a live node's instance must not be
+`404` when the node has no mark and holds no worker slot; `409` when the node shows life in the membership (nothing is cleared, forced or not: a live node's instance must not be
 terminated), the provider still lists the instance or cannot be asked, the mark changed or the clear was not confirmed committed (read the mark again
 before retrying), or the node is not the leader; `401`/`403` when the caller is not authorized.
+A replacement that holds a slot after `worker-never-joined` (#2360), kept or disappeared before it joined, has no mark and is accepted all the same: the clear runs the same provider checks, so it needs `--force` while the instance still runs, and then opens the slot.
+The clear itself does not terminate the instance. The slot and the clear are known to that leader only: a new leader treats an instance that still has not joined as any other unjoined worker.
 CLI: `aether cluster clear-unconfirmed <node> --instance <id|unknown> [--force]`; exit 0 cleared, 3 no such mark, 1 any other refusal or failure,
 64 a missing or blank `--instance`.
 
