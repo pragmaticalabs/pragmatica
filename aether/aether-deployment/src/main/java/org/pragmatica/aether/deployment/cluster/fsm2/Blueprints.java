@@ -352,20 +352,24 @@ public sealed interface Blueprints {
                            .or(false);
     }
 
-    /// A blueprint the mirror already holds with its slices keeps them: they run, and the committed targets name it. Only the apply of the refused
-    /// publish ends ([#redrive]).
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         warnRejected(m, ctx, id, value);
 
-        return m.blueprints.containsKey(id) && !isRefused(m, id)
-               ? noteRefusedPublish(m, ctx, id, value)
+        return keepsSlices(m, id)
+               ? Reconcile.request(noteRefusedPublish(m, id, value), ctx)
                : Indexer.indexRefused(m, id, value);
     }
 
-    private static ClusterModel noteRefusedPublish(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
+    /// A blueprint the mirror already holds with its slices keeps them when a later publish of it is refused: they run, and the committed targets
+    /// name it. Only the apply of the refused publish ends ([#redrive]). The notification ([#rejected]) and a refusal reindex ([#admit]) share this.
+    private static boolean keepsSlices(ClusterModel m, BlueprintId id) {
+        return m.blueprints.containsKey(id) && !isRefused(m, id);
+    }
+
+    private static ClusterModel noteRefusedPublish(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
         m.refusedPublishes = m.refusedPublishes.put(id, value);
 
-        return Reconcile.request(m, ctx);
+        return m;
     }
 
     private static ClusterModel warnRejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
@@ -381,9 +385,13 @@ public sealed interface Blueprints {
     /// The rule of C2 for a blueprint read from the committed state. A refusal that is already closed is read from its outcome record: with the
     /// apply record gone, nothing else tells it from a blueprint that deployed long ago.
     static ClusterModel admit(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
-        return refusalCommitted(m, id, value) || refused(m, value)
-               ? Indexer.indexRefused(m, id, value)
-               : Indexer.indexBlueprint(m, id, value);
+        if (!refusalCommitted(m, id, value) && !refused(m, value)) {
+            return Indexer.indexBlueprint(m, id, value);
+        }
+
+        return keepsSlices(m, id)
+               ? noteRefusedPublish(m, id, value)
+               : Indexer.indexRefused(m, id, value);
     }
 
     private static boolean refusalCommitted(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
