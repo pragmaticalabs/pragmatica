@@ -21,7 +21,8 @@ import org.pragmatica.testing.PollUntil;
 ///
 /// A barrier in the mailbox alone does not mean the FSM is at rest (#4655): a step enqueues inputs of its own (`Reconcile`, `Flush`), which land
 /// behind a barrier that was already queued, and the outcome of an answered submission is delivered by another thread. So a barrier counts only if,
-/// at the moment the consumer finished it, nothing was queued behind it and no outcome was still on its way; otherwise another one is sent.
+/// at the moment the consumer finished it, no outcome was still on its way and nothing was queued behind it; otherwise another one is sent. The two are read
+/// in that order: a hand-over enqueues its outcome before it stops counting as on its way, so the depth read afterwards sees it.
 final class RigMailbox {
     private static final Duration WAIT = Duration.ofSeconds(10);
     private static final Duration INTERVAL = Duration.ofMillis(1);
@@ -80,7 +81,7 @@ final class RigMailbox {
         handled.accept(input);
         if (barriers.remove(input)) {
             atRest.put(input,
-                       mailbox.depth() == 0 && nothingOnItsWay.getAsBoolean());
+                       nothingOnItsWay.getAsBoolean() && mailbox.depth() == 0);
         }
     }
 

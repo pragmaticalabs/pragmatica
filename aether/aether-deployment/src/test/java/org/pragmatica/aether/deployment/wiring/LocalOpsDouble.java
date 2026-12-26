@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -36,6 +37,8 @@ final class LocalOpsDouble implements LocalOps {
     volatile boolean asynchronous;
     /// Outcomes a thread of its own has not handed over yet: the rig's `settle()` waits for them.
     final AtomicInteger inFlight = new AtomicInteger();
+    /// While closed, a thread of its own keeps its outcome to itself: a test holds an outcome on its way.
+    volatile CountDownLatch handOverGate = new CountDownLatch(0);
 
     @Override
     public void run(NodeFsmEffect.LocalOp op, LongSupplier currentIncarnation, Consumer<NodeFsmInput.LocalOpSettled> settled) {
@@ -84,6 +87,9 @@ final class LocalOpsDouble implements LocalOps {
     }
 
     private void handOver(Consumer<NodeFsmInput.LocalOpSettled> settled, NodeFsmInput.LocalOpSettled input) {
+        var held = handOverGate;
+
+        RigMailbox.await("the hand-over is released", () -> held.getCount() == 0);
         settled.accept(input);
         inFlight.decrementAndGet();
     }
